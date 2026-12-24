@@ -1,6 +1,7 @@
 // Sano's sentence splitter must not leave a chunk with nothing to say (issue #447).
 #include "../models/sano/src/frontend.h"  // no -I: that folder has its own sched.h
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -11,8 +12,11 @@ int main() {
         const auto chunks = sano::Frontend::split_text(text, 280);
         std::string joined;
         for (const auto & c : chunks) joined += c;
-        const size_t kept = text.find_last_not_of(" \n") + 1;  // trailing blank is dropped
-        if (chunks.size() == n && joined.compare(0, kept, text, 0, kept) == 0) return;
+        auto solid = [](std::string t) {  // blank runs may be dropped
+            t.erase(std::remove_if(t.begin(), t.end(), [](char c) { return c == ' ' || c == '\n'; }), t.end());
+            return t;
+        };
+        if (chunks.size() == n && solid(joined) == solid(text)) return;
         std::printf("FAIL: %zu chunks, wanted %zu: '%s'\n", chunks.size(), n, text.c_str());
         ++bad;
     };
@@ -22,6 +26,7 @@ int main() {
     expect(std::string(300, ' ') + s, 1);
     expect(s + std::string(300, '\n') + s, 2);
     expect(s + " \xF0\x9F\x8E\x89", 2);
+    expect("Chapter one " + std::string(200, '.') + " five", 4);  // dot leaders stay apart, as before
     expect(s + " Ok.", 2);
     expect(s + " 42", 2);
     expect("...", 1);

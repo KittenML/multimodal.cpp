@@ -965,15 +965,19 @@ std::vector<std::string> SanoTtsFrontend::split_text(
     std::string current;
     size_t codepoints = 0;
     const size_t size = text.find_last_not_of(" \t\r\n") + 1;  // trailing blank says nothing (all blank: 0)
-    // Blank and punctuation have nothing to say on their own: they join the piece before, or the first one.
+    // A leftover with nothing to say fails on its own: a blank one is dropped, a short one ("]", a closing quote, a
+    // dash) joins the piece before it, or the first words. shortcut: a run over 16 bytes stays a piece, as before, so
+    // that dot leaders are not piled onto a sentence.
     const auto cut = [&] {
         const bool speaks = std::any_of(current.begin(), current.end(), [](unsigned char c) {
             return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= 0xC3 && c != 0xE2);
         });
-        if (speaks) chunks.push_back(current);
-        else if (!chunks.empty()) chunks.back() += current;
+        const bool blank = current.find_first_not_of(" \t\r\n") == std::string::npos;
         codepoints = 0;
-        if (speaks || !chunks.empty()) current.clear();
+        if (!blank && (speaks || current.size() > 16)) chunks.push_back(current);
+        else if (!blank && chunks.empty()) return;
+        else if (!blank) chunks.back() += current;
+        current.clear();
     };
     for (size_t i = 0; i < size;) {
         size_t len = 1;
