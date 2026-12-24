@@ -115,7 +115,7 @@
       ],
       "memory_gb": 18,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"cuda": {"memory_gb": 21.2, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -171,7 +171,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 18.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 21.2, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
