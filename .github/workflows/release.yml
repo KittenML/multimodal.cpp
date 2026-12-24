@@ -25,6 +25,8 @@ permissions:
   contents: read
 
 env:
+  # The Linux CPU packages build on Debian 12 (glibc 2.36), the oldest system they run on, with GCC 14.
+  LINUX_CPU_IMAGE: gcc:14-bookworm@sha256:5e927c284bf55a7dc796262e311a0703344f62f41f5621eb56843111b1d37e15
   # Pinned GPU build images. Each GPU runner builds in its own job (gpu-runner, windows-gpu-runner) and
   # gpu-assemble / windows-gpu-assemble archive them.
   CUDA_IMAGE: nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
@@ -82,6 +84,9 @@ jobs:
           - platform: linux-arm64
             backend: cpu
             runner: ubuntu-24.04-arm
+          - platform: linux-x64
+            backend: cpu
+            runner: ubuntu-24.04
           - platform: macos-arm64
             backend: metal
             runner: macos-15
@@ -108,8 +113,8 @@ jobs:
         if: steps.ios-app.outcome == 'success'
         shell: bash
         run: echo "MULTIMODAL_IOS_APP_DIR=$GITHUB_WORKSPACE/dist-ios" >> "$GITHUB_ENV"
-      - name: Install Linux CPU build dependencies
-        if: runner.os == 'Linux'
+      - name: Install the Android build dependencies
+        if: matrix.platform == 'android-arm64'
         shell: bash
         run: bash tools/release_linux_deps.sh
       - name: Install the Android NDK and Rust target
@@ -144,7 +149,17 @@ jobs:
             version=${GITHUB_SHA:0:12}
             options+=(--preview)
           fi
-          bash tools/package_release.sh "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist "${options[@]}"
+          build=(bash tools/package_release.sh)
+          if [[ "$MULTIMODAL_PLATFORM" == linux-* ]]; then
+            options+=(--glibc-floor 2.36)
+            build=(docker run --rm --init
+              --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE"
+              --workdir "$GITHUB_WORKSPACE"
+              --env GITHUB_ACTIONS --env GITHUB_REF_TYPE --env CMAKE_BUILD_PARALLEL_LEVEL
+              --env MULTIMODAL_BACKEND --env MULTIMODAL_IOS_APP_DIR --env DEBIAN_FRONTEND=noninteractive
+              --entrypoint /bin/bash "$LINUX_CPU_IMAGE" tools/release_gpu_container.sh)
+          fi
+          "${build[@]}" "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist "${options[@]}"
           archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
           if [[ "$MULTIMODAL_PLATFORM" == android-arm64 ]]; then archive="multimodal-$version-android-arm64.tar.gz"; fi
           bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
@@ -165,9 +180,10 @@ jobs:
           if-no-files-found: ignore
 
   linux-x64-cpu:
-    # The Linux CPU archive, plus its runners as installed (before runtime bundling): the CUDA and ROCm archives
-    # reuse them as their CPU fallbacks instead of compiling them again.
-    name: linux-x64 cpu
+    # The Linux CPU runners as installed (before runtime bundling), which the CUDA and ROCm archives reuse as their CPU
+    # fallbacks. Built on Ubuntu 24.04 like those archives, whose libraries they are bundled with; the published
+    # linux-x64 CPU archive is the package job's Debian 12 build.
+    name: linux-x64 cpu fallbacks
     needs: ios-app
     # A failed iPhone app build leaves previews without the app; tagged releases require it.
     if: ${{ !cancelled() && !inputs.only_ios && inputs.packages != 'windows-x64-cuda' && (needs.ios-app.result == 'success' || github.ref_type != 'tag') }}
@@ -196,7 +212,7 @@ jobs:
       - name: Install Linux CPU build dependencies
         shell: bash
         run: bash tools/release_linux_deps.sh
-      - name: Build Unix archive
+      - name: Build the CPU fallback runners
         shell: bash
         run: |
           options=()
@@ -207,17 +223,6 @@ jobs:
           fi
           bash tools/package_release.sh "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist \
             --export-runners runner-parts "${options[@]}"
-          archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
-          bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
-          printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: multimodal-linux-x64-cpu
-          path: |
-            dist/multimodal-*.tar.*
-            dist/SHA256SUMS
-          if-no-files-found: error
-          compression-level: 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: runner-parts-linux-x64-cpu
@@ -227,7 +232,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: failure()
         with:
-          name: build-logs-linux-x64-cpu
+          name: build-logs-linux-x64-cpu-fallbacks
           path: build/packaging/linux-x64-cpu/*.log
           if-no-files-found: ignore
 

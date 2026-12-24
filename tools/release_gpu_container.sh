@@ -1,9 +1,28 @@
 #!/usr/bin/env bash
-# Run package_release.py inside a pinned CUDA or ROCm build image (release CI). Arguments go to package_release.py.
+# Run package_release.py inside a pinned build image (release CI): CUDA, ROCm, or Debian 12 for the Linux CPU
+# packages. Arguments go to package_release.py.
 set -euo pipefail
 
-backend=${MULTIMODAL_BACKEND:?set MULTIMODAL_BACKEND to cuda or rocm}
+backend=${MULTIMODAL_BACKEND:?set MULTIMODAL_BACKEND to cpu, cuda or rocm}
 bash tools/release_linux_deps.sh
+if [[ "$backend" == cpu ]]; then
+  # The gcc image's compiler turns on none of the hardening that Ubuntu's does, which built the releases up to v0.1.4:
+  # PIE, BIND_NOW, stack protector and FORTIFY. A specs file beside libgcc adds them to every compile and link.
+  harden='%{!fno-stack-protector:%{!fstack-protector*:-fstack-protector-strong}} %{!fno-stack-clash-protection:-fstack-clash-protection}'
+  builtin=$(gcc -dumpspecs) # a specs file replaces the built-in specs, so it starts with all of them
+  cat >"$(dirname "$(gcc -print-libgcc-file-name)")/specs" <<SPECS
+$builtin
+
+*self_spec:
++ %{!shared:%{!static:%{!static-pie:%{!r:%{!no-pie:-pie}}}}} %{!fpic:%{!fPIC:%{!fpie:%{!fPIE:%{!fno-pic:%{!fno-PIC:%{!fno-pie:%{!fno-PIE:-fPIE}}}}}}}} $harden %{O*:%{!O0:%{!D_FORTIFY_SOURCE*:%{!U_FORTIFY_SOURCE:-D_FORTIFY_SOURCE=3}}}}
+
+*link:
++ %{pie:-z now}
+
+SPECS
+  echo 'int main(void) { return 0; }' | gcc -x c - -o /tmp/hardened
+  readelf -d /tmp/hardened | grep -q 'NOW PIE' || { echo 'error: the gcc specs file did not turn on PIE and BIND_NOW' >&2; exit 1; }
+fi
 if [[ -n "${CCACHE_DIR:-}" ]]; then
   # Compile cache for every CMake project the runner recipes configure (CMake reads these launcher variables).
   apt-get install -y --no-install-recommends ccache
