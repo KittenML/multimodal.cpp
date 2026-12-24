@@ -379,7 +379,8 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
   const auto attend = [&](ggml_tensor* query, ggml_tensor* key, std::vector<ggml_tensor*> values) {
     values.insert(values.begin(), {query, key});
     return dit_op(c, "ggml_internal_dit_attn", activation, {kWidth, query->ne[1], 1}, values,
-                  {dit_bits(1.0f / std::sqrt(float(kHeadWidth)))});
+                  // {scale, causal, lazy}: lazy moves the softmax's running maximum only past 2^8 (faster, rounds differently)
+                  {dit_bits(1.0f / std::sqrt(float(kHeadWidth))), 0, 1});
   };
   const auto fused_blocks = [&] {
     auto* txt = ggml_cast(c, text, activation);

@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..a10d27e
+index 0000000..be7102d
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1360 @@
+@@ -0,0 +1,1368 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +#include "dequantize.cuh"
@@ -654,7 +654,7 @@ index 0000000..a10d27e
 +// q [128, n_q] and k [128, n_kv] per head; v0 and v1 hold [128, kv heads] per token; out[(row * heads + head) * 128].
 +// `group` query heads share a key head. causal > 0: query row r sees the keys up to r, and of those only the first `causal`.
 +// TWO: V comes in two streams. Choosing the stream per row costs the whole kernel registers, so one stream has its own.
-+template <class T, class S, bool CAUSAL, bool TWO>
++template <class T, class S, bool CAUSAL, bool TWO, bool LAZY>
 +static __global__ void __launch_bounds__(128) dit_attn_kernel(const half * __restrict__ q, const half * __restrict__ k,
 +        const dit_stream<S> v0, const dit_stream<S> v1, T * __restrict__ out, const int n_q, const int n_kv, const int heads,
 +        const int group, const int causal, const float scale) {
@@ -767,11 +767,10 @@ index 0000000..a10d27e
 +                }
 +                now = fmaxf(now, __shfl_xor_sync(0xFFFFFFFF, now, 1));
 +                now = fmaxf(now, __shfl_xor_sync(0xFFFFFFFF, now, 2));
-+                // Moving the maximum rescales the row pair's 128 sums, as many instructions as their matmuls, so the
-+                // denoiser moves it only when a score passes it by 2^8: probabilities stay below that, and BF16 keeps
-+                // their relative precision at any size. The text encoder keeps the exact maximum: its largest
-+                // activations can change token on a change of rounding.
-+                const bool moved = CAUSAL || now > mx[t][h] + 8.0f;
++                // Moving the maximum rescales the row pair's 128 sums, as many instructions as their matmuls. LAZY (an op
++                // parameter, for graphs that accept other rounding) moves it only when a score passes it by 2^8:
++                // probabilities stay below that, and 16-bit floats keep their relative precision at any size.
++                const bool moved = !LAZY || now > mx[t][h] + 8.0f;
 +                now = moved ? now : mx[t][h];
 +                float part = 0.0f;
 +#pragma unroll
@@ -1331,6 +1330,7 @@ index 0000000..a10d27e
 +    memcpy(&scale, &dst->op_params[GGML_INTERNAL_OP_PARAMS], sizeof(scale));
 +    const int causal = dst->op_params[GGML_INTERNAL_OP_PARAMS + 1];
 +    const int n_q = q->ne[1], n_kv = k->ne[1], heads = q->ne[2], group = heads / k->ne[2];
++    const bool lazy = dst->op_params[GGML_INTERNAL_OP_PARAMS + 2] != 0;
 +    const dim3 grid((n_q + 127) / 128, heads);
 +    const bool two = dst->src[3] != nullptr, f32 = dst->type == GGML_TYPE_F32;
 +    dit_typed(dst->src[2]->type, [&](auto zero) {
@@ -1345,18 +1345,26 @@ index 0000000..a10d27e
 +            kernel<<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1], out, n_q, n_kv,
 +                heads, group, causal, scale);
 +        };
-+        if (causal > 0) {  // the text encoder: one BF16 stream
++        const auto denoiser = [&](auto moves) {
++            constexpr bool LAZY = decltype(moves)::value;
++            if (two) {
++                f32 ? launch(dit_attn_kernel<float, S, false, true, LAZY>, (float *) dst->data)
++                    : launch(dit_attn_kernel<S, S, false, true, LAZY>, (S *) dst->data);
++            } else {
++                f32 ? launch(dit_attn_kernel<float, S, false, false, LAZY>, (float *) dst->data)
++                    : launch(dit_attn_kernel<S, S, false, false, LAZY>, (S *) dst->data);
++            }
++        };
++        if (causal > 0) {  // the text encoder: one BF16 stream, the maximum always exact
 +            GGML_ASSERT(!two);
 +            if constexpr (std::is_same_v<S, nv_bfloat16>) {
-+                f32 ? launch(dit_attn_kernel<float, S, true, false>, (float *) dst->data)
-+                    : launch(dit_attn_kernel<S, S, true, false>, (S *) dst->data);
++                f32 ? launch(dit_attn_kernel<float, S, true, false, false>, (float *) dst->data)
++                    : launch(dit_attn_kernel<S, S, true, false, false>, (S *) dst->data);
 +            }
-+        } else if (two) {
-+            f32 ? launch(dit_attn_kernel<float, S, false, true>, (float *) dst->data)
-+                : launch(dit_attn_kernel<S, S, false, true>, (S *) dst->data);
++        } else if (lazy) {
++            denoiser(std::true_type());
 +        } else {
-+            f32 ? launch(dit_attn_kernel<float, S, false, false>, (float *) dst->data)
-+                : launch(dit_attn_kernel<S, S, false, false>, (S *) dst->data);
++            denoiser(std::false_type());
 +        }
 +    });
 +#else

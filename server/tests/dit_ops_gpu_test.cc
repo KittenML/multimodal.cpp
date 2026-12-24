@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <tuple>
 
 namespace {
 
@@ -186,7 +187,8 @@ int main() {
   }
 
   // grouped key heads; with causal, row r sees keys [0, min(causal, r + 1)); V in one stream or split in two
-  for (const auto [causal, split] : {std::pair<int, int64_t>{0, 0}, {0, 67}, {150, 0}}) {
+  for (const auto& [causal, split, lazy] :
+       {std::tuple<int, int64_t, int>{0, 0, 0}, {0, 67, 0}, {150, 0, 0}, {0, 0, 1}, {0, 67, 1}}) {
     if (causal && type != GGML_TYPE_BF16) continue;  // the text encoder is BF16
     Graph g;
     Values q = random(kHead * kTokens * kHeads), k = random(kHead * kTokens * kKvHeads), v = random(k.size()),
@@ -202,7 +204,7 @@ int main() {
       std::copy(part.begin(), part.end(), v.begin() + first * kKvHeads * kHead);
     }
     const float scale = 1 / std::sqrt(float(kHead));
-    auto* out = dit_op(g.ctx, "ggml_internal_dit_attn", type, {kHead * kHeads, kTokens, 1}, in, {dit_bits(scale), causal});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_attn", type, {kHead * kHeads, kTokens, 1}, in, {dit_bits(scale), causal, lazy});
     for (int64_t h = 0; h < kHeads; ++h)
       for (int64_t r = 0; r < kTokens; ++r) {
         const int64_t kv = h / (kHeads / kKvHeads), keys = causal ? std::min<int64_t>(causal, r + 1) : kTokens;
