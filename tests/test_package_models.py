@@ -17,7 +17,7 @@ WINDOWS = NOT_X86_LINUX | {"ltx-2.5-dev", "qwen3-tts-base", "qwen3-tts-custom", 
 GAPS = {
     "linux-x64-cpu": set(), "linux-x64-cuda": set(), "linux-x64-rocm": set(),
     "linux-arm64-cpu": ARM | {"parakeet", "qwen3-asr"},
-    "macos-arm64-metal": ARM,
+    "macos-arm64-metal": ARM - {"ast-audioset", "nemotron-3.5-asr-streaming"},
     "macos-arm64-cpu": ARM | {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"},
     "windows-x64-cpu": WINDOWS,
     "windows-x64-cuda": WINDOWS | {"ltx-2.5-distilled"},

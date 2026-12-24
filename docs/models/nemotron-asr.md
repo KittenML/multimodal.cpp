@@ -109,13 +109,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several at once
 
-On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once with `f32`, and one after another with `f16` and `bf16`. More wait in line. A live session holds its place until it ends. On a CPU it takes one request after another. With `f32` on the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB. Decoded audio waits in main memory, about 230 MB for each hour.
+On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once with `f32`, and one after another with `f16` and `bf16`. More wait in line. A live session holds its place until it ends. On a CPU or a Mac it takes one request after another. With `f32` on the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB. Decoded audio waits in main memory, about 230 MB for each hour.
 
 A long recording can differ in a few words when others run beside it.
 
 ## Precisions and memory
 
-Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: `f32` and `f16` on a CPU or with CUDA, `bf16` with CUDA only, `q8_0` on the CPU only. The CUDA package needs `--device cpu` for `q8_0`.
+Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: `f32` and `f16` on a CPU or with CUDA, `bf16` with CUDA only, `q8_0` on the CPU only. The CUDA package needs `--device cpu` for `q8_0`. On Apple silicon Macs all four run with Metal, and `f32`, `f16` and `q8_0` on the CPU. On an iPhone all four run with Metal: add `--device iphone`.
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav --device cpu
@@ -127,6 +127,6 @@ multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav --device cpu
 | `f16`, `bf16` | 1.3 GB | 16-bit matrices |
 | `q8_0` | 0.8 GB | 8-bit linear and LSTM matrices, 16-bit convolutions |
 
-On CUDA, `f32` matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
+With Metal, matrix maths runs in 16-bit. On CUDA, `f32` matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
 
 [Build from source](../build.md)
