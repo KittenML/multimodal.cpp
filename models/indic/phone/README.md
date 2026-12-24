@@ -42,7 +42,8 @@ A directory with `assets/` (the vendor files, unmodified) and `vc_pack/`:
   missing or unknown -> 400 `invalid_language`.
 - `control_json` `{"decoder": "ctc" | "rnnt"}`; unknown keys or values -> 400 `invalid_request`.
 - Input: PCM s16 / f32 mono 16 kHz, or a WAV container (PCM16 / float32, mono, 16 kHz). Other rates: 400
-  `invalid_audio` (resample before submitting). Limit 81.9 s per request (P tables): 413 `audio_too_long`.
+  `invalid_audio` (resample before submitting). A recording over 25 s is cut at quiet moments and decoded in parts.
+  A live stream is limited to 81.9 s (163.8 s with the GGML engine): 413 `audio_too_long`.
 - Events: one final TRANSCRIPT (segment [0, duration], `fields_json` = language, decoder, encoder_frames,
   effective_batch_requests, plus `words` [{word, start, end}] with `timestamps = WORD`), optional METRICS (stage times,
   encoder hash) with `MM_REQ_METRICS`, then DONE.
