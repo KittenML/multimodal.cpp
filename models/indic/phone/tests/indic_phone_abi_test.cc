@@ -99,8 +99,8 @@ int main() {
     if (st == MM_OK) {
       mm_model_info info{};
       info.struct_size = sizeof info;
-      check(mm_model_info_get(e, m, &info) == MM_OK && info.max_audio_s == 81,
-            "states its 81 s limit, so that the server cuts longer recordings");
+      check(mm_model_info_get(e, m, &info) == MM_OK && info.max_audio_s == 25,
+            "states a 25 s limit, so that the server cuts longer recordings");
       std::vector<int16_t> s16(16000, 0);
       std::vector<float> f32(16000, 0.f);
       for (int i = 0; i < 16000; ++i) {  // a quiet 220 Hz tone: deterministic, non-trivial input
