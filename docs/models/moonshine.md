@@ -55,7 +55,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-`multimodal serve` transcribes up to 16 requests at the same time on a GPU and lets further ones wait. Send them in parallel; there is nothing to set. Requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more GPU memory than one request after another.
+`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 4 on a CPU, and lets further ones wait. Send them in parallel; there is nothing to set. Requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
 
 ### Streaming
 

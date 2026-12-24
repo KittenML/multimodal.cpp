@@ -92,6 +92,7 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f32",
         "quant": "none",
+        "cpu_max_inflight": 8,
         "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     },
@@ -124,6 +125,7 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "bf16",
         "quant": "none",
+        "cpu_max_inflight": 8,
         "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     },
@@ -156,6 +158,7 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f16",
         "quant": "none",
+        "cpu_max_inflight": 8,
         "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     },
@@ -188,6 +191,7 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "q8_0",
         "quant": "q8_0",
+        "cpu_max_inflight": 8,
         "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     }
