@@ -83,7 +83,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-The downloads hold many models. To build a smaller package with only the models you need, see [Smaller builds](docs/build.md#smaller-builds).
+The downloads include engines for many models. To build a smaller package with only the runners you need, see [Smaller builds](docs/build.md#smaller-builds).
 
 ## Run on your hardware
 
