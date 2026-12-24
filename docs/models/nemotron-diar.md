@@ -92,10 +92,10 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 | Precision | Download | CPU memory, low latency |
 |---|---|---|
-| `f32` (default) | 0.4 GB | 0.8 GB |
+| `f32` (default) | 0.4 GB | 0.45 GB |
 | `bf16`, `f16` | 0.2 GB | 0.25 GB |
 | `q8_0` | 0.1 GB | 0.16 GB |
 
-The smaller precisions store only the matrix weights that way. Half of the `f32` memory on a CPU is a copy of the weights packed for faster matrix maths. On a GPU, attention keeps keys and values in 16 bits, and CUDA also uses the card's TF32 mode for matrix maths, so a turn can start or end slightly differently than on a CPU. The model option `"attention": "exact"` keeps attention in 32 bits. Requests that run at the same time on a GPU share each pass, up to four at once. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+The smaller precisions store only the matrix weights that way. On a CPU, `f32` matrix weights are repacked for faster matrix maths and the file's own pages are given back, so they are held once. On a GPU, attention keeps keys and values in 16 bits, and CUDA also uses the card's TF32 mode for matrix maths, so a turn can start or end slightly differently than on a CPU. The model option `"attention": "exact"` keeps attention in 32 bits; on ROCm under WSL2, `q8_0` with it can hang on a new server's first request, and setting `AMD_SERIALIZE_COPY=3` avoids that. On a GPU, `multimodal serve` takes up to 512 requests at once, and requests running at the same time share each pass, up to four at once. A request that shares a pass can differ slightly from the same request run alone: on whole meetings, in up to 3% of 10 ms frames with `f32`, `bf16` and `f16` and up to 7% with `q8_0`, while the diarization error rate moves by less than 0.2 points. The model option `"batch": 1` gives identical results and handles fewer requests in a given time. On a CPU, `multimodal serve` takes up to 32 requests at once and works on them one at a time. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
 
 [Build from source](../build.md)
