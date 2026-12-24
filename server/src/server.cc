@@ -954,7 +954,7 @@ void HttpSession::speech() {
 
 // A 16 kHz WAV of at most two minutes or so: read in milliseconds, without ffmpeg.
 bool quick_wav(std::string_view d) {
-  return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(12, 4) == "fmt " &&
+  return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(8, 8) == "WAVEfmt " &&
          d.substr(24, 4) == std::string_view("\x80\x3e\0\0", 4);
 }
 
