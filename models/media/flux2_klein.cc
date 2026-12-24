@@ -350,7 +350,8 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     return dit_op(c, "ggml_internal_dit_residual", activation, {x->ne[0], x->ne[1], 1}, inputs);
   };
   // A BF16 or F16 block matrix multiplies on tensor cores of its type, one from the publisher's FP8 file on FP8 ones.
-  // Quantised ones, NVFP4 included, use ggml's quantised matmul (8-bit activations), which writes FP32.
+  // A quantised one, NVFP4 included, is rebuilt as BF16 on the GPU first, as the publisher's loaders do: ggml's
+  // quantised matmul computes on 8-bit activations and writes FP32, which cost a cast after every matrix.
   const auto matmul = [&](ggml_tensor* weight, ggml_tensor* x) {
     // FP8 and NVFP4 scales belong to the stored matrix; a row view of it shares them.
     const auto* stored = weight->view_src ? weight->view_src : weight;
@@ -358,10 +359,12 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
       return dit_op(c, "ggml_internal_dit_fp8_mul_mat", GGML_TYPE_BF16, {weight->ne[1], x->ne[1], 1},
                     {weight, x, w.matrix_scales.at(stored)});
     if (!ggml_is_quantized(weight->type)) return mul_mat_16bit(c, weight, x);
-    auto* product = weight->type == GGML_TYPE_NVFP4
-                        ? ggml_mul_mat_ext(c, weight, x, w.matrix_scales.at(stored), nullptr)
-                        : ggml_mul_mat(c, weight, x);
-    return ggml_cast(c, product, GGML_TYPE_BF16);
+    std::vector<ggml_tensor*> packed{weight};
+    if (weight->type == GGML_TYPE_NVFP4) packed.push_back(w.matrix_scales.at(stored));
+    auto* dense = dit_op(c, "ggml_internal_dit_dequant", GGML_TYPE_BF16, {weight->ne[0], weight->ne[1], 1}, packed);
+    auto* product = mul_mat_16bit(c, dense, x);
+    ggml_prec_set_acc(product, GGML_PREC_BF16);  // the graph keeps a BF16 matmul asked for by a computed weight
+    return product;
   };
   // The values stay where the matmul left them; a second stream's follow the first's.
   const auto attend = [&](ggml_tensor* query, ggml_tensor* key, std::vector<ggml_tensor*> values) {

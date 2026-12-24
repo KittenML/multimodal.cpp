@@ -292,6 +292,28 @@ int main() {
     ok &= check("nvfp4 matmul", g.run(gpu, out), want, 3e-2);  // ggml quantises the activations to 8 bits
   }
 
+  // Every quantised type the denoiser can load, rebuilt as BF16 on the GPU, against ggml's CPU dequantiser.
+  for (const ggml_type quant : {GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0, GGML_TYPE_Q2_K,
+                                GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_NVFP4}) {
+    constexpr int64_t kIn = 768, kOut = 70;  // whole blocks of every type
+    const bool nvfp4 = quant == GGML_TYPE_NVFP4;
+    Graph g;
+    Values stored = random(kIn * kOut), want(kIn * kOut), scale{nvfp4 ? 0.0131f : 1.f};
+    std::vector<uint8_t> packed(ggml_row_size(quant, kIn) * kOut);
+    if (nvfp4) {  // any bytes are a valid block: UE4M3 scales (kept small), then codes
+      stored.assign(packed.size(), 0.f);
+      for (size_t i = 0; i < stored.size(); ++i) stored[i] = float(packed[i] = uint8_t(i % 36 < 4 ? 32 + rng() % 40 : rng() % 256));
+    } else {
+      ggml_quantize_chunk(quant, stored.data(), packed.data(), 0, 1, kIn * kOut, nullptr);  // as Graph::input does
+    }
+    ggml_get_type_traits(quant)->to_float(packed.data(), want.data(), int64_t(want.size()));
+    for (float& v : want) v = ggml_bf16_to_fp32(ggml_fp32_to_bf16(v * scale[0]));
+    std::vector<ggml_tensor*> inputs{g.input(quant, {kIn, kOut, 1}, stored)};
+    if (nvfp4) inputs.push_back(g.input(GGML_TYPE_F32, {1, 1, 1}, scale));
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_dequant", GGML_TYPE_BF16, {kIn, kOut, 1}, inputs);
+    ok &= check(ggml_type_name(quant), g.run(gpu, out), want, 1e-2);
+  }
+
   {  // the four 2x2 convolutions of a map against the 3x3 convolution of the map upsampled 2x, both with a zero border
     Graph g;
     constexpr int64_t kIn = 16, kOut = 64, kW = 11, kH = 7;

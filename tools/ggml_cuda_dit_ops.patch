@@ -1,11 +1,12 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..e294bf8
+index 0000000..a10d27e
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1316 @@
+@@ -0,0 +1,1360 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
++#include "dequantize.cuh"
 +
 +#include <cstring>
 +
@@ -888,6 +889,13 @@ index 0000000..e294bf8
 +            dit_vector(scales, 2) && op->type == GGML_TYPE_BF16 && op->ne[0] == x->ne[1] && op->ne[1] == in->ne[1] &&
 +            op->ne[2] == 1 && op->ne[3] == 1;
 +    }
++    // quantised weight [K, OC] (NVFP4 with its tensor's scale [1]) -> BF16 [K, OC]
++    if (strcmp(id, "ggml_internal_dit_dequant") == 0) {
++        const ggml_tensor * scale = op->src[1];
++        return ggml_is_quantized(x->type) && ggml_is_contiguous(x) && ggml_get_to_bf16_cuda(x->type) != nullptr &&
++            (x->type == GGML_TYPE_NVFP4) == (scale != nullptr) && (!scale || dit_vector(scale, 1)) &&
++            op->type == GGML_TYPE_BF16 && ggml_are_same_shape(x, op);
++    }
 +    // x [D, N] BF16, shift [D], gain [D] -> [D, N] BF16; or x, weight [D] for RMSNorm
 +    if (strcmp(id, "ggml_internal_dit_modnorm") == 0) {
 +        return dit_rows(x, x->type) && is_16bit(x->type) && x->ne[0] % 4 == 0 && op->src[1] && dit_vector(op->src[1], x->ne[0]) &&
@@ -1004,6 +1012,42 @@ index 0000000..e294bf8
 +                    : op->ne[0] == oc && op->ne[1] == width && op->ne[2] == height);
 +    }
 +    return false;
++#endif
++}
++
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++// ggml's dequantize_block_nvfp4 with the tensor's own scale folded in, so the values cross GPU memory once.
++static __global__ void dit_nvfp4_kernel(const block_nvfp4 * __restrict__ x, const float * __restrict__ scale,
++        nv_bfloat16 * __restrict__ y, const int64_t blocks) {
++    const int64_t i = (int64_t) blockIdx.x * blockDim.y + threadIdx.y;
++    if (i >= blocks) {
++        return;
++    }
++    const int sub = threadIdx.x / (QK_NVFP4_SUB / 2), j = threadIdx.x % (QK_NVFP4_SUB / 2);
++    const float d = *scale * ggml_cuda_ue4m3_to_fp32(x[i].d[sub]);
++    const uint8_t q = x[i].qs[sub * (QK_NVFP4_SUB / 2) + j];
++    const int64_t at = i * QK_NVFP4 + sub * QK_NVFP4_SUB + j;
++    y[at] = ggml_cuda_cast<nv_bfloat16>(d * kvalues_mxfp4[q & 0x0F]);
++    y[at + QK_NVFP4_SUB / 2] = ggml_cuda_cast<nv_bfloat16>(d * kvalues_mxfp4[q >> 4]);
++}
++#endif
++
++// A quantised weight rebuilt as BF16 with ggml's own block dequantisers, so its matmul runs on tensor cores (ggml's
++// quantised matmul computes on 8-bit activations and writes FP32).
++void ggml_cuda_dit_dequant(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    const ggml_tensor * w = dst->src[0];
++    const int64_t n = ggml_nelements(w);
++    if (dst->src[1]) {
++        const int64_t blocks = n / QK_NVFP4;
++        dit_nvfp4_kernel<<<(blocks + 7) / 8, dim3(32, 8), 0, ctx.stream()>>>((const block_nvfp4 *) w->data,
++            (const float *) dst->src[1]->data, (nv_bfloat16 *) dst->data, blocks);
++    } else {
++        ggml_get_to_bf16_cuda(w->type)(w->data, (nv_bfloat16 *) dst->data, n, ctx.stream());
++    }
++#else
++    GGML_UNUSED(ctx); GGML_UNUSED(dst);
++    GGML_ABORT("not supported");
 +#endif
 +}
 +
@@ -1322,10 +1366,10 @@ index 0000000..e294bf8
 +}
 diff --git a/src/ggml-cuda/dit-ops.cuh b/src/ggml-cuda/dit-ops.cuh
 new file mode 100644
-index 0000000..6f88437
+index 0000000..438df49
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cuh
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,18 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -1333,6 +1377,7 @@ index 0000000..6f88437
 +// Fused kernels of a diffusion transformer and its VAE, as internal ops (see internal-ops.cu). A graph has to ask for
 +// them by id, so no other graph changes. CUDA only: other backends report the ids as unsupported.
 +bool ggml_cuda_dit_supported(const ggml_tensor * op);
++void ggml_cuda_dit_dequant(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_dit_fp8_mul_mat(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_dit_modnorm(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_dit_qk(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
@@ -1344,10 +1389,10 @@ index 0000000..6f88437
 +void ggml_cuda_dit_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_dit_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index 59a6092..1de130e 100644
+index a234af0..454dfc0 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
-@@ -1923,9 +1923,13 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -1924,9 +1924,13 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
      GGML_ASSERT(ggml_is_contiguous(dst) ||
          (compute_type == GGML_TYPE_F32 && ggml_is_contiguous_1(dst)));
  
@@ -1362,7 +1407,7 @@ index 59a6092..1de130e 100644
      const int64_t ne_dst = ggml_nelements(dst);
      cudaStream_t main_stream = ctx.stream();
      cublasHandle_t cublas_h = ctx.cublas_handle();
-@@ -2023,7 +2027,14 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -2024,7 +2028,14 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
          prefer_f32_output = !GGML_CUDA_CC_IS_RDNA3(cc) && !GGML_CUDA_CC_IS_RDNA4_M(cc) && !GGML_CUDA_CC_IS_CDNA(cc);
      }
  
@@ -1378,7 +1423,7 @@ index 59a6092..1de130e 100644
          dst_ptr = (char *) dst_ddf;
          cu_compute_type = batched_mul_mat_traits<GGML_TYPE_F32>::compute_type;
          cu_data_type = batched_mul_mat_traits<GGML_TYPE_F32>::data_type;
-@@ -2122,7 +2133,7 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -2123,7 +2134,7 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
      }
  
      // Convert output back to F32 if needed
@@ -1387,7 +1432,7 @@ index 59a6092..1de130e 100644
          const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(traits::ggml_type_val);
          to_fp32_cuda(dst_temp.get(), dst_ddf, ne_dst, main_stream);
      }
-@@ -4682,7 +4693,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -4683,7 +4694,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
          case GGML_OP_TOP_K_MASK:
              return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
          case GGML_OP_CUSTOM:
@@ -1403,7 +1448,7 @@ index 59a6092..1de130e 100644
  #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
              return false;
 diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
-index 428a4a8..0f1e414 100644
+index 428a4a8..84b2e0c 100644
 --- a/src/ggml-cuda/internal-ops.cu
 +++ b/src/ggml-cuda/internal-ops.cu
 @@ -1,4 +1,5 @@
@@ -1412,10 +1457,11 @@ index 428a4a8..0f1e414 100644
  
  #define CUDA_SAXPY_BLOCK_SIZE 256
  
-@@ -43,6 +44,16 @@ struct ggml_cuda_internal_op {
+@@ -43,6 +44,17 @@ struct ggml_cuda_internal_op {
  
  static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
      { "ggml_internal_saxpy", ggml_cuda_internal_saxpy_supported, ggml_cuda_internal_saxpy },
++    { "ggml_internal_dit_dequant", ggml_cuda_dit_supported, ggml_cuda_dit_dequant },
 +    { "ggml_internal_dit_fp8_mul_mat", ggml_cuda_dit_supported, ggml_cuda_dit_fp8_mul_mat },
 +    { "ggml_internal_dit_modnorm", ggml_cuda_dit_supported, ggml_cuda_dit_modnorm },
 +    { "ggml_internal_dit_qk", ggml_cuda_dit_supported, ggml_cuda_dit_qk },
