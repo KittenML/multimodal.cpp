@@ -469,7 +469,8 @@ class Graph {
         if (!asked && !(stored && weight->type == GGML_TYPE_F16))
           ggml_prec_set_acc(node, stored && weight->type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
       }
-      // Attention only: the F16-sum matmul kernel was slower than the stock one on an L4.
+      // Attention only: on an L4 the F16-sum matmul kernel was slower than cuBLAS, with FP32 rows and with BF16 rows
+      // (48 against 63 TFLOPS on the block matrices, 1024 px 3.66 s against 3.20 s).
       if (float16_sums && node->op == GGML_OP_FLASH_ATTN_EXT) allow_float16_sums(node);
     }
     if (!inputs_ || !workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
