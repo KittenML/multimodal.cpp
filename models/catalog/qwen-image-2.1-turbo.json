@@ -71,6 +71,7 @@
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
+            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "stream_text_weights": true,
@@ -81,6 +82,7 @@
             }
           },
           "cuda": {
+            "queue_timeout_ms": 60000,
             "max_inflight": 2,
             "options": {
               "accelerator_text": true,
@@ -127,6 +129,7 @@
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
+            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "stream_text_weights": true,
@@ -137,6 +140,7 @@
             }
           },
           "cuda": {
+            "queue_timeout_ms": 60000,
             "max_inflight": 2,
             "options": {
               "accelerator_text": true,
@@ -181,6 +185,7 @@
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
+            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "stream_text_weights": true,
@@ -191,6 +196,7 @@
             }
           },
           "cuda": {
+            "queue_timeout_ms": 60000,
             "max_inflight": 2,
             "options": {
               "accelerator_text": true,
@@ -234,6 +240,7 @@
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
+            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "stream_text_weights": true,
@@ -274,6 +281,7 @@
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
+            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "stream_text_weights": true,
