@@ -18,6 +18,7 @@ extern "C" {
 #include <chrono>
 #include <cstdlib>
 #include <cmath>
+#include <filesystem>
 #include <future>
 #include <stdexcept>
 
@@ -326,6 +327,14 @@ class EdgeVideoBackend final : public Backend {
     params.vae_tiling.enabled = options.value("vae_tiling", true);
     params.vae_tiling.force_disable = !params.vae_tiling.enabled;
     params.vae_tiling.rel_size_x = params.vae_tiling.rel_size_y = options.value("vae_tile_size", 2.0f);
+    // Wan on a CPU, DiT of 8 GiB or more (F16, BF16, F32): frames up to 768x448 (48x28 latents) decode whole, faster than
+    // in tiles (edge_wan_cpu_whole_frames.patch; other builds ignore it). The decoder then needs about 8.5 GiB, less than
+    // the denoiser, so peak memory stays the same. A smaller DiT or a larger frame would raise it: those keep tiles.
+    std::error_code size_error;
+    if (!ltx_ && std::filesystem::file_size(params.diffusion_model_path, size_error) >= uint64_t{8} << 30 && !size_error) {
+      params.vae_tiling.tile_size_x = 48;
+      params.vae_tiling.tile_size_y = 28;
+    }
     // Low host memory: offloaded weights stream from the model files (page cache), not pinned copies.
     if (options.value("mapped_weights", false)) set_environment_default("ED_MAPPED_WEIGHTS", "1");
     // Low GPU memory: stream the DiT in segments of this many MB through a 3-slot ring (cond + uncond per pass).
