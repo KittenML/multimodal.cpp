@@ -1,0 +1,325 @@
+diff --git a/src/ggml-cuda/conv2d.cu b/src/ggml-cuda/conv2d.cu
+index ea586eb..fac7967 100644
+--- a/src/ggml-cuda/conv2d.cu
++++ b/src/ggml-cuda/conv2d.cu
+@@ -112,18 +112,20 @@ static void conv2d_cuda(const float * X_D, const T * K_D, float * Y_D, const con
+     conv2d_kernel<T, whcn_layout><<<blocks, CUDA_CONV2D_BLOCK_SIZE, 0, st>>>(X_D, K_D, Y_D, P);
+ }
+ 
++template <typename T>
+ static __global__ void
+-conv2d_pad_f16(const float * input, half * output, int iw, int ih, int pw, int ph, int px, int py, int total) {
++conv2d_pad(const float * input, T * output, int iw, int ih, int pw, int ph, int px, int py, int total) {
+     const int i = blockIdx.x * blockDim.x + threadIdx.x;
+     if (i >= total) {
+         return;
+     }
+     const int x = i % pw - px, y = i / pw % ph - py, nc = i / (pw * ph);
+-    output[i] = __float2half(
++    output[i] = ggml_cuda_cast<T>(
+         (unsigned) x < (unsigned) iw && (unsigned) y < (unsigned) ih ? input[(nc * ih + y) * iw + x] : 0.0f);
+ }
+ 
+-template <int KW, int KH, bool use_mma>
++// BF16: input and weight hold BF16 bits in `half`s; they are only moved until the MMA (NVIDIA, Ampere or newer).
++template <int KW, int KH, bool use_mma, bool BF16>
+ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
+                                                 const half * __restrict__ weight,
+                                                 float * __restrict__ output,
+@@ -233,7 +235,15 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
+                 for (int i = 0; i < 2; ++i) {
+ #    pragma unroll
+                     for (int j = 0; j < 2; ++j) {
+-                        mma(c[i][j], a[i], b[j]);
++#if defined(TURING_MMA_AVAILABLE)
++                        if constexpr (BF16) {
++                            using tile_bf = tile<16, 8, nv_bfloat162, get_input_data_layout()>;
++                            mma(c[i][j], reinterpret_cast<const tile_bf &>(a[i]), reinterpret_cast<const tile_bf &>(b[j]));
++                        } else
++#endif
++                        {
++                            mma(c[i][j], a[i], b[j]);
++                        }
+                     }
+                 }
+             }
+@@ -292,6 +302,106 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
+     }
+ }
+ 
++// F32 implicit GEMM (SIMT, F32 FMA, no tensor cores so no TF32): C[OC, OW*OH] = W[OC, IC*KH*KW] x im2col(X), with the
++// patches expanded only in shared memory. A block computes BM output channels x BN positions, each of its 128 threads
++// a 16x4 piece of that, from 16 reduction steps at a time. BM = 32 where OC is 32.
++template <int BM>
++static __global__ void conv2d_implicit_gemm_f32(const float * __restrict__ input,
++                                                const float * __restrict__ weight,
++                                                float * __restrict__ output,
++                                                const conv_params P,
++                                                const int         split_k) {
++    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
++    constexpr int nthreads  = 4 * warp_size;
++    constexpr int RM = 16, RN = 4, BK = 16;
++    constexpr int BN = nthreads * RM * RN / BM, NS = BN / nthreads;
++    __shared__ __align__(16) float a_s[BK][BM];  // weight tile
++    __shared__ __align__(16) float b_s[BK][BN];  // patch tile
++
++    const int tid = threadIdx.y * warp_size + threadIdx.x;
++    const int iw = int(P.IW), ih = int(P.IH), ow = int(P.OW), oh = int(P.OH);
++    const int kw = int(P.KW), kh = int(P.KH);
++    const int ic = int(P.IC), oc = int(P.OC);
++    const int sx = int(P.ST_X), sy = int(P.ST_Y);
++    const int px = int(P.PD_X), py = int(P.PD_Y);
++    const int dx = int(P.DL_X), dy = int(P.DL_Y);
++    const int n = blockIdx.z / split_k, split = blockIdx.z % split_k;
++    const int m0 = blockIdx.y * BM, n0 = blockIdx.x * BN;
++    const int k_total = ic * kw * kh, spatial_total = ow * oh;
++
++    const int simt_m = tid / (BN / RN) * RM, simt_n = tid % (BN / RN) * RN;
++    float     c[RM][RN] = {};
++
++    // the positions whose patches this thread loads: the same for every reduction step
++    int y0[NS], x0[NS];
++    for (int j = 0; j < NS; ++j) {
++        const int sp = n0 + tid + j * nthreads;
++        y0[j] = sp < spatial_total ? sp / ow * sy - py : -ih - kh * dy;  // out of range: stays zero
++        x0[j] = sp % ow * sx - px;
++    }
++
++    const int tiles = (k_total + BK - 1) / BK;
++    const int begin = int(int64_t(tiles) * split / split_k) * BK;
++    const int end   = int(int64_t(tiles) * (split + 1) / split_k) * BK;
++    for (int k0 = begin; k0 < end; k0 += BK) {
++        for (int i = tid; i < BM * BK; i += nthreads) {
++            const int row = i / BK, col = i % BK;
++            a_s[col][row] = m0 + row < oc && k0 + col < k_total ? weight[int64_t(m0 + row) * k_total + k0 + col] : 0.0f;
++        }
++        int ci = k0 / (kw * kh), ky = k0 % (kw * kh) / kw, kx = k0 % kw;
++#pragma unroll
++        for (int k = 0; k < BK; ++k) {
++            const float * plane = input + (int64_t(n) * ic + ci) * ih * iw;
++#pragma unroll
++            for (int j = 0; j < NS; ++j) {
++                const int y = y0[j] + ky * dy, x = x0[j] + kx * dx;
++                b_s[k][tid + j * nthreads] =
++                    ci < ic && unsigned(y) < unsigned(ih) && unsigned(x) < unsigned(iw) ? plane[y * iw + x] : 0.0f;
++            }
++            if (++kx == kw) {
++                kx = 0;
++                if (++ky == kh) {
++                    ky = 0;
++                    ++ci;
++                }
++            }
++        }
++        __syncthreads();
++#pragma unroll
++        for (int k = 0; k < BK; ++k) {
++            float a[RM], b[RN];
++#pragma unroll
++            for (int i = 0; i < RM; i += 4) {
++                const float4 v = *(const float4 *) &a_s[k][simt_m + i];
++                a[i] = v.x, a[i + 1] = v.y, a[i + 2] = v.z, a[i + 3] = v.w;
++            }
++#pragma unroll
++            for (int j = 0; j < RN; j += 4) {
++                const float4 v = *(const float4 *) &b_s[k][simt_n + j];
++                b[j] = v.x, b[j + 1] = v.y, b[j + 2] = v.z, b[j + 3] = v.w;
++            }
++#pragma unroll
++            for (int i = 0; i < RM; ++i) {
++#pragma unroll
++                for (int j = 0; j < RN; ++j) {
++                    c[i][j] = fmaf(a[i], b[j], c[i][j]);
++                }
++            }
++        }
++        __syncthreads();
++    }
++#pragma unroll
++    for (int i = 0; i < RM; ++i) {
++#pragma unroll
++        for (int j = 0; j < RN; ++j) {
++            const int co = m0 + simt_m + i, pos = n0 + simt_n + j;
++            if (co < oc && pos < spatial_total) {
++                output[(int64_t(blockIdx.z) * oc + co) * spatial_total + pos] = c[i][j];
++            }
++        }
++    }
++}
++
+ static __global__ void conv2d_reduce_split_k(const float * __restrict__ partial,
+                                              float * __restrict__ output,
+                                              const int total,
+@@ -310,7 +420,7 @@ static __global__ void conv2d_reduce_split_k(const float * __restrict__ partial,
+     output[i] = sum;
+ }
+ 
+-template <bool use_mma>
++template <bool use_mma, bool BF16>
+ static void conv2d_launch_implicit_gemm(const half *        input,
+                                         const half *        weight,
+                                         float *             output,
+@@ -322,13 +432,13 @@ static void conv2d_launch_implicit_gemm(const half *        input,
+     const uint3 kw_fd   = init_fastdiv_values(uint64_t(params.KW));
+     const uint3 kwkh_fd = init_fastdiv_values(uint64_t(params.KW * params.KH));
+     if (params.KW == 3 && params.KH == 3) {
+-        conv2d_implicit_gemm_f16<3, 3, use_mma>
++        conv2d_implicit_gemm_f16<3, 3, use_mma, BF16>
+             <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd);
+     } else if (params.KW == 1 && params.KH == 1) {
+-        conv2d_implicit_gemm_f16<1, 1, use_mma>
++        conv2d_implicit_gemm_f16<1, 1, use_mma, BF16>
+             <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd);
+     } else {
+-        conv2d_implicit_gemm_f16<0, 0, use_mma>
++        conv2d_implicit_gemm_f16<0, 0, use_mma, BF16>
+             <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd);
+     }
+ }
+@@ -351,7 +461,7 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     GGML_ASSERT(input->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+     GGML_ASSERT(ggml_is_contiguous(input));
+     GGML_ASSERT(ggml_is_contiguous(kernel));
+-    GGML_ASSERT(kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32);
++    GGML_ASSERT(kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32 || kernel->type == GGML_TYPE_BF16);
+ 
+     // same number of input channels
+     GGML_ASSERT(input->ne[2] == kernel->ne[2]);
+@@ -388,7 +498,8 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     // Devices without a native fragment implementation in mma.cuh can share the tiling.
+     const bool use_simt   = GGML_CUDA_CC_IS_MTHREADS(device.cc) || (GGML_CUDA_CC_IS_AMD(device.cc) && !use_mma && IC * KW * KH >= 64);
+     const bool pointwise  = KW == 1 && KH == 1 && ST_X == 1 && ST_Y == 1 && PD_X == 0 && PD_Y == 0;
+-    const bool use_blas   = pointwise && fast_fp16_hardware_available(device.cc);
++    const bool bf16       = kernel->type == GGML_TYPE_BF16;  // only the implicit GEMM below has a BF16 path
++    const bool use_blas   = !bf16 && pointwise && fast_fp16_hardware_available(device.cc);
+     // Short reductions on small maps do not amortize conversion and launch costs.
+     const bool small_conv = IC * KW * KH < 64 && OW * OH < 512;
+ 
+@@ -396,8 +507,36 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const int64_t padded_w = IW + 2 * int64_t(PD_X), padded_h = IH + 2 * int64_t(PD_Y);
+     const bool    padded_fits = padded_w > 0 && padded_w <= limit && padded_h > 0 && padded_h <= limit &&
+                              padded_w * padded_h <= limit && IC * B <= limit / (padded_w * padded_h);
+-    const bool kernel_ok = kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32;
+-    if (kernel_ok && (use_mma || use_blas || use_simt) && (use_blas || !small_conv) &&
++    // A caller that sets op parameter 7 to GGML_PREC_F32 wants F32: without it, F32 inputs and kernels are multiplied in F16 below.
++    if (p[7] == GGML_PREC_F32 && kernel->type == GGML_TYPE_F32 && device.warp_size == 32) {
++        GGML_ASSERT(PD_X >= 0 && PD_Y >= 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0);
++        const int     BM     = OC % 64 == 0 ? 64 : 32;
++        const int     BN     = 128 * 64 / BM;
++        const int64_t spans  = (OW * OH + BN - 1) / BN, channels = (OC + BM - 1) / BM;
++        const int64_t blocks = spans * channels * B;
++        // Split long reductions so small spatial maps still occupy the GPU.
++        const int split_k = int(std::min({ int64_t(32), int64_t(65535) / B, std::max(int64_t(1), (IC * KW * KH + 15) / 64),
++                                           std::max(int64_t(1), (2 * device.nsm + blocks - 1) / blocks) }));
++        GGML_ASSERT(spans <= INT_MAX && channels <= 65535 && B * split_k <= 65535);
++        ggml_cuda_pool_alloc<float> partial(ctx.pool());
++        float *    result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
++        const dim3 block(device.warp_size, 4);
++        const dim3 grid(unsigned(spans), unsigned(channels), unsigned(B * split_k));
++        if (BM == 64) {
++            conv2d_implicit_gemm_f32<64><<<grid, block, 0, st>>>(X_D, K_D, result, params, split_k);
++        } else {
++            conv2d_implicit_gemm_f32<32><<<grid, block, 0, st>>>(X_D, K_D, result, params, split_k);
++        }
++        if (split_k > 1) {
++            conv2d_reduce_split_k<<<(total + 255) / 256, 256, 0, st>>>(result, Y_D, int(total), int(OC * OW * OH),
++                                                                       split_k);
++        }
++        return;
++    }
++
++    const bool kernel_ok = kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32 ||
++                           (bf16 && device.cc >= GGML_CUDA_CC_AMPERE && turing_mma_available(device.cc));
++    if (kernel_ok && (use_mma || use_blas || use_simt) && (use_blas || bf16 || !small_conv) &&
+         ggml_nelements(input) <= limit && ggml_nelements(kernel) <= limit && total <= limit && padded_fits &&
+         PD_X >= 0 && PD_Y >= 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0 &&
+         (OW - 1) * ST_X + (KW - 1) * DL_X < padded_w && (OH - 1) * ST_Y + (KH - 1) * DL_Y < padded_h &&
+@@ -407,11 +546,19 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+ 
+         ggml_cuda_pool_alloc<half> x_half(ctx.pool(), padded_total);
+         // Match im2col's F16 input precision, but expand patches only in shared memory and accumulate in F32.
++        nv_bfloat16 * x_bf = (nv_bfloat16 *) x_half.get();
+         if (PD_X == 0 && PD_Y == 0) {
+-            ggml_get_to_fp16_cuda(input->type)(X_D, x_half.get(), padded_total, st);
++            if (bf16) {
++                ggml_get_to_bf16_cuda(input->type)(X_D, x_bf, padded_total, st);
++            } else {
++                ggml_get_to_fp16_cuda(input->type)(X_D, x_half.get(), padded_total, st);
++            }
++        } else if (bf16) {
++            conv2d_pad<nv_bfloat16><<<(padded_total + 255) / 256, 256, 0, st>>>(X_D, x_bf, int(IW), int(IH), pw, ph,
++                                                                                PD_X, PD_Y, padded_total);
+         } else {
+-            conv2d_pad_f16<<<(padded_total + 255) / 256, 256, 0, st>>>(X_D, x_half.get(), int(IW), int(IH), pw, ph,
+-                                                                       PD_X, PD_Y, padded_total);
++            conv2d_pad<half><<<(padded_total + 255) / 256, 256, 0, st>>>(X_D, x_half.get(), int(IW), int(IH), pw, ph,
++                                                                         PD_X, PD_Y, padded_total);
+         }
+         // F32 kernels take the same path: stage them once as F16, like the input, and still accumulate in F32.
+         ggml_cuda_pool_alloc<half> k_half(ctx.pool());
+@@ -443,10 +590,12 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+         float *                     result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
+         const dim3                  block(device.warp_size, 4);
+         const dim3 grid(unsigned((OW * OH + 63) / 64), unsigned((OC + 63) / 64), unsigned(B * split_k));
+-        if (use_mma) {
+-            conv2d_launch_implicit_gemm<true>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
++        if (bf16) {
++            conv2d_launch_implicit_gemm<true, true>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
++        } else if (use_mma) {
++            conv2d_launch_implicit_gemm<true, false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
+         } else {
+-            conv2d_launch_implicit_gemm<false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
++            conv2d_launch_implicit_gemm<false, false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
+         }
+         if (split_k > 1) {
+             conv2d_reduce_split_k<<<(total + 255) / 256, 256, 0, st>>>(result, Y_D, int(total), int(OC * OW * OH),
+@@ -455,6 +604,7 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+         return;
+     }
+ 
++    GGML_ASSERT(!bf16 && "BF16 convolution needs Ampere or newer");
+     if (kernel->type == GGML_TYPE_F16) {
+         conv2d_cuda_f16(X_D, (half *) K_D, Y_D, params, st);
+     } else {
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 59a6092..16ab774 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -4587,8 +4587,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             return (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) && op->src[1]->type == GGML_TYPE_F32 &&
+                    ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
+         case GGML_OP_CONV_2D:
+-            return (op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_F32) && op->src[1]->type == GGML_TYPE_F32 &&
+-                   ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
++            return (op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_F32 ||
++                    (op->src[0]->type == GGML_TYPE_BF16 && ggml_cuda_info().devices[dev_ctx->device].cc >= GGML_CUDA_CC_AMPERE)) &&
++                   op->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
+         case GGML_OP_CONV_3D:
+             return (op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_F32) &&
+                    op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+diff --git a/src/ggml-cuda/mma.cuh b/src/ggml-cuda/mma.cuh
+index 7a27624..392f81b 100644
+--- a/src/ggml-cuda/mma.cuh
++++ b/src/ggml-cuda/mma.cuh
+@@ -1446,6 +1446,21 @@ namespace ggml_cuda_mma {
+         GGML_UNUSED_VARS(D, A, B);
+         NO_DEVICE_CODE;
+ #endif // defined(CDNA3) || defined(CDNA2)
++#elif defined(TURING_MMA_AVAILABLE)
++#if __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
++        const int * Axi = (const int *) A.x;
++        const int * Bxi = (const int *) B.x;
++        int       * Dxi = (int       *) D.x;
++        asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
++            : "+r"(Dxi[0]), "+r"(Dxi[1]), "+r"(Dxi[2]), "+r"(Dxi[3])
++            : "r"(Axi[0]), "r"(Axi[1]), "r"(Axi[2]), "r"(Axi[3]), "r"(Bxi[0]), "r"(Bxi[2]));
++        asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
++            : "+r"(Dxi[4]), "+r"(Dxi[5]), "+r"(Dxi[6]), "+r"(Dxi[7])
++            : "r"(Axi[0]), "r"(Axi[1]), "r"(Axi[2]), "r"(Axi[3]), "r"(Bxi[1]), "r"(Bxi[3]));
++#else
++        GGML_UNUSED_VARS(D, A, B);
++        NO_DEVICE_CODE;
++#endif // __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
+ #else
+         GGML_UNUSED_VARS(D, A, B);
+         NO_DEVICE_CODE;
