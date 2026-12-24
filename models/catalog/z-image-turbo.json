@@ -180,8 +180,7 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda",
-        "rocm"
+        "cuda"
       ],
       "default_on": [],
       "files": [
@@ -223,11 +222,6 @@
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
-            }
-          },
-          "rocm": {
-            "options": {
-              "device": "ROCm0"
             }
           }
         }

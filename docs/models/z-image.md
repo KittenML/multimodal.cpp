@@ -54,9 +54,9 @@ It is slower. Send it with a request (`"publisher_precision": true`, or `--set p
 - No reference pictures: image-to-image and inpainting are not ported.
 - LoRA, ControlNet and batches of prompts are not supported.
 - 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's
-  pipeline with everything on the card runs out of memory there too). On NVIDIA, 1024x1024 peaks at about 21.2 GB.
+  pipeline with everything on the card runs out of memory there too). On NVIDIA, 1024x1024 peaks at about 20.7 GiB.
 - On a 24 GB AMD card, `bf16` and `f16` at 1024x1024 need the card nearly free (about 24 GB at the peak); `q8_0` (18 GB)
   and `q4_k` (15 GB) leave room for other programs.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
-- `f32` needs more than 24 GB of GPU memory; it runs on a CPU.
+- `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
 - macOS, Arm Linux and Windows packages do not include it yet.
