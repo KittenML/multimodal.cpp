@@ -168,7 +168,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
       if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
       set_threads(backend_, threads);
       // The repo's F32 GEMM is about a quarter faster than ggml's on these shapes; it needs its own copy of the
-      // weights. Other precisions, and x86 without AVX2, stay on ggml.
+      // weights, as does the BF16 one on CPUs with AVX-512 BF16. Other precisions, and x86 without AVX2, stay on ggml.
       if (vc::platform::best_isa() != vc::platform::Isa::kScalar) {
         const auto pack = [&](Linear& l, int in, int out) {
 #ifdef MM_BF16_TARGET
