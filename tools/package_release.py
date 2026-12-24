@@ -443,9 +443,13 @@ def archive_release(output, name, stage, windows, backend, jobs):
     # Use the larger dictionary for desktop CPU archives and the shared CUDA runtime, which is built once per release.
     gpu = backend in ("cuda", "rocm") and not name.endswith("-runtime")
     preset, threads = ("-3", jobs) if gpu else ("-9e", min(jobs, 2))
+    # x86-64 CPU packages are 3% smaller behind xz's x86 filter, which every xz can undo, and unpack 4% slower. Not for GPU
+    # packages, which gain 0.6% and lose the same 4% of a much longer unpack. ARM64's filter needs xz 5.4 to unpack, and
+    # Ubuntu 22.04 has 5.2.
+    filters = ["--x86", f"--lzma2=preset={preset[1:]}"] if "-x64-" in name and backend == "cpu" else [preset]
     xz = output / f"{name}.tar.xz"
     with xz.open("wb") as stream, subprocess.Popen(
-        ["xz", preset, f"-T{threads}"], stdin=subprocess.PIPE, stdout=stream,
+        ["xz", *filters, f"-T{threads}"], stdin=subprocess.PIPE, stdout=stream,
     ) as compress:
         with tarfile.open(fileobj=compress.stdin, mode="w|") as archive:
             archive.add(stage, arcname=".")
