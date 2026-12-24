@@ -72,6 +72,6 @@ llama-swap --config config.yaml --listen 127.0.0.1:9292
 
 Apps then use `http://127.0.0.1:9292/v1`.
 
-## Web pages and browser extensions
+## Web pages
 
 A page from another address has to be named when the server starts: see [`--allow-origin`](server.md).
