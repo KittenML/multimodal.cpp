@@ -53,6 +53,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
+| Speaker embedding | WeSpeaker ResNet34-LM |
 
 † Requires [local model setup](../build.md#model-builds). On Linux, KittenTTS 2 GGUF defaults to the `ternary` precision on compute capability 7.5 or newer. Run `multimodal show <model>` for the precisions available on CUDA.
 

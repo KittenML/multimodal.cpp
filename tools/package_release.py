@@ -84,7 +84,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             "image_ggml_hip_wmma.patch")]
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
-            "ggml_cuda_f16_sums.patch", "ggml_cuda_attention_f32.patch", "ggml_cuda_exact_q.patch")]
+            "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
+            "ggml_cuda_exact_q.patch")]
     flags = [expand(flag, variables) for flag in profile]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
