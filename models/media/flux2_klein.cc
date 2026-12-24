@@ -233,9 +233,9 @@ struct Checkpoint {
     // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with
     // page-locked staging: the driver's own staging of pageable memory reaches only a few GB/s.
     auto* device = ggml_backend_get_device(backend);
-    const bool threaded = is_cuda(device) || is_rocm(device);  // HIP too: 3.6 s less cold start on a Radeon
-    auto* pinned = threaded ? ggml_backend_dev_host_buffer_type(device) : nullptr;
-    parallel_load(slices.size(), threaded ? 8 : 1, [&] {
+    const bool gpu = is_cuda(device) || is_rocm(device);  // HIP too: 3.6 s less cold start on a Radeon
+    auto* pinned = gpu ? ggml_backend_dev_host_buffer_type(device) : nullptr;
+    parallel_load(slices.size(), gpu || is_cpu_backend(backend) ? 8 : 1, [&] {
       Buffer locked(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
       std::vector<uint8_t> plain(locked ? 0 : kStaging);
       auto* data = locked ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(locked.get())) : plain.data();
@@ -249,7 +249,7 @@ struct Checkpoint {
     for (const auto& block : doubles)
       for (const auto* s : {&block.text, &block.image}) matrices.insert(matrices.end(), {s->qkv, s->out, s->mlp_in, s->mlp_out});
     for (const auto& block : singles) matrices.insert(matrices.end(), {block.fused_in, block.attention_out, block.mlp_out});
-    for (auto* matrix : matrices) cpu_gemm_pack_weight(cpu_gemm_kernel(), matrix);
+    parallel_load(matrices.size(), 8, [&] { return [&](size_t i) { cpu_gemm_pack_weight(cpu_gemm_kernel(), matrices[i]); }; });
   }
 
   Context tensors = context(512 * ggml_tensor_overhead());

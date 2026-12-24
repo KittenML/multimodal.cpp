@@ -226,8 +226,8 @@ struct FluxImage3Text::Model {
     }
     // The CUDA driver reads a mapped file for one copy at a time and without reading ahead, so eight threads fetch the pages
     // themselves. Copies to CUDA are safe from several threads; other devices keep one.
-    const bool cuda = is_cuda(gpu) || (shape.rocm_readers && is_rocm(gpu));
-    parallel_load(uploads.size(), cuda ? 8 : 1, [&] {
+    const bool cuda = is_cuda(gpu) || (shape.several_readers && is_rocm(gpu));
+    parallel_load(uploads.size(), cuda || (shape.several_readers && is_cpu_backend(backend)) ? 8 : 1, [&] {
       return [&](size_t i) {
         const auto& [tensor, from] = uploads[i];
         for (size_t at = 0; cuda && at < from->bytes; at += 4096) (void)*static_cast<const volatile uint8_t*>(from->data + at);

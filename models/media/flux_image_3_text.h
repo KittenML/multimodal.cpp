@@ -28,7 +28,7 @@ struct FluxImage3TextShape {
   std::string generation_prompt = "<|im_start|>assistant\n";
   bool ring_upload = false;  // copy resident weights to a CUDA device through a page-locked ring (weight_ring.h)
   bool fused = false;        // resident BF16 weights run the layers on the kernels of tools/ggml_cuda_dit_ops.patch
-  bool rocm_readers = false;  // load resident weights with several threads on an AMD GPU too, as on CUDA
+  bool several_readers = false;  // load resident weights with several threads on an AMD GPU or a CPU too, as on CUDA
 };
 
 class FluxImage3Text {
