@@ -237,6 +237,7 @@ class MiniMaxH3Weights::Mapping {
       const Shard* shard;
       size_t offset, target, bytes;
       bool narrow;
+      const std::string* name;
     };
     const size_t alignment = ggml_backend_buft_get_alignment(type);
     std::vector<std::pair<MiniMaxH3Weight*, size_t>> places;
@@ -249,17 +250,18 @@ class MiniMaxH3Weights::Mapping {
       const bool halve = narrow && weight.type == GGML_TYPE_F32;
       const size_t part = size_t(halve ? 8 : 64) << 20;  // a narrowed part passes through a buffer of its own
       for (size_t done = 0; done < weight.bytes; done += part)
-        parts.push_back({shard, offset + done, total + done / (halve ? 2 : 1), std::min(part, weight.bytes - done), halve});
+        parts.push_back({shard, offset + done, total + done / (halve ? 2 : 1), std::min(part, weight.bytes - done), halve, &name});
       places.emplace_back(&weight, total);
       total += GGML_PAD(weight.bytes / (halve ? 2 : 1), alignment);
     }
     if (places.empty()) return;
     const auto fill = [&](void* base) {
-      std::atomic<bool> good{true}, exact{true};
+      std::atomic<bool> good{true};
+      std::atomic<const std::string*> inexact{nullptr};
       parallel_chunks(parts.size(), 1, [&](size_t index, size_t) {
         const auto& part = parts[index];
         auto* target = static_cast<uint8_t*>(base) + part.target;
-        if (!good || !exact) return;
+        if (!good || inexact) return;
         if (!part.narrow) {
           if (!part.shard->read(part.offset, target, part.bytes)) good = false;
           return;
@@ -272,12 +274,13 @@ class MiniMaxH3Weights::Mapping {
         auto* to = reinterpret_cast<uint16_t*>(target);
         uint32_t low = 0;
         for (size_t i = 0; i < bits.size(); ++i) low |= bits[i], to[i] = uint16_t(bits[i] >> 16);
-        if (low & 0xffffu) exact = false;
+        if (low & 0xffffu) inexact = part.name;
       }, 8);
       if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
-      if (!exact) throw std::runtime_error("a streamed F32 weight of " + shards_.front()->path.string() +
-                                           " is not exactly representable in BF16; use a BF16 transformer GGUF or a device "
-                                           "that holds the whole transformer");
+      if (const auto* name = inexact.load())
+        throw std::runtime_error("streamed F32 weight " + *name + " of " + shards_.front()->path.string() +
+                                 " is not exactly representable in BF16; use a BF16 transformer GGUF or a device that "
+                                 "holds the whole transformer");
     };
     // NVIDIA's allocator of page-locked memory clears it on one thread first. Locking memory that has its contents is faster.
     arena_.reset(ggml_init({ggml_tensor_overhead(), nullptr, true}));
