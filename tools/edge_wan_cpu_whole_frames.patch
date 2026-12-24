@@ -1,0 +1,21 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 4e71832..81b738f 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1773,7 +1773,15 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+         return ED_STATUS_GENERATION_FAILED;
+     }
+ 
+-    const ed_status_t decoded = decode_video_latent(final_latent, runtime_->vae_tiling(), out, error);
++    // A clip of up to 25 frames (7 latent) whose frame fits one tile_size_x x tile_size_y tile (in latents) decodes whole:
++    // tiles overlap and decode a third more pixels.
++    ed_tiling_params_t tiling = runtime_->vae_tiling();
++    if (tiling.enabled && final_latent.shape()[2] <= 7 &&
++        final_latent.shape()[0] * final_latent.shape()[1] <= int64_t{tiling.tile_size_x} * tiling.tile_size_y) {
++        LOG_INFO("wan vae decode: whole frames");
++        tiling.enabled = false;
++    }
++    const ed_status_t decoded = decode_video_latent(final_latent, tiling, out, error);
+ #ifdef ED_ENABLE_CUDNN_SDPA
+     // The cuDNN convolution workspaces (up to ~1.1 GiB) would otherwise stay allocated through the next DiT phase.
+     if (stage_weights_) {

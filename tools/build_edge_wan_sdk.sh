@@ -144,6 +144,8 @@ if [[ $gpu == cpu || $gpu == android ]]; then
         patches+=(edge_wan_cpu_conv_f32.patch)  # F32 conv kernels: F32 GEMM, no BF16 widening or im2col pack
         # edge_ltx_cpu_memory: LTX weights stay in a read-only file mapping released per phase; Gemma pads prompts to a multiple of 64 tokens, not 1024; negative prompt reused.
         patches+=(edge_ltx_cpu_memory.patch)
+        # A short Wan clip whose frame fits one tile_size_x x tile_size_y tile is decoded whole (the server sets it for large DiTs).
+        patches+=(edge_wan_cpu_whole_frames.patch)
         # tinyBLAS F16 weights x F32 activations (AVX2): smaller matmuls the SGEMM route leaves to ggml.
         # Q8_0/BF16/F16 x F32 matmuls with N >= 64: per-thread dequantised weight slab + single-thread OpenBLAS SGEMM;
         # attention with >= 16 queries: per-head OpenBLAS SGEMMs (QK^T, softmax, PV) in F32.

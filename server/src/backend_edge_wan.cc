@@ -18,6 +18,7 @@ extern "C" {
 #include <chrono>
 #include <cstdlib>
 #include <cmath>
+#include <filesystem>
 #include <future>
 #include <stdexcept>
 
@@ -354,6 +355,16 @@ class EdgeVideoBackend final : public Backend {
         set_environment_default("ED_LTX_STREAM_RESIDENT", "1");
         set_environment_default("ED_ASYNC_OFFLOAD", "3");
       }
+    }
+    // Wan on a CPU that stages its parts and tiles as usual, with a DiT of 8 GiB or more (F16, BF16) and a 16-bit VAE: a
+    // clip up to 768x448 (48x28 latents) and 25 frames decodes whole, faster than in tiles (edge_wan_cpu_whole_frames.patch;
+    // other builds ignore it) at the same peak memory. A 32-bit VAE raised the peak, so it keeps tiles.
+    std::error_code size_error;
+    if (!ltx_ && params.stage_weights && params.vae_tiling.rel_size_x == 2.0f &&
+        std::filesystem::file_size(params.diffusion_model_path, size_error) >= uint64_t{8} << 30 && !size_error &&
+        std::filesystem::file_size(params.vae_path, size_error) < uint64_t{2} << 30) {
+      params.vae_tiling.tile_size_x = 48;
+      params.vae_tiling.tile_size_y = 28;
     }
     context_.reset(ed_create_context(&params));
     if (!context_)
