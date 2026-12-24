@@ -113,7 +113,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 |---|---|---|---|
 | Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32 | CPU |
+| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-gguf`](docs/models/kittentts.md) | q8_0, ternary | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
