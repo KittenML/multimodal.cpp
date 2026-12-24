@@ -57,6 +57,9 @@ if(TARGET mm_model_cohere_asr)
     SOURCES cohere_word_timing_test.cc ../models/cohere_asr/word_timing.cc
     LIBS nlohmann_json::nlohmann_json LABELS cpu)
 endif()
+if(APPLE AND TARGET mm_model_ast_audioset)
+  mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
+endif()
 # The C ABI header compiles as C11 and links against the shared library.
 add_executable(mm_header_c_test core/multimodal_h_test.c)
 target_link_libraries(mm_header_c_test PRIVATE multimodal_core)

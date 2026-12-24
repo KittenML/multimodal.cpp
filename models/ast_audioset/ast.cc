@@ -5,6 +5,8 @@
 
 #include <gguf.h>
 
+#include "../apple_sgemm.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -234,7 +236,13 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
   ggml_context* c = context.get();
 
   const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
-  const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, ggml_mul_mat(c, l.w, x), l.b); };
+  bool apple_cpu = false;
+#ifdef __APPLE__
+  apple_cpu = cpu;
+#endif
+  // There two Accelerate products and a softmax are much faster than ggml's NEON flash attention; both are F32.
+  exact_attention = exact_attention || apple_cpu;
+  const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, mm::mul_mat(c, l.w, x, cpu), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
   };
@@ -269,15 +277,17 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
     ggml_tensor* a;
     if (exact_attention && !fused) {
       ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
-      // Half of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once.
-      const int64_t step = std::max<int64_t>((queries + 1) / 2, 64);
+      // Half of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once. A
+      // quarter on an Apple CPU: as fast there, and 13 MiB less at the peak.
+      const int64_t parts = apple_cpu ? 4 : 2;
+      const int64_t step = std::max<int64_t>((queries + parts - 1) / parts, 64);
       a = nullptr;
       for (int64_t at = 0; at < queries; at += step) {
         ggml_tensor* some = ggml_cont(
             c, ggml_view_3d(c, q, kHeadDim, std::min(step, queries - at), kHeads, q->nb[1], q->nb[2], at * q->nb[1]));
         // Scale the queries, not the much larger weights: 1/8 is a power of two, so the result is bit for bit the same.
-        ggml_tensor* weights = ggml_soft_max_inplace(c, ggml_mul_mat(c, k, ggml_scale_inplace(c, some, scale)));
-        ggml_tensor* part = ggml_mul_mat(c, vt, weights);
+        ggml_tensor* weights = ggml_soft_max_inplace(c, mm::mul_mat(c, k, ggml_scale_inplace(c, some, scale), cpu));
+        ggml_tensor* part = mm::mul_mat(c, vt, weights, cpu);
         a = a ? ggml_concat(c, a, part, 1) : part;
       }
       a = ggml_cont(c, ggml_permute(c, a, 0, 2, 1, 3));

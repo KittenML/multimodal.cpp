@@ -27,7 +27,8 @@ class Model {
 
   // patches holds one clip of kPatches * 256 floats (frontend.h). Returns labels().size() logits. One clip per graph:
   // batching gains 0 % on the CPU and about 5 % on a 4090, and each batched clip costs memory. exact_attention computes
-  // softmax attention in F32; otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA.
+  // softmax attention in F32; otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA. An
+  // Apple CPU always computes the softmax attention, which is much faster there.
   std::vector<float> run(const std::vector<float>& patches, bool exact_attention);
 
  private:

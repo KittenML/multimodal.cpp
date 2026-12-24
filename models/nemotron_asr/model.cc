@@ -4,6 +4,8 @@
 
 #include <gguf.h>
 
+#include "../apple_sgemm.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -496,7 +498,7 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
 
   ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
   e->graph = graph;
-  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return ggml_mul_mat(c, weight, x); };
+  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return mm::mul_mat(c, weight, x, !gpu_); };
   const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, times(l.w, x), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
