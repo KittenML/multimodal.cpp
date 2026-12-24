@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -29,6 +30,7 @@ namespace {
 
 constexpr int kMels = kFrame;  // the input of the embedder's linear layer is one raw frame
 constexpr float kEps = 1e-5f;
+constexpr size_t kStaging = size_t{32} << 20;  // pinned memory the weights pass through on AMD
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("Moonshine pack: " + what); }
 
@@ -41,10 +43,23 @@ struct Mapping {
   std::thread reader;  // not std::jthread: Apple's and the NDK's libc++ lack it
   std::atomic<bool> stop{false};
 
-  void touch() const {  // faults every page in, in file order
-    volatile uint8_t sink = 0;
-    for (size_t at = 0; at < size && !stop.load(std::memory_order_relaxed); at += 4096) sink = data[at];
-    (void)sink;
+  // Faults every page in, roughly in file order: the threads take 8 MiB blocks in turn.
+  // shortcut: a spinning disk would rather have one reader; add a setting if anyone keeps models on one.
+  void touch(int threads) const {
+    constexpr size_t kBlock = size_t{8} << 20;
+    const auto fault = [this, threads](size_t first) {
+      volatile uint8_t sink = 0;
+      for (size_t block = first; block < size; block += threads * kBlock) {
+        for (size_t at = block; at < std::min(size, block + kBlock) && !stop.load(std::memory_order_relaxed); at += 4096) {
+          sink = data[at];
+        }
+      }
+      (void)sink;
+    };
+    std::vector<std::thread> others;
+    for (int t = 1; t < threads; ++t) others.emplace_back(fault, t * kBlock);
+    fault(0);
+    for (auto& other : others) other.join();
   }
   explicit Mapping(const std::filesystem::path& path) {
 #ifdef _WIN32
@@ -212,7 +227,7 @@ struct Model::Impl {
     ggml_backend_free(backend);
   }
 
-  void load(const std::filesystem::path& path, int threads);
+  void load(const std::filesystem::path& path, int threads, const std::function<void()>& warm_up);
   void grow(int length, int states, int count);
   void build_encoder(int batch, int states);
   void build_step(int batch, int length, int states);
@@ -223,7 +238,7 @@ struct Model::Impl {
   }
 };
 
-void Model::Impl::load(const std::filesystem::path& path, int threads) {
+void Model::Impl::load(const std::filesystem::path& path, int threads, const std::function<void()>& warm_up) {
   mapping = std::make_unique<Mapping>(path);
   struct Gguf {
     gguf_context* p = nullptr;
@@ -391,6 +406,17 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     gains.push_back(std::move(gain));
   }
 
+  const auto derive = [&] {
+    derived = std::make_unique<Buffer>(gain_of.size());
+    std::vector<ggml_tensor*> made;
+    for (size_t i = 0; i < gain_of.size(); ++i) made.push_back(ggml_new_tensor_1d(derived->context, GGML_TYPE_F32, E));
+    derived->allocate(backend);
+    for (size_t i = 0; i < gain_of.size(); ++i) {
+      ggml_backend_tensor_set(made[i], gains[i].data(), 0, ggml_nbytes(made[i]));
+      *gain_of[i] = made[i];
+    }
+  };
+
   auto* device = ggml_backend_get_device(backend);
   gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
   if (!gpu) {
@@ -404,30 +430,61 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
         ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
     if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
     set_threads(backend, threads);
+    derive();
   } else {
-    std::thread prefault([this] { mapping->touch(); });  // read the file while the driver allocates
+    // Four threads read the file while the driver allocates and the tensors are copied, so the start waits for the
+    // disk once, not for the disk and then the copy.
+    std::atomic<bool> file_read{false};
+    struct Reader {
+      std::thread thread;
+      ~Reader() { thread.join(); }  // also when the warm-up throws
+    } reader{std::thread([this, &file_read] {
+      mapping->touch(4);
+      file_read = true;
+    })};
     weights = ggml_backend_alloc_ctx_tensors(meta, backend);
-    prefault.join();
     if (!weights) throw std::bad_alloc();
+    derive();
+    // The first kernel launches load their code, 0.1 s on NVIDIA and 0.4 s on AMD. While the disk is still being read
+    // that time is free, so run the model once on the weights-to-be; with the file already read, the first request pays.
+    if (!file_read) warm_up();
+    // ROCm copies from a mapped file at about 1 GB/s (measured under WSL2), and four times that from pinned memory.
+    ggml_backend_buffer_t host = nullptr;
+    if (std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "ROCm") == 0) {
+      host = ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(device), kStaging);
+    }
+    auto* pinned = host ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(host)) : nullptr;
+    size_t used = 0;
     for (const auto& [t, at] : placed) {
-      if (t != table) ggml_backend_tensor_set(t, mapping->data + at, 0, ggml_nbytes(t));
+      if (t == table) continue;
+      if (!pinned) {
+        ggml_backend_tensor_set(t, mapping->data + at, 0, ggml_nbytes(t));
+        continue;
+      }
+      for (size_t done = 0; done < ggml_nbytes(t);) {
+        if (used == kStaging) {
+          ggml_backend_synchronize(backend);
+          used = 0;
+        }
+        const size_t n = std::min(kStaging - used, ggml_nbytes(t) - done);
+        std::memcpy(pinned + used, mapping->data + at + done, n);
+        ggml_backend_tensor_set_async(backend, t, pinned + used, done, n);
+        used += n;
+        done += n;
+      }
+    }
+    if (host) {
+      ggml_backend_synchronize(backend);
+      ggml_backend_buffer_free(host);
     }
   }
   ggml_backend_buffer_set_usage(weights, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
-  derived = std::make_unique<Buffer>(gain_of.size());
-  std::vector<ggml_tensor*> made;
-  for (size_t i = 0; i < gain_of.size(); ++i) made.push_back(ggml_new_tensor_1d(derived->context, GGML_TYPE_F32, E));
-  derived->allocate(backend);
-  for (size_t i = 0; i < gain_of.size(); ++i) {
-    ggml_backend_tensor_set(made[i], gains[i].data(), 0, ggml_nbytes(made[i]));
-    *gain_of[i] = made[i];
-  }
   if (gpu) {
     ggml_backend_synchronize(backend);  // the mapping stays, for the embedding rows
   } else {
     // Read the rest of the file in order while the first request is on its way.
-    mapping->reader = std::thread([m = mapping.get()] { m->touch(); });
+    mapping->reader = std::thread([m = mapping.get()] { m->touch(1); });  // one: the rest are for the request
   }
 }
 
@@ -611,7 +668,18 @@ Model::Model(const std::filesystem::path& pack, int threads, int slots, ggml_bac
   p_->backend = backend;  // freed by ~Impl, also when loading fails
   p_->slot_limit = std::max(1, slots);
   p_->slots.resize(p_->slot_limit);
-  p_->load(pack, threads);
+  p_->load(pack, threads, [this] {
+    // A second of silence through the encoder and two decoder steps launches every kernel once.
+    const std::vector<float> silence(kSampleRate, 0.f);
+    const Audio one{0, silence.data(), static_cast<int64_t>(silence.size())};
+    encode({&one, 1});
+    const int slot = 0;
+    int32_t token = 0;
+    for (int i = 0; i < 2; ++i) step({&slot, 1}, &token);
+    release(0);
+    p_->caches.reset();  // the first recording sizes its own, without copying these
+    p_->length_cap = p_->states_cap = p_->slot_cap = 0;
+  });
 }
 
 Model::~Model() = default;
