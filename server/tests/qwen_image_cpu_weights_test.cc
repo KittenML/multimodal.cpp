@@ -124,6 +124,7 @@ void load_all_f32(const std::string& path, ggml_backend_t cpu) {
   }
   std::filesystem::remove(path);
   std::puts("PASS all-F32 checkpoint loads from the file's mapping");
+  std::fflush(stdout);
 }
 #endif
 
@@ -144,7 +145,7 @@ int main(int argc, char** argv) {
   std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu(ggml_backend_cpu_init(), &ggml_backend_free);
   ggml_backend_cpu_set_n_threads(cpu.get(), 1);
 #ifndef _WIN32
-  load_all_f32(std::string(argv[1]) + ".f32", cpu.get());
+  load_all_f32(std::string(argv[1]) + ".f32.gguf", cpu.get());
 #endif
   int failures = 0;
   {
