@@ -57,7 +57,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Parakeet TDT 0.6B v3 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **389 ms**<br>1.52 s<br>584 ms |
 | Parakeet TDT 0.6B v3 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp | 131 ms<br>**125 ms** |
 | IndicConformer 600M | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **291 ms**<br>2.48 s<br>618 ms |
-| IndicConformer 600M | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **63.9 ms**<br>139 ms<br>182 ms |
+| IndicConformer 600M | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp | **63.9 ms**<br>139 ms |
 | Cohere Transcribe 2.0 | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **2.63 s**<br>50.4 s<br>18.0 s |
 | Cohere Transcribe 2.0 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **400 ms**<br>473 ms<br>580 ms |
 | Cohere Transcribe 2.0 Nano | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **620 ms**<br>9.39 s<br>4.43 s |

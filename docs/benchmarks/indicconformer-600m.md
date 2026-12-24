@@ -14,4 +14,4 @@
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>Original ONNX app | **1.09 s**<br>1.70 s<br>1.21 s | **2.33 GiB**<br>2.43 GiB<br>2.40 GiB | – |
 | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>IndicConformer.cpp | **116 ms**<br>195 ms | **1.45 GiB**<br>2.96 GiB | **96**<br>64 |
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **291 ms**<br>2.48 s<br>618 ms | **2.46 GiB**<br>2.54 GiB<br>3.79 GiB | **16**<br>2<br>8 |
-| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **63.9 ms**<br>139 ms<br>182 ms | **2.37 GiB**<br>4.83 GiB<br>5.95 GiB | – |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp | **63.9 ms**<br>139 ms | **2.37 GiB**<br>4.83 GiB | – |

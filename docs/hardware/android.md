@@ -156,7 +156,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Cohere Transcribe 2.0 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.76 s**<br>5.46 s |
 | Cohere Transcribe 2.0 Nano | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **876 ms**<br>1.54 s |
 | FLUX.3 Klein | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **473 s**<br>693 s |
-| Wan2.2 TI2V-5B | Galaxy S25 | 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **47.6 s**<br>152 s |
+| Wan2.2 TI2V-5B | Galaxy S25 | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **47.6 s**<br>152 s |
 
 ## Build into an Android app
 

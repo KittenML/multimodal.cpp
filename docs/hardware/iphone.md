@@ -159,4 +159,4 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | IndicConformer 600M | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>IndicConformer.cpp | **116 ms**<br>195 ms |
 | Cohere Transcribe 2.0 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **728 ms**<br>890 ms |
 | Cohere Transcribe 2.0 Nano | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **319 ms**<br>378 ms |
-| Wan2.2 TI2V-5B | iPhone 17 Pro | 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **104 s**<br>549 s |
+| Wan2.2 TI2V-5B | iPhone 17 Pro | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **104 s**<br>549 s |
