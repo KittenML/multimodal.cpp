@@ -64,7 +64,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 |---|---|---|---|---|
 | Kokoro | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **64.0 ms**<br>560 ms<br>139 ms |
 | Chatterbox Turbo | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **164 ms**<br>565 ms |
-| Chatterbox Turbo | NVIDIA Tesla T4 | 32-bit | Multimodal.cpp<br>audio.cpp | **528 ms**<br>1.81 s |
+| Chatterbox Turbo | NVIDIA Tesla T4 | 32-bit | Multimodal.cpp<br>audio.cpp | **606 ms**<br>1.68 s |
 | Qwen3-TTS Base | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 844 ms<br>**749 ms**<br>8.63 s |
 | Qwen3-TTS CustomVoice | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 918 ms<br>**858 ms**<br>10.7 s |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, F16 cache | Multimodal.cpp<br>audio.cpp | 2.82 s<br>**2.51 s** |
@@ -108,8 +108,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | LTX-2.5 | NVIDIA RTX 4090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **20.6 s**<br>28.0 s |
 | LTX-2.5 | NVIDIA RTX 5090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.5 s**<br>22.7 s |
 | LTX-2.5 | NVIDIA RTX 3060 | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **87.3 s**<br>129 s |
-| LTX-2.5 | NVIDIA RTX PRO 6000 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **11.3 s**<br>12.9 s |
+| LTX-2.5 | NVIDIA RTX PRO 6000 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **9.69 s**<br>11.4 s |
 | LTX-2.5 | NVIDIA RTX PRO 6000 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | 25.9 s<br>26.0 s |
-| LTX-2.5 | NVIDIA H100 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **6.37 s**<br>7.61 s |
+| LTX-2.5 | NVIDIA H100 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **6.50 s**<br>7.57 s |
 | LTX-2.5 | NVIDIA H100 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | **14.8 s**<br>15.5 s |
 | LTX-2.5 | NVIDIA L40S | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **26.1 s**<br>32.7 s<br>29.6 s |

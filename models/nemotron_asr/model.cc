@@ -4,7 +4,10 @@
 
 #include <gguf.h>
 
+#include "../apple_sgemm.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -66,12 +69,13 @@ struct Model::Weights {
 struct Model::Mapping {
   const uint8_t* data = nullptr;
   size_t size = 0;
-  std::jthread reader;
+  std::thread reader;  // not std::jthread: Xcode 16.4's libc++ has none
+  std::atomic<bool> closing{false};
 
   // Faults every page in, in file order.
-  void touch(std::stop_token stop = {}) const {
+  void touch() const {
     volatile uint8_t sink = 0;
-    for (size_t at = 0; at < size && !stop.stop_requested(); at += 4096) sink = data[at];
+    for (size_t at = 0; at < size && !closing.load(std::memory_order_relaxed); at += 4096) sink = data[at];
     (void)sink;
   }
 
@@ -104,7 +108,8 @@ struct Model::Mapping {
 #endif
   }
   ~Mapping() {
-    reader = {};  // stops and joins before the pages go away
+    closing = true;  // the reader stops and is joined before the pages go away
+    if (reader.joinable()) reader.join();
     if (!data) return;
 #ifdef _WIN32
     UnmapViewOfFile(data);
@@ -303,7 +308,7 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       set_threads(backend_, threads);
       // Read the whole file in order while the first request is still on its way. Left to the compute threads' page
       // faults, a cold start at 8 threads reads it in scattered pieces and takes 1.2 s longer.
-      mapping_->reader = std::jthread([m = mapping_.get()](std::stop_token stop) { m->touch(stop); });
+      mapping_->reader = std::thread([m = mapping_.get()] { m->touch(); });
     } else {
       // The device copy reads the mapped file page by page. Fault the pages in on a second thread while the device
       // allocation, which mostly waits on the driver, runs.
@@ -496,7 +501,7 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
 
   ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
   e->graph = graph;
-  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return ggml_mul_mat(c, weight, x); };
+  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return mm::mul_mat(c, weight, x, !gpu_); };
   const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, times(l.w, x), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);

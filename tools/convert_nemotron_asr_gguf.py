@@ -81,7 +81,7 @@ def encode(values, dtype, row):
     return out.tobytes()
 
 
-def retype(chosen, precision, scratch):
+def retype(chosen, precision, scratch, stored_type=stored_type, encode=encode):
     """The tensors in their stored types; converted bytes go to the scratch file."""
     import numpy as np
     result, offset = [], 0

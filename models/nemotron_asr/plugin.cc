@@ -485,7 +485,15 @@ class Instance final : public vc::ModelInstance {
     const int64_t frames = static_cast<int64_t>(chunk) * chunks, mel_frames = 8 * frames + 7;
     std::vector<float> mel(static_cast<size_t>(mel_frames * kMels) * streams, 0.f);
     std::vector<mm_nemotron::EncoderInput> inputs(streams);
-    std::vector<std::jthread> front;  // one for each further request: the GPU waits for the slowest, not for the sum
+    // std::jthread, which Xcode 16.4's libc++ lacks.
+    struct Joined : std::thread {
+      using std::thread::thread;
+      Joined(Joined&&) = default;
+      ~Joined() {
+        if (joinable()) join();
+      }
+    };
+    std::vector<Joined> front;  // one for each further request: the GPU waits for the slowest, not for the sum
     for (int b = 0; b < streams; ++b) {
       Work& item = batch[b];
       Job& job = *item.job;

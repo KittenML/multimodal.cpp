@@ -11,5 +11,8 @@ elseif(MM_GPU STREQUAL "HIP")
 endif()
 # GCC keeps the float comparisons in the CPU GELU's clamp as branches, and so does not vectorise it, without this.
 set_source_files_properties(ast.cc PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-trapping-math>")
+if(APPLE)
+  target_link_libraries(mm_model_ast_audioset PUBLIC "-framework Accelerate")  # ../apple_sgemm.h
+endif()
 mm_target(mm_model_ast_audioset)
 set_target_properties(mm_model_ast_audioset PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
