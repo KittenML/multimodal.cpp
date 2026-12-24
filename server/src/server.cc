@@ -1027,7 +1027,9 @@ void HttpSession::transcriptions() {
     else if (part.name == "stream") asr_stream_ = part.data == "true" || part.data == "1";
     else if (part.name == "speaker_turns") {  // {"words": bool, "turns": [{"speaker", "start", "end"}]}, from the router
       const auto given = json::parse(part.data, nullptr, false);
+      // Each word is matched against each turn, so the count is bounded: far above a turn a second for four hours.
       bool valid = given.is_object() && given.contains("turns") && given["turns"].is_array() &&
+                   given["turns"].size() <= 50000 &&
                    (!given.contains("words") || given["words"].is_boolean());
       for (size_t i = 0; valid && i < given["turns"].size(); ++i) {
         const auto& turn = given["turns"][i];

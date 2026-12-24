@@ -1517,7 +1517,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         httplib::MultipartFormDataItems form;
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
-            if (key == "device" || key == "diarizer") continue;
+            // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
+            if (key == "device" || key == "diarizer" || key == "speaker_turns") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
