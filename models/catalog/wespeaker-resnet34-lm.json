@@ -1,0 +1,150 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "wespeaker-resnet34-lm",
+  "aliases": [],
+  "name": "WeSpeaker ResNet34-LM",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "wespeaker-resnet34-lm",
+  "license": "CC-BY-4.0",
+  "license_url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav",
+        "mp3",
+        "flac",
+        "opus",
+        "aac",
+        "m4a",
+        "ogg",
+        "mp4",
+        "mov",
+        "webm",
+        "mkv"
+      ],
+      "main": true,
+      "max_items": 16
+    }
+  },
+  "params": {
+    "similarity": {
+      "type": "bool",
+      "default": false,
+      "server": "control.similarity"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "txt",
+      "json",
+      "verbose_json"
+    ],
+    "default": "txt",
+    "stream": false
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wespeaker-resnet34-lm",
+        "backend": "multimodal",
+        "pack": "$file:WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f32.gguf",
+        "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
+        "dtype": "f32",
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+      },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wespeaker-resnet34-lm",
+        "backend": "multimodal",
+        "pack": "$file:WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f16.gguf",
+        "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
+        "dtype": "f16",
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+      },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wespeaker-resnet34-lm",
+        "backend": "multimodal",
+        "pack": "$file:WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-bf16.gguf",
+        "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
+        "dtype": "bf16",
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+      },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
+    }
+  },
+  "features": {
+    "speaker_embedding": "now",
+    "speaker_similarity": "now",
+    "batch": "now",
+    "voice_activity_detection": "planned",
+    "speaker_diarization": "planned"
+  }
+}

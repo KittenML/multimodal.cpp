@@ -199,6 +199,10 @@ const LanesTable& LanesTable::builtin() {
     add("moonshine-streaming-medium", "cpu-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
     add("moonshine-streaming-medium", "android-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_WESPEAKER)
+    add("wespeaker-resnet34-lm", "cpu-x86_64", "wespeaker-cpu", "X", "fp32", "");
+    add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");
+#endif
     return t;
   }();
   return table;

@@ -84,6 +84,7 @@ CpuFeatures detect_features() {
     unsigned r1[4];
     cpuid(7, 1, r1);
     f.avx_vnni = ((r1[0] >> 4) & 1) && os_avx;
+    f.avx512_bf16 = ((r1[0] >> 5) & 1) && os_avx512;
   }
   cpuid(0x80000000u, 0, r);
   if (r[0] >= 0x80000004u) {

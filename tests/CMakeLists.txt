@@ -36,6 +36,11 @@ if(WIN32)
   mm_add_test(mm_win_spawn_test SOURCES core/win_spawn_test.cc LIBS mm_core_iface mm_win_pipe_holder LABELS cpu)
 endif()
 
+if(TARGET mm_model_wespeaker)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
