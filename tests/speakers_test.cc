@@ -55,6 +55,14 @@ int main() {
   CHECK(segments.size() == 2 && segments[0]["text"] == " Shall we start?" && segments[1]["text"] == " Yes, go ahead.");
   CHECK(segments[0]["speaker"] == "speaker_0" && segments[1]["speaker"] == "speaker_1");
 
+  // With the model's own count of each segment's words, a late word stays with its segment.
+  segments = json::array({{{"start", 0.0}, {"end", 2.0}, {"text", " Well, I guess so"}},
+                          {{"start", 2.0}, {"end", 4.0}, {"text", " I think so too."}}});
+  words = json::array({word("Well,", 0.1, 0.4), word("I", 0.4, 0.5), word("guess", 0.5, 0.9), word("so", 1.6, 2.6),
+                       word("I", 2.6, 2.7), word("think", 2.7, 3.0), word("so", 3.0, 3.2), word("too.", 3.2, 3.6)});
+  vc::label_speakers(segments, words, {{0.0, 2.5, "speaker_0"}, {2.5, 4.0, "speaker_1"}}, json::array({4, 4}));
+  CHECK(vc::speaker_lines(segments) == "speaker_0: Well, I guess so\nspeaker_1: I think so too.");
+
   // A short word is not found inside another one.
   segments = json::array({{{"start", 0.0}, {"end", 4.0}, {"text", "This is it, I said."}}});
   words = json::array({word("This", 0.1, 0.4), word("is", 0.4, 0.6), word("it,", 0.6, 0.9), word("I", 2.5, 2.6),

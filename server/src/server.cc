@@ -1619,7 +1619,7 @@ void HttpSession::deliver_done(int status, json info) {
       json segs = info.contains("segments") ? info["segments"] : asr_segments_;
       if (labelled_) {
         json words = info.value("words", json::array());
-        vc::label_speakers(segs, words, turns_);
+        vc::label_speakers(segs, words, turns_, info.value("segment_words", json()));
         if (!words.empty()) info["words"] = std::move(words);
       }
       if (sse_) {

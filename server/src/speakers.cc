@@ -43,14 +43,15 @@ std::vector<std::size_t> word_positions(const std::string& text, const json& wor
   // A match much further on is another occurrence of a short word, not this one.
   constexpr std::size_t kNear = 80;
   std::vector<std::size_t> positions;
-  std::size_t at = 0;
+  std::size_t at = 0, unmatched = 0;  // unmatched: bytes of the words since the last one found
   for (std::size_t i = first; i < next; ++i) {
     const auto word = trimmed(words[i].value("word", ""));
     auto found = word.empty() ? std::string::npos : text.find(word, at);
     while (found != std::string::npos && found > 0 && latin(word[0]) && latin(text[found - 1]))  // inside a word
       found = text.find(word, found + 1);
-    if (found != std::string::npos && found > at + kNear) found = std::string::npos;
-    if (found != std::string::npos) at = found + word.size();
+    if (found != std::string::npos && found > at + kNear + unmatched) found = std::string::npos;
+    if (found == std::string::npos) unmatched += word.size() + 1;
+    else at = found + word.size(), unmatched = 0;
     positions.push_back(found);
   }
   return positions;
@@ -89,22 +90,32 @@ void split(const json& segment, const json& words, std::size_t first, std::size_
 
 }  // namespace
 
-void label_speakers(json& segments, json& words, const std::vector<SpeakerTurn>& turns) {
+void label_speakers(json& segments, json& words, const std::vector<SpeakerTurn>& turns, const json& segment_words) {
   if (turns.empty() || !segments.is_array()) return;
   const std::size_t count = words.is_array() ? words.size() : 0;
   for (std::size_t i = 0; i < count; ++i)
     words[i]["speaker"] = speaker_at(words[i].value("start", 0.0), words[i].value("end", 0.0), turns);
+
+  // The model says how many words each segment has. Without that, their times do, less exactly.
+  std::size_t total = 0;
+  bool counted = segment_words.is_array() && segment_words.size() == segments.size();
+  if (counted)
+    for (const auto& n : segment_words) total += n.get<std::size_t>();
+  counted = counted && total == count;
 
   json out = json::array();
   std::size_t next = 0;  // the first word that no segment has taken
   for (std::size_t s = 0; s < segments.size(); ++s) {
     const json& segment = segments[s];
     const double end = segment.value("end", 0.0);
-    // The words of this segment: those whose middle lies before it ends, and all that are left for the last one.
+    // Without counts, a segment's words are those whose middle lies before it ends, and all that are left for the last.
     const std::size_t first = next;
-    while (next < count && (s + 1 == segments.size() ||
-                            words[next].value("start", 0.0) + words[next].value("end", 0.0) <= 2 * end))
-      ++next;
+    if (counted)
+      next += segment_words[s].get<std::size_t>();
+    else
+      while (next < count && (s + 1 == segments.size() ||
+                              words[next].value("start", 0.0) + words[next].value("end", 0.0) <= 2 * end))
+        ++next;
     if (next > first) {
       split(segment, words, first, next, out);
       continue;

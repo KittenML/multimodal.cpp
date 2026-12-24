@@ -403,6 +403,7 @@ int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const f
     try {
       code = run_model(catalog, turns, home, files_dir);
     } catch (const RunnerError& error) {  // as a failed recording, so that the other recordings still run
+      if (interrupted()) throw;           // Ctrl-C while it loaded
       diagnostic(error.what(), error.hint, error.log_path);
       return 4;
     }
