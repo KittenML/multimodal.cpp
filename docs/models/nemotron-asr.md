@@ -107,6 +107,12 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
 ```
 
+### Several at once
+
+On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once with `f32`, and one after another with `f16` and `bf16`. More wait in line. A live session holds its place until it ends. On a CPU it takes one request after another. With `f32` on the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB. Decoded audio waits in main memory, about 230 MB for each hour.
+
+A long recording can differ in a few words when others run beside it.
+
 ## Precisions and memory
 
 Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: `f32` and `f16` on a CPU or with CUDA, `bf16` with CUDA only, `q8_0` on the CPU only. The CUDA package needs `--device cpu` for `q8_0`.

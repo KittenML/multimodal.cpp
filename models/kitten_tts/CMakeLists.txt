@@ -1,7 +1,7 @@
 # KittenTTS 0.8 and KittenTTS 2 (mini, nano, pico). MM_KITTEN_TTS_PLUGINS selects the plugins this directory builds:
-#   kitten         The published ONNX graphs on ONNX Runtime (MM_KITTEN_ORT_ROOT). With MM_KITTEN_NATIVE_ROOT it takes
-#                  text through the Lite engine's frontend. This is the release runner (packaging/runners.json).
-#   kitten_native  The Lite engine (lite/) end to end on the CPU, from a native FP32 pack (MM_KITTEN_NATIVE_ROOT).
+#   kitten         The Lite engine (lite/) end to end from a GGUF pack, on the CPU or an NVIDIA GPU
+#                  (MM_KITTEN_NATIVE_ROOT). This is the release runner (packaging/runners.json).
+#   kitten_native  The same code registered as kitten_native.
 #   kitten2        KittenTTS 2 on the kt2n engine (kt2n/) with MM_GPU=CUDA or HIP, or on the TQ2_1 CPU SDK
 #                  (MM_KT2CPU_ROOT, built from tq2/ in the publisher's llama.cpp project).
 # The Lite SDK is lite/ built as its own project with KITTEN_BUILD_C_LIBRARY=ON (docs/build.md#kittentts).
@@ -26,26 +26,12 @@ if(MM_KITTEN_NATIVE_ROOT)
 endif()
 
 if("kitten" IN_LIST MM_KITTEN_TTS_PLUGINS)
-  set(MM_KITTEN_ORT_ROOT "" CACHE PATH "ONNX Runtime SDK for KittenTTS")
-  if(NOT MM_KITTEN_ORT_ROOT)
-    message(FATAL_ERROR "The kitten plugin requires MM_KITTEN_ORT_ROOT")
-  endif()
-  find_path(MM_KITTEN_ORT_INCLUDE onnxruntime_cxx_api.h
-    PATHS "${MM_KITTEN_ORT_ROOT}/include" "${MM_KITTEN_ORT_ROOT}/headers"
-    NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
-  find_library(MM_KITTEN_ORT_LIB onnxruntime
-    PATHS "${MM_KITTEN_ORT_ROOT}/lib" "${MM_KITTEN_ORT_ROOT}/jni/arm64-v8a"
-    NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
-  if(WIN32)
-    find_file(MM_KITTEN_ORT_DLL onnxruntime.dll
-      PATHS "${MM_KITTEN_ORT_ROOT}/lib" "${MM_KITTEN_ORT_ROOT}/bin"
-      NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  if(NOT MM_KITTEN_NATIVE_ROOT)
+    message(FATAL_ERROR "The kitten plugin requires MM_KITTEN_NATIVE_ROOT")
   endif()
   target_sources(mm_model_kitten_tts PRIVATE plugin.cc)
   target_link_libraries(mm_model_kitten_tts PUBLIC ${CMAKE_DL_LIBS})  # cuda_graph.h opens libkt08_cuda.so
-  target_include_directories(mm_model_kitten_tts SYSTEM PRIVATE "${MM_KITTEN_ORT_INCLUDE}")
-  target_link_libraries(mm_model_kitten_tts PUBLIC "${MM_KITTEN_ORT_LIB}")
-  target_compile_definitions(mm_model_kitten_tts PRIVATE MM_KITTEN_TTS_ONNX=1)
+  target_compile_definitions(mm_model_kitten_tts PRIVATE MM_KITTEN_TTS_KITTEN=1)
 endif()
 
 if("kitten_native" IN_LIST MM_KITTEN_TTS_PLUGINS)

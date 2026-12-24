@@ -256,27 +256,15 @@ kitten-asr)
   models='stub;kitten_asr'; args=("-DMM_KITTEN_ASR_ROOT=$sdk" -DCMAKE_CXX_SCAN_FOR_MODULES=OFF)
   libs=("$sdk/lib/libkasr.a") ;;
 kitten-tts)
-  # KittenTTS 0.8 and 2: ONNX Runtime (Microsoft's static iOS xcframework, from the Microsoft.ML.OnnxRuntime NuGet
-  # package; the CocoaPods host download.onnxruntime.ai no longer serves it) + the Kitten Inference Lite text frontend
-  # (models/kitten_tts/lite, built for iOS with its pthread OpenMP shim).
-  ort_version=1.23.2; ort="$out/sdk/ort"
-  if [ ! -f "$ort/lib/libonnxruntime.a" ]; then
-    curl -fLsS --retry 3 "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$ort_version" -o "$out/ort.nupkg"
-    rm -rf "$out/ort-ios"; mkdir -p "$out/ort-ios" "$ort/lib" "$ort/include"
-    unzip -q -o "$out/ort.nupkg" runtimes/ios/native/onnxruntime.xcframework.zip -d "$out/ort-ios"
-    unzip -q -o "$out/ort.nupkg" 'LICENSE*' 'ThirdPartyNotices*' -d "$out/ort-ios" 2>/dev/null || true
-    unzip -q "$out/ort-ios/runtimes/ios/native/onnxruntime.xcframework.zip" -d "$out/ort-ios"
-    ort_fw=$(find "$out/ort-ios" -path '*ios-arm64/onnxruntime.framework' -type d | head -1)
-    cp "$ort_fw/onnxruntime" "$ort/lib/libonnxruntime.a"; cp "$ort_fw/Headers/"*.h "$ort/include/"
-    cp "$out/ort-ios/"LICENSE* "$out/ort-ios/"ThirdPartyNotices* "$ort/" 2>/dev/null || true
-  fi
+  # KittenTTS 0.8 and 2: the Kitten Inference Lite engine (models/kitten_tts/lite, built for iOS with its pthread
+  # OpenMP shim).
   cmake -S "$repo/models/kitten_tts/lite" -B "$out/b-kitten" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release \
     -DKITTEN_BUILD_C_LIBRARY=ON -DBUILD_SHARED_LIBS=OFF -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF -DENABLE_ARM_DOTPROD=ON \
     -DENABLE_CUDA=OFF -DKITTEN_BUILD_PYTHON_MODULE=OFF
   cmake --build "$out/b-kitten" --target kitten_tts08 --parallel "$J"
   cmake --install "$out/b-kitten" --component c_library --prefix "$out/sdk/lite"
-  models='stub;kitten_tts'; args=("-DMM_KITTEN_NATIVE_ROOT=$out/sdk/lite" "-DMM_KITTEN_ORT_ROOT=$ort")
-  libs=(); route_apple=(-Wl,-framework,CoreML) ;;
+  models='stub;kitten_tts'; args=("-DMM_KITTEN_NATIVE_ROOT=$out/sdk/lite")
+  libs=() ;;
 sano|vieneu|mithi)
   # Native CPU (NEON) engines in this repository.
   models="stub;$route"; libs=(); args=()
