@@ -78,8 +78,8 @@ struct Model::Weights {
   std::deque<Packed> packed;  // a deque: Linear::cpu points into it
 };
 
-Model::Model(const std::filesystem::path& path, int threads, bool exact_attention, ggml_backend_t backend)
-    : backend_(backend), w_(std::make_unique<Weights>()), exact_attention_(exact_attention) {
+Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t backend)
+    : backend_(backend), w_(std::make_unique<Weights>()) {
   struct Gguf {
     gguf_context* p = nullptr;
     ~Gguf() { if (p) gguf_free(p); }
@@ -196,7 +196,7 @@ Model::~Model() {
 
 // shortcut: the graph is built at every pass because the frame counts move as the FIFOs fill and drain. Reuse it once a
 // profile shows that building is a cost.
-void Model::run(std::span<Pass> passes) {
+void Model::run(std::span<Pass> passes, bool exact_attention) {
   const int streams = static_cast<int>(passes.size());
   // ggml's CUDA kernel for F32 multiplies by 4 to 16 columns rounds to TF32, whatever NVIDIA_TF32_OVERRIDE says. A
   // streaming chunk is that small, and so is a stream's first window: on a GPU every multiply gets at least 17 columns.
@@ -258,7 +258,7 @@ void Model::run(std::span<Pass> passes) {
   // CUDA only: another GPU backend would read its flag as plain flash attention, with keys and values in F16.
   const bool cuda = std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(
                         ggml_backend_get_device(backend_)))) == "CUDA";
-  const Attention attention = !exact_attention_ ? Attention::kFlash
+  const Attention attention = !exact_attention ? Attention::kFlash
                               : kFusedF32 && cuda ? Attention::kFusedF32
                                                   : Attention::kMatmul;
   const bool matmul = attention == Attention::kMatmul;

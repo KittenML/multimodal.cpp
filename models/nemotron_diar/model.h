@@ -25,9 +25,8 @@ constexpr int kStacked = kStack * mm_nemotron::kMels;  // values of one stacked 
 
 class Model {
  public:
-  // Takes ownership of backend. On the CPU the weights are the mapped pack itself. exact_attention computes softmax
-  // attention in F32 (attention.h); otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA.
-  Model(const std::filesystem::path& pack, int threads, bool exact_attention, ggml_backend_t backend);
+  // Takes ownership of backend. On the CPU the weights are the mapped pack itself.
+  Model(const std::filesystem::path& pack, int threads, ggml_backend_t backend);
   ~Model();
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;
@@ -43,8 +42,10 @@ class Model {
     int pad = 0;
     std::vector<float> embeds{}, logits{};
   };
-  // Runs the steps of several streams in one forward pass, padded to the longest window.
-  void run(std::span<Pass> passes);
+  // Runs the steps of several streams in one forward pass, padded to the longest window. exact_attention computes
+  // softmax attention in F32 (attention.h); otherwise ggml's flash attention runs, which keeps keys and values in F16
+  // on CUDA.
+  void run(std::span<Pass> passes, bool exact_attention);
 
  private:
   struct Weights;
@@ -56,7 +57,6 @@ class Model {
   std::unique_ptr<mm_cohere_asr::PackFile> pack_;  // outlives the weights buffer, which may be its mapping
   std::unique_ptr<Weights> w_;
   std::vector<float> silence_;
-  bool exact_attention_ = false;
 };
 
 }  // namespace mm_diar

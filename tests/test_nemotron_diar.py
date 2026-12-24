@@ -4,8 +4,8 @@
 
 meeting.wav is 100.015 s of the AMI Meeting Corpus recording EN2002a (headset mix, starting at 300 s), as
 16 kHz mono 16-bit PCM WAV: four people talking. The check covers an upload (chunked, long enough to compress the
-speaker cache), the same upload as a stream of events, frame probabilities, a live stream at low latency, and eight
-requests at once.
+speaker cache), the same upload as a stream of events, frame probabilities, the attention setting, a live stream at low
+latency, and eight requests at once.
 """
 
 import argparse
@@ -108,6 +108,15 @@ def main():
     rows = probabilities["frame_probabilities"]
     assert len(rows) == 1251 and all(len(row) == 8 and all(0 <= p <= 1 for p in row) for row in rows)
 
+    for attention in ("flash", "exact"):  # --set attention= and the API's control; the server's default is one of them
+        chosen = json.loads(upload(args.url, audio, {"attention": attention}))
+        check(f"upload, {attention} attention", [turn(s) for s in chosen["segments"]], UPLOADED)
+    try:
+        upload(args.url, audio, {"attention": "fast"})
+        raise AssertionError("attention=fast was accepted")
+    except urllib.error.HTTPError as error:
+        assert error.code == 400, error.code
+
     live = list(events(args.url, audio, {"model": MODEL}))
     assert any(e["type"] == "transcript.text.segment.partial" for e in live), "no turn was shown while it was open"
     assert not any(e["type"] == "transcript.text.delta" for e in live)
@@ -115,7 +124,8 @@ def main():
 
     # Requests that run together share forward passes (the "batch" option) and must not see each other.
     with ThreadPoolExecutor(8) as pool:
-        uploads = [pool.submit(upload, args.url, audio) for _ in range(5)]
+        # The two attentions never share a pass.
+        uploads = [pool.submit(upload, args.url, audio, {"attention": ("flash", "exact")[i % 2]}) for i in range(5)]
         streams = [pool.submit(lambda: list(events(args.url, audio, {"model": MODEL}))) for _ in range(3)]
     for request in uploads:
         check("concurrent upload", [turn(s) for s in json.loads(request.result())["segments"]], UPLOADED)

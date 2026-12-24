@@ -55,6 +55,7 @@ struct Settings {
   mm_diar::Geometry geometry;
   mm_diar::PostProcessing post;
   bool probabilities = false;  // report the speaker probabilities of every frame
+  bool exact = false;          // F32 attention (model.h); the model option until the request says otherwise
 };
 
 struct Job {
@@ -163,6 +164,13 @@ Status read_controls(const char* text, bool stream, Settings* out) {
                        {"min_duration_off", &post.min_duration_off, 0, 600}};
   for (const auto& [key, value] : control.obj) {
     if (key == "latency") continue;
+    if (key == "attention") {
+      if (!value.is_string() || (value.str != "flash" && value.str != "exact")) {
+        return invalid_control("attention must be flash or exact");
+      }
+      out->exact = value.str == "exact";
+      continue;
+    }
     if (key == "frame_probabilities") {
       if (!value.is_bool()) return invalid_control("frame_probabilities must be true or false");
       out->probabilities = value.b;
@@ -205,7 +213,13 @@ class Instance final : public vc::ModelInstance {
  public:
   Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, int batch, bool exact,
            ggml_backend_t backend)
-      : sink_(sink), model_(path, threads, exact, backend), batch_(batch), worker_([this] { work(); }) {}
+      : sink_(sink), model_(path, threads, backend),
+        cpu_(ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU), exact_(exact),
+        // Four requests a pass (batch 0: not set). A larger GPU batch spills the activations out of the L2 cache, and on
+        // a CPU four give the worker's threads enough work in each graph node (short uploads only, see work()).
+        // Exact attention by separate matrix multiplies gains nothing.
+        batch_(batch ? batch : 4), exact_batch_(batch ? batch : !cpu_ && mm_diar::kFusedF32 ? 4 : 1),
+        worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -314,6 +328,7 @@ class Instance final : public vc::ModelInstance {
       return unsupported("Diarization with a language, prompt, translation, sampling, beam search or word timestamps");
     }
     Settings settings;
+    settings.exact = exact_;
     if (Status s = read_controls(params.control_json, stream, &settings); !s.ok()) return s;
     auto job = std::make_shared<Job>(settings);
     job->id = handle.id;
@@ -350,7 +365,7 @@ class Instance final : public vc::ModelInstance {
     for (;;) {
       const int64_t now = vc::monotonic_ns();
       batch.clear();
-      int64_t widest = 0;
+      int64_t widest = 0, narrowest = 0;
       for (auto it = jobs_.begin(); it != jobs_.end();) {
         Job& each = **it;
         if (each.cancellation == MM_OK && each.deadline > 0 && now >= each.deadline) {
@@ -366,11 +381,21 @@ class Instance final : public vc::ModelInstance {
           continue;
         }
         // The first request with work is always taken; others join while the padded windows stay in the budget.
-        const int64_t window = std::max<int64_t>(widest, int64_t{each.cache.frames()} + next.fresh);
         const auto count = static_cast<int64_t>(batch.size());
-        if (ready && count < batch_ && (count == 0 || window * (count + 1) <= kBatchFrames)) {
+        const int64_t own = int64_t{each.cache.frames()} + next.fresh;
+        const int64_t window = std::max(widest, own), narrow = count ? std::min(narrowest, own) : own;
+        // A pass has one kind of attention. On a CPU only uploads with short windows of one size share one: past 256
+        // frames (20 s), or with more than an eighth of padding, sharing is slower than one by one, and a live stream
+        // that waits for a shared pass lags more without the box holding more streams.
+        const bool exact = each.settings.exact;
+        const bool fits = count == 0 || (batch.front().job->settings.exact == exact &&
+                                         (!cpu_ || (!each.stream && !batch.front().job->stream && window <= 256 &&
+                                                    narrow * 8 >= window * 7)));
+        if (ready && count < (exact ? exact_batch_ : batch_) &&
+            (count == 0 || (fits && window * (count + 1) <= kBatchFrames))) {
           batch.push_back({*it, next, {}, 0});
           widest = window;
+          narrowest = narrow;
         }
         ++it;
       }
@@ -433,7 +458,7 @@ class Instance final : public vc::ModelInstance {
         passes[b] = {cached[b], mel[b], item.step.pad};
       }
     }  // waits for them
-    model_.run(passes);
+    model_.run(passes, batch.front().job->settings.exact);
     for (size_t b = 0; b < batch.size(); ++b) {
       score(*batch[b].job, batch[b].step, cached[b].size() / kDim, passes[b]);
     }
@@ -517,7 +542,8 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   mm_diar::Model model_;
-  const int batch_;
+  const bool cpu_, exact_;
+  const int batch_, exact_batch_;  // requests a pass may hold, with flash and with exact attention
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
@@ -566,11 +592,6 @@ class Plugin final : public vc::ModelPlugin {
                              "options");
       }
     }
-
-    // Four streams a pass with a fused attention kernel on a GPU: the step is already compute bound, so larger batches
-    // spill the activations out of the L2 cache and cost more per stream. Exact attention by separate matrix multiplies
-    // and the CPU gain nothing from batching.
-    if (!batch) batch = wanted && (!exact || mm_diar::kFusedF32) ? 4 : 1;
 
     // Release packages build ggml with its backends as modules: load them before looking one up.
     mm_cohere_asr::load_backends();
