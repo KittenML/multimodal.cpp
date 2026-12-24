@@ -93,6 +93,8 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_nemotron_converter COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_nemotron_asr_gguf.py")
   set_tests_properties(mm_nemotron_converter PROPERTIES LABELS cpu TIMEOUT 30)
+  add_test(NAME mm_ast_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_ast_gguf.py")
+  set_tests_properties(mm_ast_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
