@@ -697,6 +697,32 @@ def overload(router):
     speech(router, "after overload")
 
 
+def allowed_origin(router):
+    # --allow-origin lets the named pages use the models. They still cannot manage the server, and no other page gets in.
+    speech_body = {"model": VOICE, "input": "hello"}
+    for origin in ("chrome-extension://abc", "https://app.example.com:8443"):
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("OPTIONS", SPEECH, headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 204, (origin, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+            conn.request("POST", SPEECH, json.dumps(speech_body), {"Origin": origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 200, (origin, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+        error = expect_error(router.send("DELETE", f"/v1/models/{VOICE}:q8_0", None, {"Origin": origin}), 403)
+        assert error["code"] == "forbidden_origin_or_host", error
+    for origin in ("chrome-extension://abd", "http://app.example.com:8443", "https://app.example.com", "null"):
+        error = expect_error(router.send("POST", SPEECH, speech_body, {"Origin": origin}), 403)
+        assert error["code"] == "forbidden_origin_or_host", (origin, error)
+    for bad in ("*", "null", "example.com", "https://app.example.com/", "https://*.example.com"):
+        result = subprocess.run([str(router.process.args[0]), "serve", "--allow-origin", bad],
+                                capture_output=True, text=True, timeout=8)
+        assert result.returncode == 1 and "--allow-origin takes one origin" in result.stderr, (bad, result)
+
+
 def trust(router):
     body = json.dumps({"model": VOICE, "input": "hello"})
     cases = [
@@ -1753,6 +1779,8 @@ def main():
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
+        "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
+                                            "--allow-origin", "https://app.example.com:8443"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }
     check, args, options = checks[case]

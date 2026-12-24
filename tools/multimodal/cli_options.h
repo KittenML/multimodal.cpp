@@ -25,6 +25,7 @@ struct CliOptions {
   std::string command, model, positional, output, device, offload, task;
   bool has_positional = false;
   std::string host = "127.0.0.1", mic;
+  std::vector<std::string> allow_origins;  // pages besides loopback ones that may use `serve`
   int port = 8000;
   std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = the default, 24GB
   int threads = 0;

@@ -1701,6 +1701,13 @@ private:
 
 class ProxyServer final : public httplib::Server {
 public:
+    std::vector<std::string> allowed_origins;  // --allow-origin, set before the server listens
+
+    bool origin_allowed(const std::string& origin) const {
+        return loopback_origin(origin) ||
+               std::find(allowed_origins.begin(), allowed_origins.end(), origin) != allowed_origins.end();
+    }
+
     ProxyServer() {
         new_task_queue = [] { return new httplib::ThreadPool(http_workers); };
         set_tcp_nodelay(true);
@@ -1713,10 +1720,10 @@ public:
             setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 #endif
         });
-        set_post_routing_handler([](const httplib::Request& request, httplib::Response& response) {
+        set_post_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
             // Added here because proxied responses replace the headers set during routing.
             const auto origin = request.get_header_value("Origin");
-            if (request.get_header_value_count("Origin") == 1 && loopback_origin(origin)) {
+            if (request.get_header_value_count("Origin") == 1 && origin_allowed(origin)) {
                 response.headers.erase("Access-Control-Allow-Origin");
                 response.set_header("Access-Control-Allow-Origin", origin);
                 response.set_header("Access-Control-Expose-Headers", "Retry-After");
@@ -2653,6 +2660,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   PullQueue pulls(files_dir);
   ProxyServer server;
   server.set_payload_max_length(max_recording_mb << 20);
+  server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
   const auto bound_authority = bound_host + ':' + std::to_string(args.port);
   bool local_only = true;
@@ -2669,9 +2677,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     if (req.get_header_value_count("Host") != 1 || host.empty() ||
         (local_only && !loopback_host(host) && !wire::case_ignore::equal(host_header, bound_host) &&
          !wire::case_ignore::equal(host_header, bound_authority)) ||
-        origin_headers > 1 || (origin_headers && !loopback_origin(req.get_header_value("Origin")))) {
+        origin_headers > 1 || (origin_headers && !server.origin_allowed(req.get_header_value("Origin")))) {
       return reject(403, "request Host or Origin is forbidden",
-                    "use the loopback server address and a loopback Origin", "forbidden_origin_or_host");
+                    "use the loopback server address, and a loopback Origin or one named with --allow-origin",
+                    "forbidden_origin_or_host");
     }
     const auto lengths = req.get_header_value_count("Content-Length");
     const auto encodings = req.get_header_value_count("Transfer-Encoding");

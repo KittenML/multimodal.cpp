@@ -122,6 +122,16 @@ bool stdin_piped() {
 #endif
 }
 
+// An origin as a browser sends it: scheme://host[:port] with no path. "*" and "null" would let any page in.
+std::string exact_origin(std::string origin) {
+  const auto scheme = origin.find("://");
+  if (scheme == 0 || scheme == std::string::npos || scheme + 3 == origin.size() ||
+      origin.find_first_of("/?#* ", scheme + 3) != std::string::npos)
+    usage("--allow-origin takes one origin, not '" + origin + "'",
+          "give it as the browser sends it, such as chrome-extension://ID or https://app.example.com");
+  return origin;
+}
+
 std::string read_stdin() {
   // main.cc turns these signals into a flag that a blocked read never checks, so here they end the process.
   const auto on_int = std::signal(SIGINT, SIG_DFL), on_term = std::signal(SIGTERM, SIG_DFL);
@@ -540,6 +550,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
     else if (!literal && serve && arg == "--no-ui") options.no_ui = true;
+    else if (!literal && serve && arg == "--allow-origin") options.allow_origins.push_back(exact_origin(next()));
     else if (!literal && arg.starts_with('-') && !(run && arg == "-"))
       usage("unknown option '" + arg + "' for " + options.command);
     else if ((model_command || stop) && options.model.empty()) options.model = arg;

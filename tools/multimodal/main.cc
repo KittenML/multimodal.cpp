@@ -105,7 +105,8 @@ constexpr std::string_view help =
     "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
-    "  --max-memory 24GB   --models a,b       --no-ui\n\n"
+    "  --max-memory 24GB   --models a,b       --no-ui\n"
+    "  --allow-origin ORIGIN                  (a web app or extension that may use the models)\n\n"
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 
