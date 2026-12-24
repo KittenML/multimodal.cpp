@@ -1019,8 +1019,8 @@ class Dit {
 #else
     // For weights and buffers, once some blocks are read again in every pass. With Q4_K and Q5_K more saves little time.
     // With BF16 the copies set the time and every block that stays saves some: use what the caller allows if that is less
-    // than the card has, else as much as another phase takes, or 5 GiB: the peak of a clip then stays below that on
-    // edge-dit.cpp's denoiser.
+    // than the card has, else as much as another phase takes, or 5 GiB: the peak of a clip with a new prompt then stays
+    // below that on edge-dit.cpp's denoiser.
     size_t stream_room() const {
         if (!bf16_weights()) return size_t{4} << 30;
         size_t free, card;
@@ -1174,7 +1174,13 @@ class Dit {
     }
     void make_room(size_t others) {
         drop_request();
-        if (!has_room(others + kMargin) || (limit_ && weights.bytes + others > limit_)) drop_all();
+        bool keep = has_room(others + kMargin) && (!limit_ || weights.bytes + others <= limit_);
+#ifndef __HIP__
+        // A plan that reads blocks again holds for one share, one clip size and the memory that was free then. Kept, it
+        // would sit under the upscaler and the video decode, and stay after the other program that shaped it has left.
+        keep = keep && (streamed_ == kBlocks || !bf16_weights());
+#endif
+        if (!keep) drop_all();
     }
     // Reads the weights that `part` asks for; they are in place when this returns. On CUDA the first step may be
     // running: files are read and copied beside its kernels, and what sorts the weights waits for them in weights.st.

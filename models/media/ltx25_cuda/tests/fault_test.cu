@@ -332,6 +332,24 @@ int main(int argc, char** argv) {
         clean(before);
     }
     ltx25_dit_close(e);
+    e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
+    if (e && ltx25_dit_weights(e) == GGML_TYPE_BF16) {
+        printf("another program holds memory, then leaves: blocks read again are not kept\n");
+        void* theirs = nullptr;
+        expect(cudaMalloc(&theirs, free_bytes() - weights * 3 / 4) == cudaSuccess, "cannot take the memory");
+        const size_t left_free = free_bytes();
+        expect(clip(0, got) == 0 && got == want, "a clip with the default share is different");
+        expect(left_free - free_bytes() < weights / 3, "more than the default share is used");
+        ltx25_dit_make_room(e, 0);
+        expect(left_free - free_bytes() < weights / 32, "blocks read again are kept");
+        cudaFree(theirs);
+        expect(clip(0, got) == 0 && got == want, "a clip planned again is different");
+        ltx25_dit_make_room(e, 0);
+        expect(before - free_bytes() > weights * 3 / 4, "all blocks fit now and they are not kept on the card");
+        ltx25_dit_release(e);
+        clean(before);
+    }
+    ltx25_dit_close(e);
     const double held = ((double)at_start - free_bytes()) / (1 << 20);
     printf("device memory kept at the end: %.0f MB\n", held);  // code and cuBLAS
     expect(held < 512, "the driver keeps much more memory than before the first clip");

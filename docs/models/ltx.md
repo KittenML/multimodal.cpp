@@ -181,7 +181,7 @@ Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capab
 
 If not every block of `bf16` fits, our denoiser keeps as many blocks as its share of the card allows and reads the others from the model file in every step, while the card computes. The clip is the same, byte for byte, as with every block on the card.
 
-- By default the share is 5 GiB, for example on an RTX 4090. If the text encoder fits on the card in one piece, as on an RTX 5090 with nothing else running, the clip needs that memory anyway, and the denoiser uses as much, about 24 GB.
+- By default the share is 5 GiB, for example on an RTX 4090. A clip that loads the text encoder onto the card in one piece, as a new prompt does on an RTX 5090 with nothing else running, needs that memory anyway, and the denoiser uses as much, about 24 GB. A repeated prompt does not load the text encoder: it gets 5 GiB and takes about 20 s instead of 17 s on an RTX 5090.
 - `--offload SIZE` gives LTX that much of the card instead. More makes `bf16` faster, because every block on the card is one less to read in every step. With 121 frames it makes no difference: there computing sets the time.
 
   | RTX 4090, 768x448, 49 frames | Card memory, peak | Time per clip |
