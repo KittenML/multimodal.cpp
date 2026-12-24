@@ -1,0 +1,101 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 5551ac7..8b6e140 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -397,6 +397,7 @@ struct whisper_mel {
+     int n_len     = 0;
+     int n_len_org = 0;
+     int n_mel     = 0;
++    int n_samples = 0; // audio this was made from
+ 
+     std::vector<float> data;
+ };
+@@ -908,6 +909,9 @@ struct whisper_state {
+     // [EXPERIMENTAL] speed-up techniques
+     int32_t exp_n_audio_ctx = 0; // 0 - use default
+ 
++    // ggml_flash_attn_ext computes F32 keys and values with GGML_PREC_F32 in FP32 on this backend
++    bool fp32_attention = false;
++
+     whisper_vad_context * vad_context = nullptr;
+ 
+     struct vad_segment_info {
+@@ -918,6 +922,7 @@ struct whisper_state {
+     };
+     std::vector<vad_segment_info> vad_segments;
+     bool has_vad_segments = false;
++    int vad_n_samples = 0; // audio before VAD cut it to the speech
+ 
+     std::vector<vad_time_mapping> vad_mapping_table;
+ };
+@@ -2111,6 +2116,9 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ 
+     const float KQscale = 1.0f/sqrtf(float(n_state_head));
+ 
++    // 0 while whisper_init_state sizes the compute buffer, so it is sized for the larger path below
++    const int n_samples = std::max(wstate.mel.n_samples, wstate.vad_n_samples);
++
+     // ===================================================================
+     // NOTE: experimenting with partial evaluation of the encoder (ignore)
+     //static int iter = -1;
+@@ -2201,6 +2209,16 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ 
+                 cur = ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, KQscale, 0.0f, 0.0f);
+ 
++                cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
++            } else if (wstate.fp32_attention && n_state_head == 64 && n_samples > 0 && n_samples <= WHISPER_CHUNK_SIZE*WHISPER_SAMPLE_RATE) {
++                // The same attention without writing the n_ctx x n_ctx scores out. Q, K and V stay F32.
++                // Only for requests of one window: longer audio keeps the text it had.
++                struct ggml_tensor * K = ggml_permute(ctx0, ggml_reshape_3d(ctx0, Kcur, n_state_head, n_head, n_ctx), 0, 2, 1, 3);
++                struct ggml_tensor * V = ggml_permute(ctx0, ggml_reshape_3d(ctx0, Vcur, n_state_head, n_head, n_ctx), 0, 2, 1, 3);
++
++                cur = ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, KQscale, 0.0f, 0.0f);
++                ggml_prec_set_acc(cur, GGML_PREC_F32);
++
+                 cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
+             } else {
+                 struct ggml_tensor * K =
+@@ -3277,6 +3295,7 @@ static bool log_mel_spectrogram(
+     mel.n_len     = (samples_padded.size() - frame_size) / frame_step;
+     // Calculate semi-padded sample length to ensure compatibility
+     mel.n_len_org = 1 + (n_samples + stage_2_pad - frame_size) / frame_step;
++    mel.n_samples = n_samples;
+     mel.data.resize(mel.n_mel * mel.n_len);
+ 
+     {
+@@ -3470,6 +3489,11 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+         return nullptr;
+     }
+ 
++    // Only a ggml built with the FP32 attention kernel says so; any other rounds the keys and values to F16.
++    if (ggml_backend_dev_t dev = ggml_backend_get_device(state->backends[0])) {
++        state->fp32_attention = ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_cuda_flash_attn_ext_f32") != nullptr;
++    }
++
+     // at this point, we don't know yet how many decoders will be used
+     // later during decoding, if more decoders are used, we will recreate the KV cache respectively
+     state->kv_self_n_dec = 1;
+@@ -4042,6 +4066,7 @@ int whisper_set_mel_with_state(
+ 
+     state->mel.n_len     = n_len;
+     state->mel.n_len_org = n_len;
++    state->mel.n_samples = n_len*WHISPER_HOP_LENGTH;
+     state->mel.n_mel     = n_mel;
+ 
+     state->mel.data.resize(n_len*n_mel);
+@@ -6881,6 +6906,7 @@ static void whisper_state_clear_vad(struct whisper_state * state) {
+     state->vad_segments.clear();
+     state->vad_mapping_table.clear();
+     state->has_vad_segments = false;
++    state->vad_n_samples = 0;
+ }
+ 
+ static bool whisper_vad(
+@@ -6895,6 +6921,7 @@ static bool whisper_vad(
+ 
+     // Clear any existing VAD state
+     whisper_state_clear_vad(state);
++    state->vad_n_samples = n_samples;
+ 
+     if (state->vad_context == nullptr) {
+         struct whisper_vad_context_params vad_ctx_params = whisper_vad_default_context_params();
