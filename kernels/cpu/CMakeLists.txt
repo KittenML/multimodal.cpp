@@ -55,8 +55,8 @@ if(MM_BUILD_TESTS)
   _vc_cpu_lib_flags(mm_cpu_tests)
   add_test(NAME mm_cpu_tests COMMAND mm_cpu_tests)
   set_tests_properties(mm_cpu_tests PROPERTIES LABELS cpu TIMEOUT 600)
-  if(MSVC)
-    # Preserve the exhaustive scalar FMA and thread-count cases under MSVC.
+  if(MSVC OR MM_SANITIZE)
+    # Preserve the exhaustive scalar FMA and thread-count cases under MSVC and the sanitizers.
     set_tests_properties(mm_cpu_tests PROPERTIES TIMEOUT 3600)
   endif()
   add_executable(mm_cpu_bench "${_vc_cpu_root}/tools/bench/cpu/mm_bench.cpp")

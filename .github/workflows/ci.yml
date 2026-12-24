@@ -36,7 +36,7 @@ jobs:
     # multimodal serve and the shared core.
     name: sanitizers (${{ matrix.preset }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +49,11 @@ jobs:
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build build/${{ matrix.preset }} --parallel 4
       - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300
+        env:
+          TSAN_OPTIONS: log_path=${{ github.workspace }}/tsan-report
+      # ctest shortens what the tests capture, so ThreadSanitizer writes its reports to files.
+      - if: failure()
+        run: cat tsan-report.* 2>/dev/null | head -2000
 
   kitten-cpu:
     runs-on: ubuntu-24.04
