@@ -50,6 +50,7 @@ It is slower. Send it with a request (`"publisher_precision": true`, or `--set p
 
 ## Limits
 
+- The server draws one picture at a time; further requests wait their turn for up to 60 seconds.
 - No reference pictures: image-to-image and inpainting are not ported.
 - LoRA, ControlNet and batches of prompts are not supported.
 - 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's

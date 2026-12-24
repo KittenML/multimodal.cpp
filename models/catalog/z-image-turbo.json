@@ -139,6 +139,7 @@
         "name": "z-image-turbo",
         "backend": "z-image",
         "max_inflight": 1,
+        "queue_timeout_ms": 60000,
         "identity": {
           "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
           "dtype": "bf16",
@@ -194,6 +195,7 @@
         "name": "z-image-turbo",
         "backend": "z-image",
         "max_inflight": 1,
+        "queue_timeout_ms": 60000,
         "identity": {
           "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
           "dtype": "fp32",
@@ -249,6 +251,7 @@
         "name": "z-image-turbo",
         "backend": "z-image",
         "max_inflight": 1,
+        "queue_timeout_ms": 60000,
         "identity": {
           "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
           "dtype": "fp16",
@@ -304,6 +307,7 @@
         "name": "z-image-turbo",
         "backend": "z-image",
         "max_inflight": 1,
+        "queue_timeout_ms": 60000,
         "identity": {
           "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
           "dtype": "q8_0",
@@ -359,6 +363,7 @@
         "name": "z-image-turbo",
         "backend": "z-image",
         "max_inflight": 1,
+        "queue_timeout_ms": 60000,
         "identity": {
           "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
           "dtype": "q4_k",
