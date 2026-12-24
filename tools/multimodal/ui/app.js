@@ -860,7 +860,7 @@ function show(kind) { // every kind shares one layout
 }
 function route() {
   const page = location.hash.slice(1);
-  S.page = page in PAGES && offered(PAGES[page][1]) ? page : "create";
+  S.page = page in PAGES && offered(PAGES[page][1]) ? page : pages()[0][0];
   S.asking = null;
   closeMenu();
   if (S.page !== "create") { quiet(); stopMic(); }
