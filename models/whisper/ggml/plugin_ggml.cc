@@ -459,6 +459,13 @@ class Instance final : public ModelInstance {
     output->max_audio_s = 1800;
   }
 
+  // whisper.cpp makes no frame from 40 samples or fewer, so detecting their language fails with a bare error code.
+  static Status long_enough(const std::string& language, size_t samples) {
+    if (language != "auto" || samples > 40) return Status::Ok();
+    return Status::Error(MM_ERR_INVALID_AUDIO,
+        "audio of 2.5 milliseconds or less is too short to detect its language; set the language", "audio");
+  }
+
   Status asr_submit(const RequestHandle& handle, const mm_asr_params& request) override {
     if (!request.audio || !request.audio_len || request.audio_len % sizeof(float))
       return Status::Error(MM_ERR_INVALID_AUDIO, "expected nonempty mono float32 PCM", "audio");
@@ -466,6 +473,7 @@ class Instance final : public ModelInstance {
     if (Status status = admit(handle, request, &job); !status.ok()) return status;
     if (request.audio_len / sizeof(float) > kMaxSamples)
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "maximum duration is 1800 seconds", "audio");
+    if (Status status = long_enough(job->language, request.audio_len / sizeof(float)); !status.ok()) return status;
     job->pcm.resize(request.audio_len / sizeof(float));
     std::memcpy(job->pcm.data(), request.audio, request.audio_len);
     for (float sample : job->pcm) {
@@ -515,6 +523,7 @@ class Instance final : public ModelInstance {
     auto job = std::move(found->second);
     streams_.erase(found);
     if (job->pcm.empty()) return Status::Error(MM_ERR_INVALID_AUDIO, "stream finalized without audio", "audio");
+    if (Status status = long_enough(job->language, job->pcm.size()); !status.ok()) return status;
     job->closed = true;
     queue_.push_back(std::move(job));
     ready_.notify_one();
