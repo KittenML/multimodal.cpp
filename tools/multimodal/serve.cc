@@ -160,7 +160,7 @@ class RunnerPool {
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
     double memory_gb = 0;
-    std::list<socket_t> waiters;
+    std::list<std::condition_variable> waiters;  // one each: with hundreds waiting, waking all of them costs more than the answer
     bool busy = false;
     int requests = 0;  // admitted to the runner; busy also covers an unload
     int seats = 1;     // requests the runner takes at once
@@ -179,7 +179,7 @@ class RunnerPool {
     Lease& operator=(const Lease&) = delete;
     RunnerPool& owner_;
     Slot* slot = nullptr;
-    std::optional<std::list<socket_t>::iterator> waiter;
+    std::optional<std::list<std::condition_variable>::iterator> waiter;
     bool selecting = false;
     int port = 0;
     fs::path log_path;
@@ -203,7 +203,7 @@ class RunnerPool {
     return lease;
   }
 
-  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, socket_t client,
+  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device,
                                std::shared_ptr<Lease> lease = {}) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     const std::string id = model.id + ":" + precision.tag;
@@ -220,7 +220,7 @@ class RunnerPool {
     slot.device = device.name;
     if (!open(slot) || !slot.waiters.empty()) {
       if (waiting_ >= queue_limit_) overloaded();
-      lease->waiter = slot.waiters.insert(slot.waiters.end(), client);
+      lease->waiter = slot.waiters.emplace(slot.waiters.end());
       ++waiting_;
     } else {
       slot.busy = true;
@@ -238,14 +238,14 @@ class RunnerPool {
     check_open();
     if (lease.waiter) {
       while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
-        changed_.wait_for(lock, disconnect_poll_interval);
+        (*lease.waiter)->wait_for(lock, disconnect_poll_interval);
       check_open();
       if (!wire::is_socket_alive(client))
         throw ServeError{499, "the client disconnected", "", "client_disconnected"};
       remove_waiter(lease);
       slot.busy = true;
       ++slot.requests;
-      changed_.notify_all();  // the next waiter may fit too
+      wake();  // the next waiter may fit too
     }
 
     // Two requests can find that the runner has died. Files that are being deleted load on no device.
@@ -263,7 +263,7 @@ class RunnerPool {
         ~Loaded() {
           if (!lock.owns_lock()) lock.lock();
           slot.loading = false;
-          pool.changed_.notify_all();
+          pool.wake();
         }
       } const loaded{*this, slot, lock};
       if (slot.runner) unload(slot, lock);
@@ -317,8 +317,9 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
-        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free.
-        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats + 4);
+        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free. Up to
+        // three places always leave one of the default four free, and more threads make a single request slower.
+        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats > 3 ? slot.seats + 4 : 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
@@ -377,7 +378,7 @@ class RunnerPool {
         slot.busy = true;
         unload(slot, lock);
         slot.busy = false;
-        changed_.notify_all();
+        wake();
       }
     }
     tell_shared(lock);
@@ -437,7 +438,7 @@ class RunnerPool {
     const auto release = wire::scope_exit([&] {
       lock.lock();
       removing_.erase(key);
-      changed_.notify_all();
+      wake();
     });
     action();
   }
@@ -492,7 +493,7 @@ class RunnerPool {
     --stopping_;
     slot.unloading = false;
     slot.memory_gb = 0;
-    changed_.notify_all();
+    wake();
   }
 
   // Unloads every idle runner whose slot passes `wanted` and returns their models.
@@ -510,7 +511,7 @@ class RunnerPool {
     for (auto* slot : victims) {
       unload(*slot, lock);
       slot->busy = false;
-      changed_.notify_all();
+      wake();
     }
     return ids;
   }
@@ -544,7 +545,7 @@ class RunnerPool {
         oldest->busy = true;
         unload(*oldest, lock);
         oldest->busy = false;
-        changed_.notify_all();
+        wake();
       } else if (stopping_) {
         changed_.wait(lock);
       } else {
@@ -556,6 +557,13 @@ class RunnerPool {
                          "retry after an active request finishes or raise --max-memory", "memory_busy"};
       }
     }
+  }
+
+  // Call it with the mutex held. The others in a queue only look every now and then whether their client is still there.
+  void wake() {
+    changed_.notify_all();
+    for (auto& [_, slot] : slots_)
+      if (!slot.waiters.empty()) slot.waiters.front().notify_one();
   }
 
   void remove_waiter(Lease& lease) {
@@ -575,7 +583,7 @@ class RunnerPool {
       slot.last_used = Clock::now();
       if (--slot.requests == 0) slot.busy = false;
     }
-    changed_.notify_all();
+    wake();
   }
 
   void check_open() const {
@@ -1240,13 +1248,22 @@ std::string voice_recording(const std::string& bytes) {
     return wav;
 }
 
-// A voice belongs to a person. A server on a network address does not list saved voices or speak with them.
+bool loopback_origin(std::string_view origin);
+
+// A page named with --allow-origin, rather than one served from this computer.
+bool named_page(const httplib::Request& request) {
+    return request.has_header("Origin") && !loopback_origin(request.get_header_value("Origin"));
+}
+
+// A voice belongs to a person. A server on a network address does not list saved voices or speak with them, and
+// neither does it for a page named with --allow-origin.
 bool saved_voices_on = true;
 
 // The recording and the words of the saved voice that `fields` names, for a model that copies voices.
-std::optional<std::pair<std::string, std::string>> saved_for(const Model& model, const json& fields) {
+std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Request& request, const Model& model,
+                                                             const json& fields) {
     auto voice = fields.find("voice");
-    if (!saved_voices_on || voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
+    if (!saved_voices_on || named_page(request) || voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
     const auto& id = voice->is_object() && voice->contains("id") ? voice->at("id") : *voice;
     const auto name = id.is_string() ? id.get<std::string>() : "";
     if (built_in_voice(model, name)) return std::nullopt;
@@ -1290,7 +1307,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     json fields = {{"model", model.server_model}};
 
     const auto copied = voice_fields(model);
-    if (const auto voice = saved_for(model, params)) {
+    if (const auto voice = saved_for(request, model, params)) {
         params.erase("voice");
         if (!inputs.contains(copied.audio)) {  // else the recording of this request comes first
             inputs[copied.audio] = httplib::detail::base64_encode(voice->first);
@@ -1491,7 +1508,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
     body.erase("device");
-    if (const auto voice = speech ? saved_for(model, body) : std::nullopt) {
+    if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
         if (!body.contains("reference_audio_b64")) {  // else the recording of this request comes first
@@ -1694,6 +1711,13 @@ private:
 
 class ProxyServer final : public httplib::Server {
 public:
+    std::vector<std::string> allowed_origins;  // --allow-origin, set before the server listens
+
+    bool origin_allowed(const std::string& origin) const {
+        return loopback_origin(origin) ||
+               std::find(allowed_origins.begin(), allowed_origins.end(), origin) != allowed_origins.end();
+    }
+
     ProxyServer() {
         new_task_queue = [] { return new httplib::ThreadPool(http_workers); };
         set_tcp_nodelay(true);
@@ -1706,10 +1730,10 @@ public:
             setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 #endif
         });
-        set_post_routing_handler([](const httplib::Request& request, httplib::Response& response) {
+        set_post_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
             // Added here because proxied responses replace the headers set during routing.
             const auto origin = request.get_header_value("Origin");
-            if (request.get_header_value_count("Origin") == 1 && loopback_origin(origin)) {
+            if (request.get_header_value_count("Origin") == 1 && origin_allowed(origin)) {
                 response.headers.erase("Access-Control-Allow-Origin");
                 response.set_header("Access-Control-Allow-Origin", origin);
                 response.set_header("Access-Control-Expose-Headers", "Retry-After");
@@ -2646,6 +2670,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   PullQueue pulls(files_dir);
   ProxyServer server;
   server.set_payload_max_length(max_recording_mb << 20);
+  server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
   const auto bound_authority = bound_host + ':' + std::to_string(args.port);
   bool local_only = true;
@@ -2662,9 +2687,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     if (req.get_header_value_count("Host") != 1 || host.empty() ||
         (local_only && !loopback_host(host) && !wire::case_ignore::equal(host_header, bound_host) &&
          !wire::case_ignore::equal(host_header, bound_authority)) ||
-        origin_headers > 1 || (origin_headers && !loopback_origin(req.get_header_value("Origin")))) {
+        origin_headers > 1 || (origin_headers && !server.origin_allowed(req.get_header_value("Origin")))) {
       return reject(403, "request Host or Origin is forbidden",
-                    "use the loopback server address and a loopback Origin", "forbidden_origin_or_host");
+                    "use the loopback server address, and a loopback Origin or one named with --allow-origin",
+                    "forbidden_origin_or_host");
     }
     const auto lengths = req.get_header_value_count("Content-Length");
     const auto encodings = req.get_header_value_count("Transfer-Encoding");
@@ -2897,7 +2923,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     json voices = json::array();
     for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
-    if (copies && saved_voices_on)
+    if (copies && saved_voices_on && !named_page(req))
       for (const auto& name : saved_voices())
         if (!names.contains(name)) voices.push_back({{"id", name}, {"name", name}, {"saved", true}});
     json_response(res, 200, {{"voices", std::move(voices)}});
@@ -2952,7 +2978,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto forward = map_request(req, *model, precision, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
-    auto lease = runners.admit(*model, precision, device, downstream_stream->socket(), std::move(session));
+    auto lease = runners.admit(*model, precision, device, std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto log_from_here = [](const fs::path& log) {
@@ -3046,6 +3072,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   };
   server.Post("/v1/models/unload", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
+      // Not allow_management: `multimodal stop` unloads over the network too.
+      if (named_page(req))
+        throw ServeError{403, "a page from another address cannot unload models", "run multimodal stop on the server",
+                         "forbidden_origin_or_host"};
       const auto selector = request_model(req);
       const auto [model, tag] = named(selector);
       if (!tag.empty() && !model->precisions.contains(std::string(tag))) {

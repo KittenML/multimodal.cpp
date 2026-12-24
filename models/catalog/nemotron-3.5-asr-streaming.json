@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true, "max_items": 16}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true, "max_items": 16}},
   "params": {
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "num_lookahead_tokens": {"type": "enum", "values": ["0", "1", "3", "6", "13"], "default": "3", "server": "control.num_lookahead_tokens"},

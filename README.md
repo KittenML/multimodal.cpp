@@ -50,7 +50,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 
 On Linux or macOS, install and generate `hello.wav`. For Windows, see the [Windows guide](docs/hardware/windows.md).
 
-The installer needs `curl`. The Linux downloads need glibc 2.38 or newer, for example Ubuntu 24.04; on older systems, [build from source](docs/build.md).
+The installer needs `curl`. The Linux CPU downloads need glibc 2.36 or newer, for example Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04; the CUDA and ROCm downloads, and every download up to v0.1.4, need 2.38. On older systems, [build from source](docs/build.md).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh

@@ -3,7 +3,7 @@
 ## What you need
 
 - 64-bit Linux on x86-64 with AVX2, or on ARM64 (NEON).
-- glibc 2.38 or newer: Raspberry Pi OS 13, Debian 13, Ubuntu 24.04 or later.
+- glibc 2.36 or newer: Debian 12, Raspberry Pi OS 12, Ubuntu 24.04 or later. Releases up to v0.1.4 need 2.38.
 - `curl`.
 
 No driver is needed. For an x86-64 CPU without AVX2, see [Build from source](../build.md#cpu).
