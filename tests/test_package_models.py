@@ -21,7 +21,7 @@ GAPS = {
     "macos-arm64-cpu": ARM | {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"},
     "windows-x64-cpu": WINDOWS,
     "windows-x64-cuda": WINDOWS | {"ltx-2.5-distilled"},
-    "android-arm64": ARM - {"indic-conformer-nemo-hi"} | {"mithi"},
+    "android-arm64": ARM - {"indic-conformer-nemo-hi", "ast-audioset", "nemotron-3.5-asr-streaming"} | {"mithi"},
 }
 
 
