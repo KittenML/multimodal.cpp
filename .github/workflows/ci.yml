@@ -56,6 +56,46 @@ jobs:
             -DMM_KITTEN_ASR_ROOT="$PWD/build/kitten-asr-sdk"
           cmake --build build/kitten-asr --parallel 2 --target multimodal-server
 
+  c-library:
+    # A package's C library used the way another program uses it: install a package with the stub models, build both
+    # examples with find_package, and run them.
+    name: c-library (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: macos-15
+            options: -DCMAKE_OSX_ARCHITECTURES=arm64 -DMM_CPU_ISA=NEON
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev patchelf
+      - if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install ninja boost nlohmann-json
+      - name: Install a package with the stub models
+        run: |
+          cmake --preset cpu -B build/runner -DMM_MODELS=stub -DMM_BUILD_TESTS=OFF -DMM_BUILD_CLI=OFF \
+            -DMM_INSTALL_RUNNER=stub ${{ matrix.options }}
+          cmake --build build/runner --parallel 3 --target multimodal-server
+          cmake --install build/runner --prefix "$PWD/build/package" --component MultimodalRunner
+          cmake --preset cpu -B build/cli -DMM_MODELS=stub -DMM_BUILD_TESTS=OFF -DMM_BUILD_SERVER=OFF \
+            ${{ matrix.options }}
+          cmake --build build/cli --parallel 3 --target multimodal
+          cmake --install build/cli --prefix "$PWD/build/package" --component MultimodalCLI
+      - name: Build and run the C examples from that package
+        run: |
+          cmake -S examples/c -B build/examples -DCMAKE_PREFIX_PATH="$PWD/build/package" \
+            -DTRANSCRIBE_RUNNER=stub -DSPEAK_RUNNER=stub
+          cmake --build build/examples
+          build/examples/speak stub-tts - "Hello" build/speech.wav
+          python3 -c 'import wave; w = wave.open("build/silence.wav", "wb"); w.setparams((1, 2, 16000, 0, "NONE", "")); w.writeframes(bytes(32000))'
+          build/examples/transcribe stub-asr - build/silence.wav | grep -x "stub transcript: 16000 samples at 16000 Hz"
+
   windows-cpu:
     runs-on: windows-2022
     steps:

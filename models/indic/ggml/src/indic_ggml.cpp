@@ -34,6 +34,7 @@
 #include "ggml.h"
 #include "gguf.h"
 #include "vc/cpu/kernels.h"
+#include "vc/ggml_backends.h"
 #if defined(__AVX2__) && defined(__FMA__)
 #include "vmath_avx2.h"  // kernels/cpu/turbo: exp256
 #endif
@@ -235,8 +236,7 @@ struct GgmlAsr::Impl {
 
   void init_backends() {
 #ifdef MM_INDIC_LOAD_GGML_BACKENDS
-    static std::once_flag backend_registration;
-    std::call_once(backend_registration, [] { ggml_backend_load_all(); });
+    vc::load_ggml_backends();
 #endif
     const bool want_gpu = cfg.device_kind == 1 || cfg.device_kind == 2 || cfg.device_kind == 4;  // CUDA, HIP, Metal
     if (want_gpu) {

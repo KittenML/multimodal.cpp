@@ -211,7 +211,7 @@ See the [HTTP API reference](docs/server.md) for every route, field and streamin
 
 ## Documentation
 
-[Install](docs/install.md) · [Hardware guides](#run-on-your-hardware) · [CLI reference](docs/cli.md) · [HTTP API](docs/server.md) · [Local page](docs/ui.md) · [Build from source](docs/build.md) · [Benchmarks](docs/benchmarks.md) · [Licences](docs/licences.md) · [Third-party notices](NOTICE) · [Contributing](CONTRIBUTING.md)
+[Install](docs/install.md) · [Hardware guides](#run-on-your-hardware) · [CLI reference](docs/cli.md) · [HTTP API](docs/server.md) · [C library](docs/library.md) · [Local page](docs/ui.md) · [Build from source](docs/build.md) · [Benchmarks](docs/benchmarks.md) · [Licences](docs/licences.md) · [Third-party notices](NOTICE) · [Contributing](CONTRIBUTING.md)
 
 ## Roadmap
 

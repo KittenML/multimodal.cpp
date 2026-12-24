@@ -36,6 +36,7 @@
 #include "whisper.h"
 #include "context_memory.h"
 #include "segment_text.h"
+#include "vc/ggml_backends.h"
 #include "word_timing.h"
 
 namespace vc::whisper {
@@ -363,8 +364,7 @@ Status no_memory(const ModelSource& source, const std::string& what, uint64_t ne
 
 Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
 #ifdef MM_WHISPER_LOAD_GGML_BACKENDS
-  static std::once_flag backends;
-  std::call_once(backends, [] { ggml_backend_load_all(); });
+  vc::load_ggml_backends();
 #endif
   const std::filesystem::path model = model_file(load.pack);
   if (!std::filesystem::is_regular_file(model))

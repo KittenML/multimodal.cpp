@@ -9,6 +9,12 @@ if(TARGET multimodal AND NOT MM_INSTALL_RUNNER)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/models/catalog"
       DESTINATION share/multimodal COMPONENT MultimodalCLI FILES_MATCHING PATTERN "*.json")
   endif()
+  # What another program needs to link a runner's libmultimodal (docs/library.md).
+  if(NOT WIN32 AND NOT ANDROID)
+    install(FILES "${PROJECT_SOURCE_DIR}/core/include/multimodal.h" DESTINATION include COMPONENT MultimodalCLI)
+    install(FILES "${PROJECT_SOURCE_DIR}/cmake/multimodalConfig.cmake" DESTINATION lib/cmake/multimodal
+      COMPONENT MultimodalCLI)
+  endif()
 endif()
 
 if(MSVC AND (MM_INSTALL_RUNNER OR TARGET multimodal))
