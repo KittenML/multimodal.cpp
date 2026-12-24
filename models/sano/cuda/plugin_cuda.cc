@@ -12,7 +12,7 @@
 //
 // desc.pack: the weight pack directory (tools/convert_pack.py: weights.fp16.bin, index.tsv, config.tsv); desc.sha256
 // (optional) is checked against the pack's weights_sha256. desc.options_json (all optional):
-//   "espeak_library": "<pack>/libespeak-ng.so"   "espeak_data": "<pack>/espeak-ng-data"
+//   "espeak_library": the pack's, else the package's, else the system's   "espeak_data": "<pack>/espeak-ng-data"
 //   "arith": "fast" | "exact"     "max_batch": 64     "max_frames": 16384
 //   "spin_us": 1000              GPU thread polls this long before sleeping (0 = plain condition-variable waits)
 //   "gpu_workers": 1             GPU threads, each with its own engine (CUDA stream + buffers): with 2, one batch's
@@ -673,8 +673,10 @@ Status load_cuda(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   if (pack_dir.empty()) return Status::Error(MM_ERR_INVALID_ARGUMENT, "sano needs desc.pack (weight pack directory)", "pack");
   auto str = [&](const char* key, const std::string& dflt) { return ::sano::json::get_string(opt, key).value_or(dflt); };
   auto num = [&](const char* key, double dflt) { return ::sano::json::get_number(opt, key).value_or(dflt); };
-  const std::string espeak_lib = str("espeak_library", pack_dir + "/libespeak-ng.so");
-  const std::string espeak_data = vc::resolve_espeak_data(str("espeak_data", pack_dir + "/espeak-ng-data"));
+  std::string espeak_lib = str("espeak_library", "");
+  std::string espeak_data = vc::resolve_espeak_data(str("espeak_data", pack_dir + "/espeak-ng-data"));
+  if (espeak_lib.empty()) espeak_lib = vc::default_espeak_library(pack_dir + "/libespeak-ng.so", espeak_data);
+  if (espeak_lib.empty()) espeak_lib = "libespeak-ng.so.1";
   const std::string arith = str("arith", "fast");
   if (arith != "exact" && arith != "fast")
     return Status::Error(MM_ERR_INVALID_ARGUMENT, "arith must be exact or fast", "options_json");
