@@ -22,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -45,7 +46,9 @@ namespace mm {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-volatile std::sig_atomic_t stop_requested = 0;
+// Set by signal handlers and read by other threads: volatile does not cover that, a lock-free atomic does.
+std::atomic<int> stop_requested{0};
+static_assert(std::atomic<int>::is_always_lock_free);
 
 void on_interrupt(int) { stop_requested = 1; }
 bool interrupted() { return stop_requested != 0; }
@@ -921,7 +924,7 @@ int main(int argc, char** argv) {
     }
     std::signal(SIGINT, on_interrupt);
     if (options.command == "listen")  // Ctrl-C ends the listening; a second one does not wait for the last words
-      std::signal(SIGINT, [](int) { if (stop_requested) std::_Exit(130); stop_requested = 1; });
+      std::signal(SIGINT, [](int) { if (stop_requested.exchange(1)) std::_Exit(130); });
     std::signal(SIGTERM, on_interrupt);
 #ifdef SIGBREAK
     std::signal(SIGBREAK, on_interrupt);
