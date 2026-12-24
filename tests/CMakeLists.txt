@@ -24,6 +24,7 @@ mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../mod
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
+mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 if(WIN32)
@@ -126,6 +127,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)
+  add_test(NAME mm_package_models COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_package_models.py")
+  set_tests_properties(mm_package_models PROPERTIES LABELS cpu)
   add_test(NAME mm_package_release COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_package_release.py")
   set_tests_properties(mm_package_release PROPERTIES LABELS cpu)

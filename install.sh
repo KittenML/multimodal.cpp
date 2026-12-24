@@ -286,7 +286,10 @@ extract_archive "$archive"
 # The program must start before it replaces a working install. --help, because v0.1.0 and v0.1.1 have no --version.
 if ! "$installed/bin/multimodal" --help >/dev/null </dev/null; then
     case "$platform" in
-        linux-*) needs='Linux packages need a 64-bit system with glibc 2.38 or newer: Raspberry Pi OS 13, Debian 13, Ubuntu 24.04' ;;
+        linux-*)
+            needs='Linux CPU packages need a 64-bit system with glibc 2.36 or newer (Debian 12, Raspberry Pi OS 12, Ubuntu 24.04); releases up to v0.1.4 need 2.38'
+            [ "$backend" = cpu ] ||
+                needs='CUDA and ROCm packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04); on an older system, pass --backend cpu' ;;
         macos-*) needs='macOS packages need macOS 15 or later' ;;
         *) needs='Android packages need Android 10 or newer' ;;
     esac
