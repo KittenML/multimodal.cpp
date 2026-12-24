@@ -8,6 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
+| Ryzen 5 3600X CPU | 16-bit | Multimodal.cpp<br>audio.cpp | **11.8 s**<br>19.6 s | **2.63 GiB**<br>3.53 GiB | 0<br>0 |
 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp | – | 3.98 GiB<br>**3.60 GiB** | – |
 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 844 ms<br>**749 ms**<br>8.63 s | **2.48 GiB**<br>2.95 GiB<br>3.33 GiB | 3<br>**4**<br>0 |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **744 ms**<br>981 ms<br>2.90 s | 4.08 GiB<br>4.13 GiB<br>5.84 GiB | **8**<br>2<br>0 |

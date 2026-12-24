@@ -59,6 +59,19 @@ jobs:
         run: |
           if compgen -G 'sanitizer-report.*' >/dev/null; then cat sanitizer-report.* | head -2000; exit 1; fi
 
+  fuzz:
+    # The two libFuzzer targets under AddressSanitizer and UBSan, a short run each on every change. A crash prints
+    # the input that caused it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev
+      - run: cmake --preset cpu -B build/fuzz -DMM_MODELS=stub -DMM_SERVER_FUZZ=ON -DMM_SANITIZE=address -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+      - run: cmake --build build/fuzz --target mm_fuzz_parsers mm_fuzz_abi --parallel 4
+      - run: build/fuzz/bin/mm_fuzz_parsers -max_total_time=120 -print_final_stats=1
+      - run: build/fuzz/bin/mm_fuzz_abi -max_total_time=120 -max_len=4096 -print_final_stats=1
+
   kitten-cpu:
     runs-on: ubuntu-24.04
     steps:
