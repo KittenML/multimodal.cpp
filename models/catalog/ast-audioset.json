@@ -73,14 +73,17 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -98,6 +101,95 @@
         "revision": "f826b80d28226b62986cc218e5cec390b1096902",
         "dtype": "f32",
         "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 3}}
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "darwin-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "AST-AudioSet-GGUF/ast-audioset-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "ast-audioset",
+        "backend": "multimodal",
+        "pack": "$file:AST-AudioSet-GGUF/ast-audioset-f16.gguf",
+        "revision": "f826b80d28226b62986cc218e5cec390b1096902",
+        "dtype": "fp16",
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 3}}
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "AST-AudioSet-GGUF/ast-audioset-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "ast-audioset",
+        "backend": "multimodal",
+        "pack": "$file:AST-AudioSet-GGUF/ast-audioset-bf16.gguf",
+        "revision": "f826b80d28226b62986cc218e5cec390b1096902",
+        "dtype": "bf16",
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 3}}
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "darwin-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "AST-AudioSet-GGUF/ast-audioset-q8_0.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "ast-audioset",
+        "backend": "multimodal",
+        "pack": "$file:AST-AudioSet-GGUF/ast-audioset-q8_0.gguf",
+        "revision": "f826b80d28226b62986cc218e5cec390b1096902",
+        "dtype": "mixed",
+        "quant": "q8_0",
         "$backend": {"cuda": {"max_inflight": 3}}
       }
     }
