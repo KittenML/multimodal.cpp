@@ -72,7 +72,7 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("GLIBC_2.38 not found", result.stderr)
             self.assertIn("error: multimodal v2 does not start on this system", result.stderr)
-            self.assertIn("glibc 2.38 or newer", result.stderr)
+            self.assertIn("glibc 2.36 or newer", result.stderr)
             self.assertNotIn("installed", result.stdout)
             self.assertEqual(os.readlink(link), working)
             self.assertEqual([path.name.split("-")[0] for path in releases.iterdir()], ["v1"])
