@@ -129,6 +129,13 @@ std::string exact_origin(std::string origin) {
       origin.find_first_of("/?#* ", scheme + 3) != std::string::npos)
     usage("--allow-origin takes one origin, not '" + origin + "'",
           "give it as the browser sends it, such as chrome-extension://ID or https://app.example.com");
+  // A browser writes a web address in lower case and leaves out its usual port.
+  if (origin.starts_with("http://") || origin.starts_with("https://") || origin.starts_with("HTTP")) {
+    std::transform(origin.begin(), origin.end(), origin.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string_view usual = origin.starts_with("https://") ? ":443" : ":80";
+    if (origin.ends_with(usual)) origin.resize(origin.size() - usual.size());
+  }
   return origin;
 }
 

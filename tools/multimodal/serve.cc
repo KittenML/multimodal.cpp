@@ -1247,13 +1247,22 @@ std::string voice_recording(const std::string& bytes) {
     return wav;
 }
 
-// A voice belongs to a person. A server on a network address does not list saved voices or speak with them.
+bool loopback_origin(std::string_view origin);
+
+// A page named with --allow-origin, rather than one served from this computer.
+bool named_page(const httplib::Request& request) {
+    return request.has_header("Origin") && !loopback_origin(request.get_header_value("Origin"));
+}
+
+// A voice belongs to a person. A server on a network address does not list saved voices or speak with them, and
+// neither does it for a page named with --allow-origin.
 bool saved_voices_on = true;
 
 // The recording and the words of the saved voice that `fields` names, for a model that copies voices.
-std::optional<std::pair<std::string, std::string>> saved_for(const Model& model, const json& fields) {
+std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Request& request, const Model& model,
+                                                             const json& fields) {
     auto voice = fields.find("voice");
-    if (!saved_voices_on || voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
+    if (!saved_voices_on || named_page(request) || voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
     const auto& id = voice->is_object() && voice->contains("id") ? voice->at("id") : *voice;
     const auto name = id.is_string() ? id.get<std::string>() : "";
     if (built_in_voice(model, name)) return std::nullopt;
@@ -1297,7 +1306,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     json fields = {{"model", model.server_model}};
 
     const auto copied = voice_fields(model);
-    if (const auto voice = saved_for(model, params)) {
+    if (const auto voice = saved_for(request, model, params)) {
         params.erase("voice");
         if (!inputs.contains(copied.audio)) {  // else the recording of this request comes first
             inputs[copied.audio] = httplib::detail::base64_encode(voice->first);
@@ -1498,7 +1507,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
     body.erase("device");
-    if (const auto voice = speech ? saved_for(model, body) : std::nullopt) {
+    if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
         if (!body.contains("reference_audio_b64")) {  // else the recording of this request comes first
@@ -2913,7 +2922,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     json voices = json::array();
     for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
-    if (copies && saved_voices_on)
+    if (copies && saved_voices_on && !named_page(req))
       for (const auto& name : saved_voices())
         if (!names.contains(name)) voices.push_back({{"id", name}, {"name", name}, {"saved", true}});
     json_response(res, 200, {{"voices", std::move(voices)}});
@@ -3062,6 +3071,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   };
   server.Post("/v1/models/unload", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
+      // Not allow_management: `multimodal stop` unloads over the network too.
+      if (named_page(req))
+        throw ServeError{403, "a page from another address cannot unload models", "run multimodal stop on the server",
+                         "forbidden_origin_or_host"};
       const auto selector = request_model(req);
       const auto [model, tag] = named(selector);
       if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
