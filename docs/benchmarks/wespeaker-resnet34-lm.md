@@ -1,0 +1,18 @@
+# WeSpeaker ResNet34-LM benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/wespeaker.md)
+
+![Results of WeSpeaker ResNet34-LM on each device, for every engine](wespeaker-resnet34-lm.png)
+
+## All results
+
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
+|---|---|---|---|---|---|---|
+| EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **67.3 ms**<br>838 ms<br>127 ms<br>458 ms | **223 MiB**<br>417 MiB<br>556 MiB<br>895 MiB | 272<br>23<br>184<br>**275** | **0.2 s**<br>0.4 s<br>3.8 s<br>13.2 s |
+| EPYC 9V74 CPU | 30 s clip, 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **129 ms**<br>1.57 s<br>222 ms<br>895 ms | – | – | – |
+| EPYC 9V74 CPU | 16-bit | Multimodal.cpp<br>PyTorch | **45.6 ms**<br>495 ms | **206 MiB**<br>851 MiB | **394**<br>265 | **0.2 s**<br>12.1 s |
+| EPYC 9V74 CPU | 30 s clip, 16-bit | Multimodal.cpp<br>PyTorch | **79.9 ms**<br>861 ms | – | – | – |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **14.8 ms**<br>62.2 ms<br>29.1 ms<br>17.6 ms | **535 MiB**<br>825 MiB<br>683 MiB<br>1.20 GiB | 2748<br>1638<br>**2784**<br>259 | 0.6 s<br>0.6 s<br>2.9 s<br>8.2 s |
+| NVIDIA RTX 4090 | 30 s clip, 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **23.1 ms**<br>107 ms<br>45.4 ms<br>28.6 ms | – | – | – |
+| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>PyTorch | **12.3 ms**<br>21.8 ms | **553 MiB**<br>1.15 GiB | **3187**<br>245 | **0.5 s**<br>8.8 s |
+| NVIDIA RTX 4090 | 30 s clip, 16-bit | Multimodal.cpp<br>PyTorch | **22.1 ms**<br>57.9 ms | – | – | – |

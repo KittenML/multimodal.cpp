@@ -23,9 +23,9 @@ class ConverterCLI(unittest.TestCase):
                 return subprocess.run([sys.executable, str(TOOL), str(output), str(source), *extra],
                                       capture_output=True, text=True, timeout=5)
 
-            bad = run('F16', '--tokenizer', str(root / 'missing.json'))
+            bad = run('F64', '--tokenizer', str(root / 'missing.json'))
             self.assertEqual(bad.returncode, 1)
-            self.assertEqual(bad.stderr, 'weight: unsupported dtype F16\n')
+            self.assertEqual(bad.stderr, 'weight: unsupported dtype F64\n')
             self.assertFalse(output.exists())
             good = run('BF16')
             self.assertEqual(good.returncode, 0, good.stderr)
