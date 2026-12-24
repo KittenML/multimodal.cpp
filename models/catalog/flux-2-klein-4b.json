@@ -157,10 +157,12 @@
     },
     "bf16": {
       "backends": [
+        "cpu",
         "cuda",
         "rocm"
       ],
       "default_on": [
+        "cpu",
         "cuda",
         "rocm"
       ],
@@ -193,6 +195,12 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
             }
           }
         }
@@ -318,6 +326,7 @@
     },
     "q8_0": {
       "backends": [
+        "cpu",
         "cuda",
         "rocm"
       ],
@@ -351,6 +360,12 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
             }
           }
         }
@@ -500,9 +515,12 @@
     "q4_k": {
       "backends": [
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
-      "default_on": [],
+      "default_on": [
+        "metal"
+      ],
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -532,6 +550,11 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
             }
           }
         }
