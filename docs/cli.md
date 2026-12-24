@@ -25,6 +25,14 @@ echo "Hello" | multimodal run kokoro -o hello.wav
 
 A single word that ends in an accepted file type, such as `notes.txt`, names a file. A missing one is an error. Text without spaces, as in Chinese or Japanese, counts as one word: pipe it if it ends this way.
 
+With `--play`, piped text is spoken as it arrives, one or more whole sentences at a time, so you can listen to a program while it is still writing:
+
+```sh
+your-program | multimodal run kokoro --play
+```
+
+The `.wav` file is written at the end and holds all of it. With `--json`, `run` waits for the whole text first.
+
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |

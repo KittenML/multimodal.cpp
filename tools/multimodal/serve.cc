@@ -160,7 +160,7 @@ class RunnerPool {
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
     double memory_gb = 0;
-    std::list<socket_t> waiters;
+    std::list<std::condition_variable> waiters;  // one each: with hundreds waiting, waking all of them costs more than the answer
     bool busy = false;
     int requests = 0;  // admitted to the runner; busy also covers an unload
     int seats = 1;     // requests the runner takes at once
@@ -179,7 +179,7 @@ class RunnerPool {
     Lease& operator=(const Lease&) = delete;
     RunnerPool& owner_;
     Slot* slot = nullptr;
-    std::optional<std::list<socket_t>::iterator> waiter;
+    std::optional<std::list<std::condition_variable>::iterator> waiter;
     bool selecting = false;
     int port = 0;
     fs::path log_path;
@@ -203,7 +203,7 @@ class RunnerPool {
     return lease;
   }
 
-  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, socket_t client,
+  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device,
                                std::shared_ptr<Lease> lease = {}) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     const std::string id = model.id + ":" + precision.tag;
@@ -220,7 +220,7 @@ class RunnerPool {
     slot.device = device.name;
     if (!open(slot) || !slot.waiters.empty()) {
       if (waiting_ >= queue_limit_) overloaded();
-      lease->waiter = slot.waiters.insert(slot.waiters.end(), client);
+      lease->waiter = slot.waiters.emplace(slot.waiters.end());
       ++waiting_;
     } else {
       slot.busy = true;
@@ -238,14 +238,14 @@ class RunnerPool {
     check_open();
     if (lease.waiter) {
       while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
-        changed_.wait_for(lock, disconnect_poll_interval);
+        (*lease.waiter)->wait_for(lock, disconnect_poll_interval);
       check_open();
       if (!wire::is_socket_alive(client))
         throw ServeError{499, "the client disconnected", "", "client_disconnected"};
       remove_waiter(lease);
       slot.busy = true;
       ++slot.requests;
-      changed_.notify_all();  // the next waiter may fit too
+      wake();  // the next waiter may fit too
     }
 
     // Two requests can find that the runner has died. Files that are being deleted load on no device.
@@ -263,7 +263,7 @@ class RunnerPool {
         ~Loaded() {
           if (!lock.owns_lock()) lock.lock();
           slot.loading = false;
-          pool.changed_.notify_all();
+          pool.wake();
         }
       } const loaded{*this, slot, lock};
       if (slot.runner) unload(slot, lock);
@@ -321,8 +321,9 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
-        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free.
-        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats + 4);
+        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free. Up to
+        // three places always leave one of the default four free, and more threads make a single request slower.
+        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats > 3 ? slot.seats + 4 : 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
@@ -381,7 +382,7 @@ class RunnerPool {
         slot.busy = true;
         unload(slot, lock);
         slot.busy = false;
-        changed_.notify_all();
+        wake();
       }
     }
     tell_shared(lock);
@@ -441,7 +442,7 @@ class RunnerPool {
     const auto release = wire::scope_exit([&] {
       lock.lock();
       removing_.erase(key);
-      changed_.notify_all();
+      wake();
     });
     action();
   }
@@ -496,7 +497,7 @@ class RunnerPool {
     --stopping_;
     slot.unloading = false;
     slot.memory_gb = 0;
-    changed_.notify_all();
+    wake();
   }
 
   // Unloads every idle runner whose slot passes `wanted` and returns their models.
@@ -514,7 +515,7 @@ class RunnerPool {
     for (auto* slot : victims) {
       unload(*slot, lock);
       slot->busy = false;
-      changed_.notify_all();
+      wake();
     }
     return ids;
   }
@@ -548,7 +549,7 @@ class RunnerPool {
         oldest->busy = true;
         unload(*oldest, lock);
         oldest->busy = false;
-        changed_.notify_all();
+        wake();
       } else if (stopping_) {
         changed_.wait(lock);
       } else {
@@ -560,6 +561,13 @@ class RunnerPool {
                          "retry after an active request finishes or raise --max-memory", "memory_busy"};
       }
     }
+  }
+
+  // Call it with the mutex held. The others in a queue only look every now and then whether their client is still there.
+  void wake() {
+    changed_.notify_all();
+    for (auto& [_, slot] : slots_)
+      if (!slot.waiters.empty()) slot.waiters.front().notify_one();
   }
 
   void remove_waiter(Lease& lease) {
@@ -579,7 +587,7 @@ class RunnerPool {
       slot.last_used = Clock::now();
       if (--slot.requests == 0) slot.busy = false;
     }
-    changed_.notify_all();
+    wake();
   }
 
   void check_open() const {
@@ -2956,7 +2964,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto forward = map_request(req, *model, precision, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
-    auto lease = runners.admit(*model, precision, device, downstream_stream->socket(), std::move(session));
+    auto lease = runners.admit(*model, precision, device, std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto log_from_here = [](const fs::path& log) {

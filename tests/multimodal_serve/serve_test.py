@@ -172,7 +172,7 @@ class Router:
             path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
             for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"],
-                                           "server_config": {"kind": "speech", "max_inflight": 2}}),
+                                           "server_config": {"kind": "speech", "max_inflight": 4}}),
                                   ("flux", {"backends": ["cpu", "cuda"], "runner": "not-installed"})):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text())
@@ -611,6 +611,8 @@ def two_seats(router):
         for request in (*held, waiting):
             request.result(timeout=4)
     assert len(router.starts("flux")) == 1
+    threads = (router.state / "threads-fake-image").read_text()
+    assert threads == "4", f"two places, {threads} network threads"
     print("The runner had two requests at once and the third one waited")
 
 
@@ -640,7 +642,7 @@ def cpu_seats(router):
 
 
 def devices_seats(router):
-    """A speech model that takes two requests gets both at once on a graphics card and one after the other on the processor."""
+    """A speech model with four places gets two requests at once on a graphics card and one after the other on the processor."""
     release = router.state / "release"
     for device, together in (("cuda:0", True), ("cpu", False)):
         release.unlink(missing_ok=True)
@@ -652,10 +654,10 @@ def devices_seats(router):
             release.touch()
             assert bool(done) == together, f"{device}: the second request {'waited' if together else 'did not wait'}"
             threads = (router.state / "threads-fake-tts").read_text()
-            assert threads == ("6" if together else "4"), f"{device}: {threads} network threads"
+            assert threads == ("8" if together else "4"), f"{device}: {threads} network threads"
             assert response.read() == b"last"
             expect_ok(second.result(timeout=4))
-    print("A speech model with two seats took two requests at once on a GPU and one at a time on the processor")
+    print("A speech model with four seats took two requests at once on a GPU and one at a time on the processor")
 
 
 def overload(router):
