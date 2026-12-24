@@ -62,7 +62,7 @@ multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
 multimodal run ast-audioset:q8_0 speech.wav
 ```
 
-It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`.
+It runs on Linux x86-64, on a CPU or with CUDA, and on Apple silicon Macs, on the CPU or with Metal; `bf16` on a Mac needs Metal. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`. Metal multiplies matrices in 16-bit.
 
 The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
 

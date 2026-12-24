@@ -73,14 +73,17 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -104,11 +107,13 @@
     "f16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -132,7 +137,8 @@
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -160,11 +166,13 @@
     "q8_0": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
