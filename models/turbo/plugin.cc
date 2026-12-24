@@ -9,12 +9,6 @@
 #include "vc/registry.h"
 #include "../../core/src/registry/json_lite.h"
 
-#ifdef MM_TURBO_HAS_CLONE
-namespace vc::turbo {
-Status load_clone(const LoadContext& ctx, bool sentence_streaming, std::unique_ptr<ModelInstance>* out);
-}
-#endif
-
 namespace {
 
 class TurboPlugin final : public vc::ModelPlugin {
@@ -27,20 +21,6 @@ class TurboPlugin final : public vc::ModelPlugin {
     std::string error;
     if (!vc::json::parse(ctx.options_json.empty() ? "{}" : ctx.options_json, &options, &error) || !options.is_object())
       return vc::Status::Error(MM_ERR_INVALID_REQUEST, "invalid Chatterbox Turbo options: " + error, "options");
-    if (const auto* option = options.get("onnx_clone")) {
-      if (!option->is_bool())
-        return vc::Status::Error(MM_ERR_INVALID_REQUEST, "onnx_clone must be a boolean", "onnx_clone");
-      if (option->b) {
-#ifdef MM_TURBO_HAS_CLONE
-        const auto* streaming = options.get("sentence_streaming");
-        if (streaming && !streaming->is_bool())
-          return vc::Status::Error(MM_ERR_INVALID_REQUEST, "sentence_streaming must be a boolean", "sentence_streaming");
-        return vc::turbo::load_clone(ctx, streaming && streaming->b, out);
-#else
-        return vc::Status::Error(MM_ERR_NO_BACKEND, "this build lacks the Chatterbox Turbo ONNX clone SDK", "onnx_clone");
-#endif
-      }
-    }
     // The hand-tuned routes read F32, F16, Q8_0 and I32 tensors; BF16, Q4_K and the like go through the GGML graph route.
     const bool native_float_packs = ctx.device_kind == MM_DEVICE_CUDA || ctx.device_kind == MM_DEVICE_HIP;
     vc::Status fallback;

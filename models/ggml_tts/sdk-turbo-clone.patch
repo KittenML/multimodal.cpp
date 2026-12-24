@@ -1,0 +1,403 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7900e6c..5416621 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2859,6 +2859,7 @@ audiocpp_add_model(chatterbox_turbo
+         engine/community_models/chatterbox_turbo/loader.h
+     LOADERS
+         engine::community_models::chatterbox_turbo::make_chatterbox_turbo_loader
++    DEPENDS chatterbox
+ )
+ 
+ audiocpp_add_model(ace_step
+diff --git a/include/engine/community_models/chatterbox_turbo/session.h b/include/engine/community_models/chatterbox_turbo/session.h
+index 96d8403..949e2d1 100644
+--- a/include/engine/community_models/chatterbox_turbo/session.h
++++ b/include/engine/community_models/chatterbox_turbo/session.h
+@@ -3,6 +3,7 @@
+ #include "engine/framework/runtime/session_base.h"
+ #include "engine/community_models/chatterbox_turbo/assets.h"
+ #include "engine/community_models/chatterbox_turbo/tts.h"
++#include "engine/models/chatterbox/conditionals.h"
+ 
+ #include <memory>
+ #include <string>
+@@ -26,9 +27,15 @@ public:
+     runtime::TaskResult run(const runtime::TaskRequest & request) override;
+ 
+ private:
++    const ChatterboxTurboVoice & clone_voice(const runtime::AudioBuffer & reference);
++
+     runtime::TaskSpec task_;
+     std::shared_ptr<const ChatterboxTurboAssets> assets_;
+     std::unique_ptr<ChatterboxTurboTTSComponent> component_;
++    std::string clone_gguf_;
++    std::unique_ptr<engine::models::chatterbox::ChatterboxConditionalsComponent> encoders_;
++    runtime::AudioBuffer reference_;
++    ChatterboxTurboVoice voice_;
+ };
+ 
+ }  // namespace engine::community_models::chatterbox_turbo
+diff --git a/include/engine/community_models/chatterbox_turbo/t3_turbo_types.h b/include/engine/community_models/chatterbox_turbo/t3_turbo_types.h
+index 20401f0..584fe54 100644
+--- a/include/engine/community_models/chatterbox_turbo/t3_turbo_types.h
++++ b/include/engine/community_models/chatterbox_turbo/t3_turbo_types.h
+@@ -83,6 +83,8 @@ struct T3TurboGenerateRequest {
+     int64_t top_k = 1000;
+     float repetition_penalty = 1.2f;
+     uint32_t seed = 0;
++    // Build the conditioning prefix with one batched pass instead of one decode step per position.
++    bool batched_prefix = false;
+ };
+ 
+ struct T3TurboGenerateOutputs {
+diff --git a/include/engine/community_models/chatterbox_turbo/tts.h b/include/engine/community_models/chatterbox_turbo/tts.h
+index 291796e..91e5eca 100644
+--- a/include/engine/community_models/chatterbox_turbo/tts.h
++++ b/include/engine/community_models/chatterbox_turbo/tts.h
+@@ -21,13 +21,21 @@ struct ChatterboxTurboGenerateConfig {
+     float repetition_penalty = 1.2f;
+     int64_t max_new_tokens = 1000;
+     uint32_t seed = 0;
++    bool batched_prefix = false;  // one forward for the voice prefix instead of one step per position
+     // exaggeration/cfg_weight/min_p from the base Chatterbox request surface are accepted but
+     // ignored for Turbo (matches upstream tts_turbo.py's logger.warning(...ignored...)); no
+     // fields here since this MVP path only drives the built-in voice (see ChatterboxTurboAssets).
+ };
+ 
++// A voice taken from reference audio, in place of the built-in one.
++struct ChatterboxTurboVoice {
++    std::vector<float> speaker_embedding;
++    std::vector<int32_t> cond_prompt_speech_tokens;
++    engine::codecs::s3gen::S3GenConditioning ref_dict;
++};
++
+ // Orchestrates the full Turbo TTS pipeline (T3 GPT2 backbone -> S3Gen meanflow decoder -> HiFT
+-// vocoder) using only the built-in default voice baked into the T3 GGUF's `conds.*` tensors.
++// vocoder). Without a voice it uses the built-in one from the T3 GGUF's `conds.*` tensors.
+ class ChatterboxTurboTTSComponent {
+ public:
+     ChatterboxTurboTTSComponent(
+@@ -36,7 +44,8 @@ public:
+ 
+     engine::codecs::s3gen::S3GenInferenceOutputs generate(
+         const std::string & text,
+-        const ChatterboxTurboGenerateConfig & config) const;
++        const ChatterboxTurboGenerateConfig & config,
++        const ChatterboxTurboVoice * voice = nullptr) const;
+ 
+ private:
+     std::shared_ptr<const ChatterboxTurboAssets> assets_;
+diff --git a/include/engine/models/chatterbox/components.h b/include/engine/models/chatterbox/components.h
+index f33bbdf..2dafd2c 100644
+--- a/include/engine/models/chatterbox/components.h
++++ b/include/engine/models/chatterbox/components.h
+@@ -43,13 +43,13 @@ struct TokenizerOutputs {
+ 
+ struct VoiceEncoderConfig {
+     int64_t sample_rate = 16000;
+-    int64_t n_fft = 512;
++    int64_t n_fft = 400;
+     int64_t win_size = 400;
+     int64_t hop_size = 160;
+     int64_t num_mels = 40;
+     int64_t partial_frames = 160;
+-    int64_t partial_rate = 1;
+-    float min_coverage = 0.75F;
++    double partial_rate = 1.3;
++    float min_coverage = 0.8F;
+     int64_t hidden_size = 256;
+     int64_t speaker_embed_size = 256;
+     bool final_relu = true;
+diff --git a/model_specs/chatterbox_turbo.json b/model_specs/chatterbox_turbo.json
+index 721f756..d23acd2 100644
+--- a/model_specs/chatterbox_turbo.json
++++ b/model_specs/chatterbox_turbo.json
+@@ -72,6 +72,12 @@
+       }
+     ],
+     "session": [
++      {
++        "name": "clone_gguf",
++        "type": "string",
++        "description": "GGUF with the voice encoder, speech tokenizer and speaker encoder. Lets a request pass reference audio.",
++        "required": false
++      },
+       {
+         "name": "apple_cpu_sgemm",
+         "type": "bool",
+diff --git a/src/community_models/chatterbox_turbo/session.cpp b/src/community_models/chatterbox_turbo/session.cpp
+index 956b585..b661bf3 100644
+--- a/src/community_models/chatterbox_turbo/session.cpp
++++ b/src/community_models/chatterbox_turbo/session.cpp
+@@ -7,6 +7,9 @@
+ #include "engine/framework/text/chunking.h"
+ 
+ #include <stdexcept>
++#ifdef _OPENMP
++#include <omp.h>
++#endif
+ 
+ namespace engine::community_models::chatterbox_turbo {
+ 
+@@ -61,7 +64,8 @@ ChatterboxTurboSession::ChatterboxTurboSession(
+     runtime::TaskSpec task,
+     runtime::SessionOptions options,
+     std::shared_ptr<const ChatterboxTurboAssets> assets)
+-    : RuntimeSessionBase(with_apple_cpu_sgemm(std::move(options))), task_(std::move(task)), assets_(std::move(assets)) {
++    : RuntimeSessionBase(with_apple_cpu_sgemm(options)), task_(std::move(task)), assets_(std::move(assets)) {
++    clone_gguf_ = runtime::find_option(options.options, {"chatterbox_turbo.clone_gguf"}).value_or("");
+     if (!assets_) {
+         throw std::runtime_error("Chatterbox Turbo session requires assets");
+     }
+@@ -91,10 +95,10 @@ void ChatterboxTurboSession::prepare(const runtime::SessionPreparationRequest &
+     if (!request.text.has_value() || request.text->text.empty()) {
+         throw std::runtime_error("Chatterbox Turbo prepare requires text input");
+     }
+-    if (request.voice.has_value() && request.voice->speaker.has_value() && request.voice->speaker->audio.has_value()) {
++    if (request.voice.has_value() && request.voice->speaker.has_value() && request.voice->speaker->audio.has_value() &&
++        clone_gguf_.empty()) {
+         throw std::runtime_error(
+-            "Chatterbox Turbo does not support custom voice cloning (only the built-in default voice) "
+-            "-- omit the speaker reference audio to use the built-in voice");
++            "Chatterbox Turbo needs the session option chatterbox_turbo.clone_gguf to clone a reference voice");
+     }
+     if (!component_) {
+         component_ = std::make_unique<ChatterboxTurboTTSComponent>(assets_, execution_context());
+@@ -102,20 +106,67 @@ void ChatterboxTurboSession::prepare(const runtime::SessionPreparationRequest &
+     mark_prepared();
+ }
+ 
++const ChatterboxTurboVoice & ChatterboxTurboSession::clone_voice(const runtime::AudioBuffer & reference) {
++    namespace base = engine::models::chatterbox;
++    if (encoders_ && reference.sample_rate == reference_.sample_rate && reference.channels == reference_.channels &&
++        reference.samples == reference_.samples) {
++        return voice_;
++    }
++    if (reference.sample_rate <= 0 || reference.channels <= 0 ||
++        reference.samples.size() <= static_cast<size_t>(5) * reference.sample_rate * reference.channels) {
++        throw std::runtime_error("Chatterbox Turbo reference audio must be longer than 5 seconds");
++    }
++    if (!encoders_) {
++        std::shared_ptr<const engine::assets::TensorSource> source =
++            engine::assets::open_tensor_source(clone_gguf_);
++        // tts_turbo.py: ENC_COND_LEN 15 s, DEC_COND_LEN 10 s, speech_cond_prompt_len 375.
++        base::ChatterboxPromptPrepConfig prompt;
++        prompt.encoder_condition_samples = 15 * 16000;
++        prompt.decoder_condition_samples = 10 * 24000;
++        prompt.t3_speech_cond_prompt_len = 375;
++        encoders_ = std::make_unique<base::ChatterboxConditionalsComponent>(
++            base::VoiceEncoderComponent::load_from_source(*source, execution_context().config()),
++            base::S3TokenizerComponent::load_from_source(*source, execution_context()),
++            base::CAMPPlusEncoderComponent::load_from_source(source, execution_context()),
++            prompt);
++    }
++#ifdef _OPENMP
++    // The audio front ends' OpenMP regions default to one thread per core; keep them at the configured count.
++    const int omp_threads = omp_get_max_threads();
++    omp_set_num_threads(std::max(1, execution_context().config().threads));
++#endif
++    auto conditionals = encoders_->prepare(reference);
++#ifdef _OPENMP
++    omp_set_num_threads(omp_threads);
++#endif
++    voice_.speaker_embedding = std::move(conditionals.t3.speaker_embedding);
++    voice_.cond_prompt_speech_tokens = std::move(conditionals.t3.cond_prompt_speech_tokens);
++    voice_.ref_dict = static_cast<engine::codecs::s3gen::S3GenConditioning &&>(conditionals.gen);
++    reference_ = reference;
++    return voice_;
++}
++
+ runtime::TaskResult ChatterboxTurboSession::run(const runtime::TaskRequest & request) {
+     const auto wall_start = std::chrono::steady_clock::now();
+     require_prepared("Chatterbox Turbo run");
+     if (!request.text_input.has_value() || request.text_input->text.empty()) {
+         throw std::runtime_error("Chatterbox Turbo run requires text input");
+     }
+-    const auto config = make_generate_config(request.options);
++    auto config = make_generate_config(request.options);
++    // The clone pack changes voice between requests, so it cannot afford the step-by-step voice prefix.
++    config.batched_prefix = !clone_gguf_.empty();
+     const int64_t text_chunk_size =
+         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
+     const auto chunk_requests = runtime::chunk_text_request(request, text_chunk_size);
+ 
++    const ChatterboxTurboVoice * voice = nullptr;
++    if (request.voice.has_value() && request.voice->speaker.has_value() && request.voice->speaker->audio.has_value()) {
++        voice = &clone_voice(*request.voice->speaker->audio);
++    }
++
+     runtime::AudioBuffer merged_audio;
+     for (const auto & chunk_request : chunk_requests) {
+-        const auto outputs = component_->generate(chunk_request.text_input->text, config);
++        const auto outputs = component_->generate(chunk_request.text_input->text, config, voice);
+         runtime::append_audio_buffer(merged_audio, runtime::AudioBuffer{24000, 1, outputs.waveform});
+     }
+ 
+diff --git a/src/community_models/chatterbox_turbo/t3_turbo_component.cpp b/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
+index ca00a63..74f62ea 100644
+--- a/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
++++ b/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
+@@ -200,27 +200,33 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+             const int64_t cond_length = static_cast<int64_t>(cond_embeddings.size()) / hidden_size;
+             add_wpe_in_place(cond_embeddings, tensor_rows_f32(weights_->wpe_weight, position_ids(0, cond_length)), hidden_size, 0);
+ 
+-            auto runner = state_->get_runner(cond_length, backend_config, *weights_);
+             T3TurboCacheState initial_cache;
+             initial_cache.hidden_size = hidden_size;
+             initial_cache.num_heads = weights_->num_heads;
+             initial_cache.head_dim = hidden_size / weights_->num_heads;
+             initial_cache.layers = std::vector<T3TurboLayerCacheState>(weights_->layers.size());
+-            runner->import_state(initial_cache);
+-            runner->set_capture_cache_state(true);
+-            for (int64_t pos = 0; pos < cond_length; ++pos) {
+-                std::vector<float> step(
+-                    cond_embeddings.begin() + static_cast<ptrdiff_t>(pos * hidden_size),
+-                    cond_embeddings.begin() + static_cast<ptrdiff_t>((pos + 1) * hidden_size));
+-                runner->step(step, pos);
+-            }
+-            runner->set_capture_cache_state(false);
+ 
+             State::PrefixCache new_cache;
+             new_cache.speaker_embedding = request.speaker_embedding;
+             new_cache.cond_prompt_speech_tokens = request.cond_prompt_speech_tokens;
+             new_cache.cond_length = cond_length;
+-            new_cache.cache = runner->export_state();
++            if (request.batched_prefix) {
++                new_cache.cache = state_->get_prefill_runner(0, cond_length, backend_config, *weights_)
++                                      ->run(cond_embeddings, initial_cache)
++                                      .cache;
++            } else {
++                auto runner = state_->get_runner(cond_length, backend_config, *weights_);
++                runner->import_state(initial_cache);
++                runner->set_capture_cache_state(true);
++                for (int64_t pos = 0; pos < cond_length; ++pos) {
++                    std::vector<float> step(
++                        cond_embeddings.begin() + static_cast<ptrdiff_t>(pos * hidden_size),
++                        cond_embeddings.begin() + static_cast<ptrdiff_t>((pos + 1) * hidden_size));
++                    runner->step(step, pos);
++                }
++                runner->set_capture_cache_state(false);
++                new_cache.cache = runner->export_state();
++            }
+             state_->prefix_cache = std::move(new_cache);
+             prefix_cache_build_ms = std::chrono::duration<double, std::milli>(
+                 std::chrono::steady_clock::now() - started).count();
+diff --git a/src/community_models/chatterbox_turbo/tts.cpp b/src/community_models/chatterbox_turbo/tts.cpp
+index 154569c..b82a1b5 100644
+--- a/src/community_models/chatterbox_turbo/tts.cpp
++++ b/src/community_models/chatterbox_turbo/tts.cpp
+@@ -94,10 +94,13 @@ ChatterboxTurboTTSComponent::ChatterboxTurboTTSComponent(
+ 
+ engine::codecs::s3gen::S3GenInferenceOutputs ChatterboxTurboTTSComponent::generate(
+     const std::string & text,
+-    const ChatterboxTurboGenerateConfig & config) const {
++    const ChatterboxTurboGenerateConfig & config,
++    const ChatterboxTurboVoice * voice) const {
+     T3TurboGenerateRequest request;
+-    request.speaker_embedding = builtin_speaker_embedding_;
+-    request.cond_prompt_speech_tokens = builtin_cond_prompt_speech_tokens_;
++    request.speaker_embedding = voice ? voice->speaker_embedding : builtin_speaker_embedding_;
++    request.cond_prompt_speech_tokens = voice ? voice->cond_prompt_speech_tokens : builtin_cond_prompt_speech_tokens_;
++    request.batched_prefix = config.batched_prefix;
++    request.do_sample = voice == nullptr || config.temperature > 0.0f;  // temperature 0 is greedy, as the ONNX route did
+     request.text_tokens = encode_chatterbox_turbo_text(*tokenizer_, text);
+     request.max_new_tokens = config.max_new_tokens;
+     request.temperature = config.temperature;
+@@ -128,7 +131,7 @@ engine::codecs::s3gen::S3GenInferenceOutputs ChatterboxTurboTTSComponent::genera
+     speech_tokens.push_back(kS3GenSilenceToken);
+     speech_tokens.push_back(kS3GenSilenceToken);
+ 
+-    auto out = s3gen_->synthesize(builtin_ref_dict_, speech_tokens, config.seed, config.seed);
++    auto out = s3gen_->synthesize(voice ? voice->ref_dict : builtin_ref_dict_, speech_tokens, config.seed, config.seed);
+     turbo_prof_memory("after-s3gen");
+     return out;
+ }
+diff --git a/src/models/chatterbox/audio_processing.cpp b/src/models/chatterbox/audio_processing.cpp
+index d9ac504..79eb78c 100644
+--- a/src/models/chatterbox/audio_processing.cpp
++++ b/src/models/chatterbox/audio_processing.cpp
+@@ -23,7 +23,7 @@ std::vector<float> resample_component_mono(
+     options.reject_empty_output = true;
+     options.warning_context = "Chatterbox S3 prompt mel";
+     options.fallback_description = "linear resampling";
+-    return engine::audio::resample_mono_soxr_or_linear(input, input_sample_rate, output_sample_rate, options);
++    return engine::audio::resample_mono_soxr_or_sinc(input, input_sample_rate, output_sample_rate, options);
+ }
+ 
+ S3PromptMelOutputs compute_s3_prompt_mel(const runtime::AudioBuffer & audio) {
+diff --git a/src/models/chatterbox/voice_encoder_impl.cpp b/src/models/chatterbox/voice_encoder_impl.cpp
+index 398c97a..ed9f086 100644
+--- a/src/models/chatterbox/voice_encoder_impl.cpp
++++ b/src/models/chatterbox/voice_encoder_impl.cpp
+@@ -47,7 +47,7 @@ std::vector<float> resample_voice_encoder_mono(
+     options.output_padding = 256;
+     options.warning_context = "Chatterbox voice encoder";
+     options.fallback_description = "linear resampling";
+-    return engine::audio::resample_mono_soxr_or_linear(input, input_sample_rate, output_sample_rate, options);
++    return engine::audio::resample_mono_soxr_or_sinc(input, input_sample_rate, output_sample_rate, options);
+ }
+ 
+ int64_t get_frame_step(const VoiceEncoderConfig & config) {
+@@ -186,21 +186,23 @@ std::vector<float> run_lstm_layer(
+ 
+     for (int64_t frame = 0; frame < frames; ++frame) {
+         const float * x = sequence.data() + static_cast<ptrdiff_t>(frame * input_size);
+-#ifdef _OPENMP
+-#pragma omp parallel for if (hidden_size >= 128)
+-#endif
+         for (int64_t gate = 0; gate < 4 * hidden_size; ++gate) {
+-            double value = static_cast<double>(weights.bias_ih[static_cast<size_t>(gate)]) +
+-                static_cast<double>(weights.bias_hh[static_cast<size_t>(gate)]);
++            float value = weights.bias_ih[static_cast<size_t>(gate)] + weights.bias_hh[static_cast<size_t>(gate)];
+             const float * w_ih = weights.weight_ih.data() + static_cast<ptrdiff_t>(gate * input_size);
+             const float * w_hh = weights.weight_hh.data() + static_cast<ptrdiff_t>(gate * hidden_size);
++#ifdef _OPENMP
++#pragma omp simd reduction(+ : value)
++#endif
+             for (int64_t i = 0; i < input_size; ++i) {
+-                value += static_cast<double>(w_ih[i]) * static_cast<double>(x[i]);
++                value += w_ih[i] * x[i];
+             }
++#ifdef _OPENMP
++#pragma omp simd reduction(+ : value)
++#endif
+             for (int64_t i = 0; i < hidden_size; ++i) {
+-                value += static_cast<double>(w_hh[i]) * static_cast<double>(hidden[static_cast<size_t>(i)]);
++                value += w_hh[i] * hidden[static_cast<size_t>(i)];
+             }
+-            gates[static_cast<size_t>(gate)] = static_cast<float>(value);
++            gates[static_cast<size_t>(gate)] = value;
+         }
+ 
+         for (int64_t i = 0; i < hidden_size; ++i) {
+@@ -321,8 +323,7 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+         frames,
+         weights_->config.num_mels,
+         target_frames);
+-    std::vector<float> utterance_embeds;
+-    utterance_embeds.reserve(static_cast<size_t>(n_partials * weights_->config.speaker_embed_size));
++    std::vector<float> utterance_embeds(static_cast<size_t>(n_partials * weights_->config.speaker_embed_size));
+     std::vector<float> partials(
+         static_cast<size_t>(n_partials * weights_->config.partial_frames * weights_->config.num_mels),
+         0.0f);
+@@ -334,6 +335,9 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+             std::copy(src, src + weights_->config.num_mels, dst);
+         }
+     }
++#ifdef _OPENMP
++#pragma omp parallel for schedule(dynamic)
++#endif
+     for (int64_t partial_index = 0; partial_index < n_partials; ++partial_index) {
+         const float * partial_ptr = partials.data() + static_cast<ptrdiff_t>(
+             partial_index * weights_->config.partial_frames * weights_->config.num_mels);
+@@ -363,7 +367,8 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+             weights_->config.partial_frames,
+             hidden);
+         const auto embed = project_embedding(*weights_, hidden);
+-        utterance_embeds.insert(utterance_embeds.end(), embed.begin(), embed.end());
++        std::copy(embed.begin(), embed.end(),
++            utterance_embeds.begin() + static_cast<ptrdiff_t>(partial_index * weights_->config.speaker_embed_size));
+     }
+     std::vector<float> mean_embed(static_cast<size_t>(weights_->config.speaker_embed_size), 0.0f);
+     for (int64_t partial_index = 0; partial_index < n_partials; ++partial_index) {
