@@ -77,9 +77,13 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Whisper large-v3-turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms |
 | Qwen3-ASR 0.6B | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **263 ms**<br>418 ms<br>762 ms |
 | Parakeet TDT 0.6B v3 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **229 ms**<br>361 ms<br>272 ms |
+| Nemotron 3.5 ASR | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **277 ms**<br>501 ms<br>591 ms |
+| Nemotron 3.5 ASR | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 181 ms<br>362 ms<br>178 ms |
+| Nemotron 3.5 ASR | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 211 ms<br>411 ms<br>**191 ms** |
 | IndicConformer 600M | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **57.7 ms**<br>125 ms<br>443 ms |
 | Cohere Transcribe 2.0 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **216 ms**<br>355 ms<br>669 ms |
 | Cohere Transcribe 2.0 Nano | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>213 ms<br>413 ms |
+| AST AudioSet | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.7 ms**<br>37.7 ms<br>43.6 ms |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.23 s**<br>9.29 s<br>5.44 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **13.2 s**<br>33.3 s<br>17.5 s |
 | Qwen Image 2.1 | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.21 s**<br>9.22 s |

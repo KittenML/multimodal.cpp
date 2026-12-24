@@ -15,6 +15,9 @@
 | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **40.6 ms**<br>73.4 ms<br>55.0 ms | **1.77 GiB**<br>1.86 GiB<br>2.34 GiB | –<br>142<br>**674** | – |
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **37.8 ms**<br>66.3 ms<br>54.4 ms | **1.78 GiB**<br>1.86 GiB<br>2.32 GiB | 293<br>177<br>**1028** | – |
 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **47.1 ms**<br>81.3 ms<br>181 ms | **1.28 GiB**<br>1.50 GiB<br>2.50 GiB | **1033**<br>138<br>95 | **1.1 s**<br>1.8 s<br>2.5 s |
+| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **277 ms**<br>501 ms<br>591 ms | **2.76 GiB**<br>3.07 GiB<br>3.39 GiB | **250**<br>29<br>– | **4.6 s**<br>6.4 s<br>53.7 s |
+| AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 181 ms<br>362 ms<br>178 ms | **1.63 GiB**<br>2.07 GiB<br>2.68 GiB | 87<br>40<br>**296** | **2.1 s**<br>2.8 s<br>57.9 s |
+| AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 211 ms<br>411 ms<br>**191 ms** | **1.64 GiB**<br>2.00 GiB<br>2.68 GiB | 72<br>35<br>**274** | **2.5 s**<br>5.4 s<br>64.9 s |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.22 s**<br>2.99 s<br>4.36 s | **2.49 GiB**<br>2.63 GiB<br>3.07 GiB | **7**<br>3<br>1 | **3.4 s**<br>5.9 s<br>6.0 s |
 | Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.13 s**<br>1.55 s<br>3.96 s | **1.29 GiB**<br>1.49 GiB<br>1.87 GiB | 7<br>7<br>1 | **1.6 s**<br>3.0 s<br>4.5 s |
 | Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 14.5 s<br>**12.8 s**<br>21.9 s | **1.29 GiB**<br>1.59 GiB<br>1.87 GiB | 0<br>0<br>0 | **10.2 s**<br>14.9 s<br>23.4 s |
@@ -23,3 +26,10 @@
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | 321 ms<br>**305 ms** | **1.32 GiB**<br>1.68 GiB | 36<br>**51** | **2.2 s**<br>2.4 s |
 | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | 340 ms<br>**316 ms** | **1.32 GiB**<br>1.78 GiB | 35<br>**41** | **2.5 s**<br>2.6 s |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | 341 ms<br>**315 ms** | **858 MiB**<br>1.35 GiB | 36<br>**41** | 2.3 s<br>**2.2 s** |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **383 ms**<br>1.24 s<br>421 ms | **2.59 GiB**<br>3.04 GiB<br>4.08 GiB | – | **1.4 s**<br>2.8 s<br>10.1 s |
+| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 781 ms<br>**719 ms**<br>7.22 s | **1.38 GiB**<br>1.79 GiB<br>2.49 GiB | – | **1.0 s**<br>1.3 s<br>15.3 s |
+| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **559 ms**<br>631 ms<br>592 ms | **919 MiB**<br>1.45 GiB<br>1.37 GiB | – | **0.7 s**<br>1.3 s<br>1.7 s |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **167 ms**<br>217 ms<br>456 ms | **2.53 GiB**<br>2.87 GiB<br>8.41 GiB | – | **1.3 s**<br>2.3 s<br>10.3 s |
+| Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **139 ms**<br>161 ms<br>346 ms | **1.33 GiB**<br>1.52 GiB<br>7.40 GiB | – | **0.7 s**<br>1.0 s<br>10.3 s |
+| Apple M6 Mac GPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **140 ms**<br>163 ms<br>347 ms | **1.33 GiB**<br>1.93 GiB<br>7.41 GiB | – | **0.7 s**<br>2.3 s<br>10.3 s |
+| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **134 ms**<br>152 ms<br>175 ms | 868 MiB<br>1.36 GiB<br>**573 MiB** | – | **0.5 s**<br>1.0 s<br>5.8 s |
