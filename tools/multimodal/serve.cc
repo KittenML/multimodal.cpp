@@ -3077,7 +3077,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const auto diarizer = req.get_file_value("diarizer").content;
     const auto [speech, speech_tag] = named(selector);
     if (!speech->params.contains("diarizer"))
-      throw ServeError{400, "model '" + speech->id + "' does not time its text, so it cannot say who spoke",
+      throw ServeError{400, "model '" + speech->id + "' does not time its words, so it cannot say who spoke",
                        "use a model whose params list diarizer, such as whisper-turbo or parakeet", "invalid_request"};
     select_precision(*speech, speech_tag, device_for(asked, speech, speech_tag));  // refused before any work
     const auto [turns_model, turns_tag] = named(diarizer);

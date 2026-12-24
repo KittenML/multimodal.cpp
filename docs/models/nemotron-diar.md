@@ -1,6 +1,6 @@
 # Nemotron 3 Diarization
 
-Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words.
+Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words; to put speakers on a transcript, see [Who said what](../cli.md#who-said-what).
 
 ## Run it
 

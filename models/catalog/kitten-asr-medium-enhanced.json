@@ -12,7 +12,6 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
-    "diarizer": {"type": "enum", "values": ["nemotron-3-diarization"], "server": "diarizer"},
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "prompt": {"type": "string", "server": "prompt"},
     "timestamps": {"type": "enum", "values": ["segment"], "server": "timestamp_granularities[]"},

@@ -1659,12 +1659,13 @@ void HttpSession::deliver_done(int status, json info) {
             const auto who = words[k].value("speaker", "");
             lines.push_back({start, end, (who.empty() ? "" : who + ": ") + words[k].value("word", "")});
           }
-        else if (turns_.empty())
+        else if (segs.empty() || !segs[0].contains("speaker"))
           lines = vc::subtitle_lines(segs, asr_pauses_);
         else
+          // Segment by segment, so that one subtitle never holds two speakers. A diarizer's text is the name already.
           for (const auto& segment : segs)
             for (auto& line : vc::subtitle_lines(json::array({segment}), asr_pauses_)) {
-              line.text = segment.value("speaker", "") + ": " + line.text;
+              if (!turns_.empty()) line.text = segment.value("speaker", "") + ": " + line.text;
               lines.push_back(std::move(line));
             }
         for (const auto& line : lines) {

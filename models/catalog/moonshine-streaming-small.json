@@ -28,7 +28,6 @@
     }
   },
   "params": {
-    "diarizer": {"type": "enum", "values": ["nemotron-3-diarization"], "server": "diarizer"},
     "language": {
       "type": "string",
       "flag": "--language",
