@@ -4,9 +4,9 @@
     python3 tools/convert_flux2_klein_gguf.py SNAPSHOT_DIR OUT_DIR path/to/vc-gguf-quantize
 
 The transformer comes from the publisher's single-file flux-2-klein-4b.safetensors with names unchanged; the BF16 GGUF,
-the text encoder and the VAE copy tensor bytes unchanged. F32 and F16 need numpy (tools/gguf_retype.py); Q8_0 and Q4_K
-quantise the block matrices with ggml's quantiser and keep the small input, time, modulation and output projections BF16.
-The other GGUF types (Q6_K down to Q2_K) quantise every matrix.
+the text encoder and the VAE copy tensor bytes unchanged. F32 and F16 need numpy (tools/gguf_retype.py). The other GGUF
+types (Q8_0 down to Q2_K) use ggml's quantiser and keep the small input, time and output projections BF16, as
+stable-diffusion.cpp does; Q8_0 and Q4_K keep the modulation matrices BF16 too.
 The publisher's FP8 and NVFP4 files, if copied into the snapshot, are converted without requantising.
 """
 import json
@@ -16,7 +16,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 NAME = "flux-2-klein-4b"
-KEEP = ("modulation", "time_in", "img_in", "txt_in", "final_layer")
+PROJECTIONS = ("time_in", "img_in", "txt_in", "final_layer")
 
 
 def run(*command):
@@ -91,11 +91,9 @@ def main(snapshot, out, quantize):
         repacked.unlink()
     for precision in ("f32", "f16"):
         run(sys.executable, TOOLS / "gguf_retype.py", bf16, out / f"{NAME}-{precision}.gguf", "--type", precision)
-    for precision in ("q8_0", "q4_k"):
-        run(quantize, bf16, out / f"{NAME}-{precision}.gguf", precision, *(part for name in KEEP for part in ("--keep", name)))
-    # The other GGUF types diffusers and stable-diffusion.cpp load: every matrix quantised, as they were measured.
-    for precision in ("q6_k", "q5_k", "q5_1", "q5_0", "q4_1", "q4_0", "q3_k", "q2_k"):
-        run(quantize, bf16, out / f"{NAME}-{precision}.gguf", precision)
+    for precision in ("q8_0", "q6_k", "q5_k", "q5_1", "q5_0", "q4_k", "q4_1", "q4_0", "q3_k", "q2_k"):
+        keep = PROJECTIONS + (("modulation",) if precision in ("q8_0", "q4_k") else ())
+        run(quantize, bf16, out / f"{NAME}-{precision}.gguf", precision, *(part for name in keep for part in ("--keep", name)))
 
 
 if __name__ == "__main__":
