@@ -112,8 +112,8 @@ ggml_tensor* rotated(Chain& chain, ggml_tensor* heads) {
   return result;
 }
 
-ggml_tensor* rotated(Chain& chain, bool axes_at_once) {
-  constexpr int64_t width = 128, heads = 24;
+ggml_tensor* rotated(Chain& chain, bool axes_at_once, int64_t heads = 24) {
+  constexpr int64_t width = 128;
   if (!axes_at_once) return rotated(chain, chain.input(GGML_TYPE_F32, width, heads, kTokens));
   auto* context = chain.context;
   auto* rows = chain.input(GGML_TYPE_F32, 3 * width * heads, kTokens);  // a third of every row
@@ -128,6 +128,7 @@ ggml_tensor* rotated(Chain& chain, bool axes_at_once) {
 void transformer(ggml_backend_t backend) {
   for (const bool axes : {false, true}) {
     check(backend, "rotated heads", 0, [&](Chain& chain) { return rotated(chain, axes); });
+    check(backend, "rotated heads, not a multiple of 8", 0, [&](Chain& chain) { return rotated(chain, axes, 30); });
     check(backend, "rotated heads in F16", 0,
           [&](Chain& chain) { return ggml_cast(chain.context, chain.step(rotated(chain, axes)), GGML_TYPE_F16); });
     check(backend, "rotated heads behind a prefix", 0, [&](Chain& chain) {
