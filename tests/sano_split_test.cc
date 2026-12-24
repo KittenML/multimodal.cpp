@@ -23,10 +23,12 @@ int main() {
     expect(s, 1);
     for (const char * tail : {" ", "\n\n", "]", "\xE2\x80\x9D", " \xE2\x80\x94", " .."}) expect(s + tail, 1);
     expect(s + std::string(300, ' '), 1);
-    expect(std::string(300, ' ') + s, 1);
     expect(s + std::string(300, '\n') + s, 2);
     expect(s + " \xF0\x9F\x8E\x89", 2);
     expect("Chapter one " + std::string(200, '.') + " five", 4);  // dot leaders stay apart, as before
+    for (const auto & c : sano::Frontend::split_text("Chapter one " + std::string(200, '.') + " five", 64))
+        if (c.size() > 64) ++bad, std::printf("FAIL: dots piled into %zu bytes at a 64 budget\n", c.size());
+    expect(std::string(300, ' ') + s, 1);
     expect(s + " Ok.", 2);
     expect(s + " 42", 2);
     expect("...", 1);
