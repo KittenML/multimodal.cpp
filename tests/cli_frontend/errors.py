@@ -129,7 +129,7 @@ def main(executable, published_catalog=None, backend="cpu"):
                 (run + ["Hello", "-o", str(directory)], 1, f"could not write output '{directory}'",
                  "choose a writable path with -o"),
                 (["run", "parakeet", "wrong.png"], 1,
-                 "input 'audio' needs one of these file types: wav, mp3, flac, opus, aac, m4a, ogg",
+                 "input 'audio' needs one of these file types: wav, mp3, flac, opus, aac, m4a, ogg, mp4, mov, webm, mkv",
                  "valid input roles: audio. See: multimodal show parakeet for accepted file types"),
                 (run + ["Hello", "--device", unsupported + ":0"], 2,
                  f"{unsupported_label} is not available in this package ({backend_label} build)",
