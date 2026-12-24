@@ -122,15 +122,7 @@ TURBO_GGUF_REVISION = "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3"
 TURBO_GGUF = "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf"
 TURBO_GGUF_SHA256 = "acf02bed2b9ac94e271a01f556526818161a28009120f2337b9e8e10035c42b6"
 TURBO_READY_REVISION = "9f37ca365adcd0ef36dfc9ce3321807f5bcd0ace"
-TURBO_CLONE_REPO = "ResembleAI/chatterbox-turbo-ONNX"
-TURBO_CLONE_REVISION = "d21799bd0354adb85e348b8a0442a8405110a2cf"
-TURBO_CLONE_SIDECARS_REVISION = "1d30a169dbd03b7ac1587eb2b8372a9e943e1660"
-TURBO_CLONE_GRAPHS = {name: f"onnx/{name}.onnx" for name in (
-    "embed_tokens", "language_model", "speech_encoder", "conditional_decoder",
-)}
-TURBO_CLONE_FILES = ("tokenizer.json", "config.json", *TURBO_CLONE_GRAPHS.values(),
-                     *(filename + "_data" for filename in TURBO_CLONE_GRAPHS.values()))
-TURBO_CLONE_SIDECARS = ("default-conditionals.json", "perth_encoder.bin", "LICENSE.perth")
+TURBO_CLONE_GGUF = "chatterbox-turbo-clone-f32.gguf"  # the encoders reference audio needs
 TURBO_READY_SHA256 = "1f3ba51a80101977c0825631cf86d7894a46a7228e2a257adf2a7fa990e9ce85"
 VIENEU_REVISION = "61b85e3d937fbbacb387714180e8182823512523"
 VIENEU_CODE_REVISION = "22dd2ef2a89bba24a77da6dbc84c75f7f4fda05b"
@@ -276,11 +268,7 @@ ASSET_SOURCES = {
     "turbo-native": [("", "ResembleAI/chatterbox-turbo", TURBO_REVISION,
                       ("*.safetensors", "*.json", "*.txt", "*.pt", "*.yaml"))],
     "turbo": [("", "audio-cpp/audio.cpp-gguf", TURBO_GGUF_REVISION, (TURBO_GGUF,))],
-    "turbo-clone": [
-        ("", TURBO_CLONE_REPO, TURBO_CLONE_REVISION, TURBO_CLONE_FILES),
-        ("", "KittenML/Chatterbox-Turbo-GGUF", TURBO_CLONE_SIDECARS_REVISION,
-         tuple(f"onnx-clone/{name}" for name in TURBO_CLONE_SIDECARS)),
-    ],
+    "turbo-clone": [("", "ResembleAI/chatterbox-turbo", TURBO_REVISION, ("*.safetensors", "*.json", "*.txt", "*.pt", "*.yaml"))],
     "qwen3-tts-base-publisher": [("", *QWEN_TTS_PUBLISHER["qwen3-tts-base"], ("*.json", "merges.txt", "*.safetensors"))],
     "qwen3-tts-custom-publisher": [("", *QWEN_TTS_PUBLISHER["qwen3-tts-custom"], ("*.json", "merges.txt", "*.safetensors"))],
     "breeze-native": [("", "BreezeBlue/Breeze-TTS-2", BREEZE_REVISION, ("*.json", "*.safetensors"))],
@@ -302,7 +290,7 @@ ASSET_SOURCES = {
 }
 DEVICE_KIND = {"cpu": "cpu", "cuda": "cuda", "rocm": "hip", "metal": "metal", "vulkan": "vulkan"}
 ASR_PRECISION_MODELS = {"qwen3-asr", "parakeet"}  # their packs come from tools/get_asr_model.py
-PRECISION_RECIPES = {"kokoro", "turbo", "whisper", "indic", "breeze", "qwen3-tts-base", "qwen3-tts-custom",
+PRECISION_RECIPES = {"kokoro", "turbo", "turbo-clone", "whisper", "indic", "breeze", "qwen3-tts-base", "qwen3-tts-custom",
                      "qwen3-tts-base-native", "qwen3-tts-custom-native", "flux", "qwen-image-2.1", "minimax-h3",
                      "wan", "ltx"}
 
@@ -1027,7 +1015,8 @@ def publisher_gguf(model, state, python, staging, source, name, precision):
     float_type = precision in FLOAT_PRECISIONS
     output = staging / (name if precision == "f32" or not float_type else f"f32-{name}")
     run(python, ROOT / "tools/publisher_gguf.py", model, "--assets", assets, "--type", "orig" if float_type else precision,
-        "--output", output, "--converter", converter, "--model-spec", specs / PUBLISHER_SPEC[model],
+        "--output", output, "--converter", converter,
+        *(("--model-spec", specs / PUBLISHER_SPEC[model]) if model in PUBLISHER_SPEC else ()),
         "--work-dir", staging / "stage")
     shutil.rmtree(assets)
     shutil.rmtree(staging / "stage")
@@ -1036,37 +1025,17 @@ def publisher_gguf(model, state, python, staging, source, name, precision):
     return output
 
 
-def turbo_clone(backend, destination):
-    state = destination.parents[1] / ".setup"
-    with tempfile.TemporaryDirectory(prefix=".turbo-clone-", dir=destination.parent) as staging:
-        pack = Path(staging) / "pack"
-        files = {f"turbo/onnx-clone/{name}": pack / name for name in TURBO_CLONE_FILES}
-        files.update({f"turbo/onnx-clone/{name}": pack / "onnx-clone" / name for name in TURBO_CLONE_SIDECARS})
-        if not fetch_ready_pack(files):
-            fetch_snapshot(state, "turbo-clone", pack)
-        for filename in TURBO_CLONE_FILES:
-            if not (pack / filename).is_file():
-                raise ValueError(f"Chatterbox Turbo clone pack is missing {filename}")
-        for filename in TURBO_CLONE_SIDECARS:
-            (pack / "onnx-clone" / filename).rename(pack / filename)
-        (pack / "onnx-clone").rmdir()
-        manifest = {"backend": "onnx", "variant": "turbo", "model_id": TURBO_CLONE_REPO,
-                    "sample_rate": 24000, "default_voice": "", "cangjie": "",
-                    "perth_encoder": "perth_encoder.bin", **TURBO_CLONE_GRAPHS}
-        (pack / "chatterboxcpp.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        write_config(pack, destination, backend, name="chatterbox-turbo", revision=TURBO_CLONE_REVISION, dtype="fp32",
-                     default_voice="default", options={"onnx_clone": True, "sentence_streaming": True})
-        pack.rename(destination)
-
-
-def turbo(backend, destination, precision=None, *, convert=False):
+def turbo(backend, destination, precision=None, *, convert=False, clone=False):
     """Default route: one Q8_0 GGUF on every backend. Android, Arm Linux CPUs and Apple Metal run it on the GGML graph
     (plugin chatterbox-turbo-ggml); CUDA, ROCm, x86-64 Linux CPUs and Apple CPU run hand-tuned kernels that read the
     same GGUF tensors (plugin chatterbox-turbo).
 
     The publisher's Perth watermark encoder (resemble-perth, same pin as the publisher) is appended to the GGUF so the
-    plugin watermarks like ChatterboxTurboTTS.generate; every upstream tensor and key is copied unchanged."""
-    precision = precision or "q8_0"
+    plugin watermarks like ChatterboxTurboTTS.generate; every upstream tensor and key is copied unchanged.
+
+    clone adds the voice, speech-token and speaker encoders as a second GGUF, so a request can pass reference audio;
+    that pack runs on the GGML graph (plugin chatterbox-turbo-ggml) with the same Turbo GGUF."""
+    precision = precision or ("f32" if clone else "q8_0")
     with tempfile.TemporaryDirectory(prefix=".turbo-", dir=destination.parent) as staging:
         staging = Path(staging)
         assets, pack = staging / "assets", staging / "pack"
@@ -1090,7 +1059,20 @@ def turbo(backend, destination, precision=None, *, convert=False):
                 source = publisher_gguf("turbo", state, publisher_python(state), staging, "turbo-native",
                                         f"chatterbox-turbo-{precision}.gguf", precision)
             run(python, ROOT / "models/ggml_tts/tools/turbo_gguf_perth.py", source, pack / filename)
-        if backend == "cuda":  # hand-tuned CUDA kernels reading the same GGUF (T3 stays Q8_0 on the device)
+        if clone:
+            encoders = pack / TURBO_CLONE_GGUF
+            published = {f"Chatterbox-Turbo-GGUF/{TURBO_CLONE_GGUF}": encoders}
+            if not convert and ready_pack_available(published):
+                fetch_ready_pack(published)
+            else:
+                state = destination.parents[1] / ".setup"
+                publisher_gguf("turbo-clone", state, publisher_python(state), staging, "turbo-native",
+                               TURBO_CLONE_GGUF, "f32").rename(encoders)
+            cpus = len(os.sched_getaffinity(0)) if sys.platform == "linux" else os.cpu_count() or 4
+            plugin, options = "chatterbox-turbo-ggml", {"threads": min(8, cpus), "sample_rate": 24000,
+                                                        "clone_gguf": str(destination / TURBO_CLONE_GGUF),
+                                                        "sentence_streaming": True}
+        elif backend == "cuda":  # hand-tuned CUDA kernels reading the same GGUF (T3 stays Q8_0 on the device)
             plugin, options = None, {"kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": True}
         elif backend == "rocm":  # hand-tuned HIP kernels reading the same GGUF
             plugin, options = None, {"pack": str(destination / filename), "kv_mb": 192, "max_slots": 8,
@@ -1109,7 +1091,7 @@ def turbo(backend, destination, precision=None, *, convert=False):
                      plugin=plugin, options=options,
                      limits={"max_inflight": 8, "native_formats": ["wav", "pcm"]} if apple_cpu
                      else {"max_inflight": 1} if backend == "rocm"  # this runner hangs with several requests at once
-                     else {"max_inflight": 8} if backend == "cuda" and precision in ("f32", "f16", "q8_0")
+                     else {"max_inflight": 8} if plugin is None and backend == "cuda" and precision in ("f32", "f16", "q8_0")
                      else None if plugin is None else {"native_formats": ["wav", "pcm"]})
         pack.rename(destination)
 
@@ -1703,7 +1685,7 @@ CONVERTERS = {
     "kyutai": (kyutai, ("cpu", "cuda", "rocm")),
     "mithi": (mithi, ("cpu", "cuda", "rocm", "android")),
     "turbo": (turbo, ("cpu", "cuda", "rocm", "metal", "android")),
-    "turbo-clone": (turbo_clone, ("cpu", "cuda")),
+    "turbo-clone": (lambda *args, **kwargs: turbo(*args, clone=True, **kwargs), ("cpu", "cuda")),
     "turbo-native": (turbo_native, ("cpu", "cuda", "rocm", "android")),
     "vieneu": (vieneu, ("cpu", "cuda", "rocm", "android")),
 }
@@ -1959,8 +1941,8 @@ def main():
                 ltx(args.backend, destination, args.precision, convert=args.convert)
             elif args.model in GGML_TTS_PACKS and args.convert:
                 ggml_tts_pack(args.model, args.backend, destination, args.precision, convert=True)
-            elif args.model == "turbo":
-                turbo(args.backend, destination, args.precision, convert=args.convert)
+            elif args.model in ("turbo", "turbo-clone"):
+                recipe(args.backend, destination, args.precision, convert=args.convert)
             elif args.precision:
                 recipe(args.backend, destination, args.precision)
             else:

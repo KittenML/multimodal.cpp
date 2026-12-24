@@ -172,7 +172,7 @@ class Router:
             path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
             for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"],
-                                           "server_config": {"kind": "speech", "max_inflight": 2}}),
+                                           "server_config": {"kind": "speech", "max_inflight": 4}}),
                                   ("flux", {"backends": ["cpu", "cuda"], "runner": "not-installed"})):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text())
@@ -611,19 +611,38 @@ def two_seats(router):
         for request in (*held, waiting):
             request.result(timeout=4)
     assert len(router.starts("flux")) == 1
+    threads = (router.state / "threads-fake-image").read_text()
+    assert threads == "4", f"two places, {threads} network threads"
     print("The runner had two requests at once and the third one waited")
 
 
-def recording_seats(router):
+def recording_seats(router, runner_limit=32):
     """serve counts requests and the runner recordings: one request brings up to 16, and they must not wait there."""
     expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
     config = next((router.home / "runners").glob("*whisper*.json"))
-    assert json.loads(config.read_text())["models"][0]["max_inflight"] == 32, config.read_text()
+    entry = json.loads(config.read_text())["models"][0]
+    assert entry["max_inflight"] == runner_limit and "cpu_max_inflight" not in entry, config.read_text()
     print("The runner takes every recording of its requests")
 
 
+def cpu_seats(router):
+    """cpu_max_inflight: on the processor a speech runner takes that many requests at once, and is told so."""
+    with closing(router.stream("pcm", device="cpu")) as conn, ThreadPoolExecutor(max_workers=1) as executor:
+        response = conn.getresponse()
+        assert response.status == 200 and response.read(5) == b"first", response.status
+        second = executor.submit(router.request, SPEECH, {"model": VOICE, "input": "second", "device": "cpu"})
+        done, _ = wait([second], timeout=3)
+        (router.state / "release").touch()
+        assert done, "the second request waited"
+        assert response.read() == b"last"
+        expect_ok(second.result(timeout=4))
+    entry = json.loads(next((router.home / "runners").glob(f"*{VOICE}*.json")).read_text())["models"][0]
+    assert entry["max_inflight"] == 2 and "cpu_max_inflight" not in entry, entry
+    print("A speech model with cpu_max_inflight 2 took two requests at once on the processor")
+
+
 def devices_seats(router):
-    """A speech model that takes two requests gets both at once on a graphics card and one after the other on the processor."""
+    """A speech model with four places gets two requests at once on a graphics card and one after the other on the processor."""
     release = router.state / "release"
     for device, together in (("cuda:0", True), ("cpu", False)):
         release.unlink(missing_ok=True)
@@ -635,10 +654,10 @@ def devices_seats(router):
             release.touch()
             assert bool(done) == together, f"{device}: the second request {'waited' if together else 'did not wait'}"
             threads = (router.state / "threads-fake-tts").read_text()
-            assert threads == ("6" if together else "4"), f"{device}: {threads} network threads"
+            assert threads == ("8" if together else "4"), f"{device}: {threads} network threads"
             assert response.read() == b"last"
             expect_ok(second.result(timeout=4))
-    print("A speech model with two seats took two requests at once on a GPU and one at a time on the processor")
+    print("A speech model with four seats took two requests at once on a GPU and one at a time on the processor")
 
 
 def overload(router):
@@ -695,6 +714,37 @@ def overload(router):
         forwarded = (router.state / f"request-{RUNNERS[VOICE]}").read_text().splitlines()
         assert forwarded == [f"{SPEECH}\t{prompt}" for prompt in waiting], forwarded
     speech(router, "after overload")
+
+
+def allowed_origin(router):
+    # --allow-origin lets the named pages use the models. They still cannot manage the server, and no other page gets in.
+    speech_body = {"model": VOICE, "input": "hello"}
+    for origin in ("chrome-extension://abc", "https://app.example.com:8443"):
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("OPTIONS", SPEECH, headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 204, (origin, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+            conn.request("POST", SPEECH, json.dumps(speech_body), {"Origin": origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 200, (origin, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+        for method, path, body in (("DELETE", f"/v1/models/{VOICE}:q8_0", None),
+                                   ("POST", "/v1/models/unload", {"model": VOICE})):
+            error = expect_error(router.send(method, path, body, {"Origin": origin}), 403)
+            assert error["code"] == "forbidden_origin_or_host", (path, error)
+    for origin in ("chrome-extension://abd", "http://app.example.com:8443", "https://app.example.com", "null"):
+        error = expect_error(router.send("POST", SPEECH, speech_body, {"Origin": origin}), 403)
+        assert error["code"] == "forbidden_origin_or_host", (origin, error)
+    # `multimodal stop` sends no Origin, and a page served from this computer may still unload.
+    for headers in ({}, {"Origin": "http://localhost:3000"}):
+        expect_ok(router.send("POST", "/v1/models/unload", {"model": VOICE}, headers))
+    for bad in ("*", "null", "example.com", "https://app.example.com/", "https://*.example.com"):
+        result = subprocess.run([str(router.process.args[0]), "serve", "--allow-origin", bad],
+                                capture_output=True, text=True, timeout=8)
+        assert result.returncode == 1 and "--allow-origin takes one origin" in result.stderr, (bad, result)
 
 
 def trust(router):
@@ -1483,6 +1533,19 @@ def saved_voices(router):
         assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
     sent = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}}))["request"]
     assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
+
+    # A page named with --allow-origin neither sees saved voices nor speaks with them. A page of this computer does.
+    named, local = {"Origin": "chrome-extension://abc"}, {"Origin": "http://localhost:3000"}
+    ask = {"model": VOICE, "input": "hello", "voice": "Anna María"}
+    for path, body in ((SPEECH, ask),
+                       ("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}})):
+        status, payload = router.send("POST", path, body, named)
+        assert status >= 400 or "reference_audio_b64" not in payload["request"], (path, status, payload)
+        assert base64.b64encode(sound).decode() not in json.dumps(payload), (path, payload)
+    assert "reference_audio_b64" in expect_ok(router.send("POST", SPEECH, ask, local))["request"]
+    for path in ("/v1/audio/voices", f"/v1/audio/voices?model={VOICE}"):
+        assert listed not in expect_ok(router.send("GET", path, None, named))["voices"], path
+        assert listed in expect_ok(router.send("GET", path, None, local))["voices"], path
     for path, body in ((SPEECH, {"input": "hello", "voice": "Anna María", "reference_audio_b64": "UklGRg=="}),
                        ("/v1/generate", {"prompt": "hello", "params": {"voice": "Anna María"}, "inputs": {"ref_audio": "UklGRg=="}})):
         sent = expect_ok(router.request(path, {"model": VOICE, **body}))["request"]
@@ -1715,6 +1778,9 @@ def main():
         "queue": (queue, [], {}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
         "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),
+        "cpu_recording_seats": (lambda router: recording_seats(router, 48), [],
+                                {"server_config": {"cpu_max_inflight": 2}, "configured": "whisper"}),
+        "cpu_seats": (cpu_seats, [], {"server_config": {"cpu_max_inflight": 2}, "configured": VOICE}),
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
@@ -1744,7 +1810,7 @@ def main():
         "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
-        "saved_voices": (saved_voices, [], {}),
+        "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
@@ -1753,6 +1819,8 @@ def main():
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
+        "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
+                                            "--allow-origin", "https://app.example.com:8443"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }
     check, args, options = checks[case]

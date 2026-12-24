@@ -43,9 +43,6 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   Copyright (c) 2023-2026 The omnivoice.cpp authors, MIT.
 - Whisper includes whisper.cpp (https://github.com/ggml-org/whisper.cpp), and
   every ggml runner includes ggml, Copyright (c) 2023-2026 The ggml authors, MIT.
-- Chatterbox voice cloning includes chatterboxcpp
-  (https://github.com/birdup000/chatterboxcpp), Copyright (c) 2025 Resemble AI and
-  Copyright (c) 2026 chatterboxcpp contributors, MIT.
 - The AMD ASR builds include qwen-asr (https://github.com/antirez/qwen-asr),
   Copyright (c) 2026 Salvatore Sanfilippo, MIT, and NeMo-Speech.cpp
   (https://github.com/NVIDIA/NeMo-Speech.cpp), Copyright (c) 2026 NVIDIA

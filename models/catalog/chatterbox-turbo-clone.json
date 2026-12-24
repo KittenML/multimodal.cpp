@@ -7,7 +7,7 @@
   "runner": "turbo",
   "server_model": "chatterbox-turbo",
   "license": "MIT",
-  "license_url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/tree/d21799bd0354adb85e348b8a0442a8405110a2cf",
+  "license_url": "https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd",
   "gated": false,
   "tasks": ["clone"],
   "inputs": {
@@ -28,32 +28,119 @@
       "cpu_platforms": ["linux-x86_64"],
       "default_on": ["cpu"],
       "files": [
-        "Chatterbox-Turbo-Clone/config.json",
-        "Chatterbox-Turbo-Clone/default-conditionals.json",
-        "Chatterbox-Turbo-Clone/onnx/conditional_decoder.onnx",
-        "Chatterbox-Turbo-Clone/onnx/conditional_decoder.onnx_data",
-        "Chatterbox-Turbo-Clone/onnx/embed_tokens.onnx",
-        "Chatterbox-Turbo-Clone/onnx/embed_tokens.onnx_data",
-        "Chatterbox-Turbo-Clone/onnx/language_model.onnx",
-        "Chatterbox-Turbo-Clone/onnx/language_model.onnx_data",
-        "Chatterbox-Turbo-Clone/onnx/speech_encoder.onnx",
-        "Chatterbox-Turbo-Clone/onnx/speech_encoder.onnx_data",
-        "Chatterbox-Turbo-Clone/perth_encoder.bin",
-        "Chatterbox-Turbo-Clone/tokenizer.json",
-        "Chatterbox-Turbo-Clone/LICENSE.perth",
-        "Chatterbox-Turbo-Clone/chatterboxcpp.json"
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf",
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
+        "Chatterbox-Turbo-Clone/LICENSE.perth"
       ],
       "memory_gb": 0,
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
-        "pack": "$dir:Chatterbox-Turbo-Clone/chatterboxcpp.json",
-        "revision": "d21799bd0354adb85e348b8a0442a8405110a2cf",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
         "dtype": "fp32",
         "quant": "none",
         "default_voice": "default",
         "max_chunk_chars": 300,
-        "options": {"onnx_clone": true, "sentence_streaming": true}
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": "$cpu_limit:8", "sample_rate": 24000, "clone_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf", "sentence_streaming": true},
+        "native_formats": ["wav", "pcm"]
+      }
+    },
+    "bf16": {
+      "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
+      "default_on": [],
+      "files": [
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf",
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
+        "Chatterbox-Turbo-Clone/LICENSE.perth"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "bf16",
+        "quant": "none",
+        "default_voice": "default",
+        "max_chunk_chars": 300,
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": "$cpu_limit:8", "sample_rate": 24000, "clone_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf", "sentence_streaming": true},
+        "native_formats": ["wav", "pcm"]
+      }
+    },
+    "f16": {
+      "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
+      "default_on": [],
+      "files": [
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf",
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
+        "Chatterbox-Turbo-Clone/LICENSE.perth"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "fp16",
+        "quant": "none",
+        "default_voice": "default",
+        "max_chunk_chars": 300,
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": "$cpu_limit:8", "sample_rate": 24000, "clone_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf", "sentence_streaming": true},
+        "native_formats": ["wav", "pcm"]
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
+      "default_on": [],
+      "files": [
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf",
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
+        "Chatterbox-Turbo-Clone/LICENSE.perth"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "default_voice": "default",
+        "max_chunk_chars": 300,
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": "$cpu_limit:8", "sample_rate": 24000, "clone_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf", "sentence_streaming": true},
+        "native_formats": ["wav", "pcm"]
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
+      "default_on": [],
+      "files": [
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf",
+        "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
+        "Chatterbox-Turbo-Clone/LICENSE.perth"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "default_voice": "default",
+        "max_chunk_chars": 300,
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": "$cpu_limit:8", "sample_rate": 24000, "clone_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf", "sentence_streaming": true},
+        "native_formats": ["wav", "pcm"]
       }
     }
   },

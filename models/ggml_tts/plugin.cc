@@ -11,6 +11,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,6 +31,7 @@
 #endif
 
 #include "../../core/src/registry/json_lite.h"
+#include "clone.h"
 #include "perth.h"
 #include "vc/audio.h"
 #include "vc/model.h"
@@ -284,6 +286,8 @@ struct Job {
   bool watermark = false;
   std::vector<float> reference_to_transcribe;
   int reference_rate = 0;
+  std::string text;  // sentence streaming only: synthesized one sentence at a time, sentence i with seed + i
+  uint32_t seed = 0;
 #if defined(MM_GGML_TTS_SPEECH_CPP)
   SpeechRequest speech{nullptr, speech_request_free};
 #endif
@@ -446,6 +450,16 @@ class Instance final : public vc::ModelInstance {
       const auto slots = std::to_string(static_cast<int>(cache->num));
       set_session_option("fish_drama3.expert_cache_size", slots.c_str());
     }
+    if (const auto* clone = options.get("clone_gguf")) {
+      if (runtime != "chatterbox_turbo" || !clone->is_string() || !fs::is_regular_file(clone->str))
+        throw std::invalid_argument("clone_gguf requires Chatterbox Turbo and a local clone encoder GGUF");
+      set_session_option("chatterbox_turbo.clone_gguf", clone->str.c_str());
+      clone_ = true;
+    }
+    if (const auto* sentence = options.get("sentence_streaming")) {
+      if (!sentence->is_bool() || !clone_) throw std::invalid_argument("sentence_streaming is a boolean that needs clone_gguf");
+      sentence_streaming_ = sentence->b;
+    }
     const auto* sgemm = options.get("apple_cpu_sgemm");
     const auto* decoder_threads = options.get("speech_decoder_threads");
     if (sgemm && !decoder_threads && std::string_view(family_.runtime_id) == "chatterbox_turbo") {
@@ -509,8 +523,8 @@ class Instance final : public vc::ModelInstance {
     out->task = MM_TASK_TTS;
     out->caps = MM_CAP_TTS;
     if (watermark_) out->caps |= MM_CAP_MARKING;
-    if (streaming_) out->caps |= MM_CAP_STREAM_AUDIO_OUT;
-    if (family_.needs_reference || family_.optional_reference) out->caps |= MM_CAP_TTS_REFERENCE_AUDIO;
+    if (streaming_ || sentence_streaming_) out->caps |= MM_CAP_STREAM_AUDIO_OUT;
+    if (family_.needs_reference || family_.optional_reference || clone_) out->caps |= MM_CAP_TTS_REFERENCE_AUDIO;
     out->sample_rate = rate_;
   }
   Status voice_lookup(const char* name, uint64_t* id) override {
@@ -542,6 +556,7 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
     const char* name = family_.custom_voices ? speakers[id - 1].data() : family_.default_voice;
     std::snprintf(out->name, sizeof(out->name), "%s", name ? name : "default");
+    if (clone_) std::snprintf(out->language, sizeof(out->language), "en");
     return Status::Ok();
   }
   Status voices_json(std::string* out) override {
@@ -602,6 +617,13 @@ class Instance final : public vc::ModelInstance {
                           MM_SAMPLER_HAS_REPETITION_PENALTY | MM_SAMPLER_HAS_MAX_NEW_TOKENS)))
         return unsupported("sampler field");
     }
+    if (clone_) {
+      const std::string_view language = params.language ? params.language : "";
+      if (!language.empty() && language != "en" && !language.starts_with("en-"))
+        return Status::Error(MM_ERR_INVALID_LANGUAGE, "Chatterbox Turbo expects English", "language");
+      if (params.flags & MM_REQ_NORMALIZE_OFF) return unsupported("text normalization override");
+      if (params.marking == MM_MARKING_NONE && watermark_) return unsupported("unmarked cloned speech");
+    }
     const auto voice = params.voice ? params.voice : 1;
     std::string kokoro_voice_id;
     if (kokoro()) {
@@ -614,9 +636,10 @@ class Instance final : public vc::ModelInstance {
     try {
       const std::string text(params.text, params.text_len);
       Job job{handle.id, params.deadline_ns, params.format,
-              streaming_ && params.output == MM_OUTPUT_STREAM, Request(nullptr, audiocpp_request_free)};
+              (streaming_ || sentence_streaming_) && params.output == MM_OUTPUT_STREAM,
+              Request(nullptr, audiocpp_request_free)};
       job.watermark = watermark_ && params.marking != MM_MARKING_NONE;
-      if (job.watermark && job.streaming) return unsupported("watermarked streaming");
+      if (job.watermark && job.streaming && !sentence_streaming_) return unsupported("watermarked streaming");
 #if defined(MM_GGML_TTS_SPEECH_CPP)
       if (speech_model_) {
         const auto controls = object(params.control_json ? params.control_json : "{}");
@@ -649,7 +672,7 @@ class Instance final : public vc::ModelInstance {
         if (request_options_.contains("language")) {
           check(audiocpp_request_set_text(request.get(), text.c_str(), params.language));
         } else {
-          if (params.language && *params.language) return unsupported("language override");
+          if (params.language && *params.language && !clone_) return unsupported("language override");
           check(audiocpp_request_set_text(request.get(), text.c_str(), nullptr));
         }
         if (family_.custom_voices)
@@ -660,7 +683,12 @@ class Instance final : public vc::ModelInstance {
           check(audiocpp_request_set_voice_id(request.get(), family_.default_voice));
         if (speed) check(audiocpp_request_set_option(request.get(), "speed", std::to_string(params.speed).c_str()));
         for (const auto& [option, value] : sampling) check(audiocpp_request_set_option(request.get(), option, value.c_str()));
-        if ((params.flags & MM_REQ_SEED) && request_options_.contains("seed"))
+        if (clone_) {
+          // The SDK takes 32 bits and reads 0 as one fixed seed, so an unseeded request draws its own.
+          job.seed = params.flags & MM_REQ_SEED ? static_cast<uint32_t>(params.seed) : std::random_device{}() | 1u;
+          check(audiocpp_request_set_option(request.get(), "seed", std::to_string(job.seed).c_str()));
+          if (job.streaming) job.text = text;
+        } else if ((params.flags & MM_REQ_SEED) && request_options_.contains("seed"))
           check(audiocpp_request_set_option(request.get(), "seed", std::to_string(params.seed).c_str()));
         else if (params.flags & MM_REQ_SEED)
           return unsupported("seed");
@@ -694,7 +722,26 @@ class Instance final : public vc::ModelInstance {
         if (embedding_only && !embedding_only->is_bool())
           return Status::Error(MM_ERR_INVALID_REQUEST, "x_vector_only_mode must be a boolean", "x_vector_only_mode");
         const bool use_embedding = embedding_only && embedding_only->b;
-        if (ref_audio || ref_text) {
+        const auto* norm_loudness = controls.get("norm_loudness");
+        if (norm_loudness && !clone_) return unsupported("norm_loudness");
+        if (norm_loudness && !norm_loudness->is_bool())
+          return Status::Error(MM_ERR_INVALID_REQUEST, "norm_loudness must be a boolean", "norm_loudness");
+        if (clone_ && ref_text) return unsupported("reference_text");
+        if (clone_ && ref_audio) {
+          std::string wav, message;
+          std::vector<float> pcm;
+          int rate = 0;
+          // tts_turbo.py needs more than 5 s of reference and normalizes its loudness before anything else.
+          if (!ref_audio->is_string() || !vc::decode_reference_base64(ref_audio->str, wav) ||
+              !vc::decode_wav(wav, &pcm, &rate, &message) || !message.empty() || rate < 8000 || rate > 192000 ||
+              pcm.size() <= size_t(rate) * 5 || pcm.size() > size_t(rate) * 60 ||
+              !std::all_of(pcm.begin(), pcm.end(), [](float value) { return std::isfinite(value); }))
+            return Status::Error(MM_ERR_INVALID_REQUEST, "reference must be a PCM WAV longer than 5 and at most 60 seconds",
+                                 "reference_audio_b64");
+          if (!norm_loudness || norm_loudness->b) vc::ggml_tts::normalize_loudness(pcm, rate);
+          check(audiocpp_request_set_voice_audio(request.get(), pcm.data(), pcm.size(), rate, 1));
+          job.client_reference = true;
+        } else if (ref_audio || ref_text) {
           if (!family_.needs_reference && !family_.optional_reference) return unsupported("per-request reference audio");
           if (!ref_audio || !ref_audio->is_string() ||
               (ref_text && (!ref_text->is_string() || ref_text->str.find('\0') != std::string::npos)) ||
@@ -729,7 +776,7 @@ class Instance final : public vc::ModelInstance {
           check(audiocpp_request_set_option(request.get(), "x_vector_only_mode", use_embedding ? "true" : "false"));
         for (const auto& field : controls.obj) {
           if (field.first == "reference_audio_b64" || field.first == "reference_text" ||
-              field.first == "x_vector_only_mode") continue;
+              field.first == "x_vector_only_mode" || field.first == "norm_loudness") continue;
           if (!request_options_.contains(field.first)) return unsupported(field.first.c_str());
           if (kokoro() && field.first == "phonemes") {
             if (!field.second.is_array() || field.second.arr.empty())
@@ -894,7 +941,7 @@ class Instance final : public vc::ModelInstance {
     }
     return Status::Ok();
   }
-  vc::EventRecord synthesize(const Job& job, Worker& worker) {
+  vc::EventRecord synthesize(const Job& job, Worker& worker, size_t offset = 0, int index = 0, int final = 1) {
 #if defined(MM_GGML_TTS_SPEECH_CPP)
     if (job.speech) {
       struct Output {
@@ -929,9 +976,9 @@ class Instance final : public vc::ModelInstance {
     if (job.watermark && wave && channels == 1) {
       std::vector<float> marked;
       perth_.apply(std::vector<float>(wave, wave + frames), &marked, threads_);
-      return encode_audio(job, marked.data(), marked.size(), rate, channels, 0, 0, 1);
+      return encode_audio(job, marked.data(), marked.size(), rate, channels, offset, index, final);
     }
-    return encode_audio(job, wave, frames, rate, channels, 0, 0, 1);
+    return encode_audio(job, wave, frames, rate, channels, offset, index, final);
   }
   vc::EventRecord encode_audio(const Job& job, const float* wave, size_t frames, int rate, int channels,
                                size_t offset, int index, int final) const {
@@ -963,6 +1010,23 @@ class Instance final : public vc::ModelInstance {
   }
   static bool expired(const Job& job) {
     return job.deadline > 0 && vc::monotonic_ns() >= job.deadline;
+  }
+  // Cloned speech streams one watermarked sentence at a time; the SDK keeps the reference's conditioning between runs.
+  void synthesize_sentences(const Job& job, Worker& worker) {
+    const auto parts = vc::ggml_tts::sentences(job.text);
+    size_t offset = 0;
+    for (size_t i = 0; i < parts.size(); ++i) {
+      {
+        std::lock_guard lock(mutex_);
+        if (job.cancellation || expired(job)) return;
+      }
+      check(audiocpp_request_set_text(job.request.get(), std::string(parts[i]).c_str(), nullptr));
+      check(audiocpp_request_set_option(job.request.get(), "seed",
+                                        std::to_string(static_cast<uint32_t>(job.seed + i)).c_str()));
+      auto audio = synthesize(job, worker, offset, static_cast<int>(i), i + 1 == parts.size());
+      offset += audio.samples;
+      sink_->publish(job.id, std::move(audio));
+    }
   }
 #if defined(MM_GGML_TTS_STREAMING)
   void synthesize_stream(const Job& job, Worker& worker) {
@@ -1030,11 +1094,11 @@ class Instance final : public vc::ModelInstance {
         try {
           status = attach_reference(job);
           if (status.ok()) {
+            if (job.streaming && sentence_streaming_) synthesize_sentences(job, worker);
 #if defined(MM_GGML_TTS_STREAMING)
-            if (job.streaming) synthesize_stream(job, worker);
-            else
+            else if (job.streaming) synthesize_stream(job, worker);
 #endif
-              audio = synthesize(job, worker);
+            else audio = synthesize(job, worker);
           }
         }
         catch (const std::exception& error) { status = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
@@ -1062,6 +1126,8 @@ class Instance final : public vc::ModelInstance {
   const Family& family_;
   int rate_;
   bool streaming_ = false;
+  bool clone_ = false;               // Chatterbox Turbo with the clone encoders
+  bool sentence_streaming_ = false;  // streams by running one sentence at a time
   bool watermark_ = false;
   int threads_ = 2;
   vc::ggml_tts::Perth perth_;

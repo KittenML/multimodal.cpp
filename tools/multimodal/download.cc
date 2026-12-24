@@ -8,6 +8,7 @@
 #include "end_wait.h"
 #endif
 #include <nlohmann/json.hpp>
+#include <vc/gguf_files.h>
 
 #include <algorithm>
 #include <array>
@@ -953,6 +954,39 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
   fs::rename(part, dest);
 }
 
+// The pinned GGUF that carries `file` ("packed" in the release pin), or "" for a file the repository holds itself.
+std::string packed_in(const std::string& file) {
+  const auto packed = release().find("packed");
+  return packed == release().end() ? std::string() : packed->value(file, std::string());
+}
+
+// Downloads the GGUF that carries `file` (once a pull: `packs` keeps them) and copies the file out of it. The copy must
+// have the file's own pinned SHA-256, so a runner reads the same bytes either way.
+void unpack_file(const fs::path& files_dir, const std::string& pack, const std::string& file, const std::string& hash,
+                 const DownloadOptions& options, bool many, std::set<std::string>& packs) {
+  const auto source = files_dir / pack;
+  if (!packs.contains(pack)) {
+    const auto& pack_hash = pinned_hash(pack);
+    auto quiet = options;
+    quiet.on_bytes = nullptr;  // the pull counts the files, not the GGUF they arrive in
+    if (!regular_file(source) || sha256(source, options) != pack_hash) download_file(pack, source, pack_hash, quiet, many);
+    packs.insert(pack);
+  }
+  const auto dest = files_dir / file;
+  const auto part = partial_path(dest);
+  fs::create_directories(dest.parent_path());
+  try {
+    vc::extract_gguf_file(source, file, part);
+  } catch (const std::runtime_error& error) {
+    throw DownloadError(error.what(), download_hint);
+  }
+  if (sha256(part, options) != hash) {
+    fs::remove(part);
+    throw DownloadError("SHA-256 verification failed for '" + file + "'", download_hint);
+  }
+  fs::rename(part, dest);
+}
+
 // A pinned file from any HTTPS address (never sends the Hugging Face token).
 void download_pinned(const std::string& address, const fs::path& dest, const std::string& hash,
                      const DownloadOptions& options) {
@@ -1124,6 +1158,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     PullResult result;
     std::uint64_t present = 0;
     auto file_options = options;
+    std::set<std::string> packs;
     if (options.on_bytes) file_options.on_bytes = [&](std::uint64_t bytes) { options.on_bytes(present + bytes); };
     const auto finished = [&](const fs::path& path) {
       present += fs::file_size(path);
@@ -1148,12 +1183,15 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       }
       if (options.offline) throw DownloadError(options.label + " is incomplete", "run: multimodal pull " + options.label);
       fs::remove(stamp);
-      download_file(file, dest, hash, file_options, files.size() > 1);
+      if (const auto pack = packed_in(file); pack.empty()) download_file(file, dest, hash, file_options, files.size() > 1);
+      else unpack_file(files_dir, pack, file, hash, file_options, files.size() > 1, packs);
       write_cache_file(stamp, verification_stamp(dest, hash));
       finished(dest);
       result.downloaded = true;
       result.bytes += fs::file_size(dest);
     }
+    for (const auto& file : files)  // the files are out, so their GGUF goes (also one an interrupted pull left)
+      if (const auto pack = packed_in(file); !pack.empty()) fs::remove(files_dir / pack);
     for (const auto& file : options.sha256_sidecars) {
       if (std::find(files.begin(), files.end(), file) == files.end()) {
         throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
@@ -1209,6 +1247,12 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
       fs::remove(files_dir / ".verified" / file);
       if (regular_file(path) && fs::remove(path)) ++removed;
       if (regular_file(partial)) fs::remove(partial);
+      // A pack left by an interrupted pull; other models can share it, and may be downloading it now.
+      if (const auto pack = packed_in(file);
+          !pack.empty() && std::ranges::none_of(kept, [&](const auto& other) { return packed_in(other) == pack; })) {
+        fs::remove(files_dir / pack);
+        fs::remove(partial_path(files_dir / pack));
+      }
       const auto sidecar = file + ".sha256";
       if (!release().at("sha256").contains(sidecar) && regular_file(files_dir / sidecar)) fs::remove(files_dir / sidecar);
       // Runners extract a packed .tar next to it on first use (vc::resolve_data_dir); remove that copy too.

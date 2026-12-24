@@ -5,7 +5,7 @@ multimodal pull <model[:precision]>
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
 multimodal listen --list-mics
-multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
+multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui] [--allow-origin ORIGIN]
 multimodal list [--all]
 multimodal show <model>
 multimodal rm <model[:precision]>
@@ -24,6 +24,14 @@ echo "Hello" | multimodal run kokoro -o hello.wav
 ```
 
 A single word that ends in an accepted file type, such as `notes.txt`, names a file. A missing one is an error. Text without spaces, as in Chinese or Japanese, counts as one word: pipe it if it ends this way.
+
+With `--play`, piped text is spoken as it arrives, one or more whole sentences at a time, so you can listen to a program while it is still writing:
+
+```sh
+your-program | multimodal run kokoro --play
+```
+
+The `.wav` file is written at the end and holds all of it. With `--json`, `run` waits for the whole text first.
 
 | Flag | Use |
 | --- | --- |
