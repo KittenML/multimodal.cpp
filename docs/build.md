@@ -20,6 +20,14 @@ bash tools/package_release.sh local linux-x64 cpu dist
 
 On Linux ARM64, use `linux-arm64` in the package command. For an x86-64 CPU without AVX2, use the [development preset](#development-builds) with `-DMM_CPU_ISA=GENERIC`.
 
+A package built this way needs the glibc of the system that built it, or newer. The release builds its Linux CPU packages in a Debian 12 image, so that they run on Debian 12 (glibc 2.36) and later. With Docker:
+
+```sh
+docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
+  gcc:14-bookworm@sha256:5e927c284bf55a7dc796262e311a0703344f62f41f5621eb56843111b1d37e15 \
+  bash tools/release_gpu_container.sh local linux-x64 cpu dist --glibc-floor 2.36
+```
+
 ## Kitten models only
 
 Add `--kitten` to a package command to build a smaller package with Kitten TTS and Kitten ASR and no other model. It leaves out the other runners and eSpeak NG, and its archive name ends in `-kitten`. On Linux x86-64:
