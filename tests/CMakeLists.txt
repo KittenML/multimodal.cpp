@@ -121,6 +121,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)
+  add_test(NAME mm_package_models COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_package_models.py")
+  set_tests_properties(mm_package_models PROPERTIES LABELS cpu)
   add_test(NAME mm_package_release COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_package_release.py")
   set_tests_properties(mm_package_release PROPERTIES LABELS cpu)

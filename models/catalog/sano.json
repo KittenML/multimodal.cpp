@@ -53,7 +53,7 @@
           "espeak_data": "$file:SanoTTS-GGUF/espeak/espeak-ng-data.tar"
         },
         "$backend": {
-          "cuda": {"pack": "$file:SanoTTS-GGUF/cuda/sano-amy-f16.gguf"}
+          "cuda": {"max_inflight": 16, "pack": "$file:SanoTTS-GGUF/cuda/sano-amy-f16.gguf"}
         }
       }
     }

@@ -122,6 +122,23 @@ bool stdin_piped() {
 #endif
 }
 
+// An origin as a browser sends it: scheme://host[:port] with no path. "*" and "null" would let any page in.
+std::string exact_origin(std::string origin) {
+  const auto scheme = origin.find("://");
+  if (scheme == 0 || scheme == std::string::npos || scheme + 3 == origin.size() ||
+      origin.find_first_of("/?#* ", scheme + 3) != std::string::npos)
+    usage("--allow-origin takes one origin, not '" + origin + "'",
+          "give it as the browser sends it, such as chrome-extension://ID or https://app.example.com");
+  // A browser writes a web address in lower case and leaves out its usual port.
+  if (origin.starts_with("http://") || origin.starts_with("https://") || origin.starts_with("HTTP")) {
+    std::transform(origin.begin(), origin.end(), origin.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string_view usual = origin.starts_with("https://") ? ":443" : ":80";
+    if (origin.ends_with(usual)) origin.resize(origin.size() - usual.size());
+  }
+  return origin;
+}
+
 std::string read_stdin() {
   // main.cc turns these signals into a flag that a blocked read never checks, so here they end the process.
   const auto on_int = std::signal(SIGINT, SIG_DFL), on_term = std::signal(SIGTERM, SIG_DFL);
@@ -540,6 +557,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
     else if (!literal && serve && arg == "--no-ui") options.no_ui = true;
+    else if (!literal && serve && arg == "--allow-origin") options.allow_origins.push_back(exact_origin(next()));
     else if (!literal && arg.starts_with('-') && !(run && arg == "-"))
       usage("unknown option '" + arg + "' for " + options.command);
     else if ((model_command || stop) && options.model.empty()) options.model = arg;
@@ -1049,7 +1067,7 @@ json parse_params(const Model& model, const std::vector<Assignment>& options) {
   return result;
 }
 
-std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs) {
+std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs, bool* live) {
   auto add = [&](const std::string& role, const std::string& value) {
     if (!model.inputs.contains(role)) usage("input role '" + role + "' is not supported by " + model.id, input_roles_hint(model));
     std::error_code error;
@@ -1079,6 +1097,10 @@ std::string prepare_inputs(const Model& model, const CliOptions& options, json& 
        (!options.has_positional && model.kind == "speech" && !inputs.contains(role) && stdin_piped()));
   if (from_stdin) {
     if (inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
+    if (live && model.kind == "speech" && options.play && !options.json) {
+      *live = true;
+      return {};
+    }
     auto text = read_stdin();
     if (model.kind != "speech") {  // the caller checks speech text, which may also come from a file
       if (text.find_first_not_of(" \t\r\n\f\v") == std::string::npos)

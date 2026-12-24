@@ -4,7 +4,7 @@ The `multimodal` command on Linux, Windows or macOS runs models on an iPhone con
 
 You need an iPhone with iOS 17.4 or later, a cable and an Apple ID. A free Apple ID works.
 
-- Linux: install `usbmuxd`, for example `sudo apt install usbmuxd`.
+- Linux: install `usbmuxd`, for example `sudo apt install usbmuxd`. The downloaded signing tool needs glibc 2.38 or newer, such as Ubuntu 24.04, so this does not work from Debian 12.
 - Windows: install Apple Devices from the Microsoft Store, or iTunes.
 - macOS: nothing else. With Xcode installed, multimodal uses `xcrun devicectl` and also supports iOS 17.0 to 17.3.
 
