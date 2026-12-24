@@ -36,7 +36,9 @@ constexpr int64_t kTextWidth = 2560, kTime = 256, kMultiple = 32;
 constexpr size_t kStaging = size_t(32) << 20;
 constexpr int kLayers = 30, kRefiners = 2, kTextLayers = 35;  // the pipeline takes hidden_states[-2] of the 36 layers
 constexpr std::array<int, 3> kAxes{32, 48, 48};
-constexpr size_t kWorkspace = size_t(3) << 30;  // what a 1024 picture needs on the card beside the weights
+// What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and 3.9 GiB on AMD (ROCm's decode
+// keeps FP32 activations).
+constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
 // With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
 // request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's decode keeps FP32 activations and needs more room.
 constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8;
@@ -177,9 +179,6 @@ Block block(Weights& w, const std::string& p, bool modulated, bool adjacent) {
   return b;
 }
 
-// ggml's quantized matmuls round the activations to int8, which the publisher's code does not. rows is set for a request
-// with publisher_precision: the indices 0, 1, 2, ... with which get_rows expands a quantized weight to FP32 (ggml's CUDA
-// copy cannot read Q4_K).
 std::array<ggml_tensor*, 11> tensors_of(const Qwen3VLTextWeights& w) {
   return {w.input_norm, w.query, w.key, w.value, w.query_norm, w.key_norm, w.projection, w.output_norm, w.gate, w.up, w.down};
 }
@@ -189,6 +188,9 @@ std::array<ggml_tensor**, 14> fields(Block& b) {
           &b.norm_q, &b.norm_k, &b.w13, &b.w2, &b.modulation, &b.modulation_bias};
 }
 
+// ggml's quantized matmuls round the activations to int8, which the publisher's code does not. rows is set for a request
+// with publisher_precision: the indices 0, 1, 2, ... with which get_rows expands a quantized weight to FP32 (ggml's CUDA
+// copy cannot read Q4_K).
 ggml_tensor* dense(ggml_context* c, ggml_tensor* weight, ggml_tensor* rows) {
   if (!rows || !ggml_is_quantized(weight->type)) return weight;
   return ggml_get_rows(c, weight, ggml_view_1d(c, rows, weight->ne[1], 0));
@@ -446,8 +448,11 @@ struct ZImage::Impl {
       size_t free = 0, total = 0;
       ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
       const size_t budget = offload_budget_mib ? size_t(offload_budget_mib) << 20 : free;
-      const size_t resident = std::filesystem::file_size(transformer) + std::filesystem::file_size(text_encoder) +
-                              std::filesystem::file_size(vae_path) + kWorkspace;
+      // The text encoder without the embedding table, which stays in its file, and without its last layer, which is not loaded.
+      const size_t encoder = (std::filesystem::file_size(text_encoder) - text.source("embed_tokens.weight").bytes) *
+                             kTextLayers / (kTextLayers + 1);
+      const size_t resident = std::filesystem::file_size(transformer) + encoder + std::filesystem::file_size(vae_path) +
+                              (hip ? kWorkspaceHip : kWorkspace);
       if (resident > budget) {
         uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
         if (uploads && !create_queue(uploads.get())) uploads.reset();
@@ -458,7 +463,7 @@ struct ZImage::Impl {
       host = nullptr;
     }
     streamed_text = host != nullptr;
-    offloaded = !streamed_text ? 0 : std::string_view(ggml_backend_name(device)).starts_with("ROCm") ? kOffloadedLayersHip : kOffloadedLayers;
+    offloaded = !streamed_text ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
     time_out = denoiser.at("t_embedder.mlp.2.weight");
@@ -491,6 +496,29 @@ struct ZImage::Impl {
                              text.at(p + "self_attn.o_proj.weight"), text.at(p + "post_attention_layernorm.weight"),
                              text.at(p + "mlp.gate_proj.weight"), text.at(p + "mlp.up_proj.weight"),
                              text.at(p + "mlp.down_proj.weight")});
+    }
+    if (streamed_text) {
+      // One set of tensors on the card takes each text layer in turn.
+      const auto first = tensors_of(text_layers.front());
+      for (const auto& layer : text_layers) {
+        const auto parts = tensors_of(layer);
+        for (size_t i = 0; i < parts.size(); ++i)
+          if (parts[i]->type != first[i]->type || ggml_nbytes(parts[i]) != ggml_nbytes(first[i]))
+            throw std::runtime_error("Z-Image offload needs text encoder layers of one type and size");
+      }
+    }
+    if (offloaded && offload_budget_mib > 0) {
+      // A size only decides whether to offload: say so when what stays on the card is more than it.
+      size_t tail_bytes = 0;
+      for (auto& layer : host_layers)
+        for (auto** field : fields(layer))
+          if (*field) tail_bytes += ggml_nbytes(*field);
+      const size_t stays = std::filesystem::file_size(transformer) - tail_bytes + std::filesystem::file_size(vae_path) +
+                           (hip ? kWorkspaceHip : kWorkspace);
+      if (stays > size_t(offload_budget_mib) << 20)
+        std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"z-image\",\"detail\":\"offload keeps most of the transformer on "
+                             "the card: about %.1f GB stays there, more than the %.1f GB asked for\"}\n",
+                     double(stays) / 1e9, double(offload_budget_mib) * (1 << 20) / 1e9);
     }
     // Fused kernels need the CUDA ops of tools/ggml_cuda_dit_ops.patch.
     auto probe = context(8);
@@ -879,7 +907,9 @@ struct ZImage::Impl {
     // decode's would otherwise sit on the card through the next request's denoising.
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> decoder{
         offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
-    if (offloaded && !decoder) throw std::runtime_error("Z-Image decoder backend failed to start");
+    // Its queue is made now, while there is room: ggml ends the process when a full card has no memory for it.
+    if (offloaded && (!decoder || !media::create_queue(decoder.get())))
+      throw std::runtime_error("Z-Image decode does not fit on the device");
     GpuScratch fresh(decoder ? decoder.get() : backend);
     if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(decoder ? fresh.fits(graph) : scratch.fits(graph)))
       throw std::runtime_error("Z-Image decode does not fit on the device");

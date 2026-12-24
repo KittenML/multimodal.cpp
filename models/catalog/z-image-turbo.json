@@ -133,7 +133,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 20.7,
+      "memory_gb": 20.0,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -239,7 +239,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 20.9,
+      "memory_gb": 20.0,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -295,7 +295,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 15.4,
+      "memory_gb": 14.6,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -351,7 +351,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 12.5,
+      "memory_gb": 11.7,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
