@@ -1,7 +1,7 @@
 # Z-Image Turbo
 
-Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB,
-on x86-64 CPUs and, for `q4_k`, on a 16 GB Apple M6 Mac (GPU and CPU).
+Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
+and on x86-64 CPUs.
 
 ## Run it
 
@@ -9,8 +9,6 @@ on x86-64 CPUs and, for `q4_k`, on a 16 GB Apple M6 Mac (GPU and CPU).
 multimodal pull z-image
 multimodal serve
 ```
-
-On a Mac use `z-image:q4_k`: it is the precision that fits 16 GB, and the one that runs on the Mac GPU.
 
 ```sh
 multimodal run z-image 'A red fox in fresh snow at sunrise' --size 1024x1024 --seed 42 -o fox.png
@@ -61,5 +59,4 @@ It is slower. Send it with a request (`"publisher_precision": true`, or `--set p
   held by other programs the request does not finish; `q8_0` (19 GB) and `q4_k` (16 GB) fit.
 - On 8 cores of an AMD EPYC 9654 a 256x256 picture takes about 25 seconds and 20 GB of RAM.
 - `f32` needs more than 24 GB of GPU memory; it runs on a CPU.
-- On a Mac the precisions other than `q4_k` run on the CPU.
-- Arm Linux and Windows are not verified.
+- Metal, Arm CPUs and Windows are not verified.

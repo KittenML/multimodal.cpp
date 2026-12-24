@@ -349,8 +349,7 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm",
-        "metal"
+        "rocm"
       ],
       "default_on": [],
       "files": [
@@ -397,12 +396,6 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
-            }
-          },
-          "metal": {
-            "queue_timeout_ms": 600000,
-            "options": {
-              "device": "MTL0"
             }
           }
         }
