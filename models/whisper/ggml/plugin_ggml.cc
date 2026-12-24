@@ -425,6 +425,7 @@ struct Job {
   int timestamps = MM_TIMESTAMPS_NONE;
   int beam = 5;
   bool vad = false;
+  bool condition_on_previous_text = false;
   bool translate = false;
   float temperature = 0;
   bool streaming = false;
@@ -572,16 +573,17 @@ class Instance final : public ModelInstance {
       return Status::Error(MM_ERR_INVALID_REQUEST, "beam_size must be 0 (default) or 1..8", "beam_size");
     // whisper.cpp does not map DTW points back from the VAD time base, so words never default to VAD.
     bool vad = !options_.vad_model.empty() && request.timestamps != MM_TIMESTAMPS_WORD;
+    bool condition = false;
     if (request.control_json && *request.control_json) {
       vc::json::Value control;
       std::string error;
       if (!vc::json::parse(request.control_json, &control, &error) || !control.is_object())
         return Status::Error(MM_ERR_INVALID_REQUEST, "Whisper control must be a JSON object", "control");
       for (const auto& [key, value] : control.obj) {
-        if (key != "vad")
+        if (key != "vad" && key != "condition_on_previous_text")
           return Status::Error(MM_ERR_UNSUPPORTED, "unknown Whisper control '" + key + "'", "control");
-        if (!value.is_bool()) return Status::Error(MM_ERR_INVALID_REQUEST, "vad must be a boolean", "vad");
-        vad = value.b;
+        if (!value.is_bool()) return Status::Error(MM_ERR_INVALID_REQUEST, key + " must be a boolean", key);
+        (key == "vad" ? vad : condition) = value.b;
       }
     }
     if (vad && options_.vad_model.empty())
@@ -597,6 +599,7 @@ class Instance final : public ModelInstance {
     job->timestamps = request.timestamps;
     job->beam = request.beam_size > 0 ? request.beam_size : options_.beam;
     job->vad = vad;
+    job->condition_on_previous_text = condition;
     job->translate = request.task == MM_ASR_TRANSLATE;
     job->temperature = static_cast<float>(request.temperature);
     if (request.prompt) job->prompt = request.prompt;
@@ -675,7 +678,15 @@ class Instance final : public ModelInstance {
     params.initial_prompt = job.prompt.empty() ? nullptr : job.prompt.c_str();
     params.beam_search.beam_size = job.beam;
     params.greedy.best_of = 1;
-    params.no_context = true;
+    params.no_context = true;  // nothing from the request before this one
+    // Within a recording each part is written down on its own by default: with the text before as context, one part that
+    // repeats a sentence carries it on for minutes.
+    if (!job.condition_on_previous_text) {
+      // whisper.cpp reads the prompt only with room for a text context: room for the prompt alone, in every part.
+      const int prompt_tokens = job.prompt.empty() ? 0 : whisper_token_count(context, job.prompt.c_str());
+      params.n_max_text_ctx = prompt_tokens > 0 ? prompt_tokens + 1 : 0;
+      params.carry_initial_prompt = prompt_tokens > 0;
+    }
     const bool full_window = fills_a_window(job.pcm.size(), static_cast<size_t>(kSampleRate));
     params.no_timestamps = job.timestamps == MM_TIMESTAMPS_NONE && !full_window;
     if (options_.short_audio_context && !options_.word_timestamps && params.no_timestamps &&

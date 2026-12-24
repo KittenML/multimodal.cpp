@@ -45,7 +45,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Prompting
 
-Supply context for the beginning of the recording.
+Give names or spellings the recording uses. They apply to every part of it.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --set prompt=Kennedy
@@ -55,6 +55,20 @@ multimodal run whisper-large-v3-turbo speech.wav --set prompt=Kennedy
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=whisper-large-v3-turbo -F file=@speech.wav \
   -F prompt=Kennedy -F response_format=text
+```
+
+### Text before as context
+
+Whisper reads a long recording in parts of 30 seconds and writes each one down on its own. To give it the text before each part, for steadier names and punctuation, turn this on. A sentence can then repeat for minutes.
+
+```sh
+multimodal run whisper-large-v3-turbo speech.wav --set condition_on_previous_text=true
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=whisper-large-v3-turbo -F file=@speech.wav \
+  -F 'control={"condition_on_previous_text":true}' -F response_format=text
 ```
 
 ### Segment timestamps
