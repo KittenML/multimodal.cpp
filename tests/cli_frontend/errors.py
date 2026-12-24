@@ -68,6 +68,12 @@ def main(executable, published_catalog=None, backend="cpu"):
             "no model named 'qwen3-tts'",
             "did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list",
         ),
+        (
+            ["serve", "--models", "qwen3-tts-custom:f32"],
+            2,
+            "--models takes names without a precision",
+            "use --models qwen3-tts-custom; a request picks the precision, as qwen3-tts-custom:f32",
+        ),
     ]
     if backend == "cuda":
         cases += [

@@ -371,7 +371,12 @@ index 398c97a..ed9f086 100644
          }
  
          for (int64_t i = 0; i < hidden_size; ++i) {
-@@ -321,8 +323,7 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+@@ -318,11 +320,11 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+-    const auto [n_partials, target_frames] = get_num_wins(frames, frame_step, weights_->config);
++    const auto [partial_count, target_frames] = get_num_wins(frames, frame_step, weights_->config);
++    const int64_t n_partials = partial_count;  // clang's OpenMP cannot capture a structured binding
+     const auto padded = trim_trailing_partial_padding(
+         mel_frames,
          frames,
          weights_->config.num_mels,
          target_frames);
@@ -381,7 +386,7 @@ index 398c97a..ed9f086 100644
      std::vector<float> partials(
          static_cast<size_t>(n_partials * weights_->config.partial_frames * weights_->config.num_mels),
          0.0f);
-@@ -334,6 +335,9 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+@@ -334,6 +336,9 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
              std::copy(src, src + weights_->config.num_mels, dst);
          }
      }
@@ -391,7 +396,7 @@ index 398c97a..ed9f086 100644
      for (int64_t partial_index = 0; partial_index < n_partials; ++partial_index) {
          const float * partial_ptr = partials.data() + static_cast<ptrdiff_t>(
              partial_index * weights_->config.partial_frames * weights_->config.num_mels);
-@@ -363,7 +367,8 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
+@@ -363,7 +368,8 @@ std::vector<float> VoiceEncoderComponent::embed_utterance_from_audio(
              weights_->config.partial_frames,
              hidden);
          const auto embed = project_embedding(*weights_, hidden);

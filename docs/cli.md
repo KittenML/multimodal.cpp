@@ -31,7 +31,7 @@ With `--play`, piped text is spoken as it arrives, one or more whole sentences a
 your-program | multimodal run kokoro --play
 ```
 
-The `.wav` file is written at the end and holds all of it. With `--json`, `run` waits for the whole text first.
+The `.wav` file is written at the end and holds all of it. With `--json`, `run` waits for the whole text first. On Linux this needs `pw-play`, `paplay` or `aplay`; it is tested on Linux, not yet on macOS or Windows.
 
 | Flag | Use |
 | --- | --- |
