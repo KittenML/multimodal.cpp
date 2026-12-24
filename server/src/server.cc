@@ -10,6 +10,10 @@
 // Production behaviour: API keys, body/input limits, bounded admission (429 + Retry-After), graceful drain
 // on SIGTERM (503 + /ready false, then cancel at the deadline), cancellation when the client goes away,
 // slow-reader limits, JSON logs without request content.
+
+// Boost 1.74 (Debian 12) uses std::exchange in asio/awaitable.hpp without including it; GCC 14 rejects that.
+#include <utility>
+
 #include <boost/asio.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>

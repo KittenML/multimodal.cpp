@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "prompt": {"type": "string", "server": "prompt"},

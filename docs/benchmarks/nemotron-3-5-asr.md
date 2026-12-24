@@ -11,6 +11,6 @@
 | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **693 ms**<br>1.47 s<br>1.59 s | **2.53 GiB**<br>2.85 GiB<br>5.97 GiB | **18**<br>10<br>11 |
 | Ryzen 9 7950X3D CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | **402 ms**<br>1.06 s | **1.33 GiB**<br>1.71 GiB | **32**<br>14 |
 | Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **296 ms**<br>490 ms<br>595 ms | **864 MiB**<br>1.31 GiB<br>1.41 GiB | **41**<br>35<br>24 |
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.0 ms**<br>89.0 ms<br>57.0 ms | 2.94 GiB<br>2.98 GiB<br>3.75 GiB | –<br>121<br>**664** |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.0 ms**<br>89.0 ms<br>57.0 ms | 2.94 GiB<br>2.98 GiB<br>3.75 GiB | 337<br>121<br>**664** |
 | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **40.6 ms**<br>73.4 ms<br>55.0 ms | **1.77 GiB**<br>1.86 GiB<br>2.34 GiB | –<br>142<br>**674** |
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **36.5 ms**<br>81.0 ms<br>56.7 ms | **1.78 GiB**<br>2.00 GiB<br>2.27 GiB | –<br>125<br>**984** |
