@@ -3,7 +3,10 @@
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_revisions": {
     "AST-AudioSet-GGUF/LICENSE": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
+    "AST-AudioSet-GGUF/ast-audioset-bf16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
+    "AST-AudioSet-GGUF/ast-audioset-f16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
     "AST-AudioSet-GGUF/ast-audioset-f32.gguf": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
+    "AST-AudioSet-GGUF/ast-audioset-q8_0.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
     "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "0bb06f5ae252388b1efd17fd6a532d2d289924ea",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
