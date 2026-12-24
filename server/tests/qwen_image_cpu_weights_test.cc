@@ -143,6 +143,9 @@ int main(int argc, char** argv) {
 
   std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu(ggml_backend_cpu_init(), &ggml_backend_free);
   ggml_backend_cpu_set_n_threads(cpu.get(), 1);
+#ifndef _WIN32
+  load_all_f32(std::string(argv[1]) + ".f32", cpu.get());
+#endif
   int failures = 0;
   {
     const vc::media::MiniMaxH3Weights weights(argv[1], true);
@@ -168,8 +171,5 @@ int main(int argc, char** argv) {
     }
   }
   std::filesystem::remove(argv[1]);
-#ifndef _WIN32
-  load_all_f32(argv[1], cpu.get());
-#endif
   return failures != 0;
 }
