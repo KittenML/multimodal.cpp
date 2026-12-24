@@ -50,9 +50,9 @@ With Docker Desktop on Mac or Windows (needs Multimodal.cpp 0.1.5 or later), thi
 docker run -d -p 3000:8080 -v open-webui:/app/backend/data --name open-webui -e AUDIO_TTS_ENGINE=openai -e AUDIO_TTS_OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 -e AUDIO_TTS_OPENAI_API_KEY=none -e AUDIO_TTS_MODEL=kitten-tts-nano-0.8 -e AUDIO_TTS_VOICE=Bella ghcr.io/open-webui/open-webui:main
 ```
 
-Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker. For transcription and pictures, add the settings above with `-e` in the same way. If you already run Open WebUI in Docker, enter the address in its admin panel instead, under Audio. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
+Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker. For transcription and pictures, add the settings above with `-e`, writing `host.docker.internal` wherever they say `127.0.0.1`. If you already run Open WebUI in Docker, enter the address in its admin panel instead, under Audio. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
 
-On Linux, add `--network=host` to that command, leave out `-p 3000:8080`, use `127.0.0.1` in the address and open <http://localhost:8080>.
+On Linux, add `--network=host` to that command, leave out `-p 3000:8080`, write `127.0.0.1` wherever it says `host.docker.internal`, and open <http://localhost:8080>.
 
 ## llama-swap
 
