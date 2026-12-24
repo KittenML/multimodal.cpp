@@ -847,6 +847,18 @@ int main() {
   auto r = vc::resample(dc, 8000, 16000);
   CHECK(r.size() == 16000);
   CHECK(std::abs(r[8000] - 0.5f) < 1e-3);
+  // the weight table gives what evaluating the filter for every sample gives, ends included
+  std::vector<float> noise(4411);
+  for (size_t i = 0; i < noise.size(); ++i) noise[i] = float(std::sin(double(i) * i * 0.37));
+  const std::pair<int, int> pairs[] = {{16000, 24000}, {44100, 16000}, {48000, 24000}, {22050, 24000}, {24001, 16000}};
+  for (const auto& [from, to] : pairs) {
+    const auto got = vc::resample(noise, from, to);
+    const double ratio = double(to) / double(from);
+    float worst = 0;
+    for (size_t i = 0; i < got.size(); ++i)
+      worst = std::max(worst, std::abs(got[i] - vc::resample_at(noise, double(i) / ratio, std::min(1.0, ratio))));
+    CHECK(got.size() == size_t(std::floor(double(noise.size()) * ratio)) && worst < 1e-6f);
+  }
   // timestamps
   CHECK(vc::fmt_ts(3661.5, ',') == "01:01:01,500");
   // TtsParams validation
