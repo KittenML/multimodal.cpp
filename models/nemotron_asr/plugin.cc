@@ -23,6 +23,7 @@
 #include <list>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -322,11 +323,28 @@ class Instance final : public vc::ModelInstance {
       // pick first, and every other step is the recordings' own while they wait, so neither can starve the other.
       int chunk = 0;
       batch.clear();
+      // A request keeps its place in the caches until it ends, so a recording starts only while fewer than a full batch
+      // have one. The first recording always may.
+      int places = 0, recordings = 0;
+      for (const auto& job : jobs_) {
+        places += job->slot >= 0;
+        recordings += job->slot >= 0 && !job->stream;
+      }
+      std::optional<bool> room;  // asked once a pass: the driver is too slow to ask for every request that waits
       for (const bool live : {!recordings_turn, recordings_turn}) {
         if (recordings_turn && live && !batch.empty()) break;
         for (const auto& job : jobs_) {
           const int64_t ready = ready_frames(*job);
-          if (job->stream != live || (chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
+          if (job->stream != live || ready < (job->closed ? 1 : job->chunk)) continue;
+          // The card had no memory for more places than this: wait until a request ends or the card has room again.
+          if (job->slot < 0 && places > 0 && places >= most_places_ && !(room ? *room : *(room = model_.has_room()))) continue;
+          // Before the chunk check: a recording that cannot join this step keeps its place from younger ones.
+          if (!live && job->slot < 0) {
+            if (recordings > 0 && places >= batch_) continue;
+            ++places;
+            ++recordings;
+          }
+          if (chunk && job->chunk != chunk) continue;
           chunk = job->chunk;
           batch.push_back({job});
         }
@@ -356,7 +374,10 @@ class Instance final : public vc::ModelInstance {
         });
         int64_t open = std::numeric_limits<int64_t>::max(), closed = 0;  // chunks the step may or must cover
         size_t taken = 0;
-        for (; taken < std::min(batch.size(), static_cast<size_t>(batch_)); ++taken) {
+        // A step is tried at its full width. Once one got no memory, a step grows past the widest since only while the
+        // card has the room of a full batch.
+        const size_t limit = batch.size() > widest_ && !model_.has_room() ? widest_ : static_cast<size_t>(batch_);
+        for (; taken < std::min(batch.size(), limit); ++taken) {
           const Job& job = *batch[taken].job;
           const int64_t ready = ready_frames(job);
           const int64_t least = job.closed ? open : std::min(open, ready / chunk);
@@ -398,6 +419,7 @@ class Instance final : public vc::ModelInstance {
       if (!batch.empty()) {
         try {
           step(batch, chunk, chunks);
+          widest_ = std::max(widest_, batch.size());
         } catch (const std::exception& error) {
           const auto status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
           lock.lock();
@@ -415,7 +437,7 @@ class Instance final : public vc::ModelInstance {
 
   // Encodes and decodes one block of each request in the batch.
   void step(std::vector<Work>& batch, int chunk, int chunks) {
-    // A request that cannot get a cache slot fails alone: the others keep theirs.
+    // A request that cannot get a cache slot waits for one of the others', and fails only when nobody has one.
     std::erase_if(batch, [this](const Work& item) {
       Job& job = *item.job;
       if (job.slot >= 0) return false;
@@ -424,6 +446,9 @@ class Instance final : public vc::ModelInstance {
         return false;
       } catch (const std::exception& error) {
         std::lock_guard lock(mutex_);
+        most_places_ = static_cast<int>(
+            std::count_if(jobs_.begin(), jobs_.end(), [](const auto& other) { return other->slot >= 0; }));
+        if (most_places_ > 0) return true;
         jobs_.remove(item.job);
         done(job, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()));
         return true;
@@ -454,7 +479,17 @@ class Instance final : public vc::ModelInstance {
     }
     front.clear();  // waits for them
     std::vector<float> encoded(static_cast<size_t>(kState * frames) * streams);
-    model_.encode(inputs, chunk, chunks, encoded.data());
+    try {
+      model_.encode(inputs, chunk, chunks, encoded.data());
+    } catch (const std::bad_alloc&) {
+      // The card has no memory for this step. Nothing has changed yet, so the first request runs alone and the others
+      // wait for a later step.
+      if (streams == 1) throw;
+      widest_ = 1;
+      batch.resize(1);
+      inputs.resize(1);
+      model_.encode(inputs, chunk, chunks, encoded.data());
+    }
     search(batch, encoded, frames);
     for (auto& item : batch) {
       Job& job = *item.job;
@@ -616,6 +651,8 @@ class Instance final : public vc::ModelInstance {
   vc::EventSink* sink_;
   mm_nemotron::Model model_;
   const int batch_;
+  size_t widest_ = std::numeric_limits<size_t>::max();  // requests a step may have on a full card: 1 once a step got no memory
+  int most_places_ = std::numeric_limits<int>::max();  // places in the caches when the card had no memory for one more
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;

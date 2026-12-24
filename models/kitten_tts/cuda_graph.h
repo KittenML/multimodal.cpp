@@ -1,4 +1,4 @@
-// KittenTTS 0.8 on an NVIDIA GPU: the Lite engine's CUDA graph library (lite/src/capi/kitten_graph.cpp), opened at run
+// KittenTTS 0.8 and KittenTTS 2 mini, nano and pico on an NVIDIA GPU: the Lite engine's CUDA graph library (lite/src/capi/kitten_graph.cpp), opened at run
 // time so the runner still starts on a machine without an NVIDIA driver.
 #pragma once
 #include <algorithm>
@@ -15,7 +15,7 @@ class CudaGraph {
  public:
   CudaGraph(const std::string& gguf, int device) : device_(device) {
 #ifdef _WIN32
-    throw std::invalid_argument("KittenTTS 0.8 GGUF packs run on CUDA on Linux only; use --device cpu");
+    throw std::invalid_argument("KittenTTS GGUF packs run on CUDA on Linux only; use --device cpu");
 #else
     library_ = dlopen("libkt08_cuda.so", RTLD_NOW | RTLD_LOCAL);
     if (!library_)
@@ -45,8 +45,11 @@ class CudaGraph {
     if (model_) free_(model_);
   }
 
-  // The same inputs and 5000-sample tail trim as kt08_synthesize. style points at one row of 256 floats.
-  std::vector<float> synthesize(const std::vector<int32_t>& ids, const float* style, float speed) {
+  // The same inputs as the CPU calls; style points at one row of 256 floats. Without `durations` (KittenTTS 0.8) the
+  // waveform has kt08_synthesize's 5000-sample tail trim. With it (KittenTTS 2) the waveform is whole and
+  // `durations` receives t_dur, for kt08_internal::finish_tiny_chunk.
+  std::vector<float> synthesize(const std::vector<int32_t>& ids, const float* style, float speed,
+                                std::vector<float>* durations) {
     const std::vector<float> idf(ids.begin(), ids.end());
     const char* names[] = {"phoneme_ids", "style_dec", "style_pred"};
     const float* data[] = {idf.data(), style, style + 128};
@@ -55,17 +58,22 @@ class CudaGraph {
     check(set_device_(device_));                // the current device is per thread
     check(set_speed_(model_, speed));
     check(forward_(model_, 3, names, data, sizes));
-    for (int i = 0; i < count_(model_); ++i) {
-      if (std::string(name_(model_, i)) != "t_audio") continue;
-      int64_t size = 0;
-      const float* audio = data_(model_, i, &size);
-      const auto samples = static_cast<size_t>(size);
-      return std::vector<float>(audio, audio + (samples > 5000 ? samples - 5000 : 0));
-    }
-    throw std::runtime_error("the model has no t_audio output");
+    std::vector<float> audio = output("t_audio");
+    if (durations) *durations = output("t_dur");
+    else audio.resize(audio.size() > 5000 ? audio.size() - 5000 : 0);
+    return audio;
   }
 
  private:
+  std::vector<float> output(const std::string& name) {
+    for (int i = 0; i < count_(model_); ++i) {
+      if (name != name_(model_, i)) continue;
+      int64_t size = 0;
+      const float* data = data_(model_, i, &size);
+      return std::vector<float>(data, data + size);
+    }
+    throw std::runtime_error("the model has no " + name + " output");
+  }
   static std::mutex& mutex() {
     static std::mutex value;
     return value;

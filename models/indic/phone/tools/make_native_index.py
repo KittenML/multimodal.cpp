@@ -27,7 +27,6 @@ ap.add_argument("--assets", type=Path, required=True)
 ap.add_argument("--lang", default="all", help="'all' (every language in language_masks.json) or one code")
 ap.add_argument("--revision", default="2a77d305038dfc502fd9464e7d028b90381976cb")
 ap.add_argument("--no-manifest", action="store_true")
-ap.add_argument("--public-nemo-ctc", action="store_true", help="Index an already exported public Hindi NeMo CTC pack")
 a = ap.parse_args()
 A = a.assets / "assets"
 out_idx = a.assets / "vc_pack" / "vcn_index.txt"
@@ -100,17 +99,9 @@ for t in cm.graph.initializer:
         w = x[:, :, 0]
     elif x.ndim == 1:
         b = x
-if a.public_nemo_ctc:
-    if a.lang != "hi":
-        raise ValueError("The public-checkpoint exporter supplies the Hindi CTC vocabulary")
-    langs = ["hi"]
-    public_mask = [int(line) for line in (a.assets / "vc_pack/mask_hi.txt").read_text().splitlines()]
-    if len((a.assets / "vc_pack/vocab_hi.txt").read_text().splitlines()) != 257:
-        raise ValueError("Expected 257 original Hindi vocabulary entries")
-else:
-    masks = json.loads((A / "language_masks.json").read_text())
-    vocabs = json.loads((A / "vocab.json").read_text())
-    langs = sorted(masks) if a.lang == "all" else [a.lang]
+masks = json.loads((A / "language_masks.json").read_text())
+vocabs = json.loads((A / "vocab.json").read_text())
+langs = sorted(masks) if a.lang == "all" else [a.lang]
 
 
 def esc(v):  # same escaping as models/indic/cpu/tools/prepare_pack.py (backslash, newline)
@@ -118,14 +109,13 @@ def esc(v):  # same escaping as models/indic/cpu/tools/prepare_pack.py (backslas
 
 
 for lang in langs:
-    cols = public_mask if a.public_nemo_ctc else [i for i, k in enumerate(masks[lang]) if k]
+    cols = [i for i, k in enumerate(masks[lang]) if k]
     assert len(cols) == 257 and cols[-1] == 5632, (lang, len(cols))
     put_array(f"ctc.{lang}.weight", w[cols], "raw")   # [257, 1024]
     put_array(f"ctc.{lang}.bias", b[cols], "raw")
-    if not a.public_nemo_ctc:
-        voc = vocabs[lang]
-        assert len(voc) == 257, (lang, len(voc))
-        (a.assets / "vc_pack" / f"vocab_{lang}.txt").write_text("".join(esc(v) + "\n" for v in voc))
+    voc = vocabs[lang]
+    assert len(voc) == 257, (lang, len(voc))
+    (a.assets / "vc_pack" / f"vocab_{lang}.txt").write_text("".join(esc(v) + "\n" for v in voc))
 # RNNT head: prediction network (embedding + 2-layer LSTM, ONNX gate order i,o,f,c), joint
 # encoder/prediction projections and the per-language post nets, all inline initializers of the vendor graphs.
 def inits_of(name):
@@ -133,27 +123,26 @@ def inits_of(name):
     return g, {t.name: numpy_helper.to_array(t) for t in g.initializer}
 
 
-if not a.public_nemo_ctc:
-    rg, ri = inits_of("rnnt_decoder")
-    lstm_nodes = [n for n in rg.node if n.op_type == "LSTM"]
-    assert len(lstm_nodes) == 2
-    for li, n in enumerate(lstm_nodes):
-        at = {x.name: onnx.helper.get_attribute_value(x) for x in n.attribute}
-        assert at.get("hidden_size") == 640 and at.get("direction", b"forward") in (b"forward", "forward"), at
-        assert "clip" not in at and not at.get("input_forget", 0) and "activations" not in at, at
-        W, R, B = ri[n.input[1]][0], ri[n.input[2]][0], ri[n.input[3]][0]   # [2560,640] [2560,640] [5120]
-        put_array(f"rnnt.l{li}.W", W, "raw"); put_array(f"rnnt.l{li}.R", R, "raw"); put_array(f"rnnt.l{li}.B", B, "raw")
-    put_array("rnnt.embed", ri["prediction.embed.weight"], "raw")       # [5633, 640]
-    for nm, key in (("joint_enc", "joint.enc"), ("joint_pred", "joint.pred")):
-        _, ji = inits_of(nm)
-        put_array(key + ".W", ji["onnx::MatMul_6"], "kn"); put_array(key + ".b", ji["bias"], "raw")
-    for lang in langs:
-        f = A / f"joint_post_net_{lang}.onnx"
-        if not f.exists():
-            continue
-        _, ji = inits_of(f"joint_post_net_{lang}")
-        assert ji["onnx::MatMul_6"].shape == (640, 257), (lang, ji["onnx::MatMul_6"].shape)
-        put_array(f"joint.post.{lang}.W", ji["onnx::MatMul_6"], "kn"); put_array(f"joint.post.{lang}.b", ji["bias"], "raw")
+rg, ri = inits_of("rnnt_decoder")
+lstm_nodes = [n for n in rg.node if n.op_type == "LSTM"]
+assert len(lstm_nodes) == 2
+for li, n in enumerate(lstm_nodes):
+    at = {x.name: onnx.helper.get_attribute_value(x) for x in n.attribute}
+    assert at.get("hidden_size") == 640 and at.get("direction", b"forward") in (b"forward", "forward"), at
+    assert "clip" not in at and not at.get("input_forget", 0) and "activations" not in at, at
+    W, R, B = ri[n.input[1]][0], ri[n.input[2]][0], ri[n.input[3]][0]   # [2560,640] [2560,640] [5120]
+    put_array(f"rnnt.l{li}.W", W, "raw"); put_array(f"rnnt.l{li}.R", R, "raw"); put_array(f"rnnt.l{li}.B", B, "raw")
+put_array("rnnt.embed", ri["prediction.embed.weight"], "raw")       # [5633, 640]
+for nm, key in (("joint_enc", "joint.enc"), ("joint_pred", "joint.pred")):
+    _, ji = inits_of(nm)
+    put_array(key + ".W", ji["onnx::MatMul_6"], "kn"); put_array(key + ".b", ji["bias"], "raw")
+for lang in langs:
+    f = A / f"joint_post_net_{lang}.onnx"
+    if not f.exists():
+        continue
+    _, ji = inits_of(f"joint_post_net_{lang}")
+    assert ji["onnx::MatMul_6"].shape == (640, 257), (lang, ji["onnx::MatMul_6"].shape)
+    put_array(f"joint.post.{lang}.W", ji["onnx::MatMul_6"], "kn"); put_array(f"joint.post.{lang}.b", ji["bias"], "raw")
 small.close()
 out_idx.write_text("\n".join(lines) + "\n")
 keys = [l.split("\t")[0] for l in lines]
@@ -169,7 +158,7 @@ if not a.no_manifest:
                    {l.split("\t")[1] for l in lines if l.split("\t")[1] != "small"})
     man = {"schema": "multimodal.indic.phone.pack.v1", "model": "ai4bharat/indic-conformer-600m-multilingual",
            "revision": a.revision, "backend": "vcn-arm64", "languages": langs,
-           "decoders": ["ctc"] if a.public_nemo_ctc else ["ctc", "rnnt"],
+           "decoders": ["ctc", "rnnt"],
            "files": [{"path": f, "bytes": (a.assets / f).stat().st_size, "sha256": sha(a.assets / f)} for f in files]}
     (a.assets / "vc_pack" / "manifest.json").write_text(json.dumps(man, indent=1) + "\n")
     print("manifest", len(files), "files, sha256", sha(a.assets / "vc_pack" / "manifest.json"))
