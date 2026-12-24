@@ -1,7 +1,7 @@
 # Z-Image Turbo
 
 Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
-and on x86-64 CPUs.
+and on x86-64 CPUs. The release packages include it for x86-64 Linux.
 
 ## Run it
 
@@ -55,8 +55,8 @@ It is slower. Send it with a request (`"publisher_precision": true`, or `--set p
 - LoRA, ControlNet and batches of prompts are not supported.
 - 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's
   pipeline with everything on the card runs out of memory there too). On NVIDIA, 1024x1024 peaks at about 21.2 GB.
-- On a 24 GB AMD card, `bf16` and `f16` at 1024x1024 need the card nearly free (about 24 GB at the peak). With 0.7 GB
-  held by other programs the request does not finish; `q8_0` (19 GB) and `q4_k` (16 GB) fit.
-- On 8 cores of an AMD EPYC 9654 a 256x256 picture takes about 25 seconds and 20 GB of RAM.
+- On a 24 GB AMD card, `bf16` and `f16` at 1024x1024 need the card nearly free (about 24 GB at the peak); `q8_0` (18 GB)
+  and `q4_k` (15 GB) leave room for other programs.
+- On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
 - `f32` needs more than 24 GB of GPU memory; it runs on a CPU.
-- Metal, Arm CPUs and Windows are not verified.
+- macOS, Arm Linux and Windows packages do not include it yet.
