@@ -1254,10 +1254,17 @@ std::string voice_recording(const std::string& bytes) {
 }
 
 bool loopback_origin(std::string_view origin);
+std::string_view authority_host(std::string_view authority);
 
-// A page named with --allow-origin, rather than one served from this computer.
+// Docker Desktop gives containers this name for the computer that runs them.
+bool from_container(const httplib::Request& request) {
+    return wire::case_ignore::equal(std::string(authority_host(request.get_header_value("Host"))), "host.docker.internal");
+}
+
+// A page named with --allow-origin or an app in a container, rather than this computer itself.
 bool named_page(const httplib::Request& request) {
-    return request.has_header("Origin") && !loopback_origin(request.get_header_value("Origin"));
+    return from_container(request) ||
+           (request.has_header("Origin") && !loopback_origin(request.get_header_value("Origin")));
 }
 
 // A voice belongs to a person. A server on a network address does not list saved voices or speak with them, and
@@ -2690,8 +2697,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const auto host = authority_host(host_header);
     const auto origin_headers = req.get_header_value_count("Origin");
     if (req.get_header_value_count("Host") != 1 || host.empty() ||
-        (local_only && !loopback_host(host) && !wire::case_ignore::equal(host_header, bound_host) &&
-         !wire::case_ignore::equal(host_header, bound_authority)) ||
+        (local_only && !loopback_host(host) && !from_container(req) &&
+         !wire::case_ignore::equal(host_header, bound_host) && !wire::case_ignore::equal(host_header, bound_authority)) ||
         origin_headers > 1 || (origin_headers && !server.origin_allowed(req.get_header_value("Origin")))) {
       return reject(403, "request Host or Origin is forbidden",
                     "use the loopback server address, and a loopback Origin or one named with --allow-origin",
@@ -3078,7 +3085,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.Post("/v1/models/unload", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       // Not allow_management: `multimodal stop` unloads over the network too.
-      if (named_page(req))
+      if ((local_only && from_container(req)) ||
+          (req.has_header("Origin") && !loopback_origin(req.get_header_value("Origin"))))
         throw ServeError{403, "a page from another address cannot unload models", "run multimodal stop on the server",
                          "forbidden_origin_or_host"};
       const auto selector = request_model(req);
@@ -3097,7 +3105,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       throw ServeError{403, std::string(what) + " over the network", std::string(instead), "management_disabled"};
     }
     const auto site = req.get_header_value("Sec-Fetch-Site");
-    if ((req.has_header("Origin") &&
+    if (from_container(req) || (req.has_header("Origin") &&
          !wire::case_ignore::equal(req.get_header_value("Origin"), "http://" + req.get_header_value("Host"))) ||
         (!site.empty() && site != "same-origin" && site != "none")) {
       throw ServeError{403, "a page from another address cannot manage this server", "open this server's own address",

@@ -17,6 +17,7 @@
 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.3 s**<br>14.4 s | **14.8 GiB**<br>20.0 GiB | 2<br>2 | 32.1 s<br>**29.3 s** |
 | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 2.15 s<br>3.62 s<br>2.13 s | **12.1 GiB**<br>14.6 GiB<br>– | 13<br>8<br>**14** | 14.5 s<br>**12.4 s**<br>– |
 | AMD Radeon RX 9070 XT | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **8.03 s**<br>10.3 s<br>– | 14.7 GiB<br>15.2 GiB<br>**12.3 GiB** | 3<br>2<br>**3+** | 30.9 s<br>**30.0 s**<br>– |
+| Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **473 s**<br>693 s | **4.38 GiB**<br>5.53 GiB | – | – |
 | Apple M6 Mac CPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 122 s<br>**61.0 s** | 11.3 GiB<br>11.4 GiB | – | – |
 | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 120 s<br>**67.8 s** | 10.0 GiB<br>9.87 GiB | – | – |
 | Apple M6 Mac GPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **11.6 s**<br>28.7 s | **12.2 GiB**<br>12.7 GiB | – | – |
