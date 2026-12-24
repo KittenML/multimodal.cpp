@@ -1141,6 +1141,8 @@ void check_disk_space(const fs::path& files_dir, const std::vector<std::string>&
 
 }  // namespace
 
+namespace {
+
 // The files this model's reference names: what its last pull stored, which an earlier catalog may have listed.
 // Only names inside the cache folder count, since the reference is a plain file on disk.
 std::vector<std::string> reference_files(const fs::path& marker) {
@@ -1206,6 +1208,8 @@ bool remove_cached(const fs::path& files_dir, const std::string& file, const std
   return removed;
 }
 
+}  // namespace
+
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
   try {
     if (files.empty()) return {};
@@ -1270,15 +1274,15 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       // Windows refuses to replace a reference that `rm` is reading.
       CacheLock refs(refs_lock_path(files_dir), options);
       // The files this model no longer lists: after this write nothing would name them.
-      if (const auto before = reference_files(marker); !before.empty()) {
-        const auto kept = other_references(files_dir, marker);
-        for (const auto& file : before) {
-          if (kept.contains(file) || std::ranges::find(files, file) != files.end()) continue;
-          try {
-            remove_cached(files_dir, file, kept);
-          } catch (const fs::filesystem_error&) {  // in use on Windows: the pull itself succeeded
-          }
-        }
+      auto before = reference_files(marker);
+      std::erase_if(before, [&](const auto& file) { return std::ranges::find(files, file) != files.end(); });
+      // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
+      // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
+      try {
+        const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker);
+        for (const auto& file : before)
+          if (!kept.contains(file)) remove_cached(files_dir, file, kept);
+      } catch (const std::exception&) {
       }
       write_cache_file(marker, names);
     }
@@ -1322,10 +1326,11 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
 std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, const Model& model,
                            const Precision& precision, const DownloadOptions& options) {
   if (!needs_conversion(model, precision)) {
-    // An older release recorded this precision under its own model name; drop that record too.
+    // An older release recorded this precision under its own model name; drop that record and what only it names.
+    std::size_t removed = 0;
     for (const auto& old : model.manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
-      remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
-    return remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+      removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
+    return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
   std::size_t removed = 0;
