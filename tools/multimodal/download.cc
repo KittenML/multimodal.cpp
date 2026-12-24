@@ -1280,8 +1280,13 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
       try {
         const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker);
-        for (const auto& file : before)
-          if (!kept.contains(file)) remove_cached(files_dir, file, kept);
+        for (const auto& file : before) {
+          if (kept.contains(file)) continue;
+          try {
+            remove_cached(files_dir, file, kept);
+          } catch (const std::exception&) {  // this one stays; the others can still go
+          }
+        }
       } catch (const std::exception&) {
       }
       write_cache_file(marker, names);
