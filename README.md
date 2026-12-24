@@ -43,6 +43,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - Transcribe long recordings, or several files in one command, with SRT or WebVTT subtitles from models that give times.
 - [A web page](docs/ui.md) for speech, transcription, images and video, served by `multimodal serve`.
 - `multimodal mcp` lets assistants such as Claude and Cursor [use the downloaded models as tools](docs/cli.md#use-from-an-assistant).
+- [Open WebUI and llama-swap](docs/apps.md) work with it through the OpenAI-compatible API.
 - `multimodal pull` downloads weights once, resumes interrupted downloads, checks SHA-256 and caches them for offline use.
 - No Python at run time, except Mithi's text frontend. Each download bundles its runtimes, eSpeak NG and FFmpeg.
 
