@@ -9,7 +9,7 @@ const code = app.slice(app.indexOf("const quote = "), app.indexOf("function comm
 const page = userAgent => new Function("navigator", "location", code + "return {quote, said, curlJson}")({userAgent}, {origin: "http://host"});
 const linux = page("X11; Linux"), windows = page("Windows NT 10.0");
 const texts = ["plain.wav", "two words", "it's", 'say "hi"', "$(echo run) `echo run` $HOME", "wow!", "-n", "two\nlines", "a;b & c | d > e",
-  '5" & calc & "', "“curly” „quotes”", "back\\slash", "ends with \\", "'; echo run; '", "^old^new", "@file,name;type=x", "100% 'sure'"];
+  '5" & calc & "', "“curly” „quotes”", "back\\slash", "ends with \\", "'; echo run; '", "^old^new", "@file,name;type=x", "100% 'sure'", "-talk.wav"];
 
 if (process.platform !== "win32") for (const text of texts) {
   const run = spawnSync("bash", ["-c", `printf %s ${linux.quote(text)}`], {encoding: "utf8"});
@@ -20,7 +20,7 @@ if (process.platform !== "win32") for (const text of texts) {
 
 // Windows: inside the quotes every quote is doubled, so cmd stays inside them, and no "$" or "`" is left for PowerShell.
 const unquote = arg => arg.slice(1, -1).replace(/`([`$])|(["“”„])\2/g, (_, escaped, quote) => escaped ?? quote);
-for (const text of texts.filter(t => !/^[\w.:/+-]+$/.test(t))) {
+for (const text of texts.filter(t => windows.quote(t) !== t)) {
   const arg = windows.quote(text), left = arg.slice(1, -1).replace(/`[`$]|(["“”„])\1/g, "");
   assert.doesNotMatch(left, /["“”„$`\r\n]/, text);
   assert.equal(unquote(arg), text.replace(/\n/g, " "), text);
@@ -28,7 +28,7 @@ for (const text of texts.filter(t => !/^[\w.:/+-]+$/.test(t))) {
   assert.ok(curl.startsWith("curl.exe ") && !unquote(json).includes('\\"'), text);
   assert.deepEqual(JSON.parse(unquote(json)), {prompt: text}, text);
 }
-assert.deepEqual(linux.said("-talk.wav", ["-o", "a.txt"]), ["-o", "a.txt", "--", "-talk.wav"]);
+assert.deepEqual(linux.said("-talk.wav", ["-o", "a.txt"]), ["-o", "a.txt", "--", "'-talk.wav'"]);
 
 // On Windows the real shells too: what a program receives, and that nothing else runs.
 if (process.platform === "win32") {

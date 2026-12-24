@@ -28,8 +28,8 @@ async function end(take, sound, error) {
   take.took = performance.now() - at.job.began;
   take.done = true;
   if (take.mic && take.text) take.voice = take.text.length > 48 ? take.text.slice(0, 48).replace(/\s+\S*$/, "") + "…" : take.text; // a recording is known by its first words
-  at.job = null;
   await keep(take, sound);
+  at.job = null; // only now: until it is saved, Stop still ends the files that wait
   if (at.on === take.id) select(take);
   drawBox();
 }

@@ -308,8 +308,9 @@ function fields(m, set) {
 // The request of a result, for a terminal or a program
 // Elsewhere than on Windows single quotes, where the shell expands nothing. Windows has two shells, so double quotes that
 // hold in both: a quote is doubled, "$" and "`" get PowerShell's backtick, and line breaks become spaces, because cmd
-// would run the next line as a command.
-const quote = text => /^[\w.:/+-]+$/.test(text) ? text
+// would run the next line as a command. A leading "-" is quoted too: PowerShell splits a bare one at its dot.
+// shortcut: cmd still expands %VAR% inside quotes, which no quoting stops; give Windows its own cmd form if that matters.
+const quote = text => /^(?!-)[\w.:/+-]+$/.test(text) ? text
   : navigator.userAgent.includes("Windows") ? `"${String(text).replace(/[\r\n]+/g, " ").replace(/[`$]/g, "`$&").replace(/["\u201c\u201d\u201e]/g, "$&$&")}"`
   : `'${String(text).replaceAll("'", "'\\''")}'`;
 // A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option.

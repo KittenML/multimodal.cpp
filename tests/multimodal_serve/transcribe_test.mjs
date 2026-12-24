@@ -5,11 +5,11 @@ import {readFileSync} from "node:fs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const S = {transcription: {model: "asr", job: null, on: null, problem: null}, takes: [], values: {}, runOn: {}, files: [], manifests: {asr: {id: "asr", name: "ASR"}}};
 const element = {innerHTML: "", textContent: ""};
-let downloaded = true, sent = [], answer = () => ({text: "words"});
+let saving = () => {}, downloaded = true, sent = [], answer = () => ({text: "words"});
 Object.assign(globalThis, {
   S, TONES: 8, $: () => element, $$: () => [], esc: String, icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => ({}), fields: () => ({}), translates: () => false, ready: () => downloaded,
-  select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => {},
+  select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
   drawBox: () => drawDrop(), manifest: async () => S.manifests.asr, tagOf: () => "f32", textInPieces: () => false, transcriptOptions: () => ({}),
   api: async (_, {body, signal}) => { sent.push(body.get("file")); const reply = await answer(signal); return {json: async () => reply}; },
   // A file whose length the page cannot read is sent as it is.
@@ -54,3 +54,12 @@ downloaded = false;
 await useFiles(files);
 assert.deepEqual(S.files, files);
 assert.match(element.innerHTML, /3 files start when the model is here/);
+
+// Stop pressed while a finished transcript is being saved ends the files that wait.
+reset();
+downloaded = true;
+answer = () => ({text: "words"});
+saving = () => S.transcription.job?.stop.abort();
+await useFiles(files);
+assert.equal(sent.length, 1);
+saving = () => {};
