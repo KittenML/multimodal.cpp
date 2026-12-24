@@ -10,9 +10,9 @@
   <a href="https://github.com/KittenML/inferencekit"><img src="https://img.shields.io/badge/InferenceKit-635BFF" alt="InferenceKit"></a>
 </p>
 
-<h3 align="center">Run speech, transcription, image and video models locally in C++.</h3>
+<h3 align="center">The fastest engine for local speech, transcription, image and video models, with the least memory.</h3>
 
-<p align="center">One CLI. One OpenAI-compatible server.</p>
+<p align="center">Written in C++. One CLI. One production-ready, OpenAI-compatible server for many users at once. No Python.</p>
 
 <p align="center">
   <a href="#quickstart"><strong>Quickstart</strong></a> ·
@@ -82,6 +82,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -d '{"model":"kokoro","input":"Hello","response_format":"wav"}' \
   -o hello.wav
 ```
+
+Only need Kitten TTS and Kitten ASR? You can [build a smaller package with just those](docs/build.md#kitten-models-only) from source.
 
 ## Run on your hardware
 

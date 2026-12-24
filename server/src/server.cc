@@ -224,6 +224,10 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::string encode_;
   int enc_rate_ = 24000;
   std::string wav_pcm_;
+  // A FLAC that was not asked for as a stream is held, so that its header can say how long it is.
+  bool whole_ = false;
+  std::string flac_;
+  uint64_t flac_samples_ = 0;
   vc::EncoderProc enc_;
 #if defined(_WIN32)
   std::optional<net::windows::stream_handle> enc_in_, enc_out_;
@@ -931,6 +935,7 @@ void HttpSession::speech() {
   benchmark_rate_ = p.benchmark_rate;
   encode_.clear();
   wav_pcm_.clear();
+  whole_ = !sse_ && body.value("stream", json()) != true;
   chars_ = int64_t(p.input.size());
   active_ = true;
   done_ = headers_sent_ = finish_after_write_ = false;
@@ -1286,6 +1291,8 @@ void HttpSession::deliver_headers(const json& h) {
 bool HttpSession::start_encoder(const json& h) {
   enc_rate_ = h.value("sample_rate", 24000);
   wav_pcm_.clear();
+  flac_.clear();
+  flac_samples_ = 0;
   enc_q_.clear();
   enc_writing_ = enc_input_done_ = enc_have_done_ = false;
   if (encode_ == "wav") return true;
@@ -1303,7 +1310,8 @@ bool HttpSession::start_encoder(const json& h) {
 void HttpSession::enc_read() {
   enc_out_->async_read_some(net::buffer(enc_buf_), [self = shared_from_this()](beast::error_code ec, size_t n) {
     if (!self->enc_out_) return;
-    if (n > 0 && !self->closed_) self->emit_audio(std::string(self->enc_buf_.data(), n));
+    if (n > 0 && self->whole_ && self->encode_ == "flac") self->flac_.append(self->enc_buf_.data(), n);
+    else if (n > 0 && !self->closed_) self->emit_audio(std::string(self->enc_buf_.data(), n));
     if (!self->enc_out_) return;  // a client that reads too slowly was dropped
     if (!ec) return self->enc_read();
     // EOF (or a pipe error): the encoder is finished.
@@ -1314,7 +1322,13 @@ void HttpSession::enc_read() {
     const bool ok = eof && self->enc_have_done_;
     self->stop_encoder(!ok);
     if (self->closed_ || !self->active_) return;
-    if (ok) return self->finish_tts_ok(self->enc_done_info_);
+    if (ok) {
+      if (!self->flac_.empty()) {
+        vc::set_flac_samples(self->flac_, self->flac_samples_);
+        self->emit_audio(std::exchange(self->flac_, {}));
+      }
+      return self->finish_tts_ok(self->enc_done_info_);
+    }
     self->log_done(500, "error_mid_stream", json{{"code", "encoder_failed"}});
     self->abort_connection();
   });
@@ -1357,6 +1371,7 @@ void HttpSession::deliver_audio(std::string&& b, bool) {
     return;
   }
   if (!encode_.empty()) {
+    flac_samples_ += b.size() / 2;
     enc_q_.push_back(std::move(b));  // no limit: a fast model can be done before FFmpeg is, as with WAV above
     return enc_write_next();
   }
@@ -1513,9 +1528,28 @@ void HttpSession::deliver_done(int status, json info) {
         const bool vtt = asr_format_ == "vtt";
         if (vtt) body = "WEBVTT\n\n";
         int i = 1;
-        for (const auto& line : vc::subtitle_lines(segs, asr_pauses_)) {
+        std::vector<vc::SubtitleLine> lines;
+        // Word times asked for: one cue per word. A backend that returned none keeps the segment lines.
+        if (const auto words = info.value("words", json::array()); want_words_ && !words.empty())
+          for (size_t k = 0; k < words.size(); ++k) {
+            const double start = words[k].value("start", 0.0), next = k + 1 < words.size() ? words[k + 1].value("start", 0.0) : 0.0;
+            double end = words[k].value("end", 0.0);
+            // A word that ends where it starts would never show.
+            if (end <= start) end = next > start ? std::min(start + 0.2, next) : start + 0.2;
+            lines.push_back({start, end, words[k].value("word", "")});
+          }
+        else
+          lines = vc::subtitle_lines(segs, asr_pauses_);
+        for (const auto& line : lines) {
           if (!vtt) body += std::to_string(i++) + "\n";
-          body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n" + line.text + "\n\n";
+          body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n";
+          for (const char c : line.text) {
+            if (vtt && c == '&') body += "&amp;";
+            else if (vtt && c == '<') body += "&lt;";
+            else if (vtt && c == '>') body += "&gt;";
+            else body += c;
+          }
+          body += "\n\n";
         }
       } else {
         json out = {{"text", text}};

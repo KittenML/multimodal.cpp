@@ -70,6 +70,7 @@ constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
+constexpr auto kMemoryHint = "Unload idle models (Memory on the page), or choose a smaller precision, size or length.";
 constexpr auto disconnect_poll_interval = 50ms;
 constexpr auto event_interval = 250ms;
 constexpr int max_event_streams = 32;  // each one holds a thread
@@ -294,6 +295,11 @@ class RunnerPool {
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
+        // image. On a CPU a speech model works on one request at a time.
+        slot.seats = model.kind == "image" || device.backend != "cpu" ? entry.value("max_inflight", 1) : 1;
+        // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
+        if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
         // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
@@ -311,6 +317,8 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
+        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free.
+        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats + 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
@@ -321,8 +329,6 @@ class RunnerPool {
         options.files_dir = files_dir_;
         options.files = precision.files;
         const auto backend = entry.value("backend", "");
-        // An image runner that takes two requests encodes the next prompt while it computes an image.
-        slot.seats = model.kind == "image" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
               ? "ROCm" + std::to_string(index) : device.backend;
@@ -1943,8 +1949,10 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 499, "the client disconnected", "", "client_disconnected");
         return {};
     }
-    error_response(response, 503, "The model runner did not return a valid HTTP response.",
-                   "Check the runner log and retry.", "runner_unavailable");
+    const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
+    error_response(response, 503,
+                   full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
+                   full ? kMemoryHint : "Check the runner log and retry.", "runner_unavailable");
     return {};
 }
 
@@ -1965,7 +1973,7 @@ bool explain_memory(json& answer) {
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = request_log.resizes_pictures
         ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
-        : "Free memory, or choose a smaller precision, size or length.";
+        : kMemoryHint;
     return true;
 }
 
@@ -1989,11 +1997,13 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     response.headers.erase("Content-Encoding");
     const int status = runner.response.status;
     const auto param = lookup("param", "");
-    error_response(response, status,
-                   lookup("message", "The model runner returned HTTP " + std::to_string(status) + "."),
-                   lookup("hint", status >= 500 ? "Check the runner log and retry."
-                                  : param.empty() ? "Check the request and model parameters."
-                                                  : "Check the value of '" + param + "'."),
+    const auto message = lookup("message", "The model runner returned HTTP " + std::to_string(status) + ".");
+    const auto attributes = instructions_hint(message);
+    error_response(response, status, message,
+                   !attributes.empty() ? attributes
+                       : lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                        : param.empty() ? "Check the request and model parameters."
+                                                        : "Check the value of '" + param + "'."),
                    lookup("code", "runner_error"), param);
 }
 

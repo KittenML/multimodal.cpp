@@ -117,6 +117,11 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
         std::this_thread::sleep_for(10ms);
     }
 
+    if (input == "die") {  // gone without an answer, and only the log says why
+      std::cerr << "ggml: the resource allocation failed" << std::endl;
+      std::_Exit(42);
+    }
+
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, "application/json");
     res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
@@ -128,6 +133,9 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
+    } else if (input == "instruct") {
+      res.result(http::status::service_unavailable);
+      res.body() = R"({"error":{"message":"unsupported OmniVoice instruct items: sad","code":"runner_error"}})";
     } else if (input == "fail" || input == "memory" || (body.is_object() && body.value("prompt", json()) == "memory")) {
       if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
@@ -168,13 +176,14 @@ bool voice_runner_is_loaded(const fs::path& state) {
 int main(int argc, char** argv) {
   try {
     std::string config, host = "127.0.0.1";
-    int port = 0;
+    int port = 0, threads = 4;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (arg == "--config" && i + 1 < argc) config = argv[++i];
       else if (arg == "--host" && i + 1 < argc) host = argv[++i];
       else if (arg == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
-      else if ((arg == "--threads" || arg == "--drain-timeout-s" || arg == "--request-timeout-s" ||
+      else if (arg == "--threads" && i + 1 < argc) threads = std::stoi(argv[++i]);
+      else if ((arg == "--drain-timeout-s" || arg == "--request-timeout-s" ||
                 arg == "--max-body-mb" || arg == "--max-speech-body-mb" || arg == "--ffmpeg") && i + 1 < argc) ++i;
       else if (arg != "--allow-no-auth" && arg != "--exit-on-stdin-eof")
         throw std::runtime_error("unexpected argument " + arg);
@@ -187,6 +196,7 @@ int main(int argc, char** argv) {
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
+    std::ofstream(state / ("threads-" + id)) << threads;
     if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
     if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
@@ -199,6 +209,11 @@ int main(int argc, char** argv) {
     if (const char* pressure = std::getenv("MM_SERVE_TEST_PRESSURE");
         pressure && *pressure && id == "fake-video" && voice_runner_is_loaded(state)) {
       if (std::string_view(pressure) == "oom") std::cerr << "cudaMalloc failed: out of memory" << std::endl;
+      std::_Exit(42);
+    }
+
+    if (const char* pressure = std::getenv("MM_SERVE_TEST_PRESSURE"); pressure && std::string_view(pressure) == "full") {
+      std::cerr << "cudaMalloc failed: out of memory\n{\"event\":\"start_failed\",\"error\":\"pipeline load failed\"}" << std::endl;
       std::_Exit(42);
     }
 

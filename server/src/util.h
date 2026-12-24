@@ -405,6 +405,14 @@ inline std::string wav_header(int rate, uint32_t data_bytes) {
   return h;
 }
 
+// FFmpeg writes FLAC to a pipe and cannot go back to say how long it is. This puts the number of samples into the
+// STREAMINFO block at the start of a whole file.
+inline void set_flac_samples(std::string& flac, uint64_t samples) {
+  if (flac.size() < 42 || flac.compare(0, 4, "fLaC") != 0 || (flac[4] & 0x7f) != 0) return;
+  flac[21] = char((flac[21] & 0xf0) | ((samples >> 32) & 0x0f));  // a 36-bit big-endian number from here
+  for (int i = 0; i < 4; ++i) flac[22 + i] = char((samples >> (24 - 8 * i)) & 0xff);
+}
+
 // An ffmpeg child that reads s16le mono PCM at `rate` on stdin and writes `fmt` (mp3 | opus | aac | flac) on stdout.
 // Both pipe ends returned non-blocking and close-on-exec; the caller drives them (Asio) and reaps with reap_child.
 struct EncoderProc {

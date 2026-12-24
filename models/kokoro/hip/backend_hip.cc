@@ -484,6 +484,17 @@ class KokoroHip final : public vc::ModelInstance {
       run_batch(left);
       return;
     }
+    const auto open = std::count(done.begin(), done.end(), 0);
+    if (rc != 0 && err.find("arena exhausted") != std::string::npos && open > 1) {
+      // No room to grow: compute the rest in two halves. The bytes do not depend on the batch.
+      std::vector<Seg> half[2];
+      int k = 0;
+      for (int i = 0; i < n; ++i)
+        if (!done[size_t(i)]) half[2 * k++ >= open].push_back(std::move(batch[size_t(i)]));
+      run_batch(half[0]);
+      run_batch(half[1]);
+      return;
+    }
     for (int i = 0; i < n; ++i) {  // a failed forward: every segment not delivered fails its request
       if (done[size_t(i)]) continue;
       std::shared_ptr<Job> job = batch[size_t(i)].job;
