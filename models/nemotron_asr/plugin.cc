@@ -23,6 +23,7 @@
 #include <list>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -355,13 +356,14 @@ class Instance final : public vc::ModelInstance {
         places += job->slot >= 0;
         recordings += job->slot >= 0 && !job->stream;
       }
+      std::optional<bool> room;  // asked once a pass: the driver is too slow to ask for every request that waits
       for (const bool live : {!recordings_turn, recordings_turn}) {
         if (recordings_turn && live && !batch.empty()) break;
         for (const auto& job : jobs_) {
           const int64_t ready = ready_frames(*job);
           if (job->stream != live || ready < (job->closed ? 1 : job->chunk)) continue;
           // The card had no memory for more places than this: wait until a request ends or the card has room again.
-          if (job->slot < 0 && places > 0 && places >= most_places_ && !model_.has_room()) continue;
+          if (job->slot < 0 && places > 0 && places >= most_places_ && !(room ? *room : *(room = model_.has_room()))) continue;
           // Before the chunk check: a recording that cannot join this step keeps its place from younger ones.
           if (!live && job->slot < 0) {
             if (recordings > 0 && places >= batch_) continue;
