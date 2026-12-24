@@ -78,15 +78,6 @@ if(MM_GPU STREQUAL "CUDA" OR MM_GPU STREQUAL "HIP")
 endif()
 
 include(GNUInstallDirs)
-if(WIN32 AND TARGET mm_model_kitten_tts AND "kitten" IN_LIST MM_KITTEN_TTS_PLUGINS)
-  # Windows can ship an older ONNX Runtime in System32, which precedes PATH.
-  get_filename_component(_vc_ort_runtime_dir "${MM_KITTEN_ORT_DLL}" DIRECTORY)
-  file(GLOB _vc_ort_runtime "${_vc_ort_runtime_dir}/onnxruntime*.dll")
-  add_custom_command(TARGET multimodal_core POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_vc_ort_runtime} "$<TARGET_FILE_DIR:multimodal_core>"
-    VERBATIM)
-  install(FILES ${_vc_ort_runtime} DESTINATION ${CMAKE_INSTALL_BINDIR})
-endif()
 install(TARGETS multimodal_core LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES include/multimodal.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT Development)
 

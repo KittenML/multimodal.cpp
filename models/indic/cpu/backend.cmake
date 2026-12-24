@@ -2,7 +2,7 @@
 # Included by the shared models/indic/CMakeLists.txt. Built only when MM_INDIC_ORT_ROOT points at an ONNX Runtime
 # C/C++ release (the pinned one: tools/fetch_ort.sh -> onnxruntime-linux-x64-1.20.1, the vendor recipe's version,
 # so the X-tier exactness proofs carry over). x86-64 Linux (AVX2/FMA lane; MLAS dispatches at run time) and Android
-# arm64 (ONNX Runtime Android, NEON MLAS), where it runs indic-conformer-nemo-hi.
+# arm64 (ONNX Runtime Android, NEON MLAS). No catalog model needs it: the release runners are built without it.
 set(MM_INDIC_ORT_ROOT "" CACHE PATH "ONNX Runtime C/C++ release directory for the indic-conformer ort-cpu backend")
 if(MM_INDIC_ORT_ROOT AND (ANDROID OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"))
   find_library(MM_INDIC_ORT_LIB onnxruntime PATHS "${MM_INDIC_ORT_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)

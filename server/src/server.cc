@@ -168,7 +168,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool authorized();
   void speech();
   void transcriptions();
-  void transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files);
+  void transcribe(vc::AsrParams p);
+  void transcribe_files(std::vector<vc::AsrParams> requests, const std::vector<vc::Part>& files);
   vc::Error decode_upload(const vc::Part& file, vc::AsrParams* p);
   void cancel_backend(int reason);
 #ifdef MM_GGML_MEDIA
@@ -376,6 +377,7 @@ class Server {
   std::unique_ptr<vc::Host> host;
   Metrics m;
   net::io_context ioc;
+  net::thread_pool decoders{16};  // these wait for ffmpeg, so that no network thread has to
   std::atomic<bool> draining{false};
   std::atomic<bool> unhealthy{false};  // a sticky device error was seen: /health 503, drain, exit 75
   std::mutex ws_mu;
@@ -959,6 +961,12 @@ void HttpSession::speech() {
   start_deadline(p.deadline_ns);
 }
 
+// A 16 kHz WAV of at most two minutes or so: read in milliseconds, without ffmpeg.
+bool quick_wav(std::string_view d) {
+  return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(8, 8) == "WAVEfmt " &&
+         d.substr(24, 4) == std::string_view("\x80\x3e\0\0", 4);
+}
+
 void HttpSession::transcriptions() {
   auto ct = req_.find(http::field::content_type);
   if (ct == req_.end() || std::string(ct->value()).find("multipart/form-data") == std::string::npos)
@@ -971,7 +979,7 @@ void HttpSession::transcriptions() {
   // Each part owns its data. Release the original upload before decoding the files.
   std::string{}.swap(req_.body());
   vc::AsrParams p;
-  std::vector<const vc::Part*> files;
+  std::vector<vc::Part> files;
   files_.clear();
   asr_format_ = "json";
   asr_pauses_.clear();
@@ -979,7 +987,7 @@ void HttpSession::transcriptions() {
   want_words_ = false;
   want_segments_ = false;
   for (auto& part : parts) {
-    if (part.name == "file") files.push_back(&part);
+    if (part.name == "file") files.push_back(std::move(part));
     else if (part.name == "model") p.model = part.data;
     else if (part.name == "language") p.language = part.data;
     else if (part.name == "prompt") p.prompt = part.data;
@@ -1023,7 +1031,7 @@ void HttpSession::transcriptions() {
   p.translate = route_ == "translations";
   if (p.model.empty()) return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "model is required", "model"));
   model_ = p.model;
-  if (files.empty() || std::any_of(files.begin(), files.end(), [](const vc::Part* f) { return f->data.empty(); }))
+  if (files.empty() || std::any_of(files.begin(), files.end(), [](const vc::Part& f) { return f.data.empty(); }))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "file is required", "file"));
   static const std::set<std::string> kFormats = {"json", "text", "verbose_json", "srt", "vtt"};
   if (!kFormats.count(asr_format_))
@@ -1031,8 +1039,43 @@ void HttpSession::transcriptions() {
                                       "response_format must be json, text, verbose_json, srt or vtt", "response_format"));
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
-  if (files.size() > 1) return transcribe_files(std::move(p), files);
-  if (vc::Error e = decode_upload(*files.front(), &p)) return send_error(e);
+  if (files.size() > 1) {
+    if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "several files need response_format json or text, without stream or timestamps",
+                                        "file"));
+    // The same as a model's default number of requests in flight, so one request's files run together.
+    constexpr size_t kMaxFiles = 16;
+    if (files.size() > kMaxFiles)
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "send at most " + std::to_string(kMaxFiles) + " files in one request", "file"));
+  }
+  const bool quick = !p.vad.value_or(false) && asr_format_ != "srt" && asr_format_ != "vtt" &&
+                     std::all_of(files.begin(), files.end(), [](const vc::Part& f) { return quick_wav(f.data); });
+  auto decode = [self = shared_from_this(), p = std::move(p), files = std::move(files)]() mutable {
+    std::vector<vc::AsrParams> requests(files.size(), p);
+    vc::Error error;
+    for (size_t i = 0; i < files.size() && !error; ++i) {
+      error = self->decode_upload(files[i], &requests[i]);
+      if (error && files.size() > 1) {
+        // Names the upload that failed, so a client can tell which of its files to fix.
+        const std::string name = files[i].filename.empty() ? "" : " (" + files[i].filename + ")";
+        error.message = "file " + std::to_string(i + 1) + name + ": " + error.message;
+      }
+    }
+    net::dispatch(self->stream_.get_executor(),
+                  [self, error, requests = std::move(requests), files = std::move(files)]() mutable {
+      if (error) return self->send_error(error);
+      if (files.size() > 1) return self->transcribe_files(std::move(requests), files);
+      self->transcribe(std::move(requests.front()));
+    });
+  };
+  // Many compressed uploads at once would hold every network thread, and then nobody reads the live audio.
+  if (quick) decode();
+  else net::post(srv_.decoders, std::move(decode));
+}
+
+void HttpSession::transcribe(vc::AsrParams p) {
   p.sample_rate = 16000;
   p.request_id = rid_;
   p.word_timestamps = want_words_;
@@ -1113,27 +1156,9 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
 // concurrent requests do and a model that batches decodes them together. The response lists the
 // transcripts in upload order: {"transcripts": [{"file": ..., "text": ...}, ...]} for json, one line each
 // for text.
-void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files) {
-  if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
-    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
-                                      "several files need response_format json or text, without stream or timestamps",
-                                      "file"));
-  // The same as a model's default number of requests in flight, so one request's files run together.
-  constexpr size_t kMaxFiles = 16;
-  if (files.size() > kMaxFiles)
-    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
-                                      "send at most " + std::to_string(kMaxFiles) + " files in one request", "file"));
-  std::vector<vc::AsrParams> requests(files.size(), p);
+void HttpSession::transcribe_files(std::vector<vc::AsrParams> requests, const std::vector<vc::Part>& files) {
   double seconds = 0;
-  for (size_t i = 0; i < files.size(); ++i) {
-    if (vc::Error e = decode_upload(*files[i], &requests[i])) {
-      // Names the upload that failed, so a client can tell which of its files to fix.
-      const std::string name = files[i]->filename.empty() ? "" : " (" + files[i]->filename + ")";
-      e.message = "file " + std::to_string(i + 1) + name + ": " + e.message;
-      return send_error(e);
-    }
-    seconds += double(requests[i].pcm.size()) / 16000;
-  }
+  for (const auto& request : requests) seconds += double(request.pcm.size()) / 16000;
   const int64_t deadline_ns = t0_ + int64_t(std::max<double>(srv_.opt.request_timeout_s, seconds) * 1e9);
   audio_s_ = seconds;
   asr_ = true;
@@ -1149,7 +1174,7 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
   files_left_ = files.size();
   for (size_t i = 0; i < files.size(); ++i) {
     auto& request = requests[i];
-    files_[i].name = files[i]->filename;
+    files_[i].name = files[i].filename;
     request.sample_rate = 16000;
     request.request_id = rid_ + "." + std::to_string(i);
     request.word_timestamps = request.segment_timestamps = false;

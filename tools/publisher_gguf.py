@@ -2,6 +2,7 @@
 """Write an audio.cpp GGUF from a publisher checkpoint at one weight type.
 
     publisher_gguf.py turbo  --assets DIR --type TYPE --output FILE   DIR = ResembleAI/chatterbox-turbo snapshot
+    publisher_gguf.py turbo-clone --assets DIR --type orig --output FILE  the same snapshot: the encoders voice cloning needs
     publisher_gguf.py breeze --assets DIR --type TYPE --output FILE   DIR = BreezeBlue/Breeze-TTS-2 snapshot
     publisher_gguf.py qwen3tts --assets DIR --type TYPE --output FILE DIR = Qwen/Qwen3-TTS-12Hz-0.6B-Base or -CustomVoice snapshot
 
@@ -9,6 +10,7 @@ The published audio.cpp GGUFs stop at Q8_0 (Turbo) or hold the audio tokenizer a
 retyped from them carries rounded values. This tool stages the publisher's own tensors (F32; BF16 sources are widened,
 which is exact) and runs audio.cpp's `audiocpp_gguf` on them, the converter that wrote the published files.
 TYPE is orig (keeps the staged F32), bf16, f16, q8_0 or q4_k. Needs numpy, safetensors and, for Turbo, torch.
+turbo-clone needs no --model-spec; its file sits next to the Turbo GGUF of any precision, so T3 and S3Gen are not repeated.
 """
 import argparse
 import json
@@ -81,6 +83,24 @@ def turbo_s3gen(source):
     out.update(folded)
     assert not any(v.dtype == np.int64 for v in out.values()), "unexpected integer tensor in S3Gen"
     return out
+
+
+def turbo_clone_encoders(ve, s3gen):
+    """The voice encoder, and the speech tokenizer and speaker encoder stored inside the S3Gen checkpoint, under the
+    names audio.cpp's Chatterbox encoders read. Batch counters and the tokenizer's mel tables are not read."""
+    out = dict(ve)
+    out.update({name: value for name, value in s3gen.items()
+                if name.startswith(("tokenizer.encoder.", "tokenizer.quantizer.", "speaker_encoder."))
+                and not name.endswith(".num_batches_tracked")})
+    assert not any(v.dtype == np.int64 for v in out.values()), "unexpected integer tensor in the clone encoders"
+    return out
+
+
+def turbo_clone(args, staging):
+    assets = Path(args.assets)
+    save_file(turbo_clone_encoders(tensors(assets / "ve.safetensors"), tensors(assets / "s3gen_meanflow.safetensors")),
+              staging / "clone.safetensors")
+    return ["--input", str(staging / "clone.safetensors"), "--allow-missing-model-spec", "--no-sidecars"], staging
 
 
 def turbo_conds(path):
@@ -185,20 +205,23 @@ def qwen3tts(args, staging):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("model", choices=("turbo", "breeze", "qwen3tts"))
+    parser.add_argument("model", choices=("turbo", "turbo-clone", "breeze", "qwen3tts"))
     parser.add_argument("--assets", required=True, type=Path, help="publisher snapshot directory")
     parser.add_argument("--type", required=True, choices=("orig", "bf16", "f16", "q8_0", "q4_k"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--converter", required=True, type=Path, help="audiocpp_gguf from the ggml-tts SDK (bin/)")
-    parser.add_argument("--model-spec", required=True, type=Path, help="model_specs/<family>.json (SDK share/model_specs)")
+    parser.add_argument("--model-spec", type=Path, help="model_specs/<family>.json (SDK share/model_specs)")
     parser.add_argument("--work-dir", required=True, type=Path, help="scratch directory for the staged safetensors")
     args = parser.parse_args()
+    if args.model != "turbo-clone" and not args.model_spec:
+        parser.error(f"--model-spec is required for {args.model}")
     staging = args.work_dir
     staging.mkdir(parents=True, exist_ok=True)
-    inputs, root = {"turbo": turbo, "breeze": breeze, "qwen3tts": qwen3tts}[args.model](args, staging)
+    modes = {"turbo": turbo, "turbo-clone": turbo_clone, "breeze": breeze, "qwen3tts": qwen3tts}
+    inputs, root = modes[args.model](args, staging)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     command = [str(args.converter), *inputs, "--root", str(root), "--output", str(args.output), "--type", args.type,
-               "--model-spec", str(args.model_spec), "--overwrite"]
+               *(("--model-spec", str(args.model_spec)) if args.model_spec else ()), "--overwrite"]
     print(" ".join(command), file=sys.stderr)
     subprocess.run(command, check=True)
 

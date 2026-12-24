@@ -424,12 +424,20 @@ void Model::grow_slots(int capacity) {
   capacity_ = capacity;
 }
 
+bool Model::has_room(size_t mib) const {
+  if (!gpu_) return true;
+  size_t free = 0, total = 0;
+  ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
+  return free >= mib << 20;  // full batches took up to 2,058 MiB more than one request on an RTX 4090
+}
+
 int Model::acquire_slot() {
   if (!free_slots_.empty()) {
     const int slot = free_slots_.back();
     free_slots_.pop_back();
     return slot;
   }
+  if (slots_ == capacity_ && capacity_ > 0 && !has_room(256)) throw std::bad_alloc();
   if (slots_ == capacity_) grow_slots(std::max(1, 2 * capacity_));
   return slots_++;
 }
@@ -606,6 +614,13 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   ggml_set_output(x);
   ggml_build_forward_expand(graph, x);
   allocate(encoder_alloc_, graph);
+  // CUDA takes more memory when it launches a captured graph, and ggml ends the process if there is none. So several
+  // requests in one step must leave some; without it they count as too many.
+  if (streams > 1 && !has_room(256)) {
+    ggml_gallocr_free(encoder_alloc_);
+    encoder_alloc_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+    throw std::bad_alloc();
+  }
   encoder_ = std::move(e);
 }
 

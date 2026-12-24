@@ -1,8 +1,11 @@
 """A transcript in several segments, the last one cut inside a character, comes back whole, plain and streamed. A file
-that cannot be decoded and whose name is not UTF-8 gets an error answer, and the server stays up."""
+that cannot be decoded and whose name is not UTF-8 gets an error answer, and the server stays up. While ffmpeg reads one
+upload, the server answers others, also with one network thread."""
 
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -36,7 +39,13 @@ def main(server):
         config = Path(folder) / "server.json"
         config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}},
                                       "models": [{"name": "stub-asr", "backend": "multimodal"}]}))
-        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
+        command = [server, "--config", config, "--host", "127.0.0.1", "--port", str(port), "--threads", "1"]
+        ready, ffmpeg = Path(folder) / "ready", Path(folder) / "ffmpeg"  # an ffmpeg that ends when the test says so
+        if os.name != "nt":
+            ffmpeg.write_text(f"#!/bin/sh\nwhile [ ! -e '{ready}' ]; do sleep 0.05; done\nexit 1\n")
+            ffmpeg.chmod(0o755)
+            command += ["--ffmpeg", str(ffmpeg)]
+        process = subprocess.Popen(command)
         try:
             for _ in range(100):
                 assert process.poll() is None, "the server did not start"
@@ -47,6 +56,15 @@ def main(server):
                     time.sleep(0.1)
             chinese = "大家好。今天天气很好。\ufffd"
             wav = [(b"a.wav", WAV)]
+            if os.name != "nt":
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    slow = executor.submit(post, port, [(b"a.mp3", b"not audio")], 400)
+                    time.sleep(0.3)
+                    try:
+                        assert "stub transcript" in post(port, wav) and not slow.done()
+                    finally:
+                        ready.touch()
+                    slow.result()
             assert json.loads(post(port, wav, prompt="chinese"))["text"] == chinese
             raw = post(port, wav, prompt="chinese", stream="true")
             events = [json.loads(line[5:]) for line in raw.splitlines() if line.startswith("data:")]

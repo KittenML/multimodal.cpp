@@ -28,13 +28,15 @@
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 4.90625, "minimum_gb": 2.9, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "nemotron-3.5-asr-streaming",
         "backend": "multimodal",
         "pack": "$file:Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f32.gguf",
         "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
         "dtype": "f32",
-        "quant": "none"
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 32}}
       }
     },
     "f16": {

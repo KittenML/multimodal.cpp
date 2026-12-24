@@ -55,6 +55,8 @@ class Model {
   Model& operator=(const Model&) = delete;
 
   bool gpu() const { return gpu_; }
+  // Whether the device has `mib` MiB free; by default, what a full batch adds to one request.
+  bool has_room(size_t mib = 2368) const;
   const std::vector<std::string>& pieces() const { return pieces_; }
   bool special(int token) const { return special_.at(token); }
   const std::map<std::string, int>& languages() const { return languages_; }
