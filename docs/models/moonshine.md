@@ -57,6 +57,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 `multimodal serve` transcribes up to 16 requests at the same time on a GPU and 4 on a CPU, and lets further ones wait. Send them in parallel; there is nothing to set. Requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
 
+The server uses 4 CPU threads unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+
 ### Streaming
 
 Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
