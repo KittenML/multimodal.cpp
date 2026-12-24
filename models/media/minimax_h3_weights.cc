@@ -403,6 +403,26 @@ const MiniMaxH3Weight& MiniMaxH3Weights::at(std::string_view name) const {
   return found->second;
 }
 
+ggml_backend_buffer_t MiniMaxH3Weights::place(std::span<const std::pair<std::string, ggml_tensor*>> tensors) const {
+  if (tensors.empty()) return nullptr;
+  std::vector<const MiniMaxH3Weight*> sources;
+  for (const auto& [name, tensor] : tensors) {
+    sources.push_back(&at(name));
+    if (tensor->type != sources.back()->type || ggml_nbytes(tensor) != sources.back()->bytes)
+      throw std::runtime_error("MiniMax-H3 tensor differs from its file: " + name);
+  }
+  const uint8_t* first = sources.front()->data;
+  const uint8_t* last = first;
+  for (const auto* source : sources) first = std::min(first, source->data), last = std::max(last, source->data + source->bytes);
+  auto* buffer = ggml_backend_cpu_buffer_from_ptr(const_cast<uint8_t*>(first), size_t(last - first));
+  if (!buffer) throw std::runtime_error("could not address mapped MiniMax-H3 weights");
+  ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  for (size_t i = 0; i < sources.size(); ++i)
+    ggml_backend_tensor_alloc(buffer, tensors[i].second, const_cast<uint8_t*>(sources[i]->data));
+  parallel_chunks(sources.size(), 1, [&](size_t index, size_t) { populate(*sources[index]); }, 8);
+  return buffer;
+}
+
 ggml_tensor* MiniMaxH3Weights::tensor(ggml_context* context, const std::string& name, ggml_type type) const {
   const auto& source = at(name);
   auto* tensor = ggml_new_tensor(context, type, source.dimensions, source.shape.data());

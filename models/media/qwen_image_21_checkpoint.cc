@@ -183,6 +183,8 @@ struct QwenImage21Checkpoint::Storage {
   std::vector<QwenImage21BlockWeights> device_blocks;
   std::vector<bool> staged_blocks;
   std::unique_ptr<MiniMaxH3Weights> mapped, pinned;  // Metal streams from the mapping; other devices from page-locked copies
+  std::unique_ptr<MiniMaxH3Weights> in_place;  // CPU: the weights read from the mapping itself
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> in_place_buffer{nullptr, &ggml_backend_buffer_free};
   std::array<ggml_tensor*, 9> slot{};
   std::array<bool, 9> slot_bfloat16{};  // which positions are F16 on the device and BF16 on the host
   // The spare blocks' matrices, and for each whether it is F16 on the device and BF16 in the page-locked copy.
@@ -226,16 +228,18 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   bool float16 = false;  // for the matrices of the blocks
   // On the CPU, such an F32 file is held as BF16 too when the CPU GEMM reads it: half the memory and the same products.
   const bool cpu = is_cpu_backend(backend) && !stream_blocks;
-  bool narrow_cpu = cpu && !widen_cpu_weights && cpu_gemm_kernel() != CpuGemm::none;
-  if (narrow_cpu) {
+  // Whether the start of every F32 matrix holds BF16 values only; loading checks the rest.
+  const auto from_bfloat16 = [&] {
     std::vector<char> sample(1 << 16);
     for (const auto& [name, record] : records) {
       if (record.type != GGML_TYPE_F32 || record.dimensions != 2) continue;
       const size_t bytes = std::min<size_t>(sample.size(), record.bytes);
       gguf_file.seekg(record.offset);
-      narrow_cpu = narrow_cpu && gguf_file.read(sample.data(), bytes) && exact_bf16(sample.data(), bytes / sizeof(float));
+      if (!gguf_file.read(sample.data(), bytes) || !exact_bf16(sample.data(), bytes / sizeof(float))) return false;
     }
-  }
+    return true;
+  };
+  const bool narrow_cpu = cpu && !widen_cpu_weights && cpu_gemm_kernel() != CpuGemm::none && from_bfloat16();
   auto* tensors = storage_->context.get();
   // Vectors stay out of the buffers that hold a file's bytes as they are or that are freed.
   const auto place = [&](int64_t rows) {
@@ -308,9 +312,10 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     storage_->scales.reset(ggml_init({128 * ggml_tensor_overhead(), nullptr, true}));
     if (!storage_->host || !storage_->scales) throw std::runtime_error("could not allocate Qwen Image 2.1 staged block metadata");
     tensors = storage_->host.get();
-    // Measured on ROCm (RX 7900 XTX: peak RSS 28,278 -> 15,068 MiB, 13% faster, identical PNG); other backends keep F32.
-    const auto* backend_name = backend ? ggml_backend_name(backend) : nullptr;
-    narrow_streamed = gguf && !widen_cpu_weights && backend_name && std::string_view(backend_name).starts_with("ROCm");
+    // ROCm (RX 7900 XTX: peak RSS 28,278 -> 15,068 MiB, 13% faster) and CUDA; identical pictures on both.
+    const std::string_view backend_name = backend ? ggml_backend_name(backend) : "";
+    narrow_streamed = gguf && !widen_cpu_weights && (backend_name.starts_with("ROCm") || backend_name.starts_with("CUDA")) &&
+                      from_bfloat16();
   }
   float16 = float16_blocks;
   auto* host_type = cpu || stream_blocks ? nullptr : ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend));
@@ -385,6 +390,17 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"Metal streams "
                            "transformer blocks from mapped weights\"}\n");
     }
+  }
+  // A weight that the CPU reads as stored stays in the file's mapping. The CPU GEMM then reads BF16 ones unpacked.
+  if (cpu && gguf) {
+    std::vector<std::pair<std::string, ggml_tensor*>> stored;
+    std::erase_if(locations, [&](const WeightLocation& location) {
+      if (location.tensor->type != location.stored) return false;
+      stored.emplace_back(location.tensor->name, location.tensor);
+      return true;
+    });
+    storage_->in_place = std::make_unique<MiniMaxH3Weights>(transformer);
+    storage_->in_place_buffer.reset(storage_->in_place->place(stored));
   }
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");

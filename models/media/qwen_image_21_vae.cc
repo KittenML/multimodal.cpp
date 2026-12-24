@@ -192,6 +192,8 @@ struct QwenImage21Vae::Storage {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> context{
       ggml_init({256 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, &ggml_backend_buffer_free};
+  std::unique_ptr<MiniMaxH3Weights> in_place;  // CPU: the mapping that holds the weights
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> in_place_buffer{nullptr, &ggml_backend_buffer_free};
   std::map<std::string, ggml_tensor*> weights;
   std::array<ggml_tensor*, 4> shortcut_indices{};
   bool direct_convolution = false;
@@ -281,6 +283,12 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
 
   auto* pinned = stage_weights ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend)) : nullptr;
   if (stage_weights && !pinned) throw std::invalid_argument("Qwen Image VAE staging requires an accelerator with pinned host memory");
+  // On the CPU the F32 weights are the file's own values: left in its mapping instead of 1.3 GB of copies.
+  if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU && checkpoint.extension() == ".gguf") {
+    const std::vector<std::pair<std::string, ggml_tensor*>> stored(storage_->weights.begin(), storage_->weights.end());
+    storage_->in_place = std::make_unique<MiniMaxH3Weights>(checkpoint);
+    storage_->in_place_buffer.reset(storage_->in_place->place(stored));
+  }
   if (pinned) {
     // The layout that the device buffer will have, so that acquire() can fill it with one copy.
     auto* device_type = ggml_backend_get_default_buffer_type(backend);
@@ -302,6 +310,7 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
   std::vector<float> data(2 * 1024 * 1024);
   std::vector<ggml_fp16_t> half(data.size());
   for (const auto& [name, tensor] : storage_->weights) {
+    if (storage_->in_place) break;  // all of them are mapped
     const auto& record = records.at(name);
     const size_t count = ggml_nelements(tensor);
     if (record.last - record.first != count * sizeof(float))

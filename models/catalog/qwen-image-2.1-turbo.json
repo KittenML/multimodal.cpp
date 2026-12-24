@@ -92,7 +92,7 @@
               "direct_vae_convolution": true,
               "flash_attention": true,
               "float16_sums": true,
-              "spare_denoise_blocks": 3
+              "stream_denoise_blocks": true
             }
           }
         },
@@ -133,7 +133,7 @@
             "options": {
               "device": "CPU",
               "stream_text_weights": true,
-              "discard_text_pages": true,
+              "discard_text_pages": false,
               "cache_edit_prefix": true,
               "transpose_attention_values": true,
               "direct_vae_convolution": true
@@ -216,8 +216,9 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "cuda"],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -249,6 +250,20 @@
               "transpose_attention_values": true,
               "direct_vae_convolution": true
             }
+          },
+          "cuda": {
+            "queue_timeout_ms": 60000,
+            "max_inflight": 2,
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": false,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "offload": "auto",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "float16_sums": true
+            }
           }
         },
         "defaults": {"steps": 8, "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]}
@@ -257,8 +272,9 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "cuda"],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -289,6 +305,20 @@
               "cache_edit_prefix": true,
               "transpose_attention_values": true,
               "direct_vae_convolution": true
+            }
+          },
+          "cuda": {
+            "queue_timeout_ms": 60000,
+            "max_inflight": 2,
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": false,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "offload": "auto",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "float16_sums": true
             }
           }
         },

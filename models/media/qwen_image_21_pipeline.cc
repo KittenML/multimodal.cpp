@@ -848,6 +848,7 @@ struct QwenImage21Pipeline::Model {
 
   // The VAE's weights when they are staged. What the denoiser leaves in memory makes room for them.
   std::shared_ptr<void> acquire_vae() const {
+    if (held_vae) return held_vae;
     try {
       return vae.acquire([this] { if (memory) memory->release(); });
     } catch (const std::runtime_error& error) {
@@ -1319,6 +1320,7 @@ struct QwenImage21Pipeline::Model {
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
     const auto staged_vae = acquire_vae();
+    if (hold_vae) held_vae = staged_vae;
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 64);
     ggml_tensor* output;
     std::vector<ggml_cgraph*> graphs;
@@ -1381,6 +1383,9 @@ struct QwenImage21Pipeline::Model {
   bool float16_sums;
   QwenImage21Checkpoint transformer;
   QwenImage21Vae vae;
+  // Set for requests up to 256x256: their staged VAE stays on the device after the decode (631 MiB, 50 ms to upload again).
+  mutable std::shared_ptr<void> held_vae;
+  mutable bool hold_vae = false;
   bool float_denoise_inputs;
   bool cast_denoise_weights;
   bool cache_edit_prefix;
@@ -1417,6 +1422,7 @@ int QwenImage21Pipeline::stream_denoise_blocks(int count) {
   std::lock_guard lock(model_->mutex);
   auto& transformer = model_->transformer;
   if (model_->memory) model_->memory->release();  // kept from the last request, and its graphs may still run in it
+  model_->held_vae.reset();
   if (!transformer.stage_blocks(count))
     std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"no room to keep more "
                          "transformer blocks on the device\"}\n");
@@ -1456,6 +1462,11 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     noise = generated_noise;
   }
   if (noise.size() != samples) throw std::invalid_argument("Qwen Image noise shape does not match the requested image");
+  // Only beside spare blocks, which the decode frees anyway: the denoiser then peaks at 14.8 GB with the VAE held, under the
+  // 15.0 GB that stable-diffusion.cpp takes for 256x256. Larger requests need that memory, so they upload the VAE each time.
+  model_->hold_vae = references.empty() && width * height <= 256 * 256 &&
+                     model_->transformer.first_spare() < kDenoiseBlocks && !model_->transformer.staged_block();
+  if (!model_->hold_vae) model_->held_vae.reset();
 
   std::vector<QwenImage21ImageShape> shapes;
   std::vector<size_t> reference_slots;
@@ -1527,6 +1538,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   std::optional<DenoiseCondition> negative;
   if (negative_tokens) negative = condition(*negative_tokens, prepared.negative);
   phase("text");
+  if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
   phase("denoise");

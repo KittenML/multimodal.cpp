@@ -52,6 +52,9 @@ class MiniMaxH3Weights {
   MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;
 
   const MiniMaxH3Weight& at(std::string_view name) const;
+  // Puts CPU tensors on their own bytes in the mapping, so they are file pages, which the OS can drop and read again,
+  // rather than a copy in RAM, and maps those pages. The returned buffer covers them; keep this object as long as it.
+  ggml_backend_buffer_t place(std::span<const std::pair<std::string, ggml_tensor*>> tensors) const;
   ggml_tensor* tensor(ggml_context* context, const std::string& name, ggml_type type) const;
   void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
   // Maps the tensor's pages, so that a later copy from the mapping does not fault on each of them. Where a host turns
