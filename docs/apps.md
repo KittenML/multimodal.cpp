@@ -4,7 +4,7 @@ Apps that speak the OpenAI API can use `multimodal serve`: give them `http://127
 
 ## Open WebUI
 
-Speech, transcription and pictures, tested with Open WebUI 0.14.3. Pull the models and start the server:
+Speech, transcription and pictures, tested with Open WebUI 0.14.3 on Linux with an NVIDIA GPU. Not yet tried on Windows or Mac. Pull the models and start the server:
 
 ```sh
 multimodal pull kitten-tts-nano-0.8
@@ -42,14 +42,21 @@ Pictures need a GPU; see [FLUX memory](models/flux.md#precision-and-memory). Lea
 
 ### Open WebUI in Docker
 
-Pass the same settings with `-e`.
+Run `multimodal serve` on your computer as usual; only Open WebUI runs in Docker. These steps have not been tried with real Docker yet.
 
-- Linux: add `--network=host` to `docker run`, and keep the addresses above.
-- Docker Desktop (Mac, Windows): use `http://host.docker.internal:8000/v1` in place of `http://127.0.0.1:8000/v1`. This needs Multimodal.cpp 0.1.5 or later. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
+With Docker Desktop on Mac or Windows (needs Multimodal.cpp 0.1.5 or later), this starts Open WebUI with speech:
+
+```sh
+docker run -d -p 3000:8080 -v open-webui:/app/backend/data --name open-webui -e AUDIO_TTS_ENGINE=openai -e AUDIO_TTS_OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 -e AUDIO_TTS_OPENAI_API_KEY=none -e AUDIO_TTS_MODEL=kitten-tts-nano-0.8 -e AUDIO_TTS_VOICE=Bella ghcr.io/open-webui/open-webui:main
+```
+
+Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker. For transcription and pictures, add the settings above with `-e` in the same way. If you already run Open WebUI in Docker, enter the address in its admin panel instead, under Audio. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
+
+On Linux, add `--network=host` to that command, leave out `-p 3000:8080`, use `127.0.0.1` in the address and open <http://localhost:8080>.
 
 ## llama-swap
 
-[llama-swap](https://github.com/mostlygeek/llama-swap) puts several servers behind one address and starts each when a request names its model. Tested with v286, after pulling the models. Save this as `config.yaml`, beside your llama.cpp models:
+[llama-swap](https://github.com/mostlygeek/llama-swap) puts several servers behind one address and starts each when a request names its model. Tested with v286 on Linux, after pulling the models. Save this as `config.yaml`, beside your llama.cpp models:
 
 ```yaml
 models:
