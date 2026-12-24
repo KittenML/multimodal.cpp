@@ -128,7 +128,7 @@ The default microphone is used. `multimodal listen --list-mics` lists the others
 
 ## Video files
 
-Give a video in place of a recording, and its sound is written down (`mp4`, `mov`, `webm` or `mkv`; needs ffmpeg).
+Give a video in place of a recording, and its sound is written down (`mp4`, `mov`, `webm` or `mkv`, up to 256 MB; needs ffmpeg).
 
 ```sh
 multimodal run whisper-turbo talk.mp4 -o talk.srt
