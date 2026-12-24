@@ -483,7 +483,9 @@ class Graph {
         if (!asked && !(stored && weight->type == GGML_TYPE_F16))
           ggml_prec_set_acc(node, stored && weight->type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
         // ggml-hip runs an F16 matrix on RDNA3's matrix units only when the graph asks for F16 activations, which CUDA
-        // gives them by default (tools/image_ggml_hip_wmma.patch); without the request they multiply in FP32.
+        // gives them by default (tools/image_ggml_hip_wmma.patch). Without the request rocBLAS multiplies them, also in F16:
+        // slower there, and with F16 results, where the matrix units sum in FP32. On RDNA4 the request still ends in rocBLAS,
+        // with FP32 sums either way, through another call; not measured there.
         if (radeon && stored && weight->type == GGML_TYPE_F16) ggml_prec_set_src(node, GGML_PREC_F16, 1);
       }
       // Attention only: on an L4 the F16-sum matmul kernel was slower than cuBLAS, with FP32 rows and with BF16 rows
