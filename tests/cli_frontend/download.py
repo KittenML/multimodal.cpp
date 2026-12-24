@@ -272,6 +272,23 @@ def main(executable):
                 cli("rm", "fixture-old")
                 assert not dest.exists() and not old_record.exists()
 
+                # A model whose files changed since its pull: `rm` and the next pull both remove the earlier ones,
+                # keep a file that another model names, and never leave the cache folder.
+                record = old_record.with_name("fixture-one--q8_0.json")
+                earlier, shared, outside = dest.with_name("earlier.onnx"), dest.with_name("shared.onnx"), home / "outside"
+                for command in ("rm", "pull"):
+                    for path in (earlier, shared, outside):
+                        path.write_bytes(b"earlier weights")
+                    record.write_text(json.dumps([asset, earlier.name, shared.name, os.path.relpath(outside, dest.parent)]),
+                                      encoding="utf-8")
+                    old_record.write_text(json.dumps([shared.name]), encoding="utf-8")
+                    cli(command, "fixture-one", token=token)
+                    assert not earlier.exists() and shared.exists() and outside.exists(), command
+                cli("rm", "fixture-one")
+                assert not dest.exists()
+                for path in (old_record, shared, outside):
+                    path.unlink()
+
                 # `rm` of another model finishes while a pull is running, and keeps a file the pull claimed.
                 other = "layout-map.json"
                 manifest["id"] = "fixture-other"
