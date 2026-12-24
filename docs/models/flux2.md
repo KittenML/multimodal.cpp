@@ -2,6 +2,8 @@
 
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image and editing with several reference images.
 
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU); Arm, macOS, Windows and Android are not verified.
+
 ## Run it
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
