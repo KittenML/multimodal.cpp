@@ -19,6 +19,7 @@ test "$(git -C "$source_dir/ggml" rev-parse HEAD)" = "$ggml_revision"
 git -C "$source_dir" apply --check "$tools/parakeet_cuda_sdk.patch"
 git -C "$source_dir" apply "$tools/parakeet_cuda_sdk.patch"
 git -C "$source_dir" apply "$tools/parakeet_buffered_tdt.patch"
+git -C "$source_dir" apply "$tools/speech_qwen_asr_batch.patch"
 
 build="$source_dir/build"
 cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \

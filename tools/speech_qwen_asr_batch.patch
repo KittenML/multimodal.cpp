@@ -1,0 +1,683 @@
+diff --git a/include/speech.h b/include/speech.h
+index 39d2226..0344271 100644
+--- a/include/speech.h
++++ b/include/speech.h
+@@ -1459,6 +1459,19 @@ SPEECH_API const char * speech_stop_name(speech_stop stop);
+ /** What a request did, owned by the request. */
+ typedef struct speech_result speech_result;
+ 
++/**
++ * Recognizes requests that arrive while others run, several at once (Qwen3-ASR with flash attention on a GPU). `next`
++ * gives the next request, with its audio, or NULL for none now, and hears how many run; `done` gets each request's
++ * status, its result on the request as after speech_transcribe() and, after a failure, speech_last_error(). Returns
++ * once `next` gives none and none runs, the model doing nothing else meanwhile. A model that cannot do this returns
++ * SPEECH_ERROR_UNSUPPORTED before it calls `next`. Both callbacks run on the calling thread and must not throw.
++ */
++#define SPEECH_HAS_TRANSCRIBE_QUEUE 1
++typedef speech_request * (*speech_next_callback)(void * user_data, int running);
++typedef void (*speech_done_callback)(void * user_data, speech_request * request, speech_status status);
++SPEECH_API speech_status speech_transcribe_queue(speech_model * model, speech_next_callback next, speech_done_callback done,
++                                                 void * user_data);
++
+ /** Incremental recognition for TDT checkpoints using overlapping 10 s left, 2 s chunk and 2 s right windows. */
+ #define SPEECH_HAS_BUFFERED_TDT 1
+ typedef struct speech_recognition_stream speech_recognition_stream;
+diff --git a/src/api/request.cpp b/src/api/request.cpp
+index df875aa..7cdbba0 100644
+--- a/src/api/request.cpp
++++ b/src/api/request.cpp
+@@ -1,3 +1,4 @@
++#include <functional>
+ #include <algorithm>
+ #include <atomic>
+ #include <cmath>
+@@ -413,6 +414,52 @@ speech_status speech_transcribe(speech_request * request) {
+     });
+ }
+ 
++speech_status speech_transcribe_queue(speech_model * model, speech_next_callback next, speech_done_callback done, void * user_data) {
++    return guarded([&] {
++        require(model, "model");
++        if (!next || !done) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "next and done take callbacks, not NULL");
++        std::lock_guard<std::mutex> lock(model->busy);
++        if (!model->engine->queues()) throw ApiError(SPEECH_ERROR_UNSUPPORTED, "this model takes one recognition at a time on this device");
++        model->engine->transcribe_queue(
++            [&](int running) -> std::optional<Engine::Queued> {
++                while (speech_request * request = next(user_data, running)) {
++                    std::optional<Engine::Queued> out;
++                    const speech_status status = guarded([&] {
++                        RequestValues values = take(request, SPEECH_TASK_RECOGNITION);
++                        if (request->model != model) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the request is of another model");
++                        request->ran = true;
++                        out = Engine::Queued{request, Resampler(request->sample_rate, model->file->sample_rate)(request->audio), std::move(values)};
++                        return SPEECH_OK;
++                    });
++                    if (out) return out;
++                    done(user_data, request, status);
++                }
++                return std::nullopt;
++            },
++            [&](void * tag, const std::function<Recognized()> & recognition) {
++                speech_request * request = static_cast<speech_request *>(tag);
++                const speech_status status = guarded([&] {
++                    Recognized found = recognition();
++                    auto result = std::make_unique<speech_result>();
++                    result->task = SPEECH_TASK_RECOGNITION;
++                    const bool cancelled = request->cancelled.load();
++                    if (cancelled) {
++                        result->stop = SPEECH_STOP_CANCELLED;
++                    } else {
++                        result->text = std::move(found.text);
++                        result->stop = found.stop;
++                        result->languages = std::move(found.languages);
++                    }
++                    request->result = std::move(result);
++                    return cancelled ? SPEECH_CANCELLED : SPEECH_OK;
++                });
++                done(user_data, request, status);
++            },
++            [](void * tag) { return static_cast<speech_request *>(tag)->cancelled.load(); });
++        return SPEECH_OK;
++    });
++}
++
+ speech_status speech_detect(speech_request * request) {
+     return guarded([&] {
+         return hear(request, SPEECH_TASK_DETECTION, [&](const std::vector<float> & samples, const RequestValues & values, Run & run, speech_result & result) {
+diff --git a/src/api/speech.cpp b/src/api/speech.cpp
+index 7bfcf4b..5ec7b23 100644
+--- a/src/api/speech.cpp
++++ b/src/api/speech.cpp
+@@ -201,6 +201,11 @@ speech_stop Engine::speak(const std::string &, const RequestValues &, Run &) {
+     throw std::logic_error("the family's engine does not speak, though the table of families says it does");
+ }
+ 
++void Engine::transcribe_queue(const std::function<std::optional<Queued>(int)> &, const std::function<void(void *, const std::function<Recognized()> &)> &,
++                             const std::function<bool(void *)> &) {
++    throw std::logic_error("the engine takes one recognition at a time");
++}
++
+ Recognized Engine::transcribe(const std::vector<float> &, const RequestValues &, Run &) {
+     throw std::logic_error("the family's engine does not recognize speech, though the table of families says it does");
+ }
+diff --git a/src/common/qwen3-decoder.cpp b/src/common/qwen3-decoder.cpp
+index edb7e11..ff369f0 100644
+--- a/src/common/qwen3-decoder.cpp
++++ b/src/common/qwen3-decoder.cpp
+@@ -199,6 +199,8 @@ struct Qwen3Decoder::TokenStep {
+     ggml_tensor * id = nullptr;
+     Outputs outputs;
+     RunInputs inputs;
++    /** The graph's inputs of the cells, where step_many() built it. */
++    ggml_tensor * cells = nullptr;
+ 
+     TokenStep(ggml_backend_t backend, ggml_tensor * table, ggml_tensor * head, int64_t n_kv)
+         : allocr(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend))), table(table), head(head), n_kv(n_kv) {}
+@@ -342,6 +344,10 @@ Qwen3Decoder::RunInputs Qwen3Decoder::run_inputs(Graph & g, int64_t rows) const
+     // The positions attention reads: flash attention reads whole blocks, which the cache holds.
+     in.n_kv = flash_ ? round_up(n_past_ + rows, kAttentionBlock) : n_past_ + rows;
+     in.positions = g.input(positions_after(n_past_, rows), rows);
++    if (first_cell_) {
++        in.first = first_cell_;
++        in.cells = g.input(positions_after(first_cell_ + n_past_, rows), rows);
++    }
+     if (flash_) in.mask = g.half_input(causal_mask(n_past_, rows, in.n_kv), in.n_kv, rows);
+     else if (rows > 1) in.mask = g.input(causal_mask(n_past_, rows, in.n_kv), in.n_kv, rows);
+     return in;
+@@ -355,6 +361,7 @@ ggml_tensor * Qwen3Decoder::layers(Graph & g, ggml_tensor * x, int64_t rows, boo
+     const int64_t n_kv = inputs.n_kv;
+     ggml_tensor * pos = inputs.positions;
+     ggml_tensor * mask = inputs.mask;
++    ggml_tensor * cells = inputs.cells ? inputs.cells : pos;
+ 
+     for (int l = 0; l < s.n_layer; l++) {
+         const std::string b = tensors_ + ".blk." + std::to_string(l) + ".";
+@@ -374,25 +381,25 @@ ggml_tensor * Qwen3Decoder::layers(Graph & g, ggml_tensor * x, int64_t rows, boo
+         g.expand(k);
+         // On a GPU the rows are written to the cache rows their positions name, so that a kept step's graph writes
+         // where its positions say.
+-        if (flash_) g.expand(ggml_set_rows(ctx, cache_->v[l], v, pos));
++        if (flash_) g.expand(ggml_set_rows(ctx, cache_->v[l], v, cells));
+         else g.copy(ggml_transpose(ctx, v), cache_->values(ctx, l, n_past_, rows));
+         q = ggml_rope_ext(ctx, q, pos, nullptr, s.head_dim, GGML_ROPE_TYPE_NEOX, 0, s.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+         k = ggml_rope_ext(ctx, k, pos, nullptr, s.head_dim, GGML_ROPE_TYPE_NEOX, 0, s.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+         g.expand(q);
+-        if (flash_) g.expand(ggml_set_rows(ctx, cache_->k[l], ggml_reshape_2d(ctx, k, kv_dim, rows), pos));
++        if (flash_) g.expand(ggml_set_rows(ctx, cache_->k[l], ggml_reshape_2d(ctx, k, kv_dim, rows), cells));
+         else g.copy(ggml_reshape_2d(ctx, k, kv_dim, rows), cache_->keys(ctx, l, n_past_, rows));
+         // A run whose output nobody reads computes only what the cache keeps: its last layer's keys and values.
+         if (l + 1 == s.n_layer && !output) return nullptr;
+ 
+         ggml_tensor * kc = cache_->k[l];
+         ggml_tensor * vc = cache_->v[l];
+-        ggml_tensor * keys = ggml_view_3d(ctx, kc, s.head_dim, s.n_kv_head, n_kv, ggml_row_size(kc->type, s.head_dim), kc->nb[1], 0);
++        ggml_tensor * keys = ggml_view_3d(ctx, kc, s.head_dim, s.n_kv_head, n_kv, ggml_row_size(kc->type, s.head_dim), kc->nb[1], inputs.first * kc->nb[1]);
+         ggml_tensor * kh = ggml_permute(ctx, keys, 0, 2, 1, 3);
+         ggml_tensor * qh = ggml_permute(ctx, q, 0, 2, 1, 3);
+         const float scale = 1.0f / std::sqrt((float) s.head_dim);
+         ggml_tensor * o;
+         if (flash_) {
+-            ggml_tensor * values = ggml_view_3d(ctx, vc, s.head_dim, s.n_kv_head, n_kv, ggml_row_size(vc->type, s.head_dim), vc->nb[1], 0);
++            ggml_tensor * values = ggml_view_3d(ctx, vc, s.head_dim, s.n_kv_head, n_kv, ggml_row_size(vc->type, s.head_dim), vc->nb[1], inputs.first * vc->nb[1]);
+             o = ggml_flash_attn_ext(ctx, qh, kh, ggml_permute(ctx, values, 0, 2, 1, 3), mask, scale, 0.0f, 0.0f);
+             ggml_prec_set_acc(o, GGML_PREC_F32);
+         } else {
+@@ -489,6 +496,51 @@ void Qwen3Decoder::step(int32_t id, ggml_tensor * table, ggml_tensor * head) {
+     n_past_ += 1;
+ }
+ 
++void Qwen3Decoder::open(int64_t cells) {
++    if (!flash_) throw std::logic_error("only a decoder with flash attention holds several sequences");
++    first_cell_ = n_past_ = 0;
++    positions_ = cells;
++    resize_cache(cells);
++}
++
++void Qwen3Decoder::at(int64_t cell, int64_t positions) {
++    if (!cache_ || cell < 0 || positions < 1 || cell + positions > cache_->capacity) throw std::logic_error("a sequence does not fit the cache");
++    first_cell_ = cell;
++    positions_ = positions;
++    n_past_ = 0;
++}
++
++std::vector<int32_t> Qwen3Decoder::step_many(const std::vector<int32_t> & ids, const std::vector<int32_t> & positions,
++                                             const std::vector<int32_t> & cells, const std::vector<float> & mask, ggml_tensor * table,
++                                             ggml_tensor * head) {
++    if (readback_ != Qwen3Readback::Pick || !cache_) throw std::logic_error("the decoder " + tensors_ + " holds no sequences to step");
++    const int64_t rows = (int64_t) ids.size(), n_kv = cache_->capacity;
++    TokenStep * s = token_step_.get();
++    if (s && s->cells && s->table == table && s->head == head && s->id->ne[0] == rows) {
++        s->graph.set(s->id, ids);
++        s->graph.set(s->inputs.positions, positions);
++        s->graph.set(s->cells, cells);
++        s->graph.set(s->inputs.mask, mask);
++        s->graph.compute_again(backend_);
++    } else {
++        token_step_.reset();
++        auto built = std::make_unique<TokenStep>(backend_, table, head, n_kv);
++        s = built.get();
++        s->id = s->graph.input(ids, rows);
++        s->inputs.positions = s->graph.input(positions, rows);
++        s->cells = s->inputs.cells = s->graph.input(cells, rows);
++        s->inputs.mask = s->graph.half_input(mask, n_kv, rows);
++        s->inputs.n_kv = n_kv;
++        ggml_tensor * x = layers(s->graph, ggml_get_rows(s->graph.ctx(), table, s->id), rows, true, s->inputs);
++        s->outputs = outputs(s->graph, x, head);
++        s->graph.compute(backend_, s->allocr);
++        token_step_ = std::move(built);
++    }
++    std::vector<int32_t> picks((size_t) rows);
++    ggml_backend_tensor_get(s->outputs.pick, picks.data(), 0, picks.size() * sizeof(int32_t));
++    return picks;
++}
++
+ std::vector<int32_t> Qwen3Decoder::verify(const std::vector<int32_t> & ids, ggml_tensor * table, ggml_tensor * head,
+                                           std::vector<float> * logits) {
+     const int64_t n = (int64_t) ids.size();
+diff --git a/src/common/qwen3-decoder.h b/src/common/qwen3-decoder.h
+index a3a3bdc..69fc3cf 100644
+--- a/src/common/qwen3-decoder.h
++++ b/src/common/qwen3-decoder.h
+@@ -207,6 +207,18 @@ public:
+     /** The logits of step `step` of the last sequence chain() ran. */
+     std::vector<float> chain_logits(int step) const;
+ 
++    /**
++     * Several sequences in one cache, with flash attention: open() makes a cache of `cells` positions; at() gives the
++     * runs that follow the `positions` cells from `cell` on, as one sequence of its own; and step_many() feeds one token
++     * of each of several sequences in one graph, kept while its rows stay, and returns their greedy picks. A row's
++     * `positions` entry is its place in its sequence, its `cells` entry the cell it writes, and its column of `mask`
++     * [cells of the cache, rows] is 0 at the cells it sees and -infinity elsewhere.
++     */
++    void open(int64_t cells);
++    void at(int64_t cell, int64_t positions);
++    std::vector<int32_t> step_many(const std::vector<int32_t> & ids, const std::vector<int32_t> & positions, const std::vector<int32_t> & cells,
++                                   const std::vector<float> & mask, ggml_tensor * table, ggml_tensor * head);
++
+     /** The last hidden state read; a decoder that reads none throws. */
+     const std::vector<float> & hidden() const;
+     const std::vector<float> & logits() const { return logits_; }
+@@ -232,6 +244,9 @@ private:
+         ggml_tensor * mask = nullptr;
+         /** The positions attention reads. */
+         int64_t n_kv = 0;
++        /** The cache rows the rows are written to where they are not their positions, and the cell attention starts at. */
++        ggml_tensor * cells = nullptr;
++        int64_t first = 0;
+     };
+ 
+     /** Makes in `g` the inputs of `rows` rows after the n_past() positions. */
+@@ -280,6 +295,8 @@ private:
+     ggml_gallocr_t allocr_ = nullptr;
+     int64_t positions_ = 0;
+     int64_t n_past_ = 0;
++    /** The first cell of the current sequence, which at() sets. */
++    int64_t first_cell_ = 0;
+     std::vector<float> hidden_, logits_;
+     int32_t pick_ = 0;
+ };
+diff --git a/src/engines/engine.h b/src/engines/engine.h
+index 57f2005..af091b8 100644
+--- a/src/engines/engine.h
++++ b/src/engines/engine.h
+@@ -322,6 +322,23 @@ public:
+      */
+     virtual Recognized transcribe(const std::vector<float> & samples, const RequestValues & values, Run & run);
+ 
++    /** One of the recognitions of transcribe_queue(). */
++    struct Queued {
++        void * tag = nullptr;
++        std::vector<float> samples;
++        RequestValues values;
++    };
++
++    /** Whether transcribe_queue() runs several recognitions at once. */
++    virtual bool queues() const { return false; }
++    /**
++     * Recognizes what `next` gives, several at once, until it gives none and none runs; `done` gets each one's result,
++     * or what it throws, and `stopped` says whether to give one up.
++     */
++    virtual void transcribe_queue(const std::function<std::optional<Queued>(int running)> & next,
++                                  const std::function<void(void * tag, const std::function<Recognized()> & result)> & done,
++                                  const std::function<bool(void * tag)> & stopped);
++
+     /** Starts an incremental recognition, or returns null if the checkpoint offers none. */
+     virtual std::unique_ptr<RecognitionStream> start_recognition(const RequestValues &) { return {}; }
+ 
+diff --git a/src/engines/qwen3-asr-engine.cpp b/src/engines/qwen3-asr-engine.cpp
+index bf78500..33372cf 100644
+--- a/src/engines/qwen3-asr-engine.cpp
++++ b/src/engines/qwen3-asr-engine.cpp
+@@ -21,11 +21,31 @@ public:
+         const qwen3_asr::Recognition found = recognizer_.recognize(samples, request, [&](double done) { return run.progress(done); });
+         if (run.stopped()) return {};
+         run.progress(1);
+-        Recognized out;
+-        out.text = found.text;
+-        out.stop = found.limited ? SPEECH_STOP_MODEL_LIMIT : SPEECH_STOP_COMPLETE;
+-        for (size_t language : found.languages) out.languages.push_back(recognizer_.languages()[language]);
+-        return out;
++        return recognized(found);
++    }
++
++    bool queues() const override { return recognizer_.batches(); }
++
++    void transcribe_queue(const std::function<std::optional<Queued>(int running)> & next,
++                          const std::function<void(void * tag, const std::function<Recognized()> & result)> & done,
++                          const std::function<bool(void * tag)> & stopped) override {
++        qwen3_asr::Queue queue;
++        queue.next = [&](int running) -> std::optional<qwen3_asr::Queued> {
++            std::optional<Queued> in = next(running);
++            if (!in) return std::nullopt;
++            qwen3_asr::Queued out;
++            out.tag = in->tag;
++            out.samples = std::move(in->samples);
++            out.request.language = forced_language(in->values.string(SPEECH_OPT_LANGUAGE));
++            out.request.context = in->values.string(SPEECH_OPT_PROMPT);
++            out.request.draft = in->values.string(SPEECH_OPT_DRAFT);
++            return out;
++        };
++        queue.done = [&](void * tag, const std::function<qwen3_asr::Recognition()> & result) {
++            done(tag, [&] { return recognized(result()); });
++        };
++        queue.stopped = stopped;
++        recognizer_.recognize_queue(queue);
+     }
+ 
+     void warm_up() override {
+@@ -34,6 +54,14 @@ public:
+     }
+ 
+ private:
++    Recognized recognized(const qwen3_asr::Recognition & found) const {
++        Recognized out;
++        out.text = found.text;
++        out.stop = found.limited ? SPEECH_STOP_MODEL_LIMIT : SPEECH_STOP_COMPLETE;
++        for (size_t language : found.languages) out.languages.push_back(recognizer_.languages()[language]);
++        return out;
++    }
++
+     /** The model's language that a request's tag names, which the C API has checked, or none for auto. */
+     std::optional<size_t> forced_language(const std::string & tag) const {
+         if (language_is_auto(tag)) return std::nullopt;
+diff --git a/src/families/qwen3-asr/decoder.cpp b/src/families/qwen3-asr/decoder.cpp
+index cc1d068..7361891 100644
+--- a/src/families/qwen3-asr/decoder.cpp
++++ b/src/families/qwen3-asr/decoder.cpp
+@@ -21,6 +21,7 @@ Decoder::Decoder(const ModelFile & m, ggml_backend_t backend, ggml_type cache_ty
+       backend_(backend),
+       stack_(m, backend, "dec", read_qwen3_shape(m, "qwen3-asr.decoder"), m.u32("qwen3-asr.decoder.max_position_embeddings"), cache_type,
+              readback, kQwen3BlockRows, attention),
++      cache_type_(cache_type),
+       max_new_tokens_(m.u32("qwen3-asr.generation.max_new_tokens")),
+       eos_(m.i32_array("qwen3-asr.generation.eos_ids")),
+       allocr_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend))) {}
+@@ -29,6 +30,27 @@ Decoder::~Decoder() {
+     if (allocr_) ggml_gallocr_free(allocr_);
+ }
+ 
++std::unique_ptr<Qwen3Decoder> Decoder::sequences(int64_t cells) const {
++    if (stack_.attention() != Qwen3Attention::Flash || stack_.readback() != Qwen3Readback::Pick) return nullptr;
++    auto out = std::make_unique<Qwen3Decoder>(m_, backend_, "dec", stack_.shape(), stack_.max_positions(), cache_type_, Qwen3Readback::Pick);
++    out->open(cells);
++    return out;
++}
++
++int32_t Decoder::prefill_at(Qwen3Decoder & stack, int64_t cell, int64_t cells, const std::vector<float> & embeds, int64_t n) {
++    stack.at(cell, cells);
++    feed(stack, embeds, n, nullptr);
++    return stack.pick();
++}
++
++ggml_tensor * Decoder::table() const {
++    return m_.tensor("dec.token_embd");
++}
++
++bool Decoder::is_end(int32_t id) const {
++    return std::find(eos_.begin(), eos_.end(), id) != eos_.end();
++}
++
+ std::vector<float> Decoder::embeddings(const PromptIds & prompt, const std::vector<float> & audio) {
+     const int64_t h = hidden(), n = (int64_t) prompt.ids.size(), audio_tokens = (int64_t) audio.size() / h;
+     if (prompt.audio_start + audio_tokens > n) throw std::logic_error("the audio does not fit the prompt's audio tokens");
+@@ -50,18 +72,22 @@ std::vector<float> Decoder::embeddings(const PromptIds & prompt, const std::vect
+ }
+ 
+ bool Decoder::prefill(const std::vector<float> & embeds, int64_t n, const std::function<bool(int64_t rows)> & keep_going) {
+-    const int64_t h = hidden();
+     stack_.start(positions(n), n);
++    return feed(stack_, embeds, n, keep_going);
++}
++
++bool Decoder::feed(Qwen3Decoder & stack, const std::vector<float> & embeds, int64_t n, const std::function<bool(int64_t rows)> & keep_going) {
++    const int64_t h = hidden();
+     for (int64_t from = 0; from < n; from += kQwen3BlockRows) {
+         const int64_t count = std::min(kQwen3BlockRows, n - from);
+-        stack_.run(
++        stack.run(
+             count,
+             [&](Graph & g, int64_t, int64_t rows) {
+                 const auto first = embeds.begin() + (std::ptrdiff_t) (from * h);
+                 return g.input(std::vector<float>(first, first + (std::ptrdiff_t) (rows * h)), h, rows);
+             },
+             from + count == n ? m_.tensor("dec.token_embd") : nullptr);
+-        if (!keep_going(from + count)) return false;
++        if (keep_going && !keep_going(from + count)) return false;
+     }
+     return true;
+ }
+diff --git a/src/families/qwen3-asr/decoder.h b/src/families/qwen3-asr/decoder.h
+index 8edd790..8793462 100644
+--- a/src/families/qwen3-asr/decoder.h
++++ b/src/families/qwen3-asr/decoder.h
+@@ -2,6 +2,7 @@
+ 
+ #include <cstdint>
+ #include <functional>
++#include <memory>
+ #include <optional>
+ #include <vector>
+ 
+@@ -94,6 +95,17 @@ public:
+     /** Feeds the token `id` after the sequence, leaving the logits of the next. */
+     void step(int32_t id);
+ 
++    /**
++     * A stack of its own with a cache of `cells` positions for several sequences (Qwen3Decoder::open()), or none where
++     * the decoder attends without flash attention or reads logits.
++     */
++    std::unique_ptr<Qwen3Decoder> sequences(int64_t cells) const;
++    /** prefill() into the `cells` positions from `cell` on of a stack sequences() made, returning the first pick. */
++    int32_t prefill_at(Qwen3Decoder & stack, int64_t cell, int64_t cells, const std::vector<float> & embeds, int64_t n);
++    /** The token embeddings, which are also the output head, and whether `id` ends a text. */
++    ggml_tensor * table() const;
++    bool is_end(int32_t id) const;
++
+     /** The logits of the next token, [vocabulary], where the decoder reads logits. */
+     const std::vector<float> & logits() const { return stack_.logits(); }
+ 
+@@ -114,9 +126,12 @@ public:
+     Qwen3Attention attention() const { return stack_.attention(); }
+ 
+ private:
++    bool feed(Qwen3Decoder & stack, const std::vector<float> & embeds, int64_t n, const std::function<bool(int64_t rows)> & keep_going);
++
+     const ModelFile & m_;
+     ggml_backend_t backend_;
+     Qwen3Decoder stack_;
++    ggml_type cache_type_;
+     int64_t max_new_tokens_;
+     std::vector<int32_t> eos_;
+     /** The allocator of the embedding graphs; the stack has its own. */
+diff --git a/src/families/qwen3-asr/recognizer.cpp b/src/families/qwen3-asr/recognizer.cpp
+index cceee39..191e79b 100644
+--- a/src/families/qwen3-asr/recognizer.cpp
++++ b/src/families/qwen3-asr/recognizer.cpp
+@@ -1,7 +1,10 @@
+ #include "recognizer.h"
+ 
++#include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <cstddef>
++#include <exception>
+ #include <utility>
+ 
+ #include "error.h"
+@@ -21,6 +24,11 @@ struct Timer {
+     }
+ };
+ 
++/** The sequences one step decodes at most, and the key/value positions they share, the last block of which idle rows use. */
++constexpr size_t kSequences = 8;
++constexpr int64_t kCells = 2048;
++constexpr int64_t kBlock = 64;
++
+ }  // namespace
+ 
+ Recognizer::Recognizer(const std::string & path, ggml_backend_t backend, std::optional<Qwen3Attention> attention)
+@@ -78,6 +86,161 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
+     return out;
+ }
+ 
++void Recognizer::recognize_queue(const Queue & queue) {
++    struct Job {
++        Queued in;
++        std::vector<float> embeds;
++        int64_t rows = 0, cells = 0;
++    };
++    struct Row {
++        std::optional<Job> job;
++        int64_t cell = 0, position = 0;
++        std::vector<int32_t> ids;
++    };
++    const std::unique_ptr<Qwen3Decoder> stack = decoder_.sequences(kCells);
++    if (!stack) throw Error(Fault::Device, "this device decodes one recognition at a time");
++    std::vector<Row> rows(kSequences);
++    std::optional<Job> held;
++    const int64_t shared = kCells - kBlock;  // the last block is the idle rows'
++
++    // A recognition on its own, as recognize() runs it: the same text as without a queue.
++    const auto alone = [&](const Queued & in) {
++        queue.done(in.tag, [&] { return recognize(in.samples, in.request, [&](double) { return !queue.stopped(in.tag); }); });
++    };
++    // The job of `in`, or none where it ran or failed here.
++    const auto prepare = [&](Queued && in) -> std::optional<Job> {
++        try {
++            const std::vector<float> audio = Frontend::normalize(in.samples);
++            const std::vector<int64_t> bounds = splitter_.bounds(audio);
++            if (bounds.size() == 2 && in.request.draft.empty()) {
++                const int64_t audio_tokens = encoder_.tokens(frontend_.frames((size_t) (bounds[1] - bounds[0])));
++                const PromptIds prompt = prompt_.ids(in.request.context, in.request.language, audio_tokens);
++                const int64_t n = (int64_t) prompt.ids.size();
++                // Speech takes about half as many tokens as its audio does, or fewer.
++                const int64_t written = std::min(decoder_.max_new_tokens(), audio_tokens / 2 + 32);
++                const int64_t cells = (n + written + kBlock - 1) / kBlock * kBlock;
++                if (cells <= shared && decoder_.positions(n) <= decoder_.max_positions()) {
++                    const std::vector<float> part(audio.begin() + (std::ptrdiff_t) bounds[0], audio.begin() + (std::ptrdiff_t) bounds[1]);
++                    const std::vector<float> features = frontend_.features(part);
++                    const std::optional<std::vector<float>> encoded =
++                        encoder_.encode(features, [&](size_t) { return !queue.stopped(in.tag); });
++                    if (!encoded) {
++                        queue.done(in.tag, [] { return Recognition{}; });
++                        return std::nullopt;
++                    }
++                    std::vector<float> embeds = decoder_.embeddings(prompt, *encoded);
++                    return Job{std::move(in), std::move(embeds), n, cells};
++                }
++            }
++            alone(in);
++        } catch (...) {
++            const std::exception_ptr failure = std::current_exception();
++            queue.done(in.tag, [&]() -> Recognition { std::rethrow_exception(failure); });
++        }
++        return std::nullopt;
++    };
++    // The first cell of a run of `cells` that no row has, or -1.
++    const auto room = [&](int64_t cells) -> int64_t {
++        std::vector<std::pair<int64_t, int64_t>> used;
++        for (const Row & r : rows) {
++            if (r.job) used.emplace_back(r.cell, r.job->cells);
++        }
++        std::sort(used.begin(), used.end());
++        int64_t at = 0;
++        for (const auto & [cell, size] : used) {
++            if (cell - at >= cells) return at;
++            at = cell + size;
++        }
++        return shared - at >= cells ? at : -1;
++    };
++    const auto finish = [&](Row & r, bool limited) {
++        const Job job = std::move(*r.job);
++        r.job.reset();
++        queue.done(job.in.tag, [&] {
++            const Parsed parsed = transcript_.parse(tokenizer_.decode(r.ids), job.in.request.language);
++            Recognition out;
++            out.text = parsed.text;
++            if (parsed.language) out.languages.push_back(*parsed.language);
++            if (!parsed.other_language.empty()) {
++                log_message(LogLevel::Warn, "Qwen3-ASR wrote the language \"" + parsed.other_language +
++                                                "\", which is none of the languages its file names; the result leaves it out");
++            }
++            out.limited = limited;
++            return out;
++        });
++    };
++    // Takes the row's next token, and ends the row where it ends the text or runs out of its cells.
++    const auto write = [&](Row & r, int32_t id) {
++        r.ids.push_back(id);
++        const bool limit = (int64_t) r.ids.size() == decoder_.max_new_tokens();
++        if (decoder_.is_end(id) || limit) return finish(r, !decoder_.is_end(id));
++        if (r.position == r.job->cells) {
++            const Job job = std::move(*r.job);
++            r.job.reset();
++            alone(job.in);
++        }
++    };
++
++    try {
++        for (;;) {
++            size_t running = (size_t) std::count_if(rows.begin(), rows.end(), [](const Row & r) { return r.job.has_value(); });
++            while (running < kSequences) {
++                if (!held) {
++                    std::optional<Queued> in = queue.next((int) running);
++                    if (!in) break;
++                    held = prepare(std::move(*in));
++                    continue;
++                }
++                const int64_t cell = room(held->cells);
++                if (cell < 0) break;
++                Row & r = *std::find_if(rows.begin(), rows.end(), [](const Row & x) { return !x.job; });
++                const int32_t id = decoder_.prefill_at(*stack, cell, held->cells, held->embeds, held->rows);
++                r.job = std::move(*held);
++                held.reset();
++                std::vector<float>().swap(r.job->embeds);
++                r.cell = cell;
++                r.position = r.job->rows;
++                r.ids.clear();
++                write(r, id);
++                if (r.job) running++;
++            }
++            if (!running) {
++                if (held) continue;
++                return;
++            }
++            std::vector<int32_t> ids(kSequences, 0), positions(kSequences, 0), cells(kSequences, (int32_t) (kCells - 1));
++            std::vector<float> mask((size_t) (kCells * kSequences), -INFINITY);
++            for (size_t i = 0; i < kSequences; i++) {
++                const Row & r = rows[i];
++                float * column = mask.data() + i * kCells;
++                if (!r.job) {
++                    column[kCells - 1] = 0.0f;
++                    continue;
++                }
++                ids[i] = r.ids.back();
++                positions[i] = (int32_t) r.position;
++                cells[i] = (int32_t) (r.cell + r.position);
++                std::fill(column + r.cell, column + r.cell + r.position + 1, 0.0f);
++            }
++            const std::vector<int32_t> picks = stack->step_many(ids, positions, cells, mask, decoder_.table(), decoder_.table());
++            for (size_t i = 0; i < kSequences; i++) {
++                Row & r = rows[i];
++                if (!r.job) continue;
++                r.position++;
++                if (queue.stopped(r.job->in.tag)) finish(r, false);
++                else write(r, picks[i]);
++            }
++        }
++    } catch (...) {
++        const std::exception_ptr failure = std::current_exception();
++        const auto fail = [&](void * tag) { queue.done(tag, [&]() -> Recognition { std::rethrow_exception(failure); }); };
++        for (Row & r : rows) {
++            if (r.job) fail(r.job->in.tag);
++        }
++        if (held) fail(held->in.tag);
++    }
++}
++
+ std::optional<Parsed> Recognizer::recognize_part(const std::vector<float> & part, const PromptIds & prompt, std::optional<size_t> forced,
+                                                  const std::function<bool(double)> & progress, Draft * draft, PartReport & report) {
+     const int64_t n = (int64_t) prompt.ids.size();
+diff --git a/src/families/qwen3-asr/recognizer.h b/src/families/qwen3-asr/recognizer.h
+index 3a1f618..77ab8c8 100644
+--- a/src/families/qwen3-asr/recognizer.h
++++ b/src/families/qwen3-asr/recognizer.h
+@@ -37,6 +37,22 @@ struct Recognition {
+     bool limited = false;
+ };
+ 
++/**
++ * Recognitions that arrive while others run. next() gives the next one to add, or none for now, and hears how many
++ * run; done() gets each one's result, or what it throws; stopped() says whether to give one up.
++ */
++struct Queued {
++    void * tag = nullptr;
++    std::vector<float> samples;
++    RecognitionRequest request;
++};
++
++struct Queue {
++    std::function<std::optional<Queued>(int running)> next;
++    std::function<void(void * tag, const std::function<Recognition()> & result)> done;
++    std::function<bool(void * tag)> stopped;
++};
++
+ /**
+  * What the recognition of one part of the audio did, for the checks: where its time went in seconds, the rows of its
+  * prompt, and the ids it wrote, the end token included, with whether they reached the most the model writes.
+@@ -81,6 +97,15 @@ public:
+     Recognition recognize(const std::vector<float> & samples, const RecognitionRequest & request, const std::function<bool(double)> & progress,
+                           std::vector<PartReport> * parts = nullptr);
+ 
++    /**
++     * Runs the recognitions of `queue` until it gives none and none runs. The frontend, encoder and prefill of each run
++     * on their own as in recognize(); the tokens of up to kSequences of them are decoded in one graph, over one cache of
++     * kCells positions. Audio that takes more than the cache holds, or writes more than its share, runs through
++     * recognize(). The cache lives only while this runs. A recognizer that cannot throws before it takes any.
++     */
++    void recognize_queue(const Queue & queue);
++    bool batches() const { return decoder_.attention() == Qwen3Attention::Flash; }
++
+     int sample_rate() const { return frontend_.sample_rate(); }
+     const std::vector<std::string> & languages() const { return prompt_.languages(); }
+ 
