@@ -1,6 +1,6 @@
 # HTTP API
 
-After [installing Multimodal.cpp](install.md), pull a model and start the server.
+After [installing Multimodal.cpp](install.md), pull a model and start the server. To connect an app such as Open WebUI, see [Use it from other apps](apps.md).
 
 ```sh
 multimodal pull kokoro
@@ -19,7 +19,7 @@ Open that address in a browser to use the [local page](ui.md): download and dele
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
-On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin, or one named with `--allow-origin`. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. To let a browser extension or a web app on another address use the models, name its origin exactly, once for each: `multimodal serve --allow-origin chrome-extension://EXTENSION_ID`. Whatever that page runs uses your computer, so name only ones you trust. It cannot download, delete, unload or manage anything, or see or use your saved voices. JSON routes require `Content-Type: application/json`.
+On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin, or one named with `--allow-origin`. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. To let a browser extension or a web app on another address use the models, name its origin exactly, once for each: `multimodal serve --allow-origin chrome-extension://EXTENSION_ID`. Whatever that page runs uses your computer, so name only ones you trust. It cannot download, delete, unload or manage anything, or see or use your saved voices. An app in a Docker Desktop container can call the server as `host.docker.internal`, with the same limits. JSON routes require `Content-Type: application/json`. `--allow-origin` was tried with a browser extension in Chromium on Linux.
 
 On the same computer, [`multimodal run`](cli.md#manage-models) uses a running server instead of loading the model again.
 
@@ -139,7 +139,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 `[pause:1.5s]` or `[pause:500ms]` in `input` leaves that much silence, on top of the pause that the model makes at the end of a sentence. The model speaks the text before and after it as two texts, and between them it can answer other requests that wait. A pause can be at most 60 seconds long, and all pauses of a text at most 10 minutes. It works for every speech model on this route, not over WebSocket.
 
-`[voice:am_michael]` in `input` changes the voice for the words after it, up to the next such mark. `voice` reads what comes before the first one. It works on this route for every model with voices of its own. An unknown voice gets a 400 before any sound is made. OpenAI's voice names, such as `alloy`, are accepted: a model without that voice uses its default one. Saved voices cannot be named this way.
+`[voice:am_michael]` in `input` changes the voice for the words after it, up to the next such mark. `voice` reads what comes before the first one. It works on this route for every model with voices of its own. An unknown voice gets a 400 before any sound is made. Saved voices cannot be named this way. OpenAI's voice names, such as `alloy`, are accepted: a model without that voice uses its default one.
 
 ## POST /v1/audio/transcriptions
 

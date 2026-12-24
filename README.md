@@ -43,6 +43,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - Transcribe long recordings, or several files in one command, with SRT or WebVTT subtitles from models that give times.
 - [A web page](docs/ui.md) for speech, transcription, images and video, served by `multimodal serve`.
 - `multimodal mcp` lets assistants such as Claude and Cursor [use the downloaded models as tools](docs/cli.md#use-from-an-assistant).
+- [Open WebUI and llama-swap](docs/apps.md) work with it through the OpenAI-compatible API.
 - `multimodal pull` downloads weights once, resumes interrupted downloads, checks SHA-256 and caches them for offline use.
 - No Python at run time, except Mithi's text frontend. Each download bundles its runtimes, eSpeak NG and FFmpeg.
 
@@ -83,7 +84,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-Only need Kitten TTS and Kitten ASR? You can [build a smaller package with just those](docs/build.md#kitten-models-only) from source.
+The downloads include engines for many models. To build a smaller package with only the runners you need, see [Smaller builds](docs/build.md#smaller-builds).
 
 ## Run on your hardware
 
