@@ -8,6 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
 |---|---|---|---|---|---|---|
+| Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s | **15.0 GiB**<br>28.8 GiB | 0<br>0 | – |
 | NVIDIA RTX 4090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **18.6 s**<br>26.1 s<br>26.9 s | **16.0 GiB**<br>23.2 GiB<br>19.2 GiB | 0<br>0<br>0 | **32.8 s**<br>42.9 s<br>71.1 s |
 | NVIDIA RTX 4090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **13.7 s**<br>22.9 s | **20.5 GiB**<br>23.4 GiB | 0<br>0 | **18.8 s**<br>32.1 s |
 | NVIDIA RTX 5090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.2 s**<br>20.3 s | **16.1 GiB**<br>30.5 GiB | 0<br>0 | **26.5 s**<br>33.4 s |

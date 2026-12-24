@@ -18,8 +18,8 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [Kokoro](benchmarks/kokoro.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [Chatterbox Turbo](benchmarks/chatterbox-turbo.md) | RTX 4090, Tesla T4 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
-| [Qwen3-TTS Base](benchmarks/qwen3-tts-base.md) | RTX 4090 | – | – | M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
-| [Qwen3-TTS CustomVoice](benchmarks/qwen3-tts-customvoice.md) | RTX 4090 | – | – | – | – |
+| [Qwen3-TTS Base](benchmarks/qwen3-tts-base.md) | RTX 4090 | RX 7900 XTX | – | M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
+| [Qwen3-TTS CustomVoice](benchmarks/qwen3-tts-customvoice.md) | RTX 4090 | RX 7900 XTX | – | M6 Mac CPU | – |
 | [BreezeTTS 2](benchmarks/breezetts-2.md) | RTX 4090 | RX 7900 XTX | EPYC 7713 | M4 Mac GPU | Galaxy S25 |
 
 ### Transcription
@@ -52,7 +52,7 @@ Open a model for its chart and exact numbers on every device.
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |
 |---|---|---|---|---|---|
-| [Wan2.2 TI2V-5B](benchmarks/wan2-2-ti2v-5b.md) | RTX 4090, RTX 5090 | RX 7900 XTX, MI350X | – | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
+| [Wan2.2 TI2V-5B](benchmarks/wan2-2-ti2v-5b.md) | RTX 4090, RTX 5090 | RX 7900 XTX, MI350X | Xeon E5-2673 v3 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [LTX-2.5](benchmarks/ltx-2-5.md) | RTX 4090, RTX 5090, RTX 3060, RTX PRO 6000, H100, L40S | RX 9070 XT, MI350X | – | M6 Mac GPU | – |
 
 ## Results by hardware
@@ -62,7 +62,7 @@ Open a model for its chart and exact numbers on every device.
 ## How we measured
 
 - **Setup**: every engine in a row runs the same model with the same input on the same device model, at the precision shown.
-- **Quality**: we transcribe speech back and compare transcripts, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed.
+- **Quality**: we transcribe speech back and compare transcripts, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed. The precision shown is that of the model weights; an engine may run parts in lower precision if its output passes the same check.
 - **Time to finish**: one request from one user. p95 for speech, transcription and sound; median or p95 for images and video, always the same for every engine in a row.
 - **Peak memory**: graphics memory on NVIDIA and AMD, the app's memory elsewhere.
 - **Real-time users**: the most users served at once while audio and video finish faster than they play, and images within 30 seconds. 2+ means 2 or more, <8 fewer than 8, 0 not even one.
