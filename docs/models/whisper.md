@@ -142,6 +142,16 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 On a [standalone server](../build.md#development-builds), the load option `"word_timestamps": true` loads the aligning model at start instead (one copy, but every request then runs the alignment), and `false` refuses word timestamps.
 
+## Faster on a many-core CPU
+
+Whisper uses 4 CPU threads by default. On a CPU with 16 or more cores, try 8.
+
+```sh
+multimodal run whisper-large-v3-turbo speech.wav --threads 8
+```
+
+On a Ryzen 9 7950X, a 5-second recording takes 3.9 seconds instead of 6.2. Other programs running at the same time can get slower.
+
 ## Precisions and memory
 
 Available tags are `f16` (default), `f32`, `bf16`, `q8_0` and `q4_k`. F16 used about 2.4 GB of CUDA device memory and 1.9 GB of process memory with Metal. See `multimodal show whisper-large-v3-turbo` for other memory figures. A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (70 MiB at the default beam size of 5), because whisper.cpp cannot recover if growing it fails.
