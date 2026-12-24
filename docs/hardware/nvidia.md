@@ -112,4 +112,4 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | LTX-2.5 | NVIDIA RTX PRO 6000 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | 25.9 s<br>26.0 s |
 | LTX-2.5 | NVIDIA H100 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **6.50 s**<br>7.57 s |
 | LTX-2.5 | NVIDIA H100 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | **14.8 s**<br>15.5 s |
-| LTX-2.5 | NVIDIA L40S | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **26.1 s**<br>32.7 s<br>29.6 s |
+| LTX-2.5 | NVIDIA L40S | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **19.7 s**<br>33.4 s<br>25.7 s |

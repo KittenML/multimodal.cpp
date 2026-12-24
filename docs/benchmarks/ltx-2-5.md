@@ -15,7 +15,7 @@
 | NVIDIA RTX PRO 6000 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | 25.9 s<br>26.0 s | 87.1 GiB<br>**68.8 GiB** | 0<br>0 | – |
 | NVIDIA H100 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **6.50 s**<br>7.57 s | **63.6 GiB**<br>68.8 GiB | 0<br>0 | **47.5 s**<br>65.7 s |
 | NVIDIA H100 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | **14.8 s**<br>15.5 s | **64.4 GiB**<br>68.8 GiB | 0<br>0 | – |
-| NVIDIA L40S | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **26.1 s**<br>32.7 s<br>29.6 s | 37.6 GiB<br>43.9 GiB<br>37.0 GiB | 0<br>0<br>0 | – |
+| NVIDIA L40S | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **19.7 s**<br>33.4 s<br>25.7 s | 37.2 GiB<br>44.1 GiB<br>36.7 GiB | 0<br>0<br>0 | – |
 | AMD Instinct MI350X | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | 16.0 s<br>**11.4 s** | 73.6 GiB<br>**40.8 GiB** | 0<br>0 | – |
 | AMD Radeon RX 9070 XT | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **43.9 s**<br>60.9 s | **13.3 GiB**<br>14.9 GiB | 0<br>0 | **57.8 s**<br>70.9 s |
 | Apple M6 Mac GPU | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 1,858 s<br>**1,147 s** | – | – | – |
