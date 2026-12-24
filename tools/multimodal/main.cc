@@ -24,6 +24,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -163,9 +164,14 @@ std::size_t sentences_end(std::string_view text) {
 bool read_more(std::string& text) {
   char buffer[4096];
 #ifdef _WIN32
-  const auto on_int = std::signal(SIGINT, SIG_DFL);  // a blocked read never checks the interrupt flag
+  const auto input = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD arrived = 0;
+  // A blocked read never checks the interrupt flag, so a pipe is read only once it has something or has closed.
+  while (GetFileType(input) == FILE_TYPE_PIPE && PeekNamedPipe(input, nullptr, 0, nullptr, &arrived, nullptr) && !arrived) {
+    if (interrupted()) return false;
+    Sleep(20);
+  }
   const auto count = _read(0, buffer, sizeof buffer);
-  std::signal(SIGINT, on_int);
 #else
   pollfd input{0, POLLIN, 0};
   while (poll(&input, 1, 100) <= 0)
@@ -185,10 +191,19 @@ std::string next_sentences(std::string& waiting) {
       waiting.erase(0, end);
       return said;
     }
-    // Text with no sentence end, such as a log, is still spoken before it outgrows one request.
-    if (waiting.size() > 4096 || !read_more(waiting)) {
-      return std::exchange(waiting, {});
+    // Text with no sentence end, such as a log, is still spoken before it outgrows one request: up to the last
+    // space, or in scripts without spaces up to the last character, which may not have arrived whole.
+    if (waiting.size() > 4096) {
+      auto cut = waiting.find_last_of(" \t\r\n") + 1;  // 0 when there is none
+      if (cut == 0) {
+        cut = waiting.size() - 1;
+        while (cut > 0 && (static_cast<unsigned char>(waiting[cut]) & 0xC0) == 0x80) --cut;
+      }
+      auto said = waiting.substr(0, cut);
+      waiting.erase(0, cut);
+      return said;
     }
+    if (!read_more(waiting)) return std::exchange(waiting, {});
   }
 }
 
@@ -713,23 +728,28 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // Piped text with --play: sentences are spoken as they arrive, and the next are made while the last ones play.
   // What has been read and said lives out here, for the retry after multimodal serve refuses a request.
-  std::string waiting, sentences, spoken;
-  std::optional<CliError> cannot_speak;
+  std::string waiting, sentences;
+  std::ofstream saved;  // the .wav: whole after every piece, so that nothing said is lost when a run ends early
+  std::size_t chars = 0, bytes = 0, pieces = 0;
+  std::optional<CliError> cannot_speak, unplayable;
+  std::vector<fs::path> scratch_files;  // the audio being made, and two .wav files that take turns
   std::future<void> playing;
-  const auto played = [&] {
+  const auto finish_playing = [&] {
     try {
       if (playing.valid()) playing.get();
     } catch (const CliError& error) {
-      cannot_speak = error;
+      unplayable.emplace(error.code, "cannot play " + output, error.hint);
     }
-    return !cannot_speak;
   };
   const auto speak = [&] {
-    std::size_t chars = 0;
+    for (const auto* name : {"sentences.pcm", "sentences-1.wav", "sentences-2.wav"})
+      scratch_files.push_back(scratch.paths.emplace_back(phone_scratch(home, name)));
     while (!interrupted()) {
       if (sentences.empty()) sentences = next_sentences(waiting);
       if (sentences.empty() || interrupted()) break;
-      if (sentences.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
+      // A line such as "---" has nothing to say, and some models refuse it.
+      if (std::none_of(sentences.begin(), sentences.end(),
+                       [](unsigned char c) { return c >= 0x80 || std::isalnum(c); })) {
         sentences.clear();
         continue;
       }
@@ -739,37 +759,45 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         cannot_speak.emplace(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
         return;
       }
-      const auto pcm = scratch.paths.emplace_back(phone_scratch(home, "sentences.pcm"));
       const auto said = generate(*model, precision, server ? *server : runner.port, params, inputs, sentences, task,
-                                 utf8(pcm), false, false, options.verbose, false, interrupted, {}, 1,
+                                 utf8(scratch_files[0]), false, false, options.verbose, false, interrupted, {}, 1,
                                  server ? &target : nullptr);
-      std::ifstream file(pcm, std::ios::binary);
+      std::ifstream file(scratch_files[0], std::ios::binary);
       const std::string audio{std::istreambuf_iterator<char>(file), {}};
       if (chars == 0) result = said;
       chars += said.input_chars;
+      bytes += audio.size();
+      const auto header = [&](std::size_t size) { return vc::wav_header(said.sample_rate, static_cast<uint32_t>(size)); };
+      if (!saved.is_open()) {
+        saved.open(utf8_path(output), std::ios::binary);
+        saved << header(0);
+      }
+      saved.seekp(0);
+      saved << header(bytes);
+      saved.seekp(0, std::ios::end);
+      if (!(saved << audio).flush()) {
+        cannot_speak.emplace(1, "could not write " + output, "choose a writable path with -o");
+        return;
+      }
       result.sample_rate = said.sample_rate;
-      spoken += audio;
-      const auto wav = scratch.paths.emplace_back(phone_scratch(home, "sentences.wav"));
-      std::ofstream(wav, std::ios::binary)
-          << vc::wav_header(said.sample_rate, static_cast<uint32_t>(audio.size())) << audio;
       sentences.clear();
-      if (!played()) return;
+      const auto& wav = scratch_files[1 + pieces++ % 2];
+      if (!unplayable) std::ofstream(wav, std::ios::binary) << header(audio.size()) << audio;
+      finish_playing();
+      // Without a player the rest is still made and saved, as when the text is typed.
       // shortcut: one player process per piece, so Windows pauses while PowerShell starts; stream to one player if it matters.
-      playing = std::async(std::launch::async, play, wav);
+      if (!unplayable) playing = std::async(std::launch::async, play, wav);
     }
     if (interrupted()) throw std::runtime_error("interrupted");
-    if (!played()) return;
+    finish_playing();
     if (chars == 0) {
       cannot_speak.emplace(1, model->id + " needs text to speak", "pass nonblank text or a text file after the model name");
       return;
     }
-    std::ofstream file(utf8_path(output), std::ios::binary);
-    file << vc::wav_header(result.sample_rate, static_cast<uint32_t>(spoken.size())) << spoken;
-    if (!file.flush()) cannot_speak.emplace(1, "could not write " + output, "choose a writable path with -o");
     result.input_chars = chars;
     result.output_path = output;
     std::ostringstream length;  // 16-bit mono
-    length << std::fixed << std::setprecision(1) << spoken.size() / 2.0 / result.sample_rate << " s";
+    length << std::fixed << std::setprecision(1) << bytes / 2.0 / result.sample_rate << " s";
     result.summary = length.str();
   };
   const auto request = [&] {
@@ -911,6 +939,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (result.text.back() != '\n') std::cout << '\n';
   }
   if (options.play && !live) play(utf8_path(result.output_path));
+  if (unplayable) throw *unplayable;
   return options.play && interrupted() ? 130 : 0;
 }
 

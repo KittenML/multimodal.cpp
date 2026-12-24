@@ -280,7 +280,16 @@ def test(executable, root):
         assert (players / "played").read_bytes() == b"\n\n\n", "three pieces were not played one each"
         with wave.open(str(root / "piped.wav"), "rb") as audio:
             assert audio.getframerate() == VOICE_RATE and audio.readframes(audio.getnframes()) == PCM * 3
-        silent = subprocess.run([*piped[:-1], "silent.wav"], input=b" \n", timeout=15, **options)
+        # A line with nothing to say is not sent, long text without spaces is cut between characters, and with no
+        # player the whole .wav is still written.
+        (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
+        long_text = "a\n\n---\n\n" + "\u0e01" * 3000
+        deaf = subprocess.run([*piped[:-1], "deaf.wav"], input=long_text.encode(), timeout=15, **options)
+        assert deaf.returncode == 1 and b"cannot play deaf.wav" in deaf.stderr, deaf.stderr
+        with wave.open(str(root / "deaf.wav"), "rb") as audio:
+            said = audio.readframes(audio.getnframes())
+        assert len(said) >= 2 * len(PCM) and said == PCM * (len(said) // len(PCM)), len(said)
+        silent = subprocess.run([*piped[:-1], "silent.wav"], input=b" \n---\n", timeout=15, **options)
         assert silent.returncode == 1 and b"voice needs text to speak" in silent.stderr, silent.stderr
         assert not (root / "silent.wav").exists()
         env["PATH"] = path
