@@ -53,8 +53,8 @@ inline void keep_group_input(ggml_tensor* node) {
 }
 
 // Weights for those matmuls: F16 tensors that were filled with the BF16 values of the file, converted where they lie. F16
-// has more mantissa bits than BF16; only values below 6e-5 lose some.
-inline void bfloat16_to_float16_in_place(ggml_backend* backend, std::span<ggml_tensor* const> tensors) {
+// has more mantissa bits than BF16; only values below 6e-5 lose some. back: the F16 values to BF16 again.
+inline void bfloat16_to_float16_in_place(ggml_backend* backend, std::span<ggml_tensor* const> tensors, bool back = false) {
   if (tensors.empty()) return;
   const size_t nodes = 2 * tensors.size() + 8;
   const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(
@@ -63,8 +63,8 @@ inline void bfloat16_to_float16_in_place(ggml_backend* backend, std::span<ggml_t
   auto* graph = ggml_new_graph_custom(context.get(), nodes, false);
   for (auto* tensor : tensors) {
     if (tensor->type != GGML_TYPE_F16 || !ggml_is_contiguous(tensor)) throw std::invalid_argument("not an F16 weight");
-    auto* source = ggml_new_tensor_1d(context.get(), GGML_TYPE_BF16, ggml_nelements(tensor));
-    auto* target = ggml_new_tensor_1d(context.get(), GGML_TYPE_F16, ggml_nelements(tensor));
+    auto* source = ggml_new_tensor_1d(context.get(), back ? GGML_TYPE_F16 : GGML_TYPE_BF16, ggml_nelements(tensor));
+    auto* target = ggml_new_tensor_1d(context.get(), back ? GGML_TYPE_BF16 : GGML_TYPE_F16, ggml_nelements(tensor));
     if (ggml_backend_tensor_alloc(tensor->buffer, source, tensor->data) != GGML_STATUS_SUCCESS ||
         ggml_backend_tensor_alloc(tensor->buffer, target, tensor->data) != GGML_STATUS_SUCCESS)
       throw std::runtime_error("F16 weight conversion failed");
