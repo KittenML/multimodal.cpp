@@ -8,10 +8,10 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
-| Ryzen 9 7950X3D CPU, 8 cores | 100 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **675 ms**<br>2.09 s<br>702 ms | **497 MiB**<br>525 MiB<br>1.01 GiB | – |
-| Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **13.9 s**<br>65.1 s<br>16.8 s | 459 MiB<br>453 MiB<br>900 MiB | **5**<br>–<br>4 |
+| Ryzen 9 7950X3D CPU, 8 cores | 100 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **675 ms**<br>2.09 s<br>702 ms | **497 MiB**<br>525 MiB<br>1.01 GiB | **325**<br>100<br>282 |
+| Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **13.9 s**<br>65.1 s<br>16.8 s | 459 MiB<br>453 MiB<br>900 MiB | **5**<br>1<br>4 |
 | Ryzen 9 7950X3D CPU, 8 cores | 100 s, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 541 ms<br>1.54 s<br>**463 ms** | **314 MiB**<br>349 MiB<br>954 MiB | 374<br>152<br>**473** |
-| Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 10.9 s<br>46.8 s<br>**10.3 s** | 269 MiB<br>**255 MiB**<br>1.65 GiB | 7<br>–<br>7 |
+| Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 10.9 s<br>46.8 s<br>**10.3 s** | 269 MiB<br>**255 MiB**<br>1.65 GiB | 7<br>0<br>7 |
 | Ryzen 9 7950X3D CPU, 8 cores | 100 s, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **719 ms**<br>2.06 s<br>3.62 s | **309 MiB**<br>339 MiB<br>955 MiB | **271**<br>99<br>67 |
 | Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **14.6 s**<br>63.4 s<br>75.5 s | 272 MiB<br>**265 MiB**<br>955 MiB | – |
 | Ryzen 9 7950X3D CPU, 8 cores | 100 s, 8-bit | Multimodal.cpp<br>audio.cpp | **670 ms**<br>1.37 s | **222 MiB**<br>249 MiB | **319**<br>175 |
@@ -29,7 +29,7 @@
 | AMD Radeon RX 7900 XTX | low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | – | – | **90**<br>17<br>21 |
 | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | – | – | **2200**<br>419 |
 | AMD Radeon RX 7900 XTX | low latency, 8-bit | Multimodal.cpp<br>audio.cpp | – | – | **106**<br>45 |
-| AMD Radeon RX 7900 XT | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **89.5 ms**<br>231 ms<br>173 ms | **682 MiB**<br>707 MiB<br>976 MiB | **1697**<br>447<br>– |
+| AMD Radeon RX 7900 XT | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **89.5 ms**<br>231 ms<br>173 ms | **682 MiB**<br>707 MiB<br>976 MiB | **1697**<br>447<br>576 |
 | AMD Radeon RX 7900 XT | 60 s, low latency, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.31 s**<br>3.82 s<br>2.42 s | **647 MiB**<br>685 MiB<br>1.20 GiB | **59**<br>15<br>17 |
 | AMD Radeon RX 7900 XT | 60 s, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **65.8 ms**<br>133 ms<br>83.1 ms | **500 MiB**<br>549 MiB<br>683 MiB | **1523**<br>593<br>617 |
 | AMD Radeon RX 7900 XT | 60 s, low latency, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **747 ms**<br>1.57 s<br>1.07 s | **459 MiB**<br>531 MiB<br>784 MiB | – |

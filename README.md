@@ -144,7 +144,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux), ROCm (f32), Metal |
-| Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm |
+| Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64) |
 | Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux) |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm |
