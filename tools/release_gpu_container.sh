@@ -9,7 +9,6 @@ if [[ "$backend" == cpu ]]; then
   # The gcc image's compiler turns on none of the hardening that Ubuntu's does, which built the releases up to v0.1.4:
   # PIE, BIND_NOW, stack protector and FORTIFY. A specs file beside libgcc adds them to every compile and link.
   harden='%{!fno-stack-protector:%{!fstack-protector*:-fstack-protector-strong}} %{!fno-stack-clash-protection:-fstack-clash-protection}'
-  if [[ $(uname -m) == aarch64 ]]; then harden+=' %{!mbranch-protection=*:-mbranch-protection=standard}'; fi
   builtin=$(gcc -dumpspecs) # a specs file replaces the built-in specs, so it starts with all of them
   cat >"$(dirname "$(gcc -print-libgcc-file-name)")/specs" <<SPECS
 $builtin
