@@ -37,6 +37,12 @@ bool cpu_gemm_packed_weight(const ggml_tensor* weight) {
   return (weight->view_src ? weight->view_src : weight)->extra == &kPacked;
 }
 
+ggml_tensor* cpu_packed_mul_mat(ggml_context* context, ggml_tensor* weight, ggml_tensor* input) {
+  if (!cpu_gemm_packed_weight(weight)) return ggml_mul_mat(context, weight, input);
+  const auto kernel = cpu_gemm_kernel();
+  return cpu_gemm(context, kernel, weight, cpu_gemm_pack_input(context, kernel, input, true));
+}
+
 #ifdef MM_CPU_GEMM
 namespace {
 

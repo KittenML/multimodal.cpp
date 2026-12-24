@@ -52,9 +52,15 @@ class MiniMaxH3Weights {
   MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;
 
   const MiniMaxH3Weight& at(std::string_view name) const;
+  // Puts CPU tensors on their own bytes in the mapping, so they are file pages, which the OS can drop and read again,
+  // rather than a copy in RAM, and maps those pages. The returned buffer covers them; keep this object as long as it.
+  ggml_backend_buffer_t place(std::span<const std::pair<std::string, ggml_tensor*>> tensors) const;
   bool contains(std::string_view name) const;
   ggml_tensor* tensor(ggml_context* context, const std::string& name, ggml_type type) const;
   void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
+  // Maps the tensor's pages, so that a later copy from the mapping does not fault on each of them. Where a host turns
+  // fault-around off that is a fault every 4 KiB. Any thread may call it.
+  void populate(const MiniMaxH3Weight& source) const noexcept;
   // Releases the tensor's mapped pages (MADV_DONTNEED); a later read faults them back from the page cache.
   void discard(const MiniMaxH3Weight& source) const;
   // The same for one piece of a tensor whose pieces are released one after the other, from any thread.
@@ -63,7 +69,9 @@ class MiniMaxH3Weights {
   // thread may call it. Empty when one of them is not in the page cache: the mapping reads ahead better from a disk.
   std::function<void(uint8_t* to, const uint8_t* source, size_t bytes)> reader(std::span<const MiniMaxH3Weight* const> sources) const;
   // Reads the tensors that `selected` names into page-locked memory, like the constructor. Before their data is used.
-  void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected);
+  // huge_pages false: the kernel stalls to make room for them where memory holds many file pages (17 s for 13 GiB on a
+  // Linux server with defrag=madvise, 1 s without).
+  void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true);
   // Whether the tensor's bytes are those of the mapped file, not a page-locked copy.
   bool mapped(const MiniMaxH3Weight& source) const;
   bool release_after_upload() const noexcept { return release_pages_; }

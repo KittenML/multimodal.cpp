@@ -1,0 +1,119 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "nemotron-3-diarization",
+  "aliases": [],
+  "name": "Nemotron 3 Diarization",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "nemotron-3-diarization",
+  "license": "OpenMDW-1.1",
+  "license_url": "https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low"], "server": "control.latency"},
+    "attention": {"type": "enum", "values": ["flash", "exact"], "server": "control.attention"},
+    "onset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.onset"},
+    "offset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.offset"},
+    "pad_onset": {"type": "float", "min": -10, "max": 10, "default": 0, "server": "control.pad_onset"},
+    "pad_offset": {"type": "float", "min": -10, "max": 10, "default": 0, "server": "control.pad_offset"},
+    "min_duration_on": {"type": "float", "min": 0, "max": 600, "default": 0, "server": "control.min_duration_on"},
+    "min_duration_off": {"type": "float", "min": 0, "max": 600, "default": 0, "server": "control.min_duration_off"},
+    "frame_ms": {"type": "int", "min": 10, "max": 1000, "step": 10, "default": 10, "server": "control.frame_ms"},
+    "frame_probabilities": {"type": "bool", "default": false, "server": "control.frame_probabilities"}
+  },
+  "outputs": {"formats": ["srt", "vtt", "verbose_json"], "default": "srt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f32.gguf"],
+      "memory_gb": 0.89,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {"cpu": {"memory_gb": 0.79, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 0.89, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 0.85, "memory_gb_source": "measured"}},
+      "runner_env": {"MALLOC_ARENA_MAX": "2"},
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f32.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "f32",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 512}, "rocm": {"max_inflight": 512}}
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-bf16.gguf"],
+      "memory_gb": 0.7,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {"cpu": {"memory_gb": 0.6, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 0.7, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 0.67, "memory_gb_source": "measured"}},
+      "runner_env": {"MALLOC_ARENA_MAX": "2"},
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-bf16.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "bf16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 512, "options": {"attention": "exact"}}, "rocm": {"max_inflight": 512}}
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f16.gguf"],
+      "memory_gb": 0.7,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {"cpu": {"memory_gb": 0.59, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 0.7, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 0.67, "memory_gb_source": "measured"}},
+      "runner_env": {"MALLOC_ARENA_MAX": "2"},
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f16.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "f16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 512}, "rocm": {"max_inflight": 512}}
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf"],
+      "memory_gb": 0.62,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {"cpu": {"memory_gb": 0.51, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 0.62, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 0.4, "memory_gb_source": "measured"}},
+      "runner_env": {"MALLOC_ARENA_MAX": "2"},
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 512}, "rocm": {"max_inflight": 512}}
+      }
+    }
+  },
+  "features": {
+    "diarization": "now",
+    "long_audio": "now",
+    "stream": "now"
+  }
+}

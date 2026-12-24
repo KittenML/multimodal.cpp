@@ -1,0 +1,249 @@
+diff --git a/include/ggml.h b/include/ggml.h
+index a223d69..0eab5f4 100644
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -2305,6 +2305,11 @@ extern "C" {
+     GGML_API enum ggml_prec ggml_flash_attn_ext_get_prec(
+             const struct ggml_tensor * a);
+ 
++    // Keep q, k and v of this op in F32: a fused CUDA kernel for 64-wide heads (fattn-fp32.cu). Without it the CUDA
++    // kernels convert k and v to F16. Where that kernel cannot run the op, CUDA reports it as unsupported.
++    #define GGML_FLASH_ATTN_EXT_FP32_KV 1
++    static inline void ggml_flash_attn_ext_set_fp32_kv(struct ggml_tensor * a) { a->op_params[5] = 1; }
++
+     // Use finite mask entries as a sparse K/V set. Set 0 to disable.
+     // n_kv_max must bound the number of finite entries in every mask row.
+     GGML_API void ggml_flash_attn_ext_set_n_kv_max(
+diff --git a/src/ggml-cuda/fattn-fp32.cu b/src/ggml-cuda/fattn-fp32.cu
+new file mode 100644
+index 0000000..7570435
+--- /dev/null
++++ b/src/ggml-cuda/fattn-fp32.cu
+@@ -0,0 +1,167 @@
++// Attention in FP32 for 64-wide heads: K and V are read as F32 (the other kernels make F16 copies) and the scores are
++// never written to global memory. Online softmax over blocks of 32 keys, one key per lane; a block of 8 warps owns 64
++// query rows, 8 per warp. Runs only when the op asks with ggml_flash_attn_ext_set_fp32_kv().
++#include "fattn-fp32.cuh"
++
++#include <cstring>
++
++#define QW 8        // query rows per warp
++#define FQ (8 * QW) // query rows per block
++#define FK 32       // key rows per iteration
++#define FD 64       // head width
++// K rows are padded in shared memory: at a 256-byte stride all 32 lanes would read the same banks.
++#define FKS (FD + 4)
++
++struct fattn_fp32_params {
++    int n_q, n_kv, heads, mask_batches;
++    int64_t q1, q2, q3, k1, k2, k3, v1, v2, v3, m1, m3; // strides in elements
++    float scale;
++};
++
++static __global__ void __launch_bounds__(256, 2) fattn_fp32_64(const float * __restrict__ Q, const float * __restrict__ K,
++        const float * __restrict__ V, const half * __restrict__ mask, float * __restrict__ dst, const fattn_fp32_params p) {
++    __shared__ __align__(16) float Qs[FQ][FD];
++    __shared__ __align__(16) float Ks[FK][FKS];
++    __shared__ __align__(16) float Vs[FK][FD]; // lane l reads dimensions 2l and 2l+1: neighbours, no bank conflict
++    __shared__ __align__(16) float Ps[FQ][FK];
++
++    const int q_block = blockIdx.x*FQ, h = blockIdx.y, b = blockIdx.z;
++    const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32;
++
++    Q += h*p.q2 + b*p.q3;
++    K += h*p.k2 + b*p.k3;
++    V += h*p.v2 + b*p.v3;
++    if (mask) {
++        mask += (b % p.mask_batches)*p.m3;
++    }
++    for (int i = tid; i < FQ*FD/4; i += 256) {
++        const int q = i / (FD/4), d4 = i % (FD/4);
++        ((float4 *) Qs[q])[d4] = q_block + q < p.n_q ? ((const float4 *) (Q + (q_block + q)*p.q1))[d4]
++                                                     : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++    }
++
++    const int qa = warp*QW;
++    float m[QW], l[QW], o0[QW], o1[QW];
++    #pragma unroll
++    for (int j = 0; j < QW; ++j) {
++        m[j] = -INFINITY;
++        l[j] = o0[j] = o1[j] = 0.0f;
++    }
++
++    for (int k0 = 0; k0 < p.n_kv; k0 += FK) {
++        for (int i = tid; i < FK*FD/4; i += 256) {
++            const int k = i / (FD/4), d4 = i % (FD/4);
++            const bool in = k0 + k < p.n_kv;
++            ((float4 *) Ks[k])[d4] = in ? ((const float4 *) (K + (k0 + k)*p.k1))[d4] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++            ((float4 *) Vs[k])[d4] = in ? ((const float4 *) (V + (k0 + k)*p.v1))[d4] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        }
++        __syncthreads();
++
++        float s[QW] = {};
++        #pragma unroll
++        for (int d4 = 0; d4 < FD/4; ++d4) {
++            const float4 x = ((const float4 *) Ks[lane])[d4];
++            #pragma unroll
++            for (int j = 0; j < QW; ++j) {
++                const float4 q = ((const float4 *) Qs[qa + j])[d4];
++                s[j] = fmaf(q.x, x.x, fmaf(q.y, x.y, fmaf(q.z, x.z, fmaf(q.w, x.w, s[j]))));
++            }
++        }
++
++        const int k = k0 + lane;
++        #pragma unroll
++        for (int j = 0; j < QW; ++j) {
++            const int gq = q_block + qa + j;
++            float v = -INFINITY;
++            if (k < p.n_kv) {
++                v = s[j]*p.scale;
++                if (mask && gq < p.n_q) {
++                    v += __half2float(mask[gq*p.m1 + k]);
++                }
++            }
++            float top = v;
++            #pragma unroll
++            for (int off = 16; off > 0; off >>= 1) {
++                top = fmaxf(top, __shfl_xor_sync(0xffffffff, top, off));
++            }
++            const float m_new = fmaxf(m[j], top);
++            const bool any = m_new > -INFINITY;
++            const float keep = any ? __expf(m[j] - m_new) : 0.0f;
++            const float prob = any ? __expf(v - m_new) : 0.0f;
++            Ps[qa + j][lane] = prob;
++            float sum = prob;
++            #pragma unroll
++            for (int off = 16; off > 0; off >>= 1) {
++                sum += __shfl_xor_sync(0xffffffff, sum, off);
++            }
++            l[j] = l[j]*keep + sum;
++            m[j] = m_new;
++            o0[j] *= keep;
++            o1[j] *= keep;
++        }
++        __syncwarp();
++
++        #pragma unroll
++        for (int k4 = 0; k4 < FK/4; ++k4) {
++            float2 x[4];
++            #pragma unroll
++            for (int c = 0; c < 4; ++c) {
++                x[c] = ((const float2 *) Vs[k4*4 + c])[lane];
++            }
++            #pragma unroll
++            for (int j = 0; j < QW; ++j) {
++                const float4 w = ((const float4 *) Ps[qa + j])[k4];
++                o0[j] = fmaf(w.x, x[0].x, fmaf(w.y, x[1].x, fmaf(w.z, x[2].x, fmaf(w.w, x[3].x, o0[j]))));
++                o1[j] = fmaf(w.x, x[0].y, fmaf(w.y, x[1].y, fmaf(w.z, x[2].y, fmaf(w.w, x[3].y, o1[j]))));
++            }
++        }
++        __syncthreads(); // every warp is done with this block of K and V before it is replaced
++    }
++
++    #pragma unroll
++    for (int j = 0; j < QW; ++j) {
++        const int gq = q_block + qa + j;
++        if (gq < p.n_q) {
++            const float inv = l[j] > 0.0f ? 1.0f/l[j] : 0.0f;
++            float * out = dst + (int64_t) FD*(h + (int64_t) p.heads*(gq + (int64_t) p.n_q*b));
++            ((float2 *) out)[lane] = make_float2(o0[j]*inv, o1[j]*inv);
++        }
++    }
++}
++
++// F32 q, k and v of 64-wide heads with rows on 16-byte boundaries, an additive F16 mask at most, and nothing else.
++bool ggml_cuda_fattn_fp32_applies(const ggml_tensor * dst) {
++    float max_bias, softcap;
++    std::memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
++    std::memcpy(&softcap, (const float *) dst->op_params + 2, sizeof(float));
++    for (int s = 0; s < 3; ++s) {
++        const ggml_tensor * t = dst->src[s];
++        if (t->type != GGML_TYPE_F32 || t->ne[0] != FD || t->nb[1] % 16 || t->nb[2] % 16 || t->nb[3] % 16 ||
++                (t->view_src && t->view_offs % 16)) {
++            return false;
++        }
++    }
++    const ggml_tensor * Q = dst->src[0], * K = dst->src[1], * mask = dst->src[3];
++    if (mask && (mask->type != GGML_TYPE_F16 || mask->ne[0] < K->ne[1] || mask->ne[1] < Q->ne[1] || mask->ne[2] != 1)) {
++        return false;
++    }
++    return Q->ne[2] == K->ne[2] && !dst->src[4] && !dst->src[5] && !dst->src[6] && max_bias == 0.0f && softcap == 0.0f;
++}
++
++void ggml_cuda_fattn_fp32(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * Q = dst->src[0], * K = dst->src[1], * V = dst->src[2], * mask = dst->src[3];
++    fattn_fp32_params p = {};
++    p.n_q = Q->ne[1];
++    p.n_kv = K->ne[1];
++    p.heads = Q->ne[2];
++    p.q1 = Q->nb[1]/4, p.q2 = Q->nb[2]/4, p.q3 = Q->nb[3]/4;
++    p.k1 = K->nb[1]/4, p.k2 = K->nb[2]/4, p.k3 = K->nb[3]/4;
++    p.v1 = V->nb[1]/4, p.v2 = V->nb[2]/4, p.v3 = V->nb[3]/4;
++    if (mask) {
++        p.m1 = mask->nb[1]/2, p.m3 = mask->nb[3]/2, p.mask_batches = mask->ne[3];
++    }
++    std::memcpy(&p.scale, dst->op_params, sizeof(float));
++    const dim3 blocks((p.n_q + FQ - 1)/FQ, p.heads, Q->ne[3]);
++    fattn_fp32_64<<<blocks, 256, 0, ctx.stream()>>>((const float *) Q->data, (const float *) K->data, (const float *) V->data,
++                                                     mask ? (const half *) mask->data : nullptr, (float *) dst->data, p);
++}
+diff --git a/src/ggml-cuda/fattn-fp32.cuh b/src/ggml-cuda/fattn-fp32.cuh
+new file mode 100644
+index 0000000..32eb726
+--- /dev/null
++++ b/src/ggml-cuda/fattn-fp32.cuh
+@@ -0,0 +1,6 @@
++#pragma once
++
++#include "common.cuh"
++
++bool ggml_cuda_fattn_fp32_applies(const ggml_tensor * dst);
++void ggml_cuda_fattn_fp32(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+index f19ed62..c5dc100 100644
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -1,5 +1,6 @@
+ #include "common.cuh"
+ #include "fattn-common.cuh"
++#include "fattn-fp32.cuh"
+ #include "fattn-mma-f16.cuh"
+ #include "fattn-tile.cuh"
+ #include "fattn-vec.cuh"
+@@ -621,6 +622,7 @@ enum best_fattn_kernel {
+     BEST_FATTN_KERNEL_TILE    = 200,
+     BEST_FATTN_KERNEL_VEC     = 100,
+     BEST_FATTN_KERNEL_MMA_F16 = 400,
++    BEST_FATTN_KERNEL_FP32    = 500,
+ };
+ 
+ // K/V types for which there is a vector kernel template instance, other kernels convert these to f16:
+@@ -654,6 +656,10 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     const ggml_tensor * mask  = dst->src[3];
+     const ggml_tensor * kv_rows = dst->src[5];
+ 
++    if (dst->op_params[5]) { // ggml_flash_attn_ext_set_fp32_kv(): F32 or nothing, never a silent F16 copy
++        return ggml_cuda_fattn_fp32_applies(dst) ? BEST_FATTN_KERNEL_FP32 : BEST_FATTN_KERNEL_NONE;
++    }
++
+     if (ggml_flash_attn_ext_has_bias(dst) && !ggml_flash_attn_ext_bias_is_indexed(dst)) {
+         return BEST_FATTN_KERNEL_NONE;
+     }
+@@ -910,6 +916,7 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+             need_f16_V = V->type == GGML_TYPE_F32 || f16_fallback;
+         } break;
+         case BEST_FATTN_KERNEL_NONE:
++        case BEST_FATTN_KERNEL_FP32: // reads K and V as they are
+             break;
+     }
+ 
+@@ -933,6 +940,9 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
+         case BEST_FATTN_KERNEL_MMA_F16:
+             ggml_cuda_flash_attn_ext_mma_f16(ctx, dst);
+             break;
++        case BEST_FATTN_KERNEL_FP32:
++            ggml_cuda_fattn_fp32(ctx, dst);
++            break;
+     }
+ }
+ 

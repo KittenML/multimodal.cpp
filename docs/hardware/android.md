@@ -72,7 +72,7 @@ Run the command on the computer, then copy the folder it prints to the path in t
 
 ## Models
 
-Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Mithi V1 Flash, VieNeu V3 Turbo and WeSpeaker (`wespeaker-resnet34-lm`). `multimodal` refuses these five before it downloads anything.
+Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Mithi V1 Flash, VieNeu V3 Turbo, Nemotron 3 Diarization (`nemotron-3-diarization`) and WeSpeaker (`wespeaker-resnet34-lm`). `multimodal` refuses these six before it downloads anything.
 
 | Kind | Models |
 |---|---|

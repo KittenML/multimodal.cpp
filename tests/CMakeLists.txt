@@ -30,11 +30,20 @@ mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
+  ../models/nemotron_diar/turns.cc LABELS cpu)
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
   mm_target(mm_win_pipe_holder)
   mm_add_test(mm_win_spawn_test SOURCES core/win_spawn_test.cc LIBS mm_core_iface mm_win_pipe_holder LABELS cpu)
+endif()
+
+if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
+  # 77: this ggml has no fused F32 attention, or there is no GPU.
+  set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 if(TARGET mm_model_wespeaker)

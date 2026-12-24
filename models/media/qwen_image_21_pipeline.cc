@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace vc::media {
 namespace {
@@ -338,6 +340,29 @@ class TextEncoder {
     }
   }
 
+  // The ring copies from the file's mapping when that is faster than reading the file. Pages that are not mapped yet then
+  // fault one by one, which took the second request 0.9 s longer. Call this once the model is loaded to map them in the
+  // background; until they are, the ring reads the file.
+  void map_pages() {
+    if (!ring_) return;
+    populate_ = std::thread([this] {
+      const auto map = [this](size_t first) {
+        for (size_t layer = first; layer < sources_.size(); layer += 4)
+          for (const auto* source : sources_[layer])
+            if (!stop_) weights_.populate(*source);
+      };
+      std::thread others[]{std::thread(map, 1), std::thread(map, 2), std::thread(map, 3)};
+      map(0);
+      for (auto& other : others) other.join();
+      mapped_ = true;
+    });
+  }
+
+  ~TextEncoder() {
+    stop_ = true;
+    if (populate_.joinable()) populate_.join();
+  }
+
   VisionEmbedding encode_vision(QwenImage21Extent extent, std::span<const uint8_t> rgba) const {
     auto* device = vision_device_ ? vision_device_ : backend_;
     constexpr int hidden = 1152;
@@ -354,12 +379,19 @@ class TextEncoder {
     auto* sine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, frequencies, 1, count);
     auto loading = vision_ ? nullptr : std::make_unique<VisionWeights>();
     auto& weights = vision_ ? *vision_ : *loading;
+    // CUDA and ROCm keep the published BF16 matrices: with FP32 sums their products widen one matrix at a time, which is
+    // exact, for half the memory of FP32 weights. Vectors stay FP32, as the norms read them.
+    const std::string_view registry = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(device)));
+    const bool stored_matrices = registry == "CUDA" || registry == "ROCm";
     const auto features = minimax_h3_vision(operations.get(), patches, positional, cosine, sine, [&](const std::string& key) {
       const auto found = weights.tensors.find(key);
-      if (found != weights.tensors.end()) return found->second;
-      if (!loading) throw std::runtime_error("missing prepared Qwen Image vision weight " + key);
-      auto* tensor = weights_.tensor(weights.context.get(), key, GGML_TYPE_F32);
-      weights.tensors.emplace(key, tensor);
+      ggml_tensor* tensor = found != weights.tensors.end() ? found->second : nullptr;
+      if (!tensor) {
+        if (!loading) throw std::runtime_error("missing prepared Qwen Image vision weight " + key);
+        const auto& stored = weights_.at(key);
+        tensor = weights_.tensor(weights.context.get(), key, stored_matrices && stored.dimensions > 1 ? stored.type : GGML_TYPE_F32);
+        weights.tensors.emplace(key, tensor);
+      }
       return tensor;
     }, false, is_cpu_backend(device));
     if (loading) {
@@ -712,7 +744,7 @@ class TextEncoder {
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
     }, [&](const uint8_t* data, size_t bytes) {
       if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    }, weights_.reader(sources));
+    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);
@@ -744,6 +776,8 @@ class TextEncoder {
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
   mutable std::unique_ptr<VisionWeights> vision_;
+  std::atomic<bool> stop_{false}, mapped_{false};
+  std::thread populate_;
 };
 
 }  // namespace
@@ -760,7 +794,7 @@ struct QwenImage21Pipeline::Model {
         bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
         bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-        bool accelerator_text, bool fast_float16_sums)
+        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks)
       : text_backend(cpu_backend(threads)),
         accelerator(accelerator_backend(device)),
         blas(cpu_blas_backend(cpu_blas, threads, device)),
@@ -773,12 +807,13 @@ struct QwenImage21Pipeline::Model {
              stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get()),
         float16_sums(fast_float16_sums && flash_attention && accelerator && has_fast_f16_sums(backend)),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
-                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums, text.ring()),
+                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums, text.ring(),
+                    spare_denoise_blocks),
         // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
         // On accelerators ggml's direct convolution builds each patch inside the kernel, so no im2col buffer exists.
         vae(weights_file(shared_checkpoint, "vae.gguf", "vae/diffusion_pytorch_model.safetensors"), compute_device(),
             direct_vae_convolution && (device != "CPU" || !qwen_image_21_cpu_gemm_available()),
-            stream_denoise_blocks && !transformer.uses_mapped_blocks()),
+            (stream_denoise_blocks && !transformer.uses_mapped_blocks()) || transformer.first_spare() < kDenoiseBlocks),
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
         bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention) {
@@ -791,6 +826,7 @@ struct QwenImage21Pipeline::Model {
     const auto values = nlohmann::json::parse(config);
     latent_mean = values.at("latents_mean").get<std::array<float, 64>>();
     latent_std = values.at("latents_std").get<std::array<float, 64>>();
+    text.map_pages();
   }
 
   // CPU graph workspaces live across requests: a fresh multi-GB workspace per request paid ~0.5-4 s of page faults
@@ -812,6 +848,7 @@ struct QwenImage21Pipeline::Model {
 
   // The VAE's weights when they are staged. What the denoiser leaves in memory makes room for them.
   std::shared_ptr<void> acquire_vae() const {
+    if (held_vae) return held_vae;
     try {
       return vae.acquire([this] { if (memory) memory->release(); });
     } catch (const std::runtime_error& error) {
@@ -845,6 +882,10 @@ struct QwenImage21Pipeline::Model {
                              const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
     if (flash_attention && !transformer.uses_mapped_blocks())
       return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done);
+    const auto spare_bytes = transformer.allocate_spare();  // the last decode took their memory
+    transformer.copy_spare();
+    bfloat16_to_float16_in_place(backend, spare_bytes);
+    transformer.spare_converted();
     const int steps = int(sigmas.size()) - 1;
     const int64_t image_tokens = positive.sequence.image_tokens;
     const int64_t target_tokens = positive.sequence.target_tokens;
@@ -1091,6 +1132,17 @@ struct QwenImage21Pipeline::Model {
     auto* reference = reference_tokens ? ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 64, reference_tokens) : nullptr;
     auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
 
+    // The last decode took the spare blocks' memory. They are copied back while the blocks before them compute.
+    using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
+    const auto first_spare = size_t(transformer.first_spare());
+    Event copied{nullptr, &ggml_backend_event_free};
+    std::vector<ggml_tensor*> spare_bytes;
+    if (first_spare < blocks) {
+      copied.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
+      if (!copied) throw std::runtime_error("Qwen Image transformer events are unavailable");
+      spare_bytes = transformer.allocate_spare();
+    }
+
     // One set of rows moving through the blocks. Its state tensors carry the rows and the modulation between graphs.
     struct Rows {
       ggml_tensor* timestep{};
@@ -1156,6 +1208,21 @@ struct QwenImage21Pipeline::Model {
     std::vector<ggml_cgraph*> graphs{prefix.begin, image.begin, end};
     graphs.insert(graphs.end(), prefix.blocks.begin(), prefix.blocks.end());
     graphs.insert(graphs.end(), image.blocks.begin(), image.blocks.end());
+    // An upload fills a streamed or spare block with the host's BF16; this turns it into the F16 that resident blocks hold.
+    const auto converter = [&](std::span<ggml_tensor* const> weights) -> ggml_cgraph* {
+      std::vector<ggml_tensor*> converted;
+      for (auto* weight : weights) {
+        auto* bytes = ggml_new_tensor_1d(ctx, GGML_TYPE_BF16, ggml_nelements(weight));
+        if (ggml_backend_tensor_alloc(weight->buffer, bytes, weight->data) != GGML_STATUS_SUCCESS)
+          throw std::runtime_error("Qwen Image streamed weight conversion failed");
+        converted.push_back(ggml_cpy(ctx, bytes, weight));
+      }
+      if (converted.empty()) return nullptr;
+      graphs.push_back(graph(converted, kBlockNodes));
+      return graphs.back();
+    };
+    auto* const convert = streamed.empty() ? nullptr : converter(transformer.staged_bfloat16());
+    auto* const convert_spare = converter(spare_bytes);
     // The stream comes first, so the check for GGML's scratch counts its staging copy. On a nearly full card the blocks go
     // without that copy, which is only slower.
     std::unique_ptr<vc::GgmlWeightStream> stream;
@@ -1178,7 +1245,6 @@ struct QwenImage21Pipeline::Model {
       if (ggml_backend_graph_compute_async(backend, work) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("Qwen Image graph compute failed");
     };
-    using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
     std::array<Event, 2> queued{Event{nullptr, &ggml_backend_event_free}, Event{nullptr, &ggml_backend_event_free}};
     if (text.copy_queue())
       for (auto& event : queued) event.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
@@ -1191,11 +1257,19 @@ struct QwenImage21Pipeline::Model {
       set(delta, &interval);
       if (step == 0) submit(prefix.begin);
       submit(image.begin);
+      // Only now: freeing device memory and ggml's uploads wait for every copy in flight.
+      if (step == 0 && copied) transformer.copy_spare(copied.get());
       for (size_t block = 0; block < blocks; ++block) {
         if (transformer.staged(block)) {
           stream->take();
+          if (convert) submit(convert);
           // the next one to stream loads while this block and the resident ones after it compute
           if (++taken < streamed.size() * steps) stream->prefetch(transformer.block_sources(streamed[taken % streamed.size()]));
+        }
+        if (step == 0 && block == first_spare && convert_spare) {
+          ggml_backend_event_wait(backend, copied.get());
+          submit(convert_spare);
+          transformer.spare_converted();
         }
         if (step == 0) submit(prefix.blocks[block]);
         submit(image.blocks[block]);
@@ -1239,9 +1313,14 @@ struct QwenImage21Pipeline::Model {
   }
 
   std::vector<uint8_t> decode(std::span<const float> latents, int width, int height) const {
+    // The decode is the request's largest phase: it takes the memory of the spare blocks and of the denoiser's buffers.
+    const bool spare = transformer.first_spare() < kDenoiseBlocks;
+    if (spare && memory) memory->release();
+    transformer.release_spare();
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
     const auto staged_vae = acquire_vae();
+    if (hold_vae) held_vae = staged_vae;
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 64);
     ggml_tensor* output;
     std::vector<ggml_cgraph*> graphs;
@@ -1280,6 +1359,7 @@ struct QwenImage21Pipeline::Model {
     for (auto* graph : graphs) compute(backend, graph);
     if (memory) memory->ran(graphs);
     const auto rgba = read_floats(output);
+    if (spare && memory) memory->release();
     const size_t pixels = plane * 256;
     if (rgba.size() != pixels * 4) throw std::runtime_error("Qwen Image VAE returned an unexpected output shape");
     std::vector<uint8_t> packed(rgba.size());
@@ -1303,6 +1383,9 @@ struct QwenImage21Pipeline::Model {
   bool float16_sums;
   QwenImage21Checkpoint transformer;
   QwenImage21Vae vae;
+  // Set for requests up to 256x256: their staged VAE stays on the device after the decode (631 MiB, 50 ms to upload again).
+  mutable std::shared_ptr<void> held_vae;
+  mutable bool hold_vae = false;
   bool float_denoise_inputs;
   bool cast_denoise_weights;
   bool cache_edit_prefix;
@@ -1323,13 +1406,13 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                          bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks,
                                          bool cache_edit_prefix, bool transpose_attention_values,
                                          bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-                                         bool accelerator_text, bool float16_sums)
+                                         bool accelerator_text, bool float16_sums, int spare_denoise_blocks)
     : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
                                     float_denoise_inputs, cast_denoise_weights,
                                     discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
                                     cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
                                     direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text,
-                                    float16_sums)) {}
+                                    float16_sums, spare_denoise_blocks)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 
@@ -1339,6 +1422,7 @@ int QwenImage21Pipeline::stream_denoise_blocks(int count) {
   std::lock_guard lock(model_->mutex);
   auto& transformer = model_->transformer;
   if (model_->memory) model_->memory->release();  // kept from the last request, and its graphs may still run in it
+  model_->held_vae.reset();
   if (!transformer.stage_blocks(count))
     std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"no room to keep more "
                          "transformer blocks on the device\"}\n");
@@ -1378,6 +1462,11 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     noise = generated_noise;
   }
   if (noise.size() != samples) throw std::invalid_argument("Qwen Image noise shape does not match the requested image");
+  // Only beside spare blocks, which the decode frees anyway: the denoiser then peaks at 14.8 GB with the VAE held, under the
+  // 15.0 GB that stable-diffusion.cpp takes for 256x256. Larger requests need that memory, so they upload the VAE each time.
+  model_->hold_vae = references.empty() && width * height <= 256 * 256 &&
+                     model_->transformer.first_spare() < kDenoiseBlocks && !model_->transformer.staged_block();
+  if (!model_->hold_vae) model_->held_vae.reset();
 
   std::vector<QwenImage21ImageShape> shapes;
   std::vector<size_t> reference_slots;
@@ -1449,7 +1538,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   std::optional<DenoiseCondition> negative;
   if (negative_tokens) negative = condition(*negative_tokens, prepared.negative);
   phase("text");
-  const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas);
+  if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
+  const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
   phase("denoise");
   check_cancel();

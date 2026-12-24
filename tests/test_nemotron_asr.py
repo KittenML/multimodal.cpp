@@ -29,11 +29,10 @@ WORD_STARTS = [0.96, 1.12, 1.6, 1.76, 2.08, 4.0, 4.56, 5.76, 6.08, 6.32, 6.72, 6
                9.6, 9.84, 10.0, 10.24]
 
 
-def transcribe(url, audio, lookahead=3):
+def post(url, audio, fields):
+    """Uploads one WAV to the transcription route and returns the response body."""
     boundary = "mm-nemotron-golden-fixture"
     body = bytearray()
-    fields = {"model": "nemotron-3.5-asr-streaming", "response_format": "verbose_json",
-              "timestamp_granularities[]": "word", "control": json.dumps({"num_lookahead_tokens": lookahead})}
     for name, value in fields.items():
         body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\n'
@@ -43,7 +42,13 @@ def transcribe(url, audio, lookahead=3):
     request = urllib.request.Request(url.rstrip("/") + "/v1/audio/transcriptions", body,
                                      {"Content-Type": f"multipart/form-data; boundary={boundary}"})
     with urllib.request.urlopen(request, timeout=360) as response:
-        return json.load(response)
+        return response.read()
+
+
+def transcribe(url, audio, lookahead=3):
+    return json.loads(post(url, audio, {"model": "nemotron-3.5-asr-streaming", "response_format": "verbose_json",
+                                        "timestamp_granularities[]": "word",
+                                        "control": json.dumps({"num_lookahead_tokens": lookahead})}))
 
 
 def resized(audio, seconds):
@@ -56,8 +61,9 @@ def resized(audio, seconds):
     return out.getvalue()
 
 
-def live(url, audio, lookahead):
-    """Sends a 16-bit mono WAV over the live route as fast as it can and returns the closing message, with word times."""
+def events(url, audio, session):
+    """Sends a 16-bit mono WAV over the live route as fast as it can and yields what the server says up to the final
+    transcript."""
     with wave.open(io.BytesIO(audio)) as source:
         pcm = array.array("f", (x / 32768 for x in array.array("h", source.readframes(source.getnframes())))).tobytes()
     target = urllib.parse.urlsplit(url)
@@ -93,8 +99,6 @@ def live(url, audio, lookahead):
                     return json.loads(message)
 
         assert receive()["type"] == "session.created"
-        session = {"model": "nemotron-3.5-asr-streaming", "control": {"num_lookahead_tokens": lookahead},
-                   "timestamp_granularities": ["word"]}
         send(1, json.dumps({"type": "session.config", "session": session}).encode())
         for start in range(0, len(pcm), 128000):  # 2 s a message
             send(2, pcm[start:start + 128000])
@@ -102,8 +106,16 @@ def live(url, audio, lookahead):
         while True:
             event = receive()
             assert event["type"] != "error", event
+            yield event
             if event["type"] == "transcript.text.done":
-                return event
+                return
+
+
+def live(url, audio, lookahead):
+    """Sends the audio over the live route and returns the closing message, with word times."""
+    *_, done = events(url, audio, {"model": "nemotron-3.5-asr-streaming", "control": {"num_lookahead_tokens": lookahead},
+                                   "timestamp_granularities": ["word"]})
+    return done
 
 
 def main():

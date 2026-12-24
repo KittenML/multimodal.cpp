@@ -95,7 +95,7 @@ function advice(m) {
 }
 const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
-const WORDLESS = ["ast-audioset", "wespeaker-resnet34-lm"];  // sounds and voices, not words
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm"];  // sounds and voices, not words
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {

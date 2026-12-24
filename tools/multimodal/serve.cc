@@ -990,7 +990,8 @@ constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 json image_form(const httplib::Request& request) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
-                                          "flow_shift", "sigmas", "stream", "output_compression", "embed_settings"};
+                                          "flow_shift", "sigmas", "stream", "output_compression",
+                                          "max_sequence_length", "embed_settings"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {

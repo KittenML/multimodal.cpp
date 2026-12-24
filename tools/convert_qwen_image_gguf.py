@@ -31,6 +31,8 @@ def text(value):
 
 def safetensors_tensors(source):
     """Yields (name, dtype, shape, shard path, absolute offset, byte count) for every tensor of the component."""
+    if source.suffix == ".json" and not source.exists():  # a component in one file has no index (Turbo's text encoder)
+        source = source.with_name(source.name.removesuffix(".index.json"))
     shards = sorted(set(json.loads(source.read_text())["weight_map"].values())) if source.suffix == ".json" else [source.name]
     for shard in shards:
         path = source.parent / shard

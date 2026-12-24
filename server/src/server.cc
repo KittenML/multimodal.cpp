@@ -82,18 +82,26 @@ namespace {
 
 #ifdef MM_GGML_MEDIA
 bool decode_media_reference(std::string_view input, std::string& output, size_t most = 18u << 20) {
-  constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   if (input.empty() || input.size() % 4 || input.size() > most) return false;
+  // A table, not a search of the alphabet: a 4 MB reference took 20 ms.
+  static constexpr auto values = [] {
+    std::array<uint8_t, 256> table{};
+    table.fill(64);  // not a base64 letter
+    for (size_t i = 0; i < alphabet.size(); ++i) table[static_cast<unsigned char>(alphabet[i])] = static_cast<uint8_t>(i);
+    return table;
+  }();
+  const auto value = [](char letter) { return values[static_cast<unsigned char>(letter)]; };
   output.reserve(input.size() / 4 * 3);
   for (size_t at = 0; at < input.size(); at += 4) {
-    const auto a = alphabet.find(input[at]), b = alphabet.find(input[at + 1]);
-    const auto c = alphabet.find(input[at + 2]), d = alphabet.find(input[at + 3]);
-    if (a == alphabet.npos || b == alphabet.npos) return false;
+    const auto a = value(input[at]), b = value(input[at + 1]);
+    const auto c = value(input[at + 2]), d = value(input[at + 3]);
+    if (a == 64 || b == 64) return false;
     output.push_back(static_cast<char>((a << 2) | (b >> 4)));
-    if (c == alphabet.npos)
+    if (c == 64)
       return at + 4 == input.size() && input[at + 2] == '=' && input[at + 3] == '=' && !(b & 15);
     output.push_back(static_cast<char>((b << 4) | (c >> 2)));
-    if (d == alphabet.npos) return at + 4 == input.size() && input[at + 3] == '=' && !(c & 3);
+    if (d == 64) return at + 4 == input.size() && input[at + 3] == '=' && !(c & 3);
     output.push_back(static_cast<char>((c << 6) | d));
   }
   return true;
@@ -770,6 +778,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (task == "image") {
       if (const auto error = numeric("min_generation_area", 1024, 4096 * 4096)) return send_error(error);
       if (const auto error = numeric("output_resolution", 32, 4096)) return send_error(error);
+      if (const auto error = numeric("max_sequence_length", 1, 4096)) return send_error(error);
     }
     if (const auto error = numeric("num_frames", 1, 625)) return send_error(error);
     if (const auto error = numeric("noise_seed", 0, INT64_MAX)) return send_error(error);
@@ -1504,7 +1513,15 @@ void HttpSession::deliver_event(const json& ev) {
     enqueue(chunk("data: " + vc::dump_text(ev) + "\n\n"));
   } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
-    if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev.value("delta", ev["segment"].value("text", "")));
+    if (sse_ && ev["segment"].contains("speaker")) {
+      // A speaker turn: a text delta would lose who spoke and when.
+      if (!headers_sent_) begin_stream("text/event-stream");
+      if (!t_first_) t_first_ = vc::now_ns();
+      json segment = ev["segment"];
+      segment["type"] = "transcript.text.segment";
+      segment["id"] = std::to_string(asr_segments_.size() - 1);
+      enqueue(chunk("data: " + vc::dump_text(segment) + "\n\n"));
+    } else if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev.value("delta", ev["segment"].value("text", "")));
   }
   if (outq_bytes_ > srv_.opt.max_buffered) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
@@ -1576,6 +1593,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
         if (info.contains("effective")) event["effective"] = info["effective"];
+        if (info.contains("frame_probabilities")) event["frame_probabilities"] = info["frame_probabilities"];
         if (want_words_ || want_segments_) event["segments"] = std::move(segs);
         if (want_words_ && info.contains("words")) event["words"] = std::move(info["words"]);
         enqueue(chunk("data: " + vc::dump_text(event) + "\n\n"));
@@ -1592,6 +1610,7 @@ void HttpSession::deliver_done(int status, json info) {
         json out = {{"task", "transcribe"}, {"language", info.value("language", "")},
                     {"duration", info.value("duration", audio_s_)}, {"text", text}, {"segments", segs}};
         if (want_words_ && info.contains("words")) out["words"] = info["words"];
+        if (info.contains("frame_probabilities")) out["frame_probabilities"] = info["frame_probabilities"];
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       } else if (asr_format_ == "srt" || asr_format_ == "vtt") {
@@ -2253,6 +2272,7 @@ void WsSession::deliver_done(int status, json info) {
         if (info.contains("segments")) done["segments"] = std::move(info["segments"]);
         if (info.contains("words")) done["words"] = std::move(info["words"]);
       }
+      if (info.contains("frame_probabilities")) done["frame_probabilities"] = std::move(info["frame_probabilities"]);
     } else if (info.contains("usage")) {
       done["usage"] = info["usage"];
     }
