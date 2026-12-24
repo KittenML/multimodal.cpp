@@ -327,7 +327,12 @@ if(MM_BUILD_TESTS)
 endif()
 
 if(MM_SERVER_FUZZ)
-  target_compile_options(mm_server_host PRIVATE -fsanitize=fuzzer-no-link)
+  # Coverage from the server, the engine behind the C ABI and the stub models; without it mm_fuzz_abi runs blind.
+  foreach(target mm_server_host mm_core_objs mm_model_stub)
+    if(TARGET ${target})
+      target_compile_options(${target} PRIVATE -fsanitize=fuzzer-no-link)
+    endif()
+  endforeach()
   add_executable(mm_fuzz_parsers tests/fuzz_parsers.cc)
   target_compile_options(mm_fuzz_parsers PRIVATE -fsanitize=fuzzer)
   target_link_options(mm_fuzz_parsers PRIVATE -fsanitize=fuzzer)
