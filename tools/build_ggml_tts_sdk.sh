@@ -42,6 +42,10 @@ case "$backend" in
   metal)
     flags+=(-DENGINE_ENABLE_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DENGINE_ENABLE_OPENMP=OFF
             -DGGML_ACCELERATE=ON -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=Apple)
+    # Kokoro: one Metal kernel per AdaIN+activation and per LSTM direction, instead of a chain of ggml ops.
+    if [[ ";$models;" == *";kokoro_tts;"* ]]; then
+      patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-metal-fusion.patch")
+    fi
     ;;
   android)
     ndk=${ANDROID_NDK:?set ANDROID_NDK}

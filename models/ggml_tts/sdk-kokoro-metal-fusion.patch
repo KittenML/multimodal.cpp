@@ -973,8 +973,8 @@ index 4ede776..bafef61 100644
              combined_bias,
          });
  
-+    if (fused) {
-+        // ggml_lstm_scan: the whole recurrence in one op instead of ~15 small ops per frame
++    if (fused && (weight_hh.tensor->type == GGML_TYPE_F32 || weight_hh.tensor->type == GGML_TYPE_F16)) {
++        // The kernel reads F32 or F16 weights only. One op for the whole recurrence instead of ~15 small ops per frame.
 +        const auto contiguous = [&](ggml_tensor * t) { return ggml_is_contiguous(t) ? t : ggml_cont(ctx.ggml, t); };
 +        ggml_tensor * scan = ggml_lstm_scan(ctx.ggml, contiguous(projected_inputs.tensor), weight_hh.tensor,
 +            contiguous(initial_hidden.tensor), contiguous(initial_cell.tensor),
