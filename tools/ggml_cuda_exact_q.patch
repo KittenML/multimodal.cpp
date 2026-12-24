@@ -1,0 +1,99 @@
+diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
+index b53b33a..207ded0 100644
+--- a/src/ggml-cuda/fusion.cu
++++ b/src/ggml-cuda/fusion.cu
+@@ -114,6 +114,9 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
+ }
+ 
+ static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, const ggml_tensor * gate = nullptr) {
++    if (ggml_cuda_exact_columns(tensor)) {
++        return false; // the fused kernels are the one-column ones
++    }
+     ggml_tensor *       src0 = tensor->src[0];
+     ggml_tensor *       src1 = tensor->src[1];
+     const ggml_tensor * dst  = tensor;
+@@ -151,6 +154,9 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, cons
+ }
+ 
+ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
++    if (ggml_cuda_exact_columns(tensor)) {
++        return false;
++    }
+     ggml_tensor *       src0 = tensor->src[0];
+     ggml_tensor *       src1 = tensor->src[1];
+     const ggml_tensor * dst  = tensor;
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 89968ad..b44213b 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -2230,6 +2230,13 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         fusion.prec_src1 = ggml_prec_get_src(dst, 1);
+     }
+ 
++    if (ggml_cuda_exact_columns(dst) && src0->type == GGML_TYPE_F32) {
++        CUBLAS_CHECK(cublasSetMathMode(ctx.cublas_handle(), CUBLAS_DEFAULT_MATH));
++        ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
++        CUBLAS_CHECK(cublasSetMathMode(ctx.cublas_handle(), CUBLAS_TF32_TENSOR_OP_MATH));
++        return false;
++    }
++
+     // If src0 is a temporary compute buffer it may have some padding that needs to be cleared for mul_mat_vec_q or mul_mat_q.
+     // But if src0 is also a view of another tensor then this cannot be done safely because it may overwrite valid tensor data.
+     // Therefore, in such cases use cuBLAS.
+@@ -2272,6 +2279,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         ggml_cuda_mul_mat_f(ctx, src0, src1, nullptr, dst);
+         return false;
+     }
++    if (ggml_cuda_exact_columns(dst) && ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
++        ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
++        return scale_fold;
++    }
+     // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVQ and MMQ
+     const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
+     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
+diff --git a/src/ggml-cuda/mmq.cu b/src/ggml-cuda/mmq.cu
+index e58c2fc..2aa94a8 100644
+--- a/src/ggml-cuda/mmq.cu
++++ b/src/ggml-cuda/mmq.cu
+@@ -311,7 +311,7 @@ void ggml_cuda_mul_mat_q(
+             ne00, ne01, ne1, s01, ne11, s1,
+             ne02, ne12, s02, s12, s2,
+             ne03, ne13, s03, s13, s3,
+-            ntj, J_best, fusion_device};
++            ntj, J_best, fusion_device, ggml_cuda_exact_columns(dst)};
+         ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
+         return;
+     }
+diff --git a/src/ggml-cuda/mmq.cuh b/src/ggml-cuda/mmq.cuh
+index 3bf2def..232c355 100644
+--- a/src/ggml-cuda/mmq.cuh
++++ b/src/ggml-cuda/mmq.cuh
+@@ -1470,8 +1470,18 @@ struct mmq_args {
+     int64_t ntj;
+     int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
+     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
++    bool whole_tiles = false; // see ggml_cuda_exact_columns
+ };
+ 
++// A product that asks for Q8 activations and F32 sums gives a column the same bits whatever number of columns is computed
++// with it: the other kernels add a column up in another order, and stream-K cuts a tile's sums wherever the number of tiles
++// puts the block borders. It takes MMQ with one stream-K block per tile, which adds every tile up from start to end.
++// With an F32 left operand it takes cuBLAS in FP32 math, because TF32 changes a column with the shape; FP32 can too, at
++// some shapes, so the caller keeps the matrix shapes of such a product fixed.
++static __host__ bool ggml_cuda_exact_columns(const ggml_tensor * dst) {
++    return dst->op == GGML_OP_MUL_MAT && ggml_prec_get_acc(dst) == GGML_PREC_F32 && ggml_prec_get_src(dst, 1) == GGML_PREC_Q8;
++}
++
+ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
+     const size_t nbs_ids = config.J*sizeof(int);
+     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
+@@ -1569,6 +1579,9 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+         // Use a 512-thread budget per CU when the tiles do not fill the device.
+         nblocks_stream_k = std::min(nwork, nsm * std::max(1, 512 / config.nthreads));
+     }
++    if (args.whole_tiles) {
++        nblocks_stream_k = ntiles_dst;
++    }
+     const dim3 block_nums_stream_k(nblocks_stream_k, 1, 1);
+ 
+     const bool fixup_needed = ntiles_dst % block_nums_stream_k.x != 0;
