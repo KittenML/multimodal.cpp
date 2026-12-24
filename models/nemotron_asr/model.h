@@ -91,7 +91,7 @@ class Model {
   void allocate(ggml_gallocr_t& alloc, ggml_cgraph* graph);
 
   ggml_backend_t backend_ = nullptr;
-  bool gpu_ = false;
+  bool gpu_ = false, exact_ = false;  // exact_: Q8_0 on CUDA, see product() in model.cc
   ggml_backend_buffer_t weights_buffer_ = nullptr;
   ggml_context* weights_context_ = nullptr;
   std::unique_ptr<Mapping> mapping_;

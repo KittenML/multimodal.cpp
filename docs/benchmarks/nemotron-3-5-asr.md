@@ -14,6 +14,7 @@
 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.0 ms**<br>89.0 ms<br>57.0 ms | 2.94 GiB<br>2.98 GiB<br>3.75 GiB | 337<br>121<br>**664** | – |
 | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **40.6 ms**<br>73.4 ms<br>55.0 ms | **1.77 GiB**<br>1.86 GiB<br>2.34 GiB | –<br>142<br>**674** | – |
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **37.8 ms**<br>66.3 ms<br>54.4 ms | **1.78 GiB**<br>1.86 GiB<br>2.32 GiB | 293<br>177<br>**1028** | – |
+| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **47.1 ms**<br>81.3 ms<br>181 ms | **1.28 GiB**<br>1.50 GiB<br>2.50 GiB | **1033**<br>138<br>95 | **1.1 s**<br>1.8 s<br>2.5 s |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.22 s**<br>2.99 s<br>4.36 s | **2.49 GiB**<br>2.63 GiB<br>3.07 GiB | **7**<br>3<br>1 | **3.4 s**<br>5.9 s<br>6.0 s |
 | Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.13 s**<br>1.55 s<br>3.96 s | **1.29 GiB**<br>1.49 GiB<br>1.87 GiB | 7<br>7<br>1 | **1.6 s**<br>3.0 s<br>4.5 s |
 | Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 14.5 s<br>**12.8 s**<br>21.9 s | **1.29 GiB**<br>1.59 GiB<br>1.87 GiB | 0<br>0<br>0 | **10.2 s**<br>14.9 s<br>23.4 s |

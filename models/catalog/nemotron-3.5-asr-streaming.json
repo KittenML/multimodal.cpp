@@ -22,10 +22,10 @@
   "route": "/v1/audio/transcriptions",
   "precisions": {
     "f32": {
-      "backends": ["cpu", "cuda", "metal"],
-      "default_on": ["cpu", "cuda", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
       "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {"cuda": {"memory_gb": 4.90625, "minimum_gb": 2.9, "memory_gb_source": "measured"}},
@@ -36,14 +36,14 @@
         "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
         "dtype": "f32",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 32}, "rocm": {"max_inflight": 32}}
       }
     },
     "f16": {
-      "backends": ["cpu", "cuda", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f16.gguf"],
       "memory_gb": 0,
       "server_config": {
@@ -56,10 +56,10 @@
       }
     },
     "bf16": {
-      "backends": ["cpu", "cuda", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "cpu_platforms": ["android-arm64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-bf16.gguf"],
       "memory_gb": 0,
       "server_config": {
@@ -72,9 +72,10 @@
       }
     },
     "q8_0": {
-      "backends": ["cpu", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf"],
       "memory_gb": 0,
       "server_config": {
@@ -83,7 +84,8 @@
         "pack": "$file:Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf",
         "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
         "dtype": "mixed",
-        "quant": "q8_0"
+        "quant": "q8_0",
+        "$backend": {"cuda": {"max_inflight": 32}}
       }
     }
   },
