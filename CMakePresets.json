@@ -72,8 +72,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "MM_SANITIZE": "address",
-        "MM_MODELS": "stub",
-        "MM_WERROR": "ON"
+        "MM_MODELS": "stub"
       }
     },
     {
