@@ -52,7 +52,7 @@ bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo. On Windows, name `ggml-tts` too |
+| `turbo` | Chatterbox Turbo |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 

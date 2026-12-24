@@ -300,14 +300,7 @@ def only_runners(runners, only, key):
     if not wanted or unknown:
         raise ValueError(f"unknown runner {', '.join(unknown) or '(none)'} for {key}\n"
                          f"hint: choose from {', '.join(choices)}")
-    chosen = [runner for runner in runners if runner[0].removesuffix("-cpu") in wanted]
-    for name, recipe, _ in chosen:
-        # A recipe with ${downloads}/../../NAME/sdk (turbo on Windows) uses an SDK that only NAME's build makes.
-        missing = set(re.findall(r"\.\./\.\./([a-z0-9-]+)/sdk", json.dumps(recipe))) - wanted
-        if missing:
-            raise ValueError(f"{name.removesuffix('-cpu')} on {key} builds with the SDK of {', '.join(sorted(missing))}\n"
-                             f"hint: pass --only {','.join(sorted(wanted | missing))}")
-    return chosen
+    return [runner for runner in runners if runner[0].removesuffix("-cpu") in wanted]
 
 
 def needs_espeak(runners):

@@ -989,9 +989,9 @@
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${downloads}/../../ggml-tts/sdk"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk_dirs": ["${downloads}/../../ggml-tts/sdk"]
+        "sdk_owner": "ggml-tts"
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -1110,9 +1110,9 @@
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${downloads}/../../ggml-tts/sdk"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk_dirs": ["${downloads}/../../ggml-tts/sdk"]
+        "sdk_owner": "ggml-tts"
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],

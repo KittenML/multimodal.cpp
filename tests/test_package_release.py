@@ -115,8 +115,13 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
 for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2")):
     message = refusal("linux-x64-cpu", only)
     assert message.startswith(f"unknown runner {unknown} for linux-x64-cpu\nhint: choose from kokoro, "), message
-assert refusal("windows-x64-cpu", "turbo").endswith("hint: pass --only ggml-tts,turbo")
-assert len(only_runners(package_runners("windows-x64-cpu"), "turbo,ggml-tts", "windows-x64-cpu")) == 2
+# Every runner can be named alone: its SDK recipe is its own or its sdk_owner's, never a path into another runner's cache.
+for key, profile in platforms.items():
+    for name, recipe in profile.items():
+        assert [kept for kept, _, _ in only_runners(package_runners(key), name, key)][:1] in ([name], [name + "-cpu"])
+        assert "../../" not in json.dumps(recipe), (key, name, "borrows an SDK that only another runner's build makes")
+        if owner := recipe.get("sdk_owner"):
+            assert profile[owner].get("sdk"), (key, name, owner)
 
 # Runner parts of a smaller package would take a full export's name, and assembling takes no choice.
 for option in ("assemble", "export_runners"):
