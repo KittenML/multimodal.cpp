@@ -1,0 +1,270 @@
+Whisper's encoder on the free CPU cores, beside other programs. New parameter encoder_threads; without it nothing changes.
+The encoder is almost all of the work on a CPU and gains from every core; a decoder step is so small that more than 4
+threads only wait for each other. The text does not depend on the number of threads. For Linux.
+Written for whisper.cpp d2c6f05a, applied after whisper_token_limit.patch.
+
+diff --git a/include/whisper.h b/include/whisper.h
+index 545084e..f6fec75 100644
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -488,6 +488,8 @@ extern "C" {
+         enum whisper_sampling_strategy strategy;
+ 
+         int n_threads;
++#define WHISPER_HAS_ENCODER_THREADS
++        int encoder_threads; // more than n_threads: the encoder uses up to this many and gives threads back to other programs
+         int n_max_text_ctx;     // max tokens to use from past text as prompt for the decoder
+         int offset_ms;          // start offset in ms
+         int duration_ms;        // audio duration to process in ms
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 61a068e..808fe70 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -41,6 +41,11 @@
+ #include <thread>
+ #include <vector>
+ 
++#include <dirent.h>
++#include <sched.h>
++#include <time.h>
++#include <unistd.h>
++
+ #ifdef _MSC_VER
+ #include <codecvt>
+ #endif
+@@ -169,11 +174,7 @@ static bool ggml_graph_compute_helper(
+     return ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS;
+ }
+ 
+-static bool ggml_graph_compute_helper(
+-      ggml_backend_sched_t   sched,
+-        struct ggml_cgraph * graph,
+-                       int   n_threads,
+-                      bool   sched_reset = true) {
++static void whisper_sched_set_n_threads(ggml_backend_sched_t sched, int n_threads) {
+     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+         ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
+         ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+@@ -184,6 +185,14 @@ static bool ggml_graph_compute_helper(
+             fn_set_n_threads(backend, n_threads);
+         }
+     }
++}
++
++static bool ggml_graph_compute_helper(
++      ggml_backend_sched_t   sched,
++        struct ggml_cgraph * graph,
++                       int   n_threads,
++                      bool   sched_reset = true) {
++    whisper_sched_set_n_threads(sched, n_threads);
+ 
+     const bool t = (ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS);
+ 
+@@ -194,6 +203,147 @@ static bool ggml_graph_compute_helper(
+     return t;
+ }
+ 
++// The encoder on up to n_max threads (whisper_full_params.encoder_threads), one per core, beside other programs:
++// - It starts with n_min threads. Then, every 0.2 s, it takes all cores less two for each core that other programs used in
++//   that time. Two, because a program that had to wait for the encoder used less than it needs.
++// - On CPUs with fast and slow cores, more than n_min threads leave a quarter of all cores free, the fast ones. Otherwise
++//   short tasks of other programs wait for cores that the encoder holds.
++struct whisper_encoder_threads {
++    ggml_backend_sched_t sched;
++    const int n_min;
++    int n_max; // the same as n_min: a fixed number of threads
++    int n;
++    bool first = true;
++    bool pinned = false;
++    int64_t t_us = 0;
++    double others = 0.0;
++
++    struct cpu_cores {
++        int n_all = 0;
++        int n_own = 0;     // for the encoder
++        cpu_set_t all;     // CPUs that this process may use
++        cpu_set_t own;     // CPUs of the n_own cores
++    };
++
++    whisper_encoder_threads(ggml_backend_sched_t sched, int n_min, int encoder_threads) :
++        sched(sched), n_min(n_min), n_max(std::max(n_min, encoder_threads)), n(n_min) {
++        if (n_max > n_min) {
++            n_max  = std::max(n_min, std::min(n_max, cores().n_own));
++            t_us   = ggml_time_us();
++            others = other_seconds();
++        }
++    }
++
++    static const cpu_cores & cores() {
++        static const cpu_cores result = [] {
++            cpu_cores c;
++            CPU_ZERO(&c.all);
++            CPU_ZERO(&c.own);
++            sched_getaffinity(0, sizeof(c.all), &c.all);
++            std::map<std::string, std::vector<int>> slow, fast; // by the list of the core's CPUs
++            for (int i = 0; i < CPU_SETSIZE; ++i) {
++                if (CPU_ISSET(i, &c.all)) {
++                    const std::string dir = "/sys/devices/system/cpu/cpu" + std::to_string(i);
++                    std::string core = std::to_string(i), cache;
++                    std::ifstream(dir + "/topology/thread_siblings_list") >> core;
++                    std::ifstream(dir + "/cache/index2/shared_cpu_list") >> cache;
++                    // Intel's slow cores share their second-level cache with other cores, the fast ones do not
++                    (cache.empty() || cache == core ? fast : slow)[core].push_back(i);
++                }
++            }
++            if (!slow.empty() && !fast.empty() && slow.size() + fast.size() < 16) {
++                return c; // small CPUs with fast and slow cores are not measured: n_min threads
++            }
++            c.n_all = slow.size() + fast.size();
++            const int n_own = slow.empty() ? c.n_all : std::max((int) slow.size(), c.n_all - c.n_all/4);
++            for (const auto & group : { slow, fast }) {
++                for (const auto & core : group) {
++                    if (c.n_own < n_own) {
++                        c.n_own++;
++                        for (const int i : core.second) {
++                            CPU_SET(i, &c.own);
++                        }
++                    }
++                }
++            }
++            return c;
++        }();
++        return result;
++    }
++
++    // CPU seconds of all other programs so far on the CPUs that this process may use
++    static double other_seconds() {
++        const cpu_set_t & cpus = cores().all;
++        double ticks = 0.0;
++        std::ifstream stat("/proc/stat");
++        for (std::string line; std::getline(stat, line) && line.compare(0, 3, "cpu") == 0; ) {
++            unsigned cpu;
++            unsigned long long user, nice, system, idle, iowait, irq, softirq;
++            if (isdigit(line[3]) && sscanf(line.c_str(), "cpu%u %llu %llu %llu %llu %llu %llu %llu", &cpu, &user, &nice, &system, &idle, &iowait, &irq, &softirq) == 8 &&
++                cpu < CPU_SETSIZE && CPU_ISSET(cpu, &cpus)) {
++                ticks += user + nice + system + irq + softirq;
++            }
++        }
++        timespec own;
++        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &own);
++        return ticks/sysconf(_SC_CLK_TCK) - own.tv_sec - 1e-9*own.tv_nsec;
++    }
++
++    void update() {
++        const double seconds = 1e-6*(ggml_time_us() - t_us);
++        if (seconds < (first ? 0.05 : 0.2)) { // /proc/stat counts in steps of up to 4 ms for each running thread
++            return;
++        }
++        first = false;
++        const double last = others;
++        others = other_seconds();
++        t_us   = ggml_time_us();
++        n = std::max(n_min, std::min(n_max, cores().n_all - 2*(int) std::lround((others - last)/seconds)));
++        if (cores().n_own < cores().n_all) {
++            if (n < 2*n_min) {
++                n = n_min; // a few threads on slow cores are no faster than n_min on the fast ones
++            }
++            pin(n > n_min);
++        }
++        whisper_sched_set_n_threads(sched, n);
++    }
++
++    // all threads of this process onto the encoder's cores, or back; the threads that they start later inherit it
++    void pin(bool on) {
++        DIR * tasks = on != pinned ? opendir("/proc/self/task") : nullptr;
++        if (tasks) {
++            const cpu_set_t & from = on ? cores().all : cores().own;
++            const cpu_set_t & to   = on ? cores().own : cores().all;
++            while (const dirent * task = readdir(tasks)) {
++                const int id = atoi(task->d_name); // 0 for "." and ".."
++                cpu_set_t now;
++                if (id > 0 && sched_getaffinity(id, sizeof(now), &now) == 0 && CPU_EQUAL(&now, &from)) {
++                    sched_setaffinity(id, sizeof(to), &to);
++                }
++            }
++            closedir(tasks);
++            pinned = on;
++        }
++    }
++
++    // called between the parts of the encoder graph: a layer has two of these nodes
++    static bool eval(ggml_tensor * t, bool ask, void * data) {
++        if (ask) {
++            return t->op == GGML_OP_NORM;
++        }
++        ((whisper_encoder_threads *) data)->update();
++        return true;
++    }
++
++    bool compute(ggml_cgraph * gf) {
++        ggml_backend_sched_set_eval_callback(sched, n_max > n_min ? eval : nullptr, this);
++        const bool ok = ggml_graph_compute_helper(sched, gf, n);
++        ggml_backend_sched_set_eval_callback(sched, nullptr, nullptr);
++        pin(false);
++        return ok;
++    }
++};
++
+ // TODO: move these functions to ggml-base with support for ggml-backend?
+ 
+ static ggml_tensor * whisper_set_f32(struct ggml_tensor * t, float v) {
+@@ -875,6 +1025,8 @@ struct whisper_state {
+ 
+     int lang_id = 0; // english by default
+ 
++    int encoder_threads = 0; // whisper_full_params.encoder_threads
++
+     std::string path_model; // populated by whisper_init_from_file_with_params()
+ 
+ #ifdef WHISPER_USE_COREML
+@@ -2408,6 +2560,7 @@ static bool whisper_encode_internal(
+     ggml_abort_callback   abort_callback,
+                    void * abort_callback_data) {
+     const int64_t t_start_us = ggml_time_us();
++    whisper_encoder_threads threads(wstate.sched_encode.sched, n_threads, wstate.encoder_threads);
+ 
+     // conv
+     {
+@@ -2448,7 +2601,7 @@ static bool whisper_encode_internal(
+         }
+ 
+         if (!whisper_encode_external(wstate)) {
+-            if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++            if (!ggml_graph_compute_helper(sched, gf, threads.n)) {
+                 return false;
+             }
+         } else {
+@@ -2492,7 +2645,7 @@ static bool whisper_encode_internal(
+             return false;
+         }
+ 
+-        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++        if (!threads.compute(gf)) {
+             return false;
+         }
+     }
+@@ -2508,7 +2661,7 @@ static bool whisper_encode_internal(
+             return false;
+         }
+ 
+-        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++        if (!ggml_graph_compute_helper(sched, gf, threads.n)) {
+             return false;
+         }
+     }
+@@ -6097,6 +6250,7 @@ struct whisper_full_params whisper_full_default_params(enum whisper_sampling_str
+         /*.strategy          =*/ strategy,
+ 
+         /*.n_threads         =*/ std::min(4, (int32_t) std::thread::hardware_concurrency()),
++        /*.encoder_threads   =*/ 0,
+         /*.n_max_text_ctx    =*/ 16384,
+         /*.offset_ms         =*/ 0,
+         /*.duration_ms       =*/ 0,
+@@ -7044,6 +7198,7 @@ int whisper_full_with_state(
+     auto & result_all = state->result_all;
+ 
+     result_all.clear();
++    state->encoder_threads = params.encoder_threads;
+ 
+     if (n_samples > 0) {
+         // compute log mel spectrogram

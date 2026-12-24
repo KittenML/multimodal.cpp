@@ -17,10 +17,9 @@
   },
   "params": {
     "reference_text": {"type": "string", "server": "reference_text"},
-    "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct"},
+    "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct", "placeholder": "female, low pitch, british accent"},
     "language": {"type": "string", "flag": "--language", "server": "language"},
-    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"},
-    "duration_sec": {"type": "float", "min": 0, "max": 600, "server": "control.duration_sec"}
+    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"}
   },
   "outputs": {
     "sample_rate": 24000,
@@ -35,6 +34,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["OmniVoice-GGUF/omnivoice-q8_0.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.2, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "omnivoice",
         "backend": "multimodal",

@@ -109,7 +109,6 @@ export function useLibrary(act) {
     const gone = leaving();
     Object.assign(look, {chosen: null, asking: false});
     discard(gone);
-    if (S.kind === "transcription") drawVoices();
   }
   mark();
   drawTools();

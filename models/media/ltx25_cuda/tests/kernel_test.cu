@@ -304,7 +304,7 @@ static void failed_allocation() {
 }
 
 // A Q8_0 product must not depend on what else the card runs. Small blocks with many memory accesses share the SMs with
-// its blocks here and delay their reads. On RTX 50 cards about 1 product in 80 was wrong before async_fence().
+// its blocks here and delay their reads. On an RTX 5090 about 1 product in 80 was wrong before async_fence().
 static void beside_other_kernels() {
     using namespace ltx25;
     const int M = 4096, N = 512, K = 16384, rounds = 1000;  // 128 blocks: all run at once
@@ -339,6 +339,7 @@ static void beside_other_kernels() {
             want = got;
     }
     for (auto& s : st) ck(cudaStreamDestroy(s));
+    ck(cudaGetLastError());  // of the launches
     bad += wrong != 0;
     printf("%-34s %s, %d of %d products differ\n", "Q8_0 GEMM beside other kernels", wrong ? "FAILED" : "ok", wrong,
            rounds);

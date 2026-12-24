@@ -112,7 +112,7 @@ inline std::wstring environment(const std::vector<std::string>& overrides) {
 }
 
 inline bool spawn(const std::vector<std::string>& args, Child* child, std::string* error,
-                  const std::vector<std::string>& overrides = {}) {
+                  const std::vector<std::string>& overrides = {}, const std::filesystem::path& directory = {}) {
   Handle child_in, child_out;
   if (!make_pipe(true, &child->input, &child_in) || !make_pipe(false, &child->output, &child_out)) {
     *error = "cannot create child pipes (" + std::to_string(GetLastError()) + ")";
@@ -153,7 +153,8 @@ inline bool spawn(const std::vector<std::string>& args, Child* child, std::strin
   const BOOL started = listed && CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
                                                  EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
                                                      CREATE_UNICODE_ENVIRONMENT,
-                                                 env.empty() ? nullptr : env.data(), nullptr,
+                                                 env.empty() ? nullptr : env.data(),
+                                                 directory.empty() ? nullptr : directory.c_str(),
                                                  &startup.StartupInfo, &process);
   const DWORD result = started ? ERROR_SUCCESS : GetLastError();
   DeleteProcThreadAttributeList(attributes);

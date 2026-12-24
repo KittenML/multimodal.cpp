@@ -1,5 +1,5 @@
 // Nemotron 3.5 ASR streaming on ggml: a cache-aware Conformer encoder (24 layers, 80 ms frames), a language prompt
-// projector and an RNN-T prediction network with greedy search, all in F32.
+// projector and an RNN-T prediction network with greedy search. Activations are F32; the pack sets the weight type.
 #pragma once
 
 #include <ggml-alloc.h>
@@ -55,6 +55,8 @@ class Model {
   Model& operator=(const Model&) = delete;
 
   bool gpu() const { return gpu_; }
+  // Whether the device has `mib` MiB free; by default, what a full batch adds to one request.
+  bool has_room(size_t mib = 2368) const;
   const std::vector<std::string>& pieces() const { return pieces_; }
   bool special(int token) const { return special_.at(token); }
   const std::map<std::string, int>& languages() const { return languages_; }

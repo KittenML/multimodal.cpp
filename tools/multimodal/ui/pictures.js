@@ -1,14 +1,16 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, amend, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, select, soundOf, tool, value, wavHeader} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, said, select, soundOf, tool, useDevice, value, wavHeader} from "./app.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
 export const PICTURES = {image: "Describe a picture and see it", video: "Describe a scene and watch it"};
 const SHAPES = [["Square", 1], ["Landscape", 4 / 3], ["Portrait", 3 / 4], ["Wide", 16 / 9], ["Tall", 9 / 16]];
-const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // every model takes sides in multiples of 32, and one frame plus a multiple of 8
+const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // the page's sides are multiples of 32, or of a model's larger step; lengths are one frame plus a multiple of 8
 const PIXELS = 160e6; // the most a video may have in all its frames
 const queue = [];
 let now = null; // the one the model is working on
+// The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
+addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
 
 // Size and length
 const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
@@ -16,11 +18,12 @@ const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).s
 const isSound = input => input.types.includes("wav");
 function sizeFor(m, ratio, area = value(m, "width") * value(m, "height")) {
   const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
-  const side = (v, p) => Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / STEP) * STEP));
+  const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
   return [side(w, width), side(h, height)];
 }
 const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
+const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
   const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && Math.min(value(m, "frames"), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
@@ -29,13 +32,22 @@ export function drawShapes(m) {
   const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
   return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
-    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : ""}</div>`;
+    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>`;
 }
-export function pickSize(m, {shape, size, frames}) {
+export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
+  if (count) return set(m, {count: Number(count)});
   const [width, height] = size ? size.split(" x ").map(Number) : sizeFor(m, Number(shape));
   set(m, {width, height});
   drawBox();
+}
+
+// A model picked by hand takes the shape on screen while pictures are attached: its own would crop them.
+export async function pickModel(id) {
+  const at = S[S.models.get(id).kind], before = S.manifests[at.model];
+  const ratio = Object.values(at.refs).some(list => list.some(ref => ref.url)) && value(before, "width") / value(before, "height");
+  await choose(id);
+  if (ratio && at.model === id) pickSize(S.manifests[id], {shape: ratio});
 }
 
 // What a picture starts from
@@ -72,6 +84,33 @@ export async function addRefs(files, role) {
   } catch (error) { at.problem = error.message ? error : {message: String(error), hint: ""}; }
   if (S.kind === kind) drawBox();
 }
+// A picture made here carries its model, prompt and settings: a PNG text chunk named multimodal.
+async function settingsIn(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer()), view = new DataView(bytes.buffer), text = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
+  if (text(1, 4) !== "PNG") return;
+  for (let at = 8; at + 12 <= bytes.length; at += 12 + view.getUint32(at))
+    if (text(at + 4, at + 19) === "iTXtmultimodal\0") return JSON.parse(text(at + 23, at + 8 + view.getUint32(at)));
+}
+// Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
+// With either there, it is a picture to work from, as any other.
+export async function takeFiles(files, role) {
+  const empty = S.kind === "image" && files.length === 1 && !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
+  const saved = empty && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
+  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role);
+  await choose(saved.model);
+  const m = S.manifests[saved.model], set = {};
+  if (!m) return drawBox(); // choose() says why
+  for (const [name, p] of Object.entries(m.params)) { // the file may come from anywhere: only values of the right type and range
+    const v = saved.settings?.[p.server || name];
+    if ((p.type === "int" || p.type === "float" ? Number.isFinite(v) : typeof v === (p.type === "bool" ? "boolean" : "string")) && !(v > p.max || v < p.min)) set[name] = v;
+  }
+  if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
+  S.values[m.id] = set;
+  $("#text").value = saved.prompt;
+  grow();
+  drawBox();
+  note(saved.images ? "Settings are back. Add the pictures it was made from." : "Settings are back. Add it again to work from the picture.");
+}
 export function unref(kind, role, i) {
   const [ref] = S[kind].refs[role].splice(i, 1);
   if (ref?.url) URL.revokeObjectURL(ref.url);
@@ -100,13 +139,15 @@ export async function create() {
   if (!text) return $("#text").focus();
   at.problem = null;
   const all = params(m, true), refs = {};
-  all.seed ??= chance();
+  if (!(all.seed >= 0)) all.seed = chance(); // none, or -1
+  const count = kind === "image" ? howMany(m) : 1;
   $("#text").value = ""; // before the pictures are ready, so that a second press does not ask twice
   grow();
   try {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
-  add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, name: m.name, set: all, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
+  for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
+    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: {...all, seed: all.seed + i}, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
@@ -131,7 +172,7 @@ async function work() {
       const all = await Promise.all(list.map(async ({blob}) => base64(new Uint8Array(await blob.arrayBuffer()))));
       inputs[role] = m.inputs[role].max_items > 1 ? all : all[0];
     }
-    const response = await api("/v1/generate", {body: {model: take.key, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
+    const response = await api("/v1/generate", {body: {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
     let last;
     for await (const event of eventsOf(response)) {
       if (event.error) throw event.error;
@@ -189,7 +230,7 @@ async function lastFrame(file) {
 
 // Results
 function state(take) {
-  if (now?.take !== take) return "Waiting";
+  if (now?.take !== take) return now && now.take.kind !== take.kind ? `Waiting for the ${now.take.kind === "image" ? "picture" : "video"} to finish` : "Waiting"; // the other screen's job
   if (!now.step) return `${now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
   if (now.step === now.steps) return "Finishing";
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
@@ -199,6 +240,8 @@ function tell() {
   if (!now) return;
   const {take, step, steps = 1} = now;
   for (const el of document.querySelectorAll(`[data-of="${take.id}"]`)) if (el.tagName === "PROGRESS") el.value = step / steps; else el.textContent = state(take);
+  // What the others wait for changes when a job ends, so their words are told again too.
+  for (const other of queue) for (const el of document.querySelectorAll(`[data-of="${other.id}"]:not(progress)`)) el.textContent = state(other);
 }
 const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="Progress"></progress>`;
 const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : waiting(take);
@@ -272,6 +315,7 @@ async function edit(take) {
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
+  await useDevice(take.model, take.device);
   await choose(take.model);
   $("#text").value = take.text;
   grow();
@@ -280,8 +324,8 @@ async function edit(take) {
 }
 export function pictureCommand(take, m, view) {
   const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
-  if (view === "Command") return ["multimodal run", take.key, quote(take.text), ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...take.device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
-  const body = {model: take.key, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
-  return `curl ${location.origin}/v1/generate -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}'`;
+  const body = {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
+  return curlJson("/v1/generate", body);
 }

@@ -48,6 +48,7 @@ using Context = std::unique_ptr<whisper_context, decltype(&whisper_free)>;
 
 struct Options {
   int threads;
+  int encoder_threads;  // at most this many for the encoder beside other programs; 0: always `threads`
   int beam;
   bool flash_attention;
   bool short_audio_context;
@@ -85,6 +86,9 @@ Options read_options(const std::string& text) {
   if (threads < 1 || threads > 128 || threads != std::floor(threads) ||
       beam < 1 || beam > 8 || beam != std::floor(beam))
     throw std::invalid_argument("expected integer threads (1–128) and beam_size (1–8)");
+  const auto encoder_threads = value.number_or("encoder_threads", 0);
+  if (encoder_threads < 0 || encoder_threads > 128 || encoder_threads != std::floor(encoder_threads))
+    throw std::invalid_argument("expected an integer encoder_threads (0–128)");
   if (const auto* option = value.get("flash_attention"); option && !option->is_bool())
     throw std::invalid_argument("flash_attention must be a boolean");
   if (const auto* option = value.get("short_audio_context"); option && !option->is_bool())
@@ -105,7 +109,8 @@ Options read_options(const std::string& text) {
   const bool flash_attention = value.bool_or("flash_attention", default_flash && !word_timestamps);
   if (flash_attention && word_timestamps)
     throw std::invalid_argument("Whisper word_timestamps requires flash_attention=false");
-  return {static_cast<int>(threads), static_cast<int>(beam), flash_attention,
+  return {static_cast<int>(threads), value.get("threads") ? 0 : static_cast<int>(encoder_threads),  // a chosen number is used as it is
+          static_cast<int>(beam), flash_attention,
           value.bool_or("short_audio_context", false), word_timestamps,
           kWordsOnDemand && !value.get("word_timestamps"),
           weight_type == "f32",
@@ -650,6 +655,9 @@ class Instance final : public ModelInstance {
     }
     auto params = whisper_full_default_params(job.beam == 1 ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
     params.n_threads = options_.threads;
+#ifdef WHISPER_HAS_ENCODER_THREADS  // whisper.cpp built with tools/whisper_encoder_threads.patch
+    params.encoder_threads = options_.encoder_threads;
+#endif
     params.language = job.language.c_str();
     params.translate = job.translate;
     params.initial_prompt = job.prompt.empty() ? nullptr : job.prompt.c_str();

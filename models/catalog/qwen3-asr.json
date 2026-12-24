@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "prompt": {"type": "string", "server": "prompt"},
@@ -31,8 +31,8 @@
           "memory_gb_source": "estimate"
         },
         "cuda": {
-          "memory_gb": 4.2,
-          "memory_gb_source": "estimate"
+          "memory_gb": 4.4,
+          "memory_gb_source": "measured"
         },
         "rocm": {
           "memory_gb": 4.0,
@@ -81,6 +81,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f16.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 3.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.2, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -100,6 +101,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.4, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -119,6 +121,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q4_k.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.1, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -135,6 +138,7 @@
     }
   },
   "features": {
+    "live_microphone": "now",
     "transcription": "now",
     "language": "partial",
     "prompt": "now",

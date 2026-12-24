@@ -218,6 +218,7 @@ class VcBackend final : public Backend {
     }
     rate_ = info_.sample_rate > 0 ? info_.sample_rate : 24000;
     max_input_chars_ = cfg.value("max_input_chars", size_t(40000));
+    max_chunk_chars_ = cfg.value("max_chunk_chars", size_t(0));
     default_voice_ = str("default_voice");
     effective_ = {{"model", name_}, {"model_revision", info_.revision}, {"engine_version", MM_GIT_SHA}};
     for (const char* key : {"dtype", "quant"}) {
@@ -363,6 +364,7 @@ class VcBackend final : public Backend {
       mm_voice_id known = 0;
       if (Error e = voice_id(voice, &known)) return e;
     }
+    if (max_chunk_chars_) split_long(p.input, max_chunk_chars_, p.voice, &req->pieces, &req->pauses, &req->voices);
     req->self = this;
     req->sink = std::move(sink);
     req->chars = p.input.size();
@@ -1174,6 +1176,7 @@ class VcBackend final : public Backend {
   json effective_;
   int rate_ = 24000;
   size_t max_input_chars_ = 40000;
+  size_t max_chunk_chars_ = 0;  // longer text for speech is read sentence by sentence; 0 = never
   double load_ms_ = 0;
   json voices_ = json::array();
   std::mutex mu_;

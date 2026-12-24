@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
     "decoder": {"type": "enum", "values": ["ctc", "rnnt"], "default": "ctc", "server": "control.decoder"},
@@ -26,6 +26,7 @@
       "default_on": [],
       "files": ["IndicConformer-600M-GGUF/f32/indic-conformer-600m-f32.gguf", "IndicConformer-600M-GGUF/f32/vc_pack/manifest.json"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "indic-conformer",
         "backend": "multimodal",
@@ -44,6 +45,7 @@
       "default_on": [],
       "files": ["IndicConformer-600M-GGUF/bf16/indic-conformer-600m-bf16.gguf", "IndicConformer-600M-GGUF/bf16/vc_pack/manifest.json"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "indic-conformer",
         "backend": "multimodal",
@@ -62,6 +64,7 @@
       "default_on": [],
       "files": ["IndicConformer-600M-GGUF/f16/indic-conformer-600m-f16.gguf", "IndicConformer-600M-GGUF/f16/vc_pack/manifest.json"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "indic-conformer",
         "backend": "multimodal",
@@ -80,6 +83,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["IndicConformer-600M-GGUF/q8_0/indic-conformer-600m-q8_0.gguf", "IndicConformer-600M-GGUF/q8_0/vc_pack/manifest.json"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "indic-conformer",
         "backend": "multimodal",
@@ -98,6 +102,7 @@
       "default_on": [],
       "files": ["IndicConformer-600M-GGUF/q4_k/indic-conformer-600m-q4_k.gguf", "IndicConformer-600M-GGUF/q4_k/vc_pack/manifest.json"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "indic-conformer",
         "backend": "multimodal",
@@ -111,5 +116,5 @@
       }
     }
   },
-  "features": {"transcription": "now", "language": "partial", "ctc": "now", "rnnt": "partial", "timestamps": "partial"}
+  "features": {"live_microphone": "planned", "transcription": "now", "language": "partial", "ctc": "now", "rnnt": "partial", "timestamps": "partial"}
 }

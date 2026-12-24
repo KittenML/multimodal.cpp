@@ -6,15 +6,34 @@ if (( EUID != 0 )); then elevate=(sudo); fi
 
 apt=("${elevate[@]}" apt-get)
 "${apt[@]}" update -qq
+# The Linux CPU packages build on Debian 12, whose CMake (3.25) is older than the project needs.
+# shortcut: comes from bookworm-backports; when Debian stops updating it, apt-get update fails: pin a Kitware archive.
+if grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
+  echo 'deb http://deb.debian.org/debian bookworm-backports main' |
+    "${elevate[@]}" tee /etc/apt/sources.list.d/bookworm-backports.list >/dev/null
+  "${apt[@]}" update -qq
+  "${apt[@]}" install -y --no-install-recommends -t bookworm-backports cmake
+fi
 "${apt[@]}" install -y --no-install-recommends \
   build-essential cmake ninja-build git curl ca-certificates python3 pkg-config \
   bzip2 unzip xz-utils libboost-dev nlohmann-json3-dev libssl-dev libsoxr-dev \
-  libsentencepiece-dev libmp3lame-dev libopus-dev nasm \
+  libsentencepiece-dev libmp3lame-dev libopus-dev libpulse-dev libasound2-dev nasm \
   libopenblas-dev libpng-dev libicu-dev patchelf
 "${apt[@]}" clean
-if [[ $(uname -m) == aarch64 ]]; then
+# The gcc build image keeps a copy of glibc's pthread.h, made from the headers it was built with. Once apt upgrades
+# libc6-dev (a Debian 12 point release changed pthread_cond_t) that copy is stale and C++ files stop compiling.
+if grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
+  "${elevate[@]}" rm -f /usr/local/lib/gcc/*/*/include-fixed/pthread.h
+fi
+if [[ $(uname -m) == aarch64 ]] && ! command -v g++-14 >/dev/null; then
   # The Cohere runner's ggml builds every Arm CPU variant; GCC 13 rejects the +sme one.
-  "${apt[@]}" install -y --no-install-recommends gcc-14 g++-14
+  if [[ $(gcc -dumpversion) == 14* ]]; then
+    # The gcc:14 build image has GCC 14 only under the plain names; the Arm recipes ask for gcc-14.
+    "${elevate[@]}" ln -sf "$(command -v gcc)" /usr/local/bin/gcc-14
+    "${elevate[@]}" ln -sf "$(command -v g++)" /usr/local/bin/g++-14
+  else
+    "${apt[@]}" install -y --no-install-recommends gcc-14 g++-14
+  fi
 fi
 
 case "${MULTIMODAL_BACKEND:-cpu}" in

@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-The clone pack runs on Linux x86-64 CPU. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`. The recording is the only reference input.
+The clone pack runs on Linux x86-64 CPU. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. The server refuses speech requests over 1 MiB, about 16 seconds of 24 kHz 16-bit audio as base64; raise `--max-speech-body-mb` for a longer reference.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -85,6 +85,12 @@ printf '{"model":"chatterbox-turbo-clone","input":"[laugh] Hello there. How are 
     -H 'Content-Type: application/json' --data-binary @- -o clone.pcm
 ```
 
+### Several requests at once
+
+On NVIDIA GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes about 0.1 GB more GPU memory. This holds for `f32`, `f16` and `q8_0`. Short texts gain the most; texts of several sentences are still spoken almost one after the other.
+
+The same seed gives exactly the same audio only while no other request is spoken, because requests spoken together are computed in one batch, which changes the rounding.
+
 ### Watermark
 
 The preset adds a watermark to the generated audio. The Linux CPU clone adds one too.
@@ -102,6 +108,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-The preset defaults to `q8_0` with a memory estimate of 2.4 GB. It also offers `f32`, `bf16`, `f16` and `q4_k`. The CPU clone uses `f32`.
+The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On a CPU under Linux x86-64 and on a Mac's CPU only `q8_0` runs. The CPU clone defaults to `f32` and also offers `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`.
 
 [Build from source](../build.md#development-builds).

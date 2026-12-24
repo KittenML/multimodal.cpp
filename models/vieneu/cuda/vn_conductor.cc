@@ -198,14 +198,11 @@ void Conductor::loop() {
         stats_.frames_rows.fetch_add((uint64_t)live);
       }
       if (prof) tp = mono_ms();
-      // while the GPU runs: hand finished codec blocks to the output threads (no waiting here)
-      for (auto it = inflight_.begin(); it != inflight_.end();) {
-        if (cudaEventQuery(it->ev) == cudaSuccess) {
-          deliver(*it);
-          it = inflight_.erase(it);
-        } else {
-          ++it;
-        }
+      // while the GPU runs: hand finished codec blocks to the output threads (no waiting here). Always the oldest first:
+      // the last block of an answer ends it, so a block that comes after that one would be lost.
+      while (!inflight_.empty() && cudaEventQuery(inflight_.front().ev) == cudaSuccess) {
+        deliver(inflight_.front());
+        inflight_.erase(inflight_.begin());
       }
       if (prof) {
         const double t = mono_ms();
@@ -272,14 +269,10 @@ void Conductor::loop() {
           job.items.push_back({r.req, s, r.chunk, k, last});
         }
         if (slots.empty()) continue;
-        // the k-sized output buffer and staging are reused: deliver the previous call of this k first
-        for (auto it = inflight_.begin(); it != inflight_.end();) {
-          if (it->k == k) {
-            deliver(*it);
-            it = inflight_.erase(it);
-          } else {
-            ++it;
-          }
+        // the k-sized output buffer and staging are reused: deliver the previous call of this k first, and all before it
+        while (std::any_of(inflight_.begin(), inflight_.end(), [&](const CodecJob& j) { return j.k == k; })) {
+          deliver(inflight_.front());
+          inflight_.erase(inflight_.begin());
         }
         job.ev = e_->codec(slots, first, k, hi > 0 ? ev_frame_ : nullptr);
         stats_.codec_calls.fetch_add(1);

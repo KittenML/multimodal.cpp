@@ -33,11 +33,12 @@
         "SanoTTS-GGUF/amy/amy-f32.gguf",
         "SanoTTS-GGUF/amy/config.json",
         "SanoTTS-GGUF/cuda/sano-amy-f16.gguf",
-        "SanoTTS/espeak/libespeak-ng.so",
         "SanoTTS-GGUF/espeak/NOTICE.md",
         "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
       ],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "sano",
         "backend": "multimodal",
@@ -47,11 +48,10 @@
         "quant": "none",
         "default_voice": "amy",
         "options": {
-          "espeak_library": "$file:SanoTTS/espeak/libespeak-ng.so",
           "espeak_data": "$file:SanoTTS-GGUF/espeak/espeak-ng-data.tar"
         },
         "$backend": {
-          "cuda": {"pack": "$file:SanoTTS-GGUF/cuda/sano-amy-f16.gguf"}
+          "cuda": {"max_inflight": 16, "pack": "$file:SanoTTS-GGUF/cuda/sano-amy-f16.gguf"}
         }
       }
     }

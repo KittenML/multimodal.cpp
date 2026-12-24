@@ -221,7 +221,7 @@ TEST(unwritable_directory_falls_back_to_temp) {
     std::printf("  (directory is writable here, e.g. root: fallback not exercised)\n");
   } else {
     const auto out = fs::path(vc::resolve_data_dir((dir / "a.tar").string()));
-    CHECK(out.parent_path() == fs::temp_directory_path());
+    CHECK(fs::equivalent(out.parent_path(), fs::temp_directory_path()));  // macOS ends TMPDIR with a slash
     CHECK(out.filename().string().rfind("vc-archive-", 0) == 0);
     CHECK_STR(slurp(out / "f"), std::string("ro"));
     CHECK_STR(vc::resolve_data_dir((dir / "a.tar").string()), out.string());
@@ -299,3 +299,26 @@ TEST(extraction_is_private_and_links_are_not_trusted) {
 #endif
 
 TEST_MAIN
+
+TEST(espeak_without_an_option_is_the_packs_then_the_packages_then_the_systems) {
+#ifdef _WIN32
+  auto env = [](const char* k, const char* v) { _putenv_s(k, v); };
+#else
+  auto env = [](const char* k, const char* v) { setenv(k, v, 1); };
+#endif
+  const auto dir = scratch("espeak");
+  const std::string pack = (dir / "libespeak-ng.so").string();
+  env("AUDIOCPP_ESPEAK_LIBRARY", "");
+  env("AUDIOCPP_ESPEAK_DATA", "");
+  std::string data = "pack-data";
+  CHECK_STR(vc::default_espeak_library(pack, data), std::string());
+  env("AUDIOCPP_ESPEAK_LIBRARY", "package-library");
+  env("AUDIOCPP_ESPEAK_DATA", "package-data");
+  write(pack, "x");
+  CHECK_STR(vc::default_espeak_library(pack, data), pack);
+  CHECK_STR(data, std::string("pack-data"));
+  fs::remove(pack);
+  CHECK_STR(vc::default_espeak_library(pack, data), std::string("package-library"));
+  CHECK_STR(data, std::string("package-data"));
+  fs::remove_all(dir);
+}

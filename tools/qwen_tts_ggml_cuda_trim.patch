@@ -1,0 +1,59 @@
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -3085,6 +3085,19 @@
+     delete backend;
+ }
+ 
++// Gives back the captured CUDA graphs and the scratch pool of an idle backend; both come back with the next graph.
++static void ggml_backend_cuda_trim(ggml_backend_t backend) {
++    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
++
++    ggml_backend_synchronize(backend);
++#ifdef USE_CUDA_GRAPH
++    cuda_ctx->cuda_graphs.clear();  // before the pool: they use its buffers
++#endif
++    for (auto & pool : cuda_ctx->pools[cuda_ctx->device]) {
++        pool.reset();
++    }
++}
++
+ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+@@ -5415,6 +5428,14 @@
+ }
+ #endif // USE_CUDA_GRAPH
+ 
++// Whether graphs are recorded and replayed as CUDA graphs. The driver keeps the memory of a recording after it is
++// destroyed, so a program whose batch changes all the time turns this off meanwhile. One setting per computing thread.
++static thread_local bool ggml_cuda_record_graphs = true;
++
++static void ggml_backend_cuda_record_graphs(bool record) {
++    ggml_cuda_record_graphs = record;
++}
++
+ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+ 
+@@ -5430,7 +5451,7 @@
+     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+ 
+     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
+-    if (graph->is_enabled()) {
++    if (ggml_cuda_record_graphs && graph->is_enabled()) {
+         // graph->uid is set only for a compatible graph (see ggml_cuda_graph_update_required), so a reused graph needs no new check
+         const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
+         const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);
+@@ -6873,6 +6894,12 @@
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_cuda_get_features;
+     }
++    if (strcmp(name, "ggml_backend_cuda_trim") == 0) {
++        return (void *)ggml_backend_cuda_trim;
++    }
++    if (strcmp(name, "ggml_backend_cuda_record_graphs") == 0) {
++        return (void *)ggml_backend_cuda_record_graphs;
++    }
+     return nullptr;
+ }
+ 

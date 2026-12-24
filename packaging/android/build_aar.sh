@@ -9,7 +9,7 @@ SRC=$(cd "$(dirname "$0")/../.." && pwd)
 NDK=${ANDROID_NDK:?set ANDROID_NDK}
 BUILD=${BUILD:-$SRC/build/android}
 OUT=${OUT:-$SRC/dist}
-VER=${VER:-0.1.3}
+VER=${VER:-0.1.4}
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -77,9 +77,6 @@ if [[ -n "$SPEECH_NEEDED" ]]; then
 fi
 if grep -Fxq 'libonnxruntime.so' <<< "$CORE_NEEDED"; then
   ORT_ROOT=$(sed -n 's/^MM_VIENEU_ORT_DIR:PATH=//p' "$BUILD/CMakeCache.txt")
-  if [[ -z "$ORT_ROOT" ]]; then
-    ORT_ROOT=$(sed -n 's/^MM_KITTEN_ORT_ROOT:PATH=//p' "$BUILD/CMakeCache.txt")
-  fi
   ORT_LIB_DIR=
   for dir in "$ORT_ROOT/lib" "$ORT_ROOT/jni/arm64-v8a"; do
     if [[ -f "$dir/libonnxruntime.so" ]]; then

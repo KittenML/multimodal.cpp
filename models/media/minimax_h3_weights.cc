@@ -1,6 +1,7 @@
 #include "minimax_h3_weights.h"
 
 #include "json_lite.h"
+#include "nvml_memory.h"
 #include "registered_memory.h"
 
 #include <ggml-backend.h>
@@ -276,8 +277,14 @@ class MiniMaxH3Weights::Mapping {
     auto* base = static_cast<uint8_t*>(arena->data);
     if (!registered_) {
       pinned_.reset(ggml_backend_buft_alloc_buffer(type, total));
-      if (!pinned_ || ggml_backend_buffer_get_type(pinned_.get()) != type)
-        throw std::runtime_error("could not pin MiniMax-H3 weights of " + shards_.front()->path.string());
+      if (!pinned_ || ggml_backend_buffer_get_type(pinned_.get()) != type) {
+        // CUDA cannot start on an almost full GPU, so page-locking fails too and only the driver's library knows what is free.
+        ggml_backend_dev_props gpu;
+        ggml_backend_dev_get_props(ggml_backend_buft_get_device(type), &gpu);
+        const size_t free = std::min(gpu.memory_total ? gpu.memory_free : SIZE_MAX, nvml_free_memory(gpu.device_id));
+        throw std::runtime_error("out of memory: could not page-lock " + std::to_string(total >> 20) + " MiB of main memory" +
+                                 (free == SIZE_MAX ? "" : std::string("; ") + gpu.description + " has " + std::to_string(free >> 20) + " MiB free"));
+      }
       base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
       fill(base);
     }

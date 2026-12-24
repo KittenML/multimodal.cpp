@@ -74,6 +74,11 @@ struct TtsParams {
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
                   std::vector<std::string>* voices);
 
+// Cuts every part longer than `limit` bytes where a sentence ends, else after a comma or between two words, for a model
+// that reads only so much at once. It takes and fills the vectors of split_marks(); a text that fits stays as it is.
+void split_long(const std::string& text, size_t limit, const std::string& voice, std::vector<AudioPiece>* parts,
+                std::vector<double>* pauses, std::vector<std::string>* voices);
+
 class VoiceDetector;
 
 struct AsrParams {
@@ -105,6 +110,7 @@ struct MediaParams {
   double audio_start_time = 0;
   std::vector<std::string> image_references;
   json settings;
+  int count = 1;  // the images of one request ("n")
   int64_t deadline_ns = 0;
 };
 #endif

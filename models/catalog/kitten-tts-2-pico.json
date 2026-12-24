@@ -25,25 +25,46 @@
   },
   "route": "/v1/audio/speech",
   "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "default_on": [],
+      "files": [
+        "KittenTTS-2-Tiny-GGUF/kitten-tts-2-pico-f32.gguf",
+        "KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 0.7, "memory_gb_source": "measured"}},
+      "server_config": {
+        "name": "kitten-tts-2-pico",
+        "backend": "multimodal",
+        "pack": "$file:KittenTTS-2-Tiny-GGUF/kitten-tts-2-pico-f32.gguf",
+        "revision": "a5632deac7d92f6178db814d933eba746a97f2dc",
+        "dtype": "fp32",
+        "quant": "none",
+        "plugin": "kitten",
+        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"}
+      }
+    },
     "int8": {
       "backends": ["cpu", "cuda"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": ["cpu", "cuda"],
       "files": [
-        "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int8.onnx",
-        "KittenTTS/g2p-en-us.tar",
-        "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico.tar"
+        "KittenTTS-2-Tiny-GGUF/kitten-tts-2-pico-int8.gguf",
+        "KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 0.7, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "kitten-tts-2-pico",
         "backend": "multimodal",
-        "pack": "$file:KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico.tar",
+        "pack": "$file:KittenTTS-2-Tiny-GGUF/kitten-tts-2-pico-int8.gguf",
         "revision": "a5632deac7d92f6178db814d933eba746a97f2dc",
         "dtype": "fp32",
         "quant": "int8",
         "plugin": "kitten",
-        "options": {"input": "text", "model": "$file:KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int8.onnx", "g2p": "$file:KittenTTS/g2p-en-us.tar"}
+        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"}
       }
     },
     "int4": {
@@ -51,31 +72,20 @@
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": [],
       "files": [
-        "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int4.onnx",
-        "KittenTTS/g2p-en-us.tar",
-        "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico.tar",
-        "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int4-fp16-expanded.onnx"
+        "KittenTTS-2-Tiny-GGUF/kitten-tts-2-pico-int4.gguf",
+        "KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 0.7, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "kitten-tts-2-pico",
         "backend": "multimodal",
-        "pack": "$file:KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico.tar",
+        "pack": "$file:KittenTTS-2-Tiny-GGUF/kitten-tts-2-pico-int4.gguf",
         "revision": "a5632deac7d92f6178db814d933eba746a97f2dc",
         "dtype": "fp32",
         "quant": "int4",
         "plugin": "kitten",
-        "options": {"input": "text", "model": "$file:KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int4.onnx", "g2p": "$file:KittenTTS/g2p-en-us.tar"},
-        "$backend": {
-          "cuda": {
-            "quant": "int4-source/fp16-expanded",
-            "options": {"model": "$file:KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int4-fp16-expanded.onnx"}
-          },
-          "rocm": {
-            "quant": "int4-source/fp16-expanded",
-            "options": {"model": "$file:KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int4-fp16-expanded.onnx"}
-          }
-        }
+        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"}
       }
     }
   },

@@ -1,3 +1,41 @@
+diff --git a/src/ggml-cuda/cpy.cu b/src/ggml-cuda/cpy.cu
+index f1f1bf2..14bfe9d 100644
+--- a/src/ggml-cuda/cpy.cu
++++ b/src/ggml-cuda/cpy.cu
+@@ -202,6 +202,23 @@ cudaStream_t stream) {
+     ggml_cuda_kernel_launch(cpy_scalar_contiguous<src_t, dst_t>, launch_params, cx, cdst, ne);
+ }
+ 
++// F32 rows that lie `stride` bytes apart to contiguous F16 rows, four values at a time. One block per row.
++static __global__ void cpy_rows_f32_f16(const char * __restrict__ cx, half * __restrict__ dst, const int width, const int64_t stride) {
++    const float4 * x = (const float4 *) (cx + blockIdx.x*stride);
++    dst += (int64_t) blockIdx.x*width;
++    for (int i = 4*threadIdx.x; i < width; i += 4*blockDim.x) {
++        const float4 v = x[i/4];
++        *(ushort4 *) (dst + i) = make_ushort4(__half_as_ushort(__float2half(v.x)), __half_as_ushort(__float2half(v.y)), __half_as_ushort(__float2half(v.z)), __half_as_ushort(__float2half(v.w)));
++    }
++}
++
++// Whether src's dimensions 0 and 1 lie together and those of dimension 2 apart, as rows that cpy_rows_f32_f16 can read.
++static bool ggml_cuda_cpy_as_rows(const ggml_tensor * src, const ggml_tensor * dst) {
++    return ggml_are_same_shape(src, dst) && src->ne[3] == 1 && src->nb[0] == sizeof(float) && src->nb[1] == src->ne[0]*sizeof(float) &&
++        src->ne[0]*src->ne[1] % 4 == 0 && src->ne[0]*src->ne[1] <= INT_MAX/2 && src->nb[2] % sizeof(float4) == 0 && src->ne[2] <= INT_MAX &&
++        uintptr_t(src->data) % sizeof(float4) == 0 && uintptr_t(dst->data) % sizeof(ushort4) == 0 && ggml_is_contiguous(dst);
++}
++
+ template<typename src_t, typename dst_t, bool transposed = false>
+ static void ggml_cpy_scalar_cuda(
+     const char * cx, char * cdst, const int64_t ne,
+@@ -532,6 +549,9 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
+         if (contiguous_srcs) {
+             ggml_cpy_scalar_contiguous_cuda<float, half>
+                 (src0_ddc, src1_ddc, ne, main_stream);
++        } else if (ggml_cuda_cpy_as_rows(src0, src1)) {
++            cpy_rows_f32_f16<<<ne02, 256, 0, main_stream>>>(src0_ddc, (half *) src1_ddc, ne00*ne01, nb02);
++            CUDA_CHECK(cudaGetLastError());
+         } else {
+             ggml_cpy_scalar_cuda<float, half>
+                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
 diff --git a/src/ggml-cuda/f16-sums.cuh b/src/ggml-cuda/f16-sums.cuh
 new file mode 100644
 index 0000000..e4a50eb
@@ -408,7 +446,7 @@ index f19ed62..a41b5c8 100644
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
 diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
-index 0a31c21..41baeec 100644
+index 0a31c21..b53b33a 100644
 --- a/src/ggml-cuda/fusion.cu
 +++ b/src/ggml-cuda/fusion.cu
 @@ -1,4 +1,6 @@
@@ -436,6 +474,21 @@ index 0a31c21..41baeec 100644
      // a scaled matmul only takes part in the gate/up/GLU fusion, which passes its weight scale on
      const bool scaled_mm = (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) && ggml_get_src_scale(node, 0);
  
+@@ -2418,6 +2431,14 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+     }
+ 
+     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE }, {})) {
++        const ggml_tensor * rope = cgraph->nodes[i + 2];
++        ggml_tensor *       cast = i + 3 < cgraph->n_nodes ? cgraph->nodes[i + 3] : nullptr;
++        const int           last = i + 3;
++        if (cast && cast->op == GGML_OP_CPY && cast->src[0] == rope && cast->type == GGML_TYPE_F16 && ggml_are_same_shape(cast, rope) && ggml_is_contiguous(cast) &&
++                ggml_is_contiguous(rope) && ggml_node_has_n_uses(cgraph, i + 2, 1) && ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, &last, 1)) {
++            ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], nullptr, cast);
++            return 3;
++        }
+         ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], nullptr);
+         return 2;
+     }
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
 index fbac41f..89968ad 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
@@ -488,10 +541,10 @@ index fbac41f..89968ad 100644
      }
 diff --git a/src/ggml-cuda/mmh.cu b/src/ggml-cuda/mmh.cu
 new file mode 100644
-index 0000000..077f803
+index 0000000..b2c5ff4
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,1229 @@
+@@ -0,0 +1,1386 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "fattn-h.cuh"
@@ -541,19 +594,21 @@ index 0000000..077f803
 +// What src1 is made from: itself, the SwiGLU silu(src)*gate, or the norm of src times the row gate.
 +enum mmh_input { MMH_AS_IS, MMH_GLU, MMH_NORM };
 +// What becomes of the product: itself, itself as F16, silu(itself)*(the product of other weights), residual + itself*(row gate),
-+// or the channels of a picture, one after the other.
-+enum mmh_output { MMH_PRODUCT, MMH_HALF, MMH_PAIR, MMH_RESIDUAL, MMH_PICTURE };
++// residual + (earlier product + itself)*gate, or the channels of a picture, one after the other.
++enum mmh_output { MMH_PRODUCT, MMH_HALF, MMH_PAIR, MMH_RESIDUAL, MMH_UPDATE, MMH_PICTURE };
 +
 +// The weights of a product and, for a pair, those of the other factor. int8 rows have a scale each.
 +struct mmh_weights {
 +    const void  * data,  * other;
 +    const float * scale, * other_scale;
 +};
-+// One row of factors for the result, or one for every src1 row: number index[row] of rows that are stride values apart.
++// One row of factors for the result, or one for every src1 row: number index[row], or number row, of rows that are stride values
++// apart. earlier: values of the size of the result that are added to the product before that.
 +struct mmh_gate {
 +    const float   * data;
 +    const int32_t * index;
 +    size_t          stride;
++    const float   * earlier;
 +};
 +
 +// The src1 rows of a convolution: the pixels under its window, in a picture with all channels of a pixel together.
@@ -654,6 +709,60 @@ index 0000000..077f803
 +        if (i < ne0) {
 +            const __half2 h[2] = {__floats2half2_rn(down*v[n].x, down*v[n].y), __floats2half2_rn(down*v[n].z, down*v[n].w)};
 +            *(uint2 *) (dst + i) = *(const uint2 *) h;
++        }
++    }
++}
++
++// The same for rows of norm(src)*gain + shift. The sums are those of norm_f32 with as many threads, bit for bit.
++#define MMH_MODULATED_THREADS 1024
++static __global__ void mmh_narrow_modulated(const float * __restrict__ src, const float * __restrict__ gain, const float * __restrict__ shift, const size_t stride,
++        ggml_half * __restrict__ dst, float * __restrict__ scale, const int ne0, const float eps) {
++    constexpr int count = MMH_NARROW_MAX/MMH_MODULATED_THREADS;
++    __shared__ float2 sums[MMH_MODULATED_THREADS/32];
++    __shared__ float  peaks[MMH_MODULATED_THREADS/32];
++
++    src += blockIdx.x*stride;
++    dst += size_t(blockIdx.x)*ne0;
++
++    float  v[count];
++    float2 sum = make_float2(0.0f, 0.0f);
++#pragma unroll
++    for (int n = 0; n < count; ++n) {
++        const int i = n*MMH_MODULATED_THREADS + threadIdx.x;
++        if (i < ne0) {
++            v[n] = src[i];
++            sum.x += v[n];
++            sum.y += v[n]*v[n];
++        }
++    }
++    sum = block_reduce<block_reduce_method::SUM, MMH_MODULATED_THREADS>(sum, sums);
++    const float mean    = sum.x/ne0;
++    const float var     = sum.y/ne0 - mean*mean;
++    const float inverse = rsqrtf(var + eps);
++
++    float peak = 0.0f;
++#pragma unroll
++    for (int n = 0; n < count; ++n) {
++        const int i = n*MMH_MODULATED_THREADS + threadIdx.x;
++        if (i < ne0) {
++            v[n] = (v[n] - mean)*inverse;
++            v[n] *= gain[i];
++            v[n] += shift[i];
++            peak = fmaxf(peak, fabsf(v[n]));
++        }
++    }
++    peak = block_reduce<block_reduce_method::MAX, MMH_MODULATED_THREADS>(peak, peaks);
++
++    const int   exponent = peak > 0.0f && peak < INFINITY ? ilogbf(peak) + 2 : 0;
++    const float down     = ldexpf(1.0f, -exponent);
++    if (threadIdx.x == 0) {
++        scale[blockIdx.x] = ldexpf(1.0f, exponent);
++    }
++#pragma unroll
++    for (int n = 0; n < count; ++n) {
++        const int i = n*MMH_MODULATED_THREADS + threadIdx.x;
++        if (i < ne0) {
++            dst[i] = __float2half(down*v[n]);
 +        }
 +    }
 +}
@@ -808,7 +917,7 @@ index 0000000..077f803
 +                continue;
 +            }
 +            const float   factor = INT8 ? 1.0f : OUTPUT == MMH_PICTURE ? scale[0]*window.factor : scale[i1];
-+            const float * gates  = OUTPUT == MMH_RESIDUAL && gate.index ? gate.data + gate.index[i1]*gate.stride : gate.data;
++            const float * gates  = OUTPUT == MMH_UPDATE ? gate.data + i1*gate.stride : OUTPUT == MMH_RESIDUAL && gate.index ? gate.data + gate.index[i1]*gate.stride : gate.data;
 +            constexpr int parts = OUTPUT == MMH_PAIR ? 2 : 1;
 +#pragma unroll
 +            for (int i = 0; i < NI/parts; ++i) {
@@ -824,6 +933,8 @@ index 0000000..077f803
 +                        value = ggml_cuda_op_silu_single(value)*((INT8 ? weights.other_scale[i0] : factor)*sum[i + NI/2][j][2*r + c]);
 +                    } else if (OUTPUT == MMH_RESIDUAL) {
 +                        value = residual[at] + value*gates[i0];
++                    } else if (OUTPUT == MMH_UPDATE) { // rounded after every step, as by separate operations
++                        value = __fadd_rn(residual[at], __fmul_rn(__fadd_rn(gate.earlier[at], value), gates[i0]));
 +                    } else if (OUTPUT == MMH_PICTURE) {
 +                        value += residual[i0];
 +                    }
@@ -1000,6 +1111,7 @@ index 0000000..077f803
 +    const ggml_tensor * other    = nullptr; // the result is silu(product)*(product of these weights)
 +    const ggml_tensor * residual = nullptr; // the result is residual + product*gate, with one row of gates
 +    const ggml_tensor * gate     = nullptr;
++    const ggml_tensor * earlier  = nullptr; // the result is residual + (these values + product)*gate, with one or all rows of gates
 +    bool                narrow   = false;   // the memory of src1 has its rows as F16
 +    bool                half     = false;   // the result is F16
 +};
@@ -1030,9 +1142,10 @@ index 0000000..077f803
 +            mmh_narrow_launch<MMH_AS_IS>(ctx, src1, (const float *) src1->data, nullptr, nullptr, narrow, ne00, ne11, 0.0f);
 +        }
 +    }
-+    const auto launch = fusion.other ? mmh_launch<MMH_PAIR, ggml_half> : fusion.residual ? mmh_launch<MMH_RESIDUAL, ggml_half> : fusion.half ? mmh_launch<MMH_HALF, ggml_half> : mmh_launch<MMH_PRODUCT, ggml_half>;
++    const auto launch = fusion.other ? mmh_launch<MMH_PAIR, ggml_half> : fusion.earlier ? mmh_launch<MMH_UPDATE, ggml_half> : fusion.residual ? mmh_launch<MMH_RESIDUAL, ggml_half> : fusion.half ? mmh_launch<MMH_HALF, ggml_half> : mmh_launch<MMH_PRODUCT, ggml_half>;
 +    launch(ctx, {src0->data, fusion.other ? fusion.other->data : nullptr}, (const ggml_half *) narrow, mmh_scales((ggml_half *) narrow, ne00, ne11), dst,
-+        fusion.residual ? (const float *) fusion.residual->data : nullptr, {fusion.gate ? (const float *) fusion.gate->data : nullptr}, ne00, src0->ne[1], ne11, {});
++        fusion.residual ? (const float *) fusion.residual->data : nullptr, {fusion.gate ? (const float *) fusion.gate->data : nullptr, nullptr,
++        fusion.gate && fusion.gate->ne[1] > 1 ? fusion.gate->nb[1]/sizeof(float) : 0, fusion.earlier ? (const float *) fusion.earlier->data : nullptr}, ne00, src0->ne[1], ne11, {});
 +#endif // GGML_USE_HIP
 +}
 +
@@ -1119,6 +1232,19 @@ index 0000000..077f803
 +                fusion.gate = fusion.residual = nullptr;
 +            }
 +        }
++        // the sum with an earlier product, a gate and the residual
++        if (is(i + 1, GGML_OP_ADD) && is(i + 2, GGML_OP_MUL) && is(i + 3, GGML_OP_ADD) && node(i + 1)->src[1] == mm && node(i + 2)->src[0] == node(i + 1) &&
++                node(i + 3)->src[1] == node(i + 2) && passes(i) && passes(i + 1) && passes(i + 2)) {
++            const ggml_tensor * earlier = node(i + 1)->src[0], * gate = node(i + 2)->src[1], * residual = node(i + 3)->src[0], * dst = node(i + 3);
++            const auto whole = [&](const ggml_tensor * t) { return matrix(t) && ggml_is_contiguous(t) && ggml_are_same_shape(t, mm); };
++            if (whole(earlier) && whole(residual) && whole(dst) && (whole(gate) || row(gate, mm->ne[0])) && apart(dst, gate) && apart(dst, input) &&
++                    (dst->data == residual->data || apart(dst, residual)) && (dst->data == earlier->data || apart(dst, earlier))) {
++                fusion.earlier  = earlier;
++                fusion.gate     = gate;
++                fusion.residual = residual;
++                return i + 3;
++            }
++        }
 +        // heads as F16
 +        if (is(i + 1, GGML_OP_RESHAPE) && is(i + 2, GGML_OP_CPY) && passes(i) && passes(i + 1)) {
 +            const int last = half(i + 2, input);
@@ -1163,25 +1289,44 @@ index 0000000..077f803
 +    // Products whose src1 is a norm times one row: the norm writes its rows as F16 at once, into the memory of src1. All
 +    // products of src1 have to know that, so each must be run from here: with the nodes after it, or with the view of it.
 +    bool narrow(const ggml_tensor * t) const {
++        if (t->op == GGML_OP_ADD || t->op == GGML_OP_CONCAT) {
++            const ggml_tensor * first = t;
++            while (first && first->op != GGML_OP_NORM) {
++                first = first->op == GGML_OP_CONCAT || first->op == GGML_OP_ADD || first->op == GGML_OP_MUL ? first->src[0] : nullptr;
++            }
++            for (int n = 0; first && n < cgraph->n_nodes; ++n) {
++                if (node(n) == first) {
++                    const int last = modulated(n);
++                    return last && node(last) == t;
++                }
++            }
++            return false;
++        }
 +        const ggml_tensor * norm = t->src[0];
 +        if (t->op != GGML_OP_MUL || norm->op != GGML_OP_NORM || t->view_src || (t->flags & GGML_TENSOR_FLAG_OUTPUT) || !matrix(t) || !ggml_is_contiguous(t) ||
 +                !row(t->src[1], t->ne[0]) || !matrix(norm->src[0]) || !apart(t, norm->src[0]) || !apart(t, t->src[1]) || t->ne[0] > MMH_NARROW_MAX) {
 +            return false;
 +        }
-+        bool seen = false, products = false;
 +        for (int n = 0; n < cgraph->n_nodes; ++n) {
 +            if (node(n) == t) {
-+                if (n == 0 || node(n - 1) != norm || !passes(n - 1)) {
-+                    return false;
-+                }
-+                seen = true;
-+                continue;
++                return n > 0 && node(n - 1) == norm && passes(n - 1) && products(n);
 +            }
++            if (mmh_uses(node(n), t)) {
++                return false;
++            }
++        }
++        return false;
++    }
++    // Whether all that read node i are products run from here.
++    bool products(const int i) const {
++        const ggml_tensor * t = node(i);
++        bool products = false;
++        for (int n = i + 1; n < cgraph->n_nodes; ++n) {
 +            if (!mmh_uses(node(n), t)) {
 +                continue;
 +            }
 +            ggml_cuda_mmh_fusion fusion;
-+            if (!seen || !product(n) || node(n)->src[0] == t) {
++            if (!product(n) || node(n)->src[0] == t) {
 +                return false;
 +            }
 +            const int last = follow(n, t, fusion);
@@ -1192,6 +1337,54 @@ index 0000000..077f803
 +            products = true;
 +        }
 +        return products;
++    }
++    // Node i starts runs of rows, each norm*gain + shift, that are joined and only read by products: the last node of that, or 0.
++    // run(the addition a run ends in, the rows before it) is called for each when all of it fits.
++    int modulated(const int i) const { return modulated(i, [](const ggml_tensor *, int64_t) {}); }
++    template <typename F> int modulated(const int i, const F & run) const {
++        constexpr int most = 4;
++        const ggml_tensor * runs[most];
++        const ggml_tensor * joined = nullptr;
++        int count = 0, last = i;
++        for (int n = i;; n = last + 2) {
++            const ggml_tensor * norm = node(n), * scaled = node(n + 1), * sum = node(n + 2);
++            if (count == most || !is(n, GGML_OP_NORM) || !is(n + 1, GGML_OP_MUL) || !is(n + 2, GGML_OP_ADD) || scaled->src[0] != norm || sum->src[0] != scaled ||
++                    !passes(n) || !passes(n + 1) || (sum->flags & GGML_TENSOR_FLAG_OUTPUT) || !matrix(norm->src[0]) || !matrix(sum) || !ggml_is_contiguous(sum) ||
++                    !row(scaled->src[1], sum->ne[0]) || !row(sum->src[1], sum->ne[0]) || !ggml_are_same_shape(norm->src[0], sum) ||
++                    ggml_get_op_params_f32(norm, 0) != ggml_get_op_params_f32(node(i), 0) || sum->ne[0] <= 2048 || sum->ne[0] > MMH_NARROW_MAX) { // norm_f32 has 256 threads up to 2048
++                return 0;
++            }
++            runs[count++] = sum;
++            last = n + 2;
++            if (!joined) {
++                joined = sum;
++            } else {
++                const ggml_tensor * join = node(last + 1);
++                if (!is(last + 1, GGML_OP_CONCAT) || ggml_get_op_params_i32(join, 0) != 1 || join->src[0] != joined || join->src[1] != sum || !passes(last) ||
++                        mmh_used_after(last + 2, joined) || !matrix(join) || !ggml_is_contiguous(join)) {
++                    return 0;
++                }
++                joined = join;
++                ++last;
++            }
++            if (!is(last + 1, GGML_OP_VIEW) || !is(last + 2, GGML_OP_NORM)) {
++                break;
++            }
++        }
++        for (int r = 0; r < count; ++r) {
++            if (!apart(joined, runs[r]->src[0]->src[0]->src[0]) || !apart(joined, runs[r]->src[0]->src[1]) || !apart(joined, runs[r]->src[1])) {
++                return 0;
++            }
++        }
++        if ((joined->flags & GGML_TENSOR_FLAG_OUTPUT) || !products(last)) {
++            return 0;
++        }
++        int64_t before = 0;
++        for (int r = 0; r < count; ++r) {
++            run(runs[r], before);
++            before += runs[r]->ne[1];
++        }
++        return last;
 +    }
 +    bool view(const int i) const {
 +        return node(i) && (node(i)->op == GGML_OP_RESHAPE || node(i)->op == GGML_OP_VIEW || node(i)->op == GGML_OP_PERMUTE || node(i)->op == GGML_OP_TRANSPOSE);
@@ -1307,6 +1500,17 @@ index 0000000..077f803
 +        return 0;
 +    }
 +    if (node->op == GGML_OP_NORM) {
++        if (const int last = graph.modulated(i)) {
++            const ggml_tensor * rows = graph.node(last);
++            ggml_half * narrow = (ggml_half *) rows->data;
++            graph.modulated(i, [&](const ggml_tensor * sum, const int64_t before) {
++                const ggml_tensor * scaled = sum->src[0], * x = scaled->src[0]->src[0];
++                mmh_narrow_modulated<<<sum->ne[1], MMH_MODULATED_THREADS, 0, ctx.stream()>>>((const float *) x->data, (const float *) scaled->src[1]->data, (const float *) sum->src[1]->data,
++                    x->nb[1]/sizeof(float), narrow + before*sum->ne[0], mmh_scales(narrow, rows->ne[0], rows->ne[1]) + before, sum->ne[0], ggml_get_op_params_f32(node, 0));
++                CUDA_CHECK(cudaGetLastError());
++            });
++            return last - i;
++        }
 +        const ggml_tensor * scaled = graph.node(i + 1);
 +        if (!scaled || scaled->src[0] != node || !graph.narrow(scaled)) {
 +            return 0;
@@ -1465,7 +1669,7 @@ index 0000000..077f803
 +        }
 +#pragma unroll
 +        for (int i = 0; i < 8; ++i) {
-+            peaks[n] = fmaxf(peaks[n], fabsf(v[n][i]));
++            peaks[n] = isfinite(v[n][i]) ? fmaxf(peaks[n], fabsf(v[n][i])) : INFINITY; // fmaxf drops a NaN
 +        }
 +        peak = fmaxf(peak, peaks[n]);
 +    }
@@ -1673,6 +1877,12 @@ index 0000000..077f803
 +static void mmh_block_run(ggml_backend_t backend, const ggml_cuda_block * block) {
 +    ggml_backend_cuda_context & ctx = *(ggml_backend_cuda_context *) backend->context;
 +    ggml_cuda_set_device(ctx.device);
++    const ggml_tensor * query = block->query;
++    GGML_ASSERT(query->type == GGML_TYPE_Q8_0 || query->type == GGML_TYPE_BF16 || query->type == GGML_TYPE_F16);
++    GGML_ASSERT(query->ne[1] % 128 == 0 && ggml_are_same_shape(query, block->key) && ggml_are_same_shape(query, block->value));
++    for (const ggml_tensor * matrix : {query, block->key, block->value, block->output, block->up, block->down}) {
++        GGML_ASSERT(matrix->type == query->type && matrix->ne[0] % 256 == 0 && matrix->ne[0] <= MMH_ROW_PASSES*2048);
++    }
 +    GGML_ASSERT(ggml_nbytes(block->scratch) >= mmh_block::bytes(*block, block->hidden->ne[1]));
 +    const mmh_block run{ctx, *block};
 +    if (block->query->type == GGML_TYPE_Q8_0) {
@@ -1848,6 +2058,40 @@ index 0000000..9816765
 +// the norm, a scale per channel and a copy back, and often a SiLU; here one kernel, starting at node i. Returns the number of
 +// nodes to skip.
 +int ggml_cuda_try_fuse_picture_norm(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+diff --git a/src/ggml-cuda/rope.cu b/src/ggml-cuda/rope.cu
+index 09891d0..4adb2cc 100644
+--- a/src/ggml-cuda/rope.cu
++++ b/src/ggml-cuda/rope.cu
+@@ -931,7 +931,7 @@ static void rms_norm_mul_rope_cuda(
+ }
+ 
+ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
+-        ggml_tensor * rms_norm, ggml_tensor * mul, ggml_tensor * rope, ggml_tensor * set_rows) {
++        ggml_tensor * rms_norm, ggml_tensor * mul, ggml_tensor * rope, ggml_tensor * set_rows, ggml_tensor * cast) {
+     const ggml_tensor * x = rms_norm->src[0];
+     const ggml_tensor * mul_src = mul->src[0] == rms_norm ? mul->src[1] : mul->src[0];
+ 
+@@ -943,8 +943,8 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
+     GGML_ASSERT(mul_src->type == GGML_TYPE_F32);
+     GGML_ASSERT(rope->type == GGML_TYPE_F32);
+ 
+-    void *          dst_d           = rope->data;
+-    ggml_type       dst_type        = rope->type;
++    void *          dst_d           = cast ? cast->data : rope->data; // the cast has the strides of the rotation, in values
++    ggml_type       dst_type        = cast ? cast->type : rope->type;
+     const int64_t * row_indices     = nullptr;
+     int             set_rows_stride = 0;
+ 
+diff --git a/src/ggml-cuda/rope.cuh b/src/ggml-cuda/rope.cuh
+index 7ce2d71..84da19e 100644
+--- a/src/ggml-cuda/rope.cuh
++++ b/src/ggml-cuda/rope.cuh
+@@ -8,4 +8,4 @@ void ggml_cuda_op_rope_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+ void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * set_rows);
+ 
+-void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rms_norm, ggml_tensor * mul, ggml_tensor * rope, ggml_tensor * set_rows);
++void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rms_norm, ggml_tensor * mul, ggml_tensor * rope, ggml_tensor * set_rows, ggml_tensor * cast = nullptr);
 diff --git a/src/ggml.c b/src/ggml.c
 index dff1f31..1c5e419 100644
 --- a/src/ggml.c

@@ -163,7 +163,11 @@ class Runner(BaseHTTPRequestHandler):
             else:
                 assert self.path == "/v1/images/generations" and "image" not in body, body
             seed = 1234 if body["seed"] == -1 else body["seed"]
-            self.json_reply({"image_b64": base64.b64encode(PNG).decode(), "effective": {"seed": seed}})
+            picture = base64.b64encode(PNG).decode()
+            reply = {"image_b64": picture, "effective": {"seed": seed}}
+            if "n" in body:
+                reply["data"] = [{"b64_json": picture, "seed": seed + index} for index in range(body["n"])]
+            self.json_reply(reply)
 
 
 def manifest(directory, model, kind, route, tasks, inputs, params, formats, stream=False):
@@ -259,6 +263,35 @@ def test(executable, root):
         (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
         failed = cli(*speak, "quiet.wav", code=1)
         assert b"cannot play quiet.wav" in failed.stderr and (root / "quiet.wav").is_file(), failed.stderr
+        # Piped text is spoken as it arrives: each sentence is heard before the next is written, also after a
+        # Chinese full stop with no space. A line break does not split one: three requests, three times the audio.
+        (players / "paplay").write_text('#!/bin/sh\necho >> "$(dirname "$0")/played"\n')
+        piped = [executable, "run", "voice", "--device", "cpu", "--play", "-o", "piped.wav"]
+        with subprocess.Popen(piped, stdin=subprocess.PIPE, **options) as run:
+            for heard, text in enumerate((b"A wrapped\nfirst sentence. ", "\u7b2c\u4e8c\u53e5\u3002".encode()), 1):
+                run.stdin.write(text)
+                run.stdin.flush()
+                deadline = time.monotonic() + 15
+                while not (players / "played").exists() or len((players / "played").read_bytes()) < heard:
+                    assert time.monotonic() < deadline and run.poll() is None, "nothing was played while text was arriving"
+                    time.sleep(0.02)
+            out, err = run.communicate(b"And the last", timeout=15)
+        assert run.returncode == 0 and out == b"piped.wav\n", (run.returncode, out, err)
+        assert (players / "played").read_bytes() == b"\n\n\n", "three pieces were not played one each"
+        with wave.open(str(root / "piped.wav"), "rb") as audio:
+            assert audio.getframerate() == VOICE_RATE and audio.readframes(audio.getnframes()) == PCM * 3
+        # A line with nothing to say is not sent, long text without spaces is cut between characters, and with no
+        # player the whole .wav is still written.
+        (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
+        long_text = "a\n\n---\n\n" + "\u0e01" * 3000
+        deaf = subprocess.run([*piped[:-1], "deaf.wav"], input=long_text.encode(), timeout=15, **options)
+        assert deaf.returncode == 1 and b"cannot play deaf.wav" in deaf.stderr, deaf.stderr
+        with wave.open(str(root / "deaf.wav"), "rb") as audio:
+            said = audio.readframes(audio.getnframes())
+        assert len(said) >= 2 * len(PCM) and said == PCM * (len(said) // len(PCM)), len(said)
+        silent = subprocess.run([*piped[:-1], "silent.wav"], input=b" \n---\n", timeout=15, **options)
+        assert silent.returncode == 1 and b"voice needs text to speak" in silent.stderr, silent.stderr
+        assert not (root / "silent.wav").exists()
         env["PATH"] = path
         print("PASS --play")
     assert b"--play needs speech" in cli("whisper", "ref.wav", "--play", code=1).stderr
@@ -335,6 +368,8 @@ def test(executable, root):
         (root / "linked").symlink_to(root, target_is_directory=True)
         assert b"two recordings would be written to" in cli("whisper", "ref.wav", "linked/ref.wav", "-o", ".text", code=1).stderr
         (root / "linked").unlink()
+    # One recording given by --in is not a list of several, which would look for a positional file.
+    assert b"output needs an extension" in cli("whisper", "--in", "audio=ref.wav", "-o", ".text", code=1).stderr
     with (root / "huge.wav").open("wb") as huge:
         huge.truncate(257 << 20)
     for args, said in ((["whisper", *talks, "-o", "all.srt"], b"cannot share the output 'all.srt'"),
@@ -371,6 +406,19 @@ def test(executable, root):
     assert "seed" not in json.loads(result.stdout), result.stdout
     cli("image", "a kite", "--size", "auto", "-o", "auto.png")
     print("PASS random seed report, own noise schedule, output area without a size and automatic size")
+
+    result = cli("image", "a kite", "-n", "3", "-o", "several.png")
+    names = ["several.png", "several-2.png", "several-3.png"]
+    assert result.stdout.decode().split() == names and all((root / name).read_bytes() == PNG for name in names), result.stdout
+    assert [line.split()[1::2] for line in result.stderr.decode().splitlines() if line.startswith("wrote")] == [
+        ["several.png", "42"], ["several-2.png", "43"], ["several-3.png", "44"]], result.stderr
+    listed = json.loads(cli("image", "a kite", "-n", "2", "--seed", "-1", "--json", "-o", "random.png").stdout)
+    assert listed["seed"] == 1234 and listed["images"] == [
+        {"output_path": "random.png", "seed": 1234}, {"output_path": "random-2.png", "seed": 1235}], listed
+    cli("image", "a kite", "-n", "11", code=1)
+    cli("image", "a kite", "-n", "2", "-o", "-", code=1)
+    cli("video", "a kite", "-n", "2", code=1)
+    print("PASS several images with consecutive seeds in numbered files")
     if os.name != "nt":
         import pty
         ours, theirs = pty.openpty()

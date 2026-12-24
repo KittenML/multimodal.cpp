@@ -29,7 +29,6 @@
       "cpu_platforms": ["linux-x86_64", "windows"],
       "default_on": ["cpu"],
       "files": [
-        "VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json",
         "VieNeu-TTS-v3-Turbo-GGUF/LICENSE",
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md",
         "VieNeu-TTS-v3-Turbo-GGUF/licenses/Perth/LICENSE",
@@ -37,7 +36,6 @@
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/model.json",
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/moss-codec.gguf",
         "VieNeu-TTS-v3-Turbo-GGUF/perth.gguf",
-        "VieNeu-TTS-v3-Turbo-GGUF/cpu/release-files.json",
         "VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin",
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/tokenizer.json",
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf",
@@ -48,7 +46,7 @@
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",
-        "pack": "$dir:VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json",
+        "pack": "$dir:VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf",
         "revision": "61b85e3d937fbbacb387714180e8182823512523",
         "dtype": "fp32",
         "quant": "dynamic-int8-acoustic",
@@ -75,6 +73,7 @@
         "VieNeu-TTS-v3-Turbo-GGUF/rocm/tokenizer.json"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",
@@ -84,12 +83,14 @@
         "quant": "none",
         "$backend": {
           "cuda": {
+            "max_inflight": 16,
             "options": {
               "g2p_dict": "$file:VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin",
               "perth_dir": "$dir:VieNeu-TTS-v3-Turbo-GGUF/cuda/perth.gguf"
             }
           },
           "rocm": {
+            "max_inflight": 64,
             "pack": "$file:VieNeu-TTS-v3-Turbo-GGUF/rocm/vieneu-hip.gguf",
             "options": {"frontend": "native", "sea_g2p_bin": "$file:VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin", "perth": "$file:VieNeu-TTS-v3-Turbo-GGUF/perth.gguf"}
           }

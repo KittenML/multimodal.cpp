@@ -62,7 +62,8 @@ public:
         (void) windows_name;
         handle_ = dlopen(override_path && *override_path ? override_path : unix_name, RTLD_NOW | RTLD_LOCAL);
 #endif
-        if (!handle_) throw std::runtime_error(std::string("Missing Kokoro pronunciation library; set ") + env);
+        if (!handle_) throw std::runtime_error(std::string("Japanese needs the MeCab library (on Ubuntu or Debian: sudo apt "
+                                                           "install libmecab2), or set ") + env + " to it");
     }
     ~Library() {
 #ifdef _WIN32
@@ -261,16 +262,10 @@ struct MultilingualG2P::Impl {
     void load_ja() const {
         std::call_once(ja_once, [&] {
             const auto g2p_path = root / "g2p/ja.json";
-            if (!std::filesystem::is_regular_file(g2p_path)) {
+            if (!std::filesystem::is_regular_file(g2p_path) || !std::filesystem::is_regular_file(root / "unidic/dicrc")) {
                 throw std::runtime_error(
-                    "Kokoro Japanese G2P resources are not bundled in this GGUF; "
-                    "re-export the model with --embed-multilingual-resources to use Japanese voices");
-            }
-            const auto unidic_path = root / "unidic";
-            if (!std::filesystem::is_regular_file(unidic_path / "dicrc")) {
-                throw std::runtime_error(
-                    "Kokoro UniDic resources are not bundled in this GGUF; "
-                    "re-export the model with --embed-multilingual-resources to use Japanese voices");
+                    "Japanese voices need the f32-multilingual precision and the MeCab library (on Ubuntu or Debian: "
+                    "sudo apt install libmecab2)");
             }
             auto value = engine::io::json::parse_file(g2p_path);
             for (const auto & [k, v] : value.require("kana").as_object()) kana.emplace(decode(k), decode(v.as_string()));

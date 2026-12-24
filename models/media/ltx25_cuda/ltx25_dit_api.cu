@@ -176,8 +176,8 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         }
         char text[200];
         snprintf(text, sizeof text, "tables %.0f ms, weights %s %.0f ms, %.2f GB weights + %.2f GB buffers",
-                 (t1 - t0) * 1e3, kept ? "kept" : "loaded", (now() - t1) * 1e3, m.weights.bytes / 1e9,
-                 m.clip.bytes / 1e9);
+                 (t1 - t0) * 1e3, kept ? "kept" : m.loaded() ? "loaded" : "reserved", (now() - t1) * 1e3,
+                 m.weight_bytes() / 1e9, m.clip.bytes / 1e9);
         d->message = text;
         return 0;
     });

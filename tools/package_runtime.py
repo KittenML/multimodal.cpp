@@ -76,7 +76,7 @@ def unix_runtimes(cache, run, env, log):
     ffmpeg = cache / "ffmpeg-install"
     espeak = cache / "espeak-install"
     darwin = platform.system() == "Darwin"
-    if not (ffmpeg / ".ready-v2").is_file():
+    if not (ffmpeg / ".ready-v3").is_file():
         openh264 = build_openh264(cache, run, env, log)
         source = cache / "ffmpeg-8.1.4"
         if not source.is_dir():
@@ -84,7 +84,10 @@ def unix_runtimes(cache, run, env, log):
             run(["tar", "-xf", archive, "-C", cache], env, log)
         build = cache / "ffmpeg-build"
         build.mkdir(exist_ok=True)
-        flags = []
+        # The only devices are the microphones that `multimodal listen` reads.
+        microphones = ["avfoundation"] if darwin else ["pulse", "alsa"]
+        flags = ["--disable-indevs", "--disable-outdevs", "--enable-indev=" + ",".join(microphones),
+                 *(["--enable-avfoundation"] if darwin else ["--enable-libpulse", "--enable-alsa"])]
         cflags = env.get("CFLAGS", "")
         ldflags = env.get("LDFLAGS", "")
         if darwin:
@@ -103,7 +106,7 @@ def unix_runtimes(cache, run, env, log):
         ffmpeg_env.pop("PKG_CONFIG_SYSROOT_DIR", None)
         run([source / "configure", f"--prefix={ffmpeg}", "--disable-gpl", "--disable-nonfree",
              "--disable-autodetect", "--disable-doc", "--disable-debug", "--disable-network",
-             "--disable-ffplay", "--disable-ffprobe", "--disable-avdevice",
+             "--disable-ffplay", "--disable-ffprobe",
              "--enable-shared", "--disable-static", "--enable-libmp3lame", "--enable-libopus",
              "--enable-libopenh264", *flags], ffmpeg_env, log, cwd=build)
         make = ["make", "-C", build, "-j" + env["CMAKE_BUILD_PARALLEL_LEVEL"]]
@@ -114,7 +117,7 @@ def unix_runtimes(cache, run, env, log):
                 copy_library(library, ffmpeg / "lib")
         shutil.copytree(openh264 / "share" / "licenses", ffmpeg / "share" / "licenses", dirs_exist_ok=True)
         copy_notices(source, ffmpeg / "share" / "licenses" / "ffmpeg", FFMPEG[0])
-        (ffmpeg / ".ready-v2").touch()
+        (ffmpeg / ".ready-v3").touch()
 
     if not (espeak / ".ready-v1").is_file():
         source = cache / "espeak-ng-1.52.0"
@@ -133,7 +136,7 @@ def unix_runtimes(cache, run, env, log):
     return ffmpeg, espeak
 
 
-def prepare_runtimes(cache, stage, run, env, log):
+def prepare_runtimes(cache, stage, run, env, log, with_espeak=True):
     windows = platform.system() == "Windows"
     if windows:
         ffmpeg = Path(env.get("MULTIMODAL_FFMPEG_ROOT", ""))
@@ -154,12 +157,13 @@ def prepare_runtimes(cache, stage, run, env, log):
     for library in sorted((ffmpeg / ("bin" if windows else "lib")).glob("*")):
         if shared_library(library):
             copy_library(library, stage / "bin" if windows else common)
-    if not speech_libs or not (speech_data / "phontab").is_file():
-        raise ValueError("eSpeak NG library or phoneme data was not installed")
-    for library in speech_libs:
-        copy_library(library, common)
-    shutil.copytree(speech_data, common / "espeak-ng-data")
-    for component in (ffmpeg, espeak):
+    if with_espeak:
+        if not speech_libs or not (speech_data / "phontab").is_file():
+            raise ValueError("eSpeak NG library or phoneme data was not installed")
+        for library in speech_libs:
+            copy_library(library, common)
+        shutil.copytree(speech_data, common / "espeak-ng-data")
+    for component in (ffmpeg, espeak) if with_espeak else (ffmpeg,):
         shutil.copytree(component / "share" / "licenses", stage / "share" / "licenses", dirs_exist_ok=True)
     return ffmpeg
 
@@ -185,7 +189,7 @@ def deb_members(archive):
     return {line.split(maxsplit=5)[-1].split(" -> ", 1)[0].removeprefix(".") for line in manifest.splitlines()}
 
 
-def ubuntu_notice(library, stage, cache):
+def distro_notice(library, stage, cache):
     def query(*command):
         return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
 
@@ -196,7 +200,15 @@ def ubuntu_notice(library, stage, cache):
     elif path.startswith("/lib/"):
         path = "/usr" + path
     names = query("dpkg-query", "-S", path) or query("dpkg-query", "-S", path.removeprefix("/usr"))
-    if names:
+    url = None
+    gcc_runtime = ("libstdc++.", "libgcc_s.", "libgomp.", "libgfortran.", "libquadmath.", "libatomic.")
+    if not names and path.startswith("/usr/local/lib64/") and library.name.startswith(gcc_runtime):
+        # The gcc build image keeps GCC's runtime outside dpkg. The distribution's GCC copyright file carries the same
+        # licence and runtime library exception, and the source is the GNU release of the version in the image.
+        version = query("gcc", "-dumpfullversion")
+        name, copyright_file = "gcc-runtime", next(Path("/usr/share/doc").glob("gcc-*-base/copyright"))
+        url = f"Corresponding GCC source: https://ftp.gnu.org/gnu/gcc/gcc-{version}/gcc-{version}.tar.xz"
+    elif names:
         package = names.split(": ", 1)[0]
         fields = query("dpkg-query", "-W", "-f=${Package}\n${source:Package}\n${source:Version}", package)
         name, source, version = fields.splitlines()
@@ -221,8 +233,12 @@ def ubuntu_notice(library, stage, cache):
             full_text = Path("/usr/share/common-licenses") / license_name
             if full_text.is_file():
                 shutil.copy2(full_text, notices)
-        url = f"https://launchpad.net/ubuntu/+source/{source}/{quote(version, safe='.+~-')}"
-        (notices / "source.txt").write_text(f"Corresponding Ubuntu source: {url}\n", encoding="utf-8")
+        if not url:
+            release = Path("/etc/os-release").read_text().splitlines()
+            distro, base = (("Debian", "https://snapshot.debian.org/package") if "ID=debian" in release
+                            else ("Ubuntu", "https://launchpad.net/ubuntu/+source"))
+            url = f"Corresponding {distro} source: {base}/{source}/{quote(version, safe='.+~-')}"
+        (notices / "source.txt").write_text(url + "\n", encoding="utf-8")
 
 
 def gpu_runtime(stage, common, backend, run, env, log):
@@ -310,7 +326,7 @@ def linux_dependencies(files, common, stage, cache, env):
             if str(library.resolve()).startswith(("/opt/rocm", "/usr/local/cuda")):
                 raise ValueError(f"unlisted vendor runtime {library}\nhint: add its redistribution terms and explicit copy rule")
             copy_library(library, common)
-            ubuntu_notice(library, stage, cache)
+            distro_notice(library, stage, cache)
 
 
 def homebrew_paths():
@@ -422,7 +438,7 @@ def bundle_release(stage, cache, backend, run, env, log):
         if soxr is None or not soxr.is_file():
             raise ValueError("VieNeu CUDA runtime missing libsoxr.so.0 in the libsoxr0 package")
         copy_library(soxr, common)
-        ubuntu_notice(soxr, stage, cache)
+        distro_notice(soxr, stage, cache)
     files = [p for directory in [bin_dir, common, *runner_dirs] for p in binaries(directory)]
     if system == "Linux":
         linux_dependencies(files, common, stage, cache, env)

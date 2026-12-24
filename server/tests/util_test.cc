@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "host.h"
+#include "realtime.h"
 #include "subtitles.h"
 #include "util.h"
 #include "ltx_weights.h"
@@ -642,6 +643,27 @@ static void png_test() {
     }
   }
 }
+
+// A text chunk joins a picture in base64 without changing a byte of it, at any text length.
+static void png_text_test() {
+  const uint8_t dot[3] = {1, 2, 3};
+  const auto packed = vc::encode_png(dot, 1, 1, 3), before = vc::base64(packed);
+  for (const std::string text : {"{}", "{ }", "{  }", "{\"prompt\":\"\xc3\xa9\"}"}) {
+    auto after = before;
+    vc::add_png_text(after, "multimodal", text);
+    CHECK(after.size() > before.size() && after.substr(0, 44) == before.substr(0, 44));
+    const auto joined = after.substr(44, after.size() - before.size());
+    CHECK(after.substr(44 + joined.size()) == before.substr(44) && joined.find('=') == std::string::npos);
+    std::string data = "iTXtmultimodal";
+    data.append(5, '\0') += text;
+    while ((data.size() + 8) % 3) data += ' ';
+    CHECK(joined == vc::base64(vc::png_chunk(data)));
+  }
+  std::string other = vc::base64("not a picture, though long enough to look at the start of it");
+  const auto same = other;
+  vc::add_png_text(other, "multimodal", "{}");
+  CHECK(other == same);
+}
 #endif
 
 static void model_text_json_test() {
@@ -708,10 +730,28 @@ static void joint_test() {
   CHECK(join("\xed\x95\x9c", "\xea\xb8\x80") == "\xed\x95\x9c \xea\xb8\x80");  // Korean keeps its spaces
 }
 
+// A model that revises its guesses: the deltas of the Realtime API only ever add, between whole characters.
+static void realtime_test() {
+  vc::Realtime session("a", "");
+  const auto told = [&](const std::string& text) {
+    std::string deltas;
+    for (const auto& event : session.events({{"type", "transcript.text.snapshot"}, {"text", text}, {"snapshot", 1}}))
+      deltas += event["delta"].get<std::string>() + "|";
+    return deltas;
+  };
+  CHECK(told("The fox.") == "");
+  CHECK(told("The fox jumps") == "The fox|");
+  CHECK(told("The fox jumps over \xc3\xa9") == " jumps|");
+  CHECK(told("The fox jumps over \xc3\xa8") == " over |");  // the two letters share their first byte
+  CHECK(told("A dog") == "" && told("A dog ran") == "");     // what was sent cannot be taken back
+}
+
 int main() {
+  realtime_test();
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
   png_test();
+  png_text_test();
 #endif
   model_text_json_test();
   joint_test();
