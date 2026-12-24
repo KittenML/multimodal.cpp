@@ -27,7 +27,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. Uploads take files up to 25 MB, about 13 minutes of 16 kHz WAV. Send longer audio, up to four hours, over the [WebSocket route](#live-audio).
+In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large, or 25 MiB when the server listens on a network address. Audio that is still being recorded goes over the [WebSocket route](#live-audio).
 
 ### Turns as they are found
 
@@ -60,7 +60,7 @@ The model reads audio in chunks. `latency` sets how much audio each step waits f
 | `very_low` | 0.64 s | |
 | `ultra_low` | 0.32 s | |
 
-On a live stream, set it in the first message: `"control":{"latency":"very_low"}`.
+On a live stream, set it in the first message: `"control":{"latency":"very_low"}`. On an upload, pass it in `control`.
 
 ## Settings
 
@@ -99,5 +99,19 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 | `q8_0` | 0.1 GB | 0.16 GB |
 
 The smaller precisions store only the matrix weights that way. On a CPU, `f32` matrix weights are repacked for faster matrix maths and the file's own pages are given back, so they are held once. On a GPU, `flash` attention keeps keys and values in 16 bits, and CUDA also uses the card's TF32 mode for matrix maths, so a turn can start or end slightly differently than on a CPU. On ROCm under WSL2, `q8_0` with `exact` attention can hang on a new server's first request, and setting `AMD_SERIALIZE_COPY=3` avoids that. On a GPU, `multimodal serve` takes up to 512 requests at once, and requests running at the same time share each pass, up to four at once. A request that shares a pass can differ slightly from the same request run alone: on whole meetings, in up to 3% of 10 ms frames with `f32`, `bf16` and `f16` and up to 7% with `q8_0`, while the diarization error rate moves by less than 0.2 points. The model option `"batch": 1` gives identical results and handles fewer requests in a given time. On a CPU, `multimodal serve` takes up to 8 requests at once, and up to four short uploads of about the same length (20 s or less) share a pass, with the same results as alone; live streams take their passes one at a time. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+
+## Benchmarks
+
+The [benchmarks](../benchmarks/nemotron-3-diarization.md) run against `multimodal serve` with its default settings, with the model name giving the precision:
+
+```sh
+multimodal serve                       # on a CPU: taskset -c 0-7 multimodal serve --device cpu
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization:bf16 -F file=@meeting.wav -F response_format=verbose_json
+```
+
+- Time is the 95th percentile with one request at a time, on 60 s of a meeting (100 s on a CPU). Low latency adds `-F stream=true -F 'control={"latency":"low"}'`.
+- The CPU server has 8 cores; `0-7` stands for eight physical cores of the machine.
+- Real-time users is the most that two five-minute runs both keep up with. An upload user sends a 10 s clip every 10 s, and 99% are answered within 10 s with the same turns as alone. A live user sends meeting audio over the WebSocket route as it happens, and 99% of turns arrive within 2 s.
 
 [Build from source](../build.md)
