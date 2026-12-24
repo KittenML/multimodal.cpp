@@ -21,7 +21,8 @@ int main() {
   try {
     accepted("image", {{"model", "m"}, {"prompt", "a kite"}, {"image", {"AA==", "AA=="}}, {"size", "auto"}, {"steps", 4},
                        {"seed", -1}, {"guidance_scale", 2}, {"negative_prompt", "blur"}, {"output_resolution", 512},
-                       {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"n", 1}, {"response_format", "b64_json"}});
+                       {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"publisher_precision", true}, {"n", 1},
+                       {"response_format", "b64_json"}});
     accepted("video", {{"model", "m"}, {"prompt", "a kite"}, {"task", "flf2v"}, {"image", "AA=="}, {"end_image", "AA=="},
                        {"num_frames", 9}, {"fps", 24}, {"noise_seed", 7}, {"flow_shift", 3}, {"strength", 0.5}, {"audio", true}});
     // What OpenAI image clients send for the only output this server has, and fields that change nothing here.
@@ -45,6 +46,7 @@ int main() {
     refused("image", "strength", 0.5, "is not a field of an image request");
     refused("video", "quality", "high", "is not a field of a video request");
     refused("video", "stream", "yes", "expected true or false");
+    refused("video", "publisher_precision", true, "is not a field of a video request");
   } catch (const std::exception& error) {
     std::cerr << "error: " << error.what() << '\n';
     return 1;

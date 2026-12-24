@@ -52,6 +52,7 @@ class MiniMaxH3Weights {
   MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;
 
   const MiniMaxH3Weight& at(std::string_view name) const;
+  bool contains(std::string_view name) const;
   ggml_tensor* tensor(ggml_context* context, const std::string& name, ggml_type type) const;
   void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
   // Releases the tensor's mapped pages (MADV_DONTNEED); a later read faults them back from the page cache.

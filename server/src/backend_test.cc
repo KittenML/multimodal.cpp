@@ -276,6 +276,7 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
 #endif
 #ifdef MM_FLUX_IMAGE_3
   if (b == "flux-image-3") return make_flux_image_3_backend(name, cfg, err);
+  if (b == "z-image") return make_z_image_backend(name, cfg, err);
 #endif
 #ifdef MM_MINIMAX_H3_IMAGE
   if (b == "minimax-h3-image") return make_minimax_h3_backend(name, cfg, err);
@@ -291,7 +292,7 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
          ", qwen-image-21"
 #endif
 #ifdef MM_FLUX_IMAGE_3
-         ", flux-image-3"
+         ", flux-image-3, z-image"
 #endif
 #ifdef MM_MINIMAX_H3_IMAGE
          ", minimax-h3-image"
