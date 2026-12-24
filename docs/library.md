@@ -12,9 +12,9 @@ A folder holds only its own models, and every folder's library exports the same 
 |---|---|
 | `kitten-tts` | `kitten` (KittenTTS 0.8, and KittenTTS 2 Mini, Nano and Pico) |
 | `kokoro` | `kokoro` (`kokoro-ggml` on a Mac GPU) |
-| `ggml-tts` | `qwen3-tts-base`, `qwen3-tts-custom`, `omnivoice`, `breeze`, `drama`, `kitten-tts-2-gguf` |
+| `ggml-tts` | `omnivoice`, `breeze`, `drama`, `kitten-tts-2-gguf` |
 | `qwen-tts` | `qwen3-tts-base-native`, `qwen3-tts-custom-native` |
-| `turbo` | `chatterbox-turbo-ggml` |
+| `turbo` | `chatterbox-turbo` |
 | `kitten2` | `kitten2` (KittenTTS 2 ternary; CUDA and ROCm downloads) |
 | `vieneu` | `vieneu-v3-turbo` |
 | `kyutai`, `mithi`, `sano` | the folder's name |
@@ -23,6 +23,8 @@ A folder holds only its own models, and every folder's library exports the same 
 | `cohere-asr` | `cohere-transcribe-2.0`, `cohere-transcribe-2.0-nano`, `nemotron-3.5-asr-streaming`, `ast-audioset` (sound labels) |
 | `gguf-asr` | `parakeet`, `qwen3-asr` |
 | `indic` | `indic-conformer` |
+
+`sano` is GPL-3.0-or-later ([licences](licences.md)): a program that links it has to follow that licence.
 
 Not every download has every folder, or every model of a folder; see the [hardware guides](../README.md#run-on-your-hardware). Where the CUDA, ROCm and Mac downloads have both `<folder>` and `<folder>-cpu`, the first is for the GPU and the second for the CPU.
 
@@ -76,12 +78,14 @@ target_link_libraries(app PRIVATE multimodal::kitten-tts)
 target_compile_definitions(app PRIVATE MM_LANES_JSON="${multimodal_LANES_JSON}")
 ```
 
+If you `cmake --install` your program, set `CMAKE_INSTALL_RPATH_USE_LINK_PATH` to `ON` first, or it will not find the library.
+
 [`multimodal.h`](../core/include/multimodal.h) documents every call. Things to know:
 
 - Set `mm_engine_config.lanes_json` to `multimodal_LANES_JSON`. Without it most models fail to load with `no active backend`.
-- The model name, `pack` and `options_json` of each model are in `server_config` in its [`models/catalog`](../models/catalog) file: `plugin` (else `name`) is the model name, `$file:X` is `X` under the folder `multimodal pull` prints, and `$dir:X` is the folder that holds `X`.
+- The model name, `pack` and `options_json` of each model are in `server_config` in its [`models/catalog`](../models/catalog) file: `plugin` (else `name`) is the model name, `options` is `options_json`, `$file:X` is `X` under the folder `multimodal pull` prints, and `$dir:X` is the folder that holds `X`.
 - KittenTTS needs the `options_json` shown above. Without it, it reads your text as phonemes: the call succeeds and the speech is nonsense.
 - On the CPU, `kokoro` without options takes a thread and a set of working buffers for every core it sees. With many cores that is gigabytes of memory, and in a container limited to fewer CPUs it takes minutes to load. Pass `{"threads":8,"instances":1}`.
-- `MM_DEVICE_AUTO` can pick the CPU even in a CUDA or ROCm download. Ask for `MM_DEVICE_CUDA` or `MM_DEVICE_HIP` to use the GPU (the last argument of the examples: `cuda` or `hip`).
+- `MM_DEVICE_AUTO` can pick the CPU even in a GPU download. Ask for `MM_DEVICE_CUDA`, `MM_DEVICE_HIP` or `MM_DEVICE_METAL` to use the GPU (the last argument of the examples: `cuda`, `hip` or `metal`; Kokoro's model on a Mac GPU is `kokoro-ggml`).
 - `indic-conformer` needs `mm_asr_params.language` on every request (the last argument of `transcribe`, for example `hi`).
 - For transcription, send 16 kHz mono float32 samples (`MM_AUDIO_IN_PCM_F32`). Not every model decodes files or other sample formats.
