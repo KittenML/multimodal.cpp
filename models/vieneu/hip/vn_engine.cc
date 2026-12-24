@@ -785,6 +785,8 @@ void HipEngine::finalize(Req* q, int status, const std::string& msg) {
   if (q->r.on_done) q->r.on_done(status, msg, q->frames);
   if (q->slot >= 0) slot_req_[q->slot] = nullptr;
   q->slot = -1;
+  // A cancelled row is dropped at once, while the frame launched ahead still lists it.
+  for (auto& f : lm_q_) std::replace(f.rows.begin(), f.rows.end(), q, static_cast<Req*>(nullptr));
   st_done_++;
   std::lock_guard<std::mutex> lk(mu_);
   live_.erase(q->id);
@@ -882,7 +884,7 @@ void HipEngine::process_frame() {
   const int n = static_cast<int>(f.rows.size());
   for (int i = 0; i < n; ++i) {
     Req* q = f.rows[i];
-    if (q->gen_done) continue;  // finished in an earlier frame: this was its run-ahead frame
+    if (!q || q->gen_done) continue;  // finished or dropped in an earlier frame: this was its run-ahead frame
     const int32_t* c = h_codes2_[f.buf] + i * vn::kNVQ;
     q->codes.insert(q->codes.end(), c, c + vn::kNVQ);
     q->frames++;
