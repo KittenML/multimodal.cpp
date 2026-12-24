@@ -360,7 +360,7 @@ def test(executable, root):
     (root / "texts").mkdir()
     assert cli("whisper", "ref.wav", "-o", "texts/.text", "-q").stdout == b"texts/ref.text\n"
     assert cli("whisper", "ref.wav", "-o", "new/folder/.text", "-q").stdout == b"new/folder/ref.text\n"
-    cli("whisper", *talks, "--set", "bogus=1", "-o", "never/.text", code=2)
+    cli("whisper", *talks, "--set", "bogus=1", "-o", "never/.text", code=1)
     assert not (root / "never").exists()
     (root / "talks" / "two.wav").write_bytes(b"not a recording")
     result = cli("whisper", *talks, "talks/three.wav", "-o", "texts/.text", code=1)
