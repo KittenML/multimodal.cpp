@@ -78,7 +78,8 @@
         "dtype": "f32",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
-      }
+      },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
     "f16": {
       "backends": [
@@ -106,7 +107,8 @@
         "dtype": "f16",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
-      }
+      },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
     "bf16": {
       "backends": [
@@ -134,7 +136,8 @@
         "dtype": "bf16",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
-      }
+      },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     }
   },
   "features": {
