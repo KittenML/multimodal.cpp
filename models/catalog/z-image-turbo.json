@@ -352,9 +352,7 @@
         "rocm",
         "metal"
       ],
-      "default_on": [
-        "metal"
-      ],
+      "default_on": [],
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
