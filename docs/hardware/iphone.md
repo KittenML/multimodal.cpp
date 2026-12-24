@@ -156,7 +156,15 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen3-ASR 0.6B | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.20 s**<br>1.66 s |
 | Parakeet TDT 0.6B v3 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | 166 ms<br>169 ms |
 | Parakeet TDT 0.6B v3 | iPhone 17 Pro Max | 32-bit | Multimodal.cpp<br>audio.cpp | **164 ms**<br>182 ms |
+| Nemotron 3.5 ASR | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **378 ms**<br>436 ms |
+| Nemotron 3.5 ASR | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | 321 ms<br>**305 ms** |
+| Nemotron 3.5 ASR | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | 340 ms<br>**316 ms** |
+| Nemotron 3.5 ASR | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | 341 ms<br>**315 ms** |
 | IndicConformer 600M | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>IndicConformer.cpp | **116 ms**<br>195 ms |
 | Cohere Transcribe 2.0 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **728 ms**<br>890 ms |
 | Cohere Transcribe 2.0 Nano | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **319 ms**<br>378 ms |
+| AST AudioSet | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **130 ms**<br>172 ms<br>1.27 s |
+| AST AudioSet | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | 127 ms<br>171 ms<br>**89.9 ms** |
+| AST AudioSet | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **158 ms**<br>198 ms |
+| AST AudioSet | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **129 ms**<br>174 ms |
 | Wan2.2 TI2V-5B | iPhone 17 Pro | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **104 s**<br>549 s |
