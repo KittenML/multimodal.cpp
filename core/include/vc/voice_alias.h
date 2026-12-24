@@ -14,4 +14,12 @@ inline const char* kokoro_openai_voice(std::string_view name) {
   return nullptr;
 }
 
+// Whether `name` is one of OpenAI's voices.
+inline bool openai_voice(std::string_view name) {
+  for (const std::string_view known : {"alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx",
+                                       "sage", "shimmer", "verse"})
+    if (name == known) return true;
+  return false;
+}
+
 }  // namespace vc
