@@ -1,0 +1,207 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "moonshine-streaming-small",
+  "aliases": [],
+  "name": "Moonshine Streaming Small",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "moonshine-streaming-small",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/moonshine-ai/moonshine-streaming-small/tree/2c036506f23a09c18df5a50057599ba6d9280999",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav",
+        "mp3",
+        "flac",
+        "opus",
+        "aac",
+        "m4a",
+        "ogg"
+      ],
+      "main": true,
+      "max_items": 16
+    }
+  },
+  "params": {
+    "language": {
+      "type": "string",
+      "flag": "--language",
+      "server": "language"
+    },
+    "timestamps": {
+      "type": "enum",
+      "values": [
+        "segment"
+      ],
+      "server": "timestamp_granularities[]"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "txt",
+      "json",
+      "verbose_json",
+      "srt",
+      "vtt"
+    ],
+    "default": "txt",
+    "stream": true
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Moonshine-Streaming-GGUF/moonshine-streaming-small-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "moonshine-streaming-small",
+        "backend": "multimodal",
+        "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-f32.gguf",
+        "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
+        "dtype": "f32",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Moonshine-Streaming-GGUF/moonshine-streaming-small-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "moonshine-streaming-small",
+        "backend": "multimodal",
+        "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-bf16.gguf",
+        "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
+        "dtype": "bf16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Moonshine-Streaming-GGUF/moonshine-streaming-small-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "moonshine-streaming-small",
+        "backend": "multimodal",
+        "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-f16.gguf",
+        "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
+        "dtype": "f16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Moonshine-Streaming-GGUF/moonshine-streaming-small-q8_0.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "moonshine-streaming-small",
+        "backend": "multimodal",
+        "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-q8_0.gguf",
+        "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "long_audio": "now",
+    "timestamps": "now",
+    "stream": "now",
+    "vad": "now",
+    "batch": "now"
+  }
+}

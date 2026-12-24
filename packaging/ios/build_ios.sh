@@ -315,7 +315,7 @@ cohere-asr)
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"
-  models='stub;cohere_asr;nemotron_asr;ast_audioset'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=() ;;
+  models='stub;cohere_asr;moonshine_asr;nemotron_asr;ast_audioset'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=() ;;
 image)
   # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.

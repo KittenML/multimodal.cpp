@@ -57,15 +57,20 @@ class VaeGraph {
         hidden = residual(hidden, block + ".resnets." + std::to_string(layer));
       const auto up = block + ".upsamplers.0.conv";
       if (level < 3)
-        hidden = fused_ ? fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 1, 1, 2), up)
-                        : convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up);
+        hidden = !fused_ ? convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up)
+            : weights_.count("post_quant_conv.weight") ? upsampling_convolution(hidden, up)
+            : fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 1, 1, 2), up);  // FLUX.1-style VAEs
     }
     return output(hidden, "decoder", true);
   }
 
  private:
+  // [width, height, channels] -> [channels, width, height], written as a 2D transpose: ggml's CUDA copy does that in
+  // tiles, and any other permutation a value at a time (17 ms for the first feature map of a 1024 reference).
   ggml_tensor* channels_first(ggml_tensor* tensor) const {
-    return ggml_cont(context_, ggml_permute(context_, tensor, 1, 2, 0, 3));
+    const int64_t width = tensor->ne[0], height = tensor->ne[1], channels = tensor->ne[2];
+    auto* flat = ggml_reshape_2d(context_, tensor, width * height, channels);
+    return ggml_reshape_3d(context_, ggml_cont(context_, ggml_transpose(context_, flat)), channels, width, height);
   }
 
   ggml_tensor* spatial_first(ggml_tensor* tensor) const {
@@ -102,6 +107,17 @@ class VaeGraph {
                                                 : std::array<int64_t, 3>{outputs, width, height};
     return dit_op(context_, "ggml_internal_dit_conv", planar ? GGML_TYPE_F32 : GGML_TYPE_BF16, shape, inputs,
                   {int(size), stride, planar});
+  }
+
+  // The publisher's upsampler, a 3x3 convolution of the 2x nearest upsampled map, as four 2x2 convolutions of the map
+  // itself (dit_ops.h): 16 products for each pair of channels and output pixel instead of 36, the same sums.
+  ggml_tensor* upsampling_convolution(ggml_tensor* input, const std::string& name) const {
+    auto* weight = weights_.at(name + ".weight");
+    const int64_t channels = weight->ne[2], outputs = weight->ne[3];
+    auto* places = dit_op(context_, "ggml_internal_dit_conv_weights", GGML_TYPE_F16, {4 * channels, 4 * outputs, 1},
+                          {weight}, {1});
+    return dit_op(context_, "ggml_internal_dit_conv", GGML_TYPE_BF16, {outputs, 2 * input->ne[1], 2 * input->ne[2]},
+                  {places, stage(input, "", false, GGML_TYPE_F16, 1, 1), weights_.at(name + ".bias")}, {2, 1, 0, 1});
   }
 
   ggml_tensor* activated(ggml_tensor* input, const std::string& name) const {
@@ -194,14 +210,17 @@ class VaeGraph {
       if (fused_) ggml_prec_set_acc(result, GGML_PREC_BF16);
       return result;
     };
+    // Queries go in parts: of at most 2^28 scores (1 GiB; a 2048 picture has 65536 queries and keys, 16 GiB in one
+    // matrix), and 4096 at a time for FLUX.1-style VAEs (no quantization convolutions): CUDA flash attention has no
+    // kernel for a 512-wide head.
+    const int64_t count = query->ne[1];
+    const auto part = std::min<int64_t>(count, weights_.count("post_quant_conv.weight") ? (int64_t{1} << 28) / count : 4096);
     auto* values = ggml_cont(context_, ggml_transpose(context_, value));
-    // FLUX.1-style VAEs (no quantization convolutions) take 4096 queries at a time: the whole score matrix of a
-    // 1024 px decode is 1 GiB. CUDA flash attention has no kernel for a 512-wide head.
-    const int64_t pixels = width * height, chunk = weights_.count("post_quant_conv.weight") ? pixels : 4096;
     ggml_tensor* attended = nullptr;
-    for (int64_t first = 0; first < pixels; first += chunk) {
-      auto* part = ggml_view_2d(context_, query, channels, std::min(chunk, pixels - first), query->nb[1], first * query->nb[1]);
-      auto* probabilities = ggml_soft_max_ext(context_, product(key, part), nullptr, 1.0f / std::sqrt(float(channels)), 0.0f);
+    for (int64_t start = 0; start < count; start += part) {
+      auto* queries = part == count ? query
+          : ggml_view_2d(context_, query, query->ne[0], std::min(part, count - start), query->nb[1], start * query->nb[1]);
+      auto* probabilities = ggml_soft_max_ext(context_, product(key, queries), nullptr, 1.0f / std::sqrt(float(channels)), 0.0f);
       auto* result = product(values, probabilities);
       attended = attended ? ggml_concat(context_, attended, result, 1) : result;
     }

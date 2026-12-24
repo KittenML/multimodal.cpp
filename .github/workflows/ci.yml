@@ -218,7 +218,7 @@ jobs:
       - name: Configure and build the Cohere runner
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
-          models='stub;cohere_asr'; if [[ $RUNNER_OS != Windows ]]; then models+=';ast_audioset;nemotron_asr'; fi
+          models='stub;cohere_asr;moonshine_asr'; if [[ $RUNNER_OS != Windows ]]; then models+=';ast_audioset;nemotron_asr'; fi
           if [[ $RUNNER_OS == Linux ]]; then models+=';wespeaker'; fi
           cmake --preset "$preset" -B build/cohere -DMM_MODELS="$models" -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}

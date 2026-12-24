@@ -82,18 +82,26 @@ namespace {
 
 #ifdef MM_GGML_MEDIA
 bool decode_media_reference(std::string_view input, std::string& output, size_t most = 18u << 20) {
-  constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   if (input.empty() || input.size() % 4 || input.size() > most) return false;
+  // A table, not a search of the alphabet: a 4 MB reference took 20 ms.
+  static constexpr auto values = [] {
+    std::array<uint8_t, 256> table{};
+    table.fill(64);  // not a base64 letter
+    for (size_t i = 0; i < alphabet.size(); ++i) table[static_cast<unsigned char>(alphabet[i])] = static_cast<uint8_t>(i);
+    return table;
+  }();
+  const auto value = [](char letter) { return values[static_cast<unsigned char>(letter)]; };
   output.reserve(input.size() / 4 * 3);
   for (size_t at = 0; at < input.size(); at += 4) {
-    const auto a = alphabet.find(input[at]), b = alphabet.find(input[at + 1]);
-    const auto c = alphabet.find(input[at + 2]), d = alphabet.find(input[at + 3]);
-    if (a == alphabet.npos || b == alphabet.npos) return false;
+    const auto a = value(input[at]), b = value(input[at + 1]);
+    const auto c = value(input[at + 2]), d = value(input[at + 3]);
+    if (a == 64 || b == 64) return false;
     output.push_back(static_cast<char>((a << 2) | (b >> 4)));
-    if (c == alphabet.npos)
+    if (c == 64)
       return at + 4 == input.size() && input[at + 2] == '=' && input[at + 3] == '=' && !(b & 15);
     output.push_back(static_cast<char>((b << 4) | (c >> 2)));
-    if (d == alphabet.npos) return at + 4 == input.size() && input[at + 3] == '=' && !(c & 3);
+    if (d == 64) return at + 4 == input.size() && input[at + 3] == '=' && !(c & 3);
     output.push_back(static_cast<char>((c << 6) | d));
   }
   return true;
@@ -770,6 +778,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (task == "image") {
       if (const auto error = numeric("min_generation_area", 1024, 4096 * 4096)) return send_error(error);
       if (const auto error = numeric("output_resolution", 32, 4096)) return send_error(error);
+      if (const auto error = numeric("max_sequence_length", 1, 4096)) return send_error(error);
     }
     if (const auto error = numeric("num_frames", 1, 625)) return send_error(error);
     if (const auto error = numeric("noise_seed", 0, INT64_MAX)) return send_error(error);
