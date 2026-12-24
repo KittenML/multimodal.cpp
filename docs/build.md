@@ -46,7 +46,7 @@ bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image |
-| `indic` | IndicConformer 600M |
+| `indic` | IndicConformer 600M and Hindi (NeMo) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`), Linux CUDA and ROCm only |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
