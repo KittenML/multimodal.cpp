@@ -41,7 +41,7 @@ multimodal run kokoro "Hello" -o hello.wav
 
 `kokoro` can be any model name, or any runner from the table below, that has a Windows build (`kitten2`, `qwen-tts` and `video` have none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
 
-To run the steps yourself, start with:
+To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
@@ -54,7 +54,7 @@ Then run the command for your hardware. `kokoro` can be any runner from the tabl
 # Linux CPU (Ubuntu 24.04 or Debian 13)
 bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-x64 cpu dist --only kokoro
 
-# Linux ARM64 and Raspberry Pi (Ubuntu 24.04 or Raspberry Pi OS 13)
+# Linux ARM64 and Raspberry Pi (Ubuntu 24.04, or Debian or Raspberry Pi OS 12 or 13)
 bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 
 # NVIDIA (Linux with Docker)
@@ -154,7 +154,7 @@ bash tools/package_release.sh local macos-arm64 metal dist
 
 ## Windows
 
-Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For the Cohere CPU runner, install LLVM 22.1.8 and 7-Zip. Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, and check `clang --version`. The release recipe builds LLVM OpenMP for Cohere.
+Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU and CUDA packages that include Cohere, Whisper, the image models or IndicConformer, also install LLVM 22.1.8 and 7-Zip. Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, add the 7-Zip folder to it, and check that `clang --version` and `7z` run. The release recipe downloads LLVM's OpenMP library for these.
 
 ```powershell
 ./tools/release_windows_deps.ps1 -RuntimeFiles
