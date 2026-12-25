@@ -607,6 +607,40 @@ int main(int argc, char** argv) {
       require(helper() == environment / "bin" / "python", "Mithi should prefer bin/python when it exists");
       std::filesystem::remove_all(root);
     }
+    // cpu_default_platforms: a precision that is the CPU default where the general one does not fit, such as a phone.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_cpu_default";
+      const auto load = [&](const json& manifest, const std::string& platform) {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+        std::ofstream(root / "whisper-turbo.json") << manifest.dump();
+        mm::override_cpu_platform(platform);
+        const auto there = mm::Catalog::load(root);
+        mm::override_cpu_platform("");
+        return mm::default_precision(find(there, "whisper-turbo"), "cpu") + " " +
+               mm::default_precision(find(there, "whisper-turbo"), "cuda");
+      };
+      const auto refused = [&](const json& manifest) {
+        try {
+          load(manifest, "linux-x86_64");
+        } catch (const std::runtime_error&) {
+          mm::override_cpu_platform("");
+          return true;
+        }
+        return false;
+      };
+      auto manifest = find(catalog, "whisper-turbo").manifest;
+      manifest["precisions"]["q8_0"]["cpu_default_platforms"] = {"android-arm64"};
+      require(load(manifest, "android-arm64") == "q8_0 f16", "the platform should take its own CPU default only");
+      require(load(manifest, "linux-x86_64") == "f16 f16", "other platforms should keep the general default");
+      auto twice = manifest;
+      twice["precisions"]["q4_k"]["cpu_default_platforms"] = {"android-arm64"};
+      require(refused(twice), "two CPU defaults on one platform should be refused");
+      auto no_cpu = manifest;
+      no_cpu["precisions"]["q8_0"]["backends"] = {"cuda"};
+      require(refused(no_cpu), "a CPU default without the cpu backend should be refused");
+      std::filesystem::remove_all(root);
+    }
     // Wan's files: transformer and decoder.
     require(mm::wan_loads_by_phase(9.3, 1.3, 16, 21), "Wan mixed on a 16 GB Radeon should load each part for its phase");
     require(!mm::wan_loads_by_phase(9.3, 1.3, 20, 21) && !mm::wan_loads_by_phase(9.3, 1.3, 24, 21), "Wan mixed fits 20 GB");

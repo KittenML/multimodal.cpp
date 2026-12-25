@@ -139,6 +139,10 @@ def unix_runtimes(cache, run, env, log):
 def prepare_runtimes(cache, stage, run, env, log, with_espeak=True):
     windows = platform.system() == "Windows"
     if windows:
+        needed = ["MULTIMODAL_FFMPEG_ROOT"] + (["MULTIMODAL_ESPEAK_ROOT"] if with_espeak else [])
+        if missing := [name for name in needed if not env.get(name)]:
+            raise ValueError(f"not set: {', '.join(missing)}\nhint: run "
+                             "./tools/release_windows_deps.ps1 -RuntimeFiles in this PowerShell window first")
         ffmpeg = Path(env.get("MULTIMODAL_FFMPEG_ROOT", ""))
         espeak = Path(env.get("MULTIMODAL_ESPEAK_ROOT", ""))
         speech_data = espeak / "espeak-ng-data"
