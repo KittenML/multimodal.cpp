@@ -391,6 +391,9 @@ const soundOf = async take => unsaved.get(take.id) ?? await records("readonly", 
 const audio = new Audio();
 const live = {ctx: null, nodes: new Set(), take: null, next: 0, start: 0};
 const now = {take: null, url: ""};
+// How fast to listen, kept for the next visit. Sound that is being made plays as it is, and goes on at this speed once done.
+const SPEEDS = [.75, 1, 1.25, 1.5, 2];
+audio.defaultPlaybackRate = audio.playbackRate = SPEEDS.find(speed => String(speed) === store.get("speed")) ?? 1;
 function openLive(rate) {
   if (live.ctx?.sampleRate !== rate) { live.ctx?.close(); live.ctx = new AudioContext({sampleRate: rate}); }
   live.ctx.resume();
@@ -418,24 +421,46 @@ function hear(take, samples, at) { // `at`: seconds already received
 }
 const position = take => live.take === take ? Math.min(take.seconds, Math.max(0, live.ctx.currentTime - live.start)) : now.take === take ? audio.currentTime : 0;
 const playing = take => live.take === take ? live.ctx.state === "running" : now.take === take && !audio.paused;
-async function play(take, at = 0) {
+async function loadSound(take) { // false when the sound is gone
+  if (now.take === take) return true;
+  const last = now.take, sound = await soundOf(take).catch(() => null);
+  if (now.take === take) return true; // another call put it in meanwhile: loading it again would stop its start
+  if (!sound) { note("This sound is no longer in the browser."); return false; }
+  audio.pause();
+  URL.revokeObjectURL(now.url);
+  now.take = take;
+  audio.src = now.url = URL.createObjectURL(sound);
+  if (last) mark(last);
+  return true;
+}
+async function play(take, at = 0, paused = false) {
   if (micOpen()) return note("Stop the recording first, then play it.");
   endLive();
   quiet();
-  if (now.take !== take) {
-    const last = now.take, sound = await soundOf(take).catch(() => null);
-    if (!sound) return note("This sound is no longer in the browser.");
-    audio.pause();
-    URL.revokeObjectURL(now.url);
-    now.take = take;
-    audio.src = now.url = URL.createObjectURL(sound);
-    if (last) mark(last);
-  }
+  if (now.take !== take && !await loadSound(take)) return; // no wait when it is loaded, so that a press reaches play()
   if (at !== audio.currentTime) audio.currentTime = at;
+  if (paused) return mark(take);
   audio.play().catch(error => { if (error.name === "NotSupportedError") note(`This browser cannot play ${take.format.toUpperCase()}. Save the file instead.`); });
 }
+// The pieces of a stream play only as they are. For another speed a finished result goes on from its file, paused or
+// not. The pieces stop only once the file is heard, since a browser may refuse to start it without a press.
+async function handOver() {
+  const {take} = live;
+  if (!take?.done || audio.defaultPlaybackRate === 1 || position(take) >= take.seconds - .1) return; // at its very end it would start again
+  if (live.ctx.state !== "running") return play(take, position(take), true);
+  if (!await loadSound(take) || live.take !== take) return; // something else plays now
+  audio.currentTime = position(take);
+  try { await audio.play(); } catch {
+    if (live.take === take) audio.currentTime = 0; // the pieces play on, and the player shows the start when they end
+    return;
+  }
+  // None live: an earlier call for this take has handed over already, and the file is the sound now.
+  if (live.take === take) endLive(); else if (live.take) audio.pause();
+}
 function toggle(take) {
-  if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
+  // Resuming a finished result that is still in pieces: this press can start the file that could not start by itself.
+  if (live.take === take && !playing(take) && take.done && audio.defaultPlaybackRate !== 1) play(take, position(take));
+  else if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
   else if (playing(take)) audio.pause();
   else if (take.done) play(take, now.take === take && !audio.ended ? audio.currentTime : 0);
   else note("It can play again when it is finished.");
@@ -541,7 +566,7 @@ async function speak(text = $("#text").value.trim()) {
     take.took = performance.now() - began;
     take.done = true;
     await keep(take, sound);
-    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive();
+    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive(); else handOver();
   } catch (error) {
     endLive();
     drop(take);
@@ -630,7 +655,7 @@ function drawPlayer() {
   const menuOf = kind => `data-menu="${kind}" aria-haspopup="dialog" aria-expanded="${S.menu === kind}"`;
   el.dataset.tone = take.tone;
   const line = `<svg viewBox="0 0 ${(take.done ? take.bars.length : BARS) * 4} 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="${path(take.bars)}"/></svg>`;
-  swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>`)
+  swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>${take.done ? `<select id="speed" aria-label="Playback speed" title="Playback speed">${SPEEDS.map(speed => `<option value="${speed}"${speed === audio.defaultPlaybackRate ? " selected" : ""}>${speed}×</option>`).join("")}</select>` : "<span></span>"}`)
     + (!take.done ? `<div class="tools"></div>` : S.asking === take.id ? `<div class="tools"><span>Delete it?</span><button type="button" class="chip danger" data-tool="delete">Delete</button><button type="button" class="chip" id="tool-keep" data-tool="keep">Keep</button></div>`
       : `<div class="tools">${seen ? pictureTools(take) : take.kind === "speech" ? tool("again", "Say it again") + tool("edit", "Edit the text") + tool("save", `Save ${take.format.toUpperCase()}`)
         : tool("again", "Transcribe again") + (take.lines.length ? tool("edit", "Correct the text", `aria-pressed="${S.editing === take.id}"`) + tool("copy", "Copy the text") : "") + tool("save", "Save", menuOf("save"))}${tool("star", take.star ? "Remove from favourites" : "Keep in favourites", `aria-pressed="${!!take.star}"`)}${tool("code", "Command and API request", menuOf("code"))}${tool("bin", "Delete")}</div>`)
@@ -1004,6 +1029,7 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) useFiles([...el.files]);
   else if (el.id === "format") S.format = el.value;
+  else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});

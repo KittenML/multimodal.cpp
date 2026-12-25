@@ -1,4 +1,5 @@
 *.patch text eol=lf
+/tools/build_edge_wan_sdk.sh text eol=lf
 # CRLF context lines of the engine sources.
 /tools/edge_wan_cuda_text_parts.patch -text
 /tools/edge_wan_cuda_full_card.patch -text

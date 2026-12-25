@@ -55,6 +55,14 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
+  # Kernels of tools/ggml_cpu_repack.patch; on a ggml without them the test fails.
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_ggml_cpu_repack_test
+    SOURCES ggml_cpu_repack_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
+    LIBS ggml::ggml mm_platform LABELS cpu)
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
@@ -227,6 +235,7 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(mm_catalog_config_test PROPERTIES LABELS cpu)
   endif()
 endif()
+mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LABELS cpu)
 mm_add_test(mm_sano_split_test SOURCES sano_split_test.cc "${PROJECT_SOURCE_DIR}/models/sano/src/frontend.cpp" LIBS ${CMAKE_DL_LIBS} LABELS cpu)
 mm_add_test(mm_diar_gemm_bf16_test SOURCES diar_gemm_bf16_test.cc LABELS cpu)
 set_tests_properties(mm_diar_gemm_bf16_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX-512 BF16 on this machine

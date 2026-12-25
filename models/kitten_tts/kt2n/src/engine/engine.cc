@@ -3392,6 +3392,8 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     return KT2N_ERR_INVALID_ARGUMENT;
   }
   const bool cached_voices = cache_mode != KT2N_VOICE_CACHE_ALL;
+  const int compute_threads =
+      cfg->struct_size >= offsetof(kt2n_engine_config, threads_compute) + sizeof(int32_t) ? cfg->threads_compute : 0;
   const bool bounded_capacity = inference_only || custom_capacity > 0;
   bool require_assets = inference_only;
 #ifndef KT2N_ALLOW_TEST_STUBS
@@ -3612,6 +3614,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     kt2n::lm::Config lc;
     lc.engine_path = cfg->lm_file;
     lc.device = cfg->device;
+    lc.threads = compute_threads;
     // +2 slots: LM releases a finished row's slot only after its last ring entry is read (lm.h), so a new
     // row admitted in the same loop may need one more slot for a moment.
     lc.max_rows = std::min(64, std::max(e->row_cap + 2, cfg->max_lm_rows > 0 ? cfg->max_lm_rows : 0));
@@ -4010,6 +4013,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     L7RenderOptions ro;
     ro.s3gen_path = cfg->s3gen_file;
     ro.device = cfg->device;
+    ro.threads = compute_threads;
     // Low-memory profile: one render-state slot beyond the rows (a call's rows are open rows, so the rows bucket cap
     // follows); an admission that finds no free slot waits (back-pressure), as when the rows are full.
     ro.slots = std::min(64, e->row_cap + (low_mem ? 1 : 4));

@@ -8,12 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm64": "darwin-arm64",
            "windows-x64": "windows", "android-arm64": "android-arm64"}
 
-
 # Known gaps (issue #392): (package, model, precision), one per line. Delete your own lines when they run there; the
 # test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a conflict.
 GAPS = {
     ("linux-x64-cpu", "ast-audioset", "q8_0"),
-
 
     ("linux-x64-cpu", "flux-2-klein-4b", "f32"),
     ("linux-x64-cpu", "flux-2-klein-4b", "f16"),
@@ -29,13 +27,8 @@ GAPS = {
     ("linux-x64-cpu", "flux-2-klein-4b", "q3_k"),
     ("linux-x64-cpu", "flux-2-klein-4b", "q2_k"),
 
-    ("linux-x64-cpu", "kitten-tts-2-gguf", "ternary"),
-
     ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
-
-
-    ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("linux-x64-rocm", "ast-audioset", "q8_0"),
 
@@ -59,7 +52,6 @@ GAPS = {
     ("linux-arm64-cpu", "ast-audioset", "bf16"),
     ("linux-arm64-cpu", "ast-audioset", "q8_0"),
 
-
     ("linux-arm64-cpu", "flux-2-klein-4b", "f32"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "bf16"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "f16"),
@@ -75,7 +67,6 @@ GAPS = {
     ("linux-arm64-cpu", "flux-2-klein-4b", "q4_0"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "q3_k"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "q2_k"),
-
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
@@ -331,19 +322,8 @@ GAPS = {
 
     ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("windows-x64-cpu", "ltx-2.5-dev", "f32"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "bf16"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "f16"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "q8_0"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "q4_k"),
-
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
-
-
-
-
-
 
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "f32"),
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "bf16"),
@@ -365,20 +345,11 @@ GAPS = {
 
     ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "mixed"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "bf16"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "f16"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "f32"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "q8_0"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "q4_k"),
-
-
     ("windows-x64-cpu", "z-image-turbo", "bf16"),
     ("windows-x64-cpu", "z-image-turbo", "f32"),
     ("windows-x64-cpu", "z-image-turbo", "f16"),
     ("windows-x64-cpu", "z-image-turbo", "q8_0"),
     ("windows-x64-cpu", "z-image-turbo", "q4_k"),
-
 
     ("windows-x64-cuda", "chatterbox-turbo-clone", "f32"),
     ("windows-x64-cuda", "chatterbox-turbo-clone", "bf16"),
@@ -404,20 +375,6 @@ GAPS = {
 
     ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
 
-    ("windows-x64-cuda", "ltx-2.5-dev", "f32"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "bf16"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "f16"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "q8_0"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "q4_k"),
-
-    ("windows-x64-cuda", "ltx-2.5-distilled", "bf16"),
-    ("windows-x64-cuda", "ltx-2.5-distilled", "q8_0"),
-
-
-
-
-
-
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "f32"),
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "bf16"),
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "f16"),
@@ -437,14 +394,6 @@ GAPS = {
     ("windows-x64-cuda", "qwen3-tts-custom", "q4_k"),
 
     ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
-
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "mixed"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "bf16"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "f16"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "f32"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "q8_0"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "q4_k"),
-
 
     ("windows-x64-cuda", "z-image-turbo", "bf16"),
     ("windows-x64-cuda", "z-image-turbo", "f32"),
@@ -523,7 +472,6 @@ GAPS = {
     ("android-arm64", "z-image-turbo", "q4_k"),
 }
 
-
 def gaps(packaging, catalog, platform):
     """(model, precision) pairs that nothing in the package can run."""
     system = next(name for start, name in SYSTEMS.items() if platform.startswith(start))
@@ -547,7 +495,6 @@ def gaps(packaging, catalog, platform):
     return {(model["id"], tag) for model in catalog
             for tag, precision in model["precisions"].items() if not runs(model, precision)}
 
-
 class PackageModelsTest(unittest.TestCase):
     def test_every_precision_has_an_engine(self):
         packaging = json.loads((ROOT / "packaging" / "runners.json").read_text(encoding="utf-8"))
@@ -557,7 +504,6 @@ class PackageModelsTest(unittest.TestCase):
             with self.subTest(platform=platform):
                 listed = {(model, precision) for package, model, precision in GAPS if package == platform}
                 self.assertEqual(gaps(packaging, catalog, platform), listed)
-
 
 if __name__ == "__main__":
     unittest.main()
