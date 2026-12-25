@@ -198,7 +198,7 @@ If not every block of `bf16` fits, our denoiser can keep as many blocks as its s
 
 - The blocks come from the operating system's file cache. If they do not fit there, they come from the disk in every step, and a clip takes minutes: then use `q8_0`. In tests, 21 GB of available system memory (`free -h`) was enough on an RTX 5090 by default, and 30 GB on an RTX 4090 with `--offload 20GB`.
 
-On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. The `q8_0` default also runs there, but it streams its weights and is slower: on Windows with an NVIDIA L4 and a slow disk, the first clip of 49 frames at 768x448 took 303 s with 15 GiB of free card memory and 310 s with 11 GiB, against 159 s and 169 s with `q4_k`. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
+On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. With as little free memory, the `q8_0` default streams its weights and is slower. This was measured on a 24 GB NVIDIA L4 on Windows, with a slow disk and the rest of the card's memory taken by another program: the first clip of 49 frames at 768x448 took 303 s with 15 GiB free and 310 s with 11 GiB, against 159 s and 169 s with `q4_k`. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
 
 The largest clips that worked on the RTX 3060 12 GB were 121 frames at 768x448 and 49 frames at 1280x704. With 73 frames at 1280x704 the request fails at the end, when the video is decoded, because the decoder needs more memory than the card has.
 
