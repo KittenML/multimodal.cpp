@@ -322,6 +322,41 @@ struct vcvn_engine {
     tlogits.assign((size_t)n * TVP, 0);
   }
 
+  // BF16 acoustic decoder. The CPU pack holds only the int8 export, so these weights come from the CUDA pack:
+  // matrices there are [out][in] (torch), here they are cut into the kernel's 16-column panels [panel][in][16].
+  std::vector<uint16_t> aqkv16, ao16, agu16, adown16;  // empty: the int8 decoder
+  std::vector<float> anorm[6];                          // apos, aln1, aqn, akn, aln2, alnf widened to fp32
+  bool load_acoustic(const char* path) {
+    Pack p;
+    if (!p.open(path)) return false;
+    if (p.idx.count("loc.1.qkv")) { g_err = std::string("one acoustic layer expected in ") + path; return false; }
+    struct { const char* name; int in, out; std::vector<uint16_t>* dst; } mats[] = {
+        {"loc.0.qkv", H, 2304, &aqkv16}, {"loc.0.o", H, H, &ao16},
+        {"loc.0.gu", H, 2 * AFF, &agu16}, {"loc.0.down", AFF, H, &adown16}};
+    for (auto& m : mats) {
+      const uint16_t* src = p.get<uint16_t>(m.name, (size_t)m.in * m.out * 2);
+      if (!src) return false;
+      m.dst->resize((size_t)m.in * m.out);
+      const bool gu = m.dst == &agu16;
+      for (int c = 0; c < m.out; ++c) {
+        // The CUDA pack interleaves gate and up rows in blocks of 16; here column c is gate c, then up c - AFF.
+        const int row = !gu ? c : (c % AFF) / 16 * 32 + (c >= AFF ? 16 : 0) + c % 16;
+        for (int k = 0; k < m.in; ++k)
+          (*m.dst)[((size_t)(c / 16) * m.in + k) * 16 + c % 16] = src[(size_t)row * m.in + k];
+      }
+    }
+    struct { const char* name; size_t n; const float** dst; } vecs[] = {
+        {"loc.pos", 17 * (size_t)H, &w.apos}, {"loc.0.n1", H, &w.aln1}, {"loc.0.qn", AHD, &w.aqn},
+        {"loc.0.kn", AHD, &w.akn}, {"loc.0.n2", H, &w.aln2}, {"loc.norm", H, &w.alnf}};
+    for (int i = 0; i < 6; ++i) {
+      const uint16_t* src = p.get<uint16_t>(vecs[i].name, vecs[i].n * 2);
+      if (!src) return false;
+      widen(src, vecs[i].n, anorm[i]);
+      *vecs[i].dst = anorm[i].data();
+    }
+    return true;
+  }
+
   bool load() {
     auto g = [&](const std::string& n) { return pack.get<float>(n); };
     for (int i = 0; i < L; ++i) {
@@ -526,6 +561,8 @@ struct vcvn_engine {
     const int M = nr * S;
     active = M >= 16 ? 0 : dec_threads;
     float* X = x.data();
+    // int8: dynamic quantisation of each matmul input, then exact int32 products. bf16: plain fp32 matmuls.
+    const bool bf16 = !aqkv16.empty();
     // X already holds token embeddings; add pos emb
     for (int r = 0; r < nr; ++r)
       for (int j = 0; j < S; ++j) {
@@ -540,12 +577,13 @@ struct vcvn_engine {
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r) {
         for (int j = 0; j < S; ++j) rmsnorm(X + ((size_t)r * S + j) * H, w.aln1, xn.data() + ((size_t)r * S + j) * H, H);
-        ascale[r] = dq(xn.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
+        if (!bf16) ascale[r] = dq(xn.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
       }
     });
     prun(11, [&](int t, int nt) {
       int p0, p1;
       split(2304 / 16, nt, t, p0, p1);
+      if (bf16) return gemm_bf16_panels(xn.data(), H, M, aqkv16.data(), H, p0, p1, qkv.data(), 2304);
       qgemm(H, M, w.aqkv, 0, H, p0, p1, acc.data(), 2304, S);
       for (int m = 0; m < M; ++m) {
         float as = ascale[m / S];
@@ -600,11 +638,18 @@ struct vcvn_engine {
     prun(13, [&](int t, int nt) {
       int r0, r1;
       split(nr, nt, t, r0, r1);
-      for (int r = r0; r < r1; ++r) ascale[r] = dq(att.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
+      for (int r = r0; r < r1; ++r)
+        if (!bf16) ascale[r] = dq(att.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
     });
     prun(14, [&](int t, int nt) {
       int p0, p1;
       split(H / 16, nt, t, p0, p1);
+      if (bf16) {
+        gemm_bf16_panels(att.data(), H, M, ao16.data(), H, p0, p1, tmp.data(), H);
+        for (int m = 0; m < M; ++m)
+          for (int c = p0 * 16; c < p1 * 16; ++c) X[(size_t)m * H + c] += tmp[(size_t)m * H + c];
+        return;
+      }
       qgemm(H, M, w.ao, 1, H, p0, p1, acc.data(), H, S);
       for (int m = 0; m < M; ++m) {
         float as = ascale[m / S];
@@ -619,13 +664,22 @@ struct vcvn_engine {
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r) {
         for (int j = 0; j < S; ++j) rmsnorm(X + ((size_t)r * S + j) * H, w.aln2, xn.data() + ((size_t)r * S + j) * H, H);
-        ascale[r] = dq(xn.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
+        if (!bf16) ascale[r] = dq(xn.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
       }
     });
     // gate|up (same quantized activation for both, as in the graph) + swiglu
     prun(16, [&](int t, int nt) {
       int p0, p1;
       split(AFF / 16, nt, t, p0, p1);
+      if (bf16) {
+        for (int half = 0; half < 2; ++half)
+          gemm_bf16_panels(xn.data(), H, M, agu16.data(), H, p0 + half * AFF / 16, p1 + half * AFF / 16, gu.data(),
+                           2 * AFF);
+        for (int m = 0; m < M; ++m)
+          for (int c = p0 * 16; c < p1 * 16; ++c)
+            hbuf[(size_t)m * AFF + c] = silu_mul(gu[(size_t)m * 2 * AFF + c], gu[(size_t)m * 2 * AFF + AFF + c]);
+        return;
+      }
       qgemm(H, M, w.agu, 2, H, p0, p1, acc.data(), 2 * AFF, S);
       qgemm(H, M, w.agu, 2, H, p0 + AFF / 16, p1 + AFF / 16, acc.data(), 2 * AFF, S);
       for (int m = 0; m < M; ++m) {
@@ -641,11 +695,17 @@ struct vcvn_engine {
       int r0, r1;
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r)
-        ascale[r] = dq(hbuf.data() + (size_t)r * S * AFF, S * AFF, (size_t)r * S * AFF, r);
+        if (!bf16) ascale[r] = dq(hbuf.data() + (size_t)r * S * AFF, S * AFF, (size_t)r * S * AFF, r);
     });
     prun(18, [&](int t, int nt) {
       int p0, p1;
       split(H / 16, nt, t, p0, p1);
+      if (bf16) {
+        gemm_bf16_panels(hbuf.data(), AFF, M, adown16.data(), AFF, p0, p1, tmp.data(), H);
+        for (int m = 0; m < M; ++m)
+          for (int c = p0 * 16; c < p1 * 16; ++c) X[(size_t)m * H + c] += tmp[(size_t)m * H + c];
+        return;
+      }
       qgemm(AFF, M, w.adown, 3, AFF, p0, p1, acc.data(), H, S);
       for (int m = 0; m < M; ++m) {
         float as = ascale[m / S];
@@ -943,6 +1003,10 @@ vcvn_engine* vcvn_create(const char* pack_path, const int* cpus, int n_cpus, int
   (void)env_int;
   e->sched = std::thread([e] { e->loop(); });
   return e;
+}
+
+int vcvn_load_acoustic(vcvn_engine* e, const char* cuda_pack_path) {
+  return e->load_acoustic(cuda_pack_path) ? 0 : -1;
 }
 
 void vcvn_destroy(vcvn_engine* e) {

@@ -573,6 +573,9 @@ class VieneuCpu final : public vc::ModelInstance {
     const std::vector<int> lm = parse_cpus(opt_.lm_cpus);
     lm_ = vcvn_create(vcpk_file(dir, "vieneu-cpu").c_str(), lm.data(), int(lm.size()), opt_.max_rows, opt_.max_pos);
     if (!lm_) return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("LM: ") + vcvn_last_error(), "pack");
+    const std::string acoustic = o.string_or("acoustic_pack", "");  // BF16 precision: the CUDA pack
+    if (!acoustic.empty() && vcvn_load_acoustic(lm_, acoustic.c_str()) != 0)
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("acoustic_pack: ") + vcvn_last_error(), "acoustic_pack");
     if (opt_.solo_codec_threads > 1) solo_ = std::make_unique<PoolPar>(opt_.solo_codec_threads, worker_cpus_);
     host_bytes_ = lmpack_.bytes() + codec_->weight_bytes();
     // warm-up (first touch of every weight page), as the initial server
