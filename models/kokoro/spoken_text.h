@@ -1,7 +1,8 @@
-// English text the way it is said: "$5.99" is "5 dollars and 99 cents", "3:05" is "3 oh 5", "Dr. Smith" is
-// "Doctor Smith". eSpeak reads the numbers themselves; this only changes what it would read wrongly.
+// English text the way it is said: "$5.99" is "5 dollars and 99 cents", "3:05" is "3 oh 5", and "Dr. Smith" loses
+// the stop that would make a pause. eSpeak reads the numbers themselves; this only changes what it would read wrongly.
 #pragma once
 #include <cctype>
+#include <map>
 #include <regex>
 #include <string>
 
@@ -29,12 +30,20 @@ inline bool alnum(char c) { return std::isalnum(static_cast<unsigned char>(c)) !
 inline std::string spoken_english(const std::string& text) {
   // The signs as UTF-8: a minus, the pound and the euro.
   static const std::regex money(
-      "(-|\xe2\x88\x92)?(\\$|\xc2\xa3|\xe2\x82\xac)(\\d{1,3}(?:,\\d{3}){1,6}|\\d{1,18})(\\.\\d{1,18})?"
-      "(?:( ?(?:thousand|million|billion|trillion)\\b)|(bn|[KkMB])\\b)?");
-  static const std::regex clock("\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b( ?[aApP]\\.?[mM]\\b)?");
-  static const std::regex title("\\b(Mr|Mrs|Ms|Dr|Prof|Mt)\\. (?=[A-Z])");
+      "(-|\xe2\x88\x92)?(\\$|\xc2\xa3|\xe2\x82\xac)(\\d{1,3}(?:,\\d{3}){1,6}(?!\\d)|\\d{1,18})(\\.\\d{1,18})?"
+      "(?:( ?(?:[Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn)\\b)|(mn|tn|[KkMmB])\\b)?");
+  static const std::regex clock(
+      "\\b([01]?\\d|2[0-3]):([0-5]\\d)(?:( ?[aApP]\\.?[mM])(?![A-Za-z0-9])|(?![A-Za-z0-9]))");
+  // Not when the next word starts a sentence: "12 Oak Dr. Then turn left."
+  static const std::regex title(
+      "\\b(Mr|Mrs|Ms|Dr|Prof|Mt)\\. (?=[A-Z])(?!(?:The|Then|He|She|It|They|This|That|I|We|You|A|An|In|On|At|But|And|So)\\b)");
+  static const std::map<std::string, std::string> sizes = {
+      {"k", "thousand"}, {"m", "million"},  {"mn", "million"},       {"b", "billion"},  {"bn", "billion"},
+      {"tn", "trillion"}, {"thousand", "thousand"}, {"million", "million"}, {"billion", "billion"}, {"trillion", "trillion"}};
 
-  std::string out = spoken::rewrite(text, money, [&](const std::smatch& m, size_t at, size_t) {
+  std::string out = spoken::rewrite(text, money, [&](const std::smatch& m, size_t at, size_t end) {
+    // Part of something longer, as in "$1st" or "$100USD".
+    if (end < text.size() && spoken::alnum(text[end])) return m.str(0);
     const bool pound = m.str(2) == "\xc2\xa3";
     const char *unit = pound ? "pound" : m.str(2) == "$" ? "dollar" : "euro", *fraction = pound ? "penny" : "cent";
     const std::string whole = m.str(3), decimals = m.str(4);
@@ -47,10 +56,10 @@ inline std::string spoken_english(const std::string& text) {
     }
     const auto units = [&](const std::string& count) { return count + " " + unit + (count == "1" ? "" : "s"); };
     if (m[5].matched || m[6].matched) {
-      const std::string size = m[5].matched ? m.str(5).substr(m.str(5)[0] == ' ') : m.str(6);
-      said += whole + decimals + " " +
-              (size == "K" || size == "k" ? "thousand" : size == "M" ? "million" : size == "B" || size == "bn" ? "billion" : size) +
-              " " + unit + "s";
+      std::string size = m[5].matched ? m.str(5) : m.str(6);
+      if (size.front() == ' ') size.erase(0, 1);
+      for (char& c : size) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      said += whole + decimals + " " + sizes.at(size) + " " + unit + "s";
     } else if (decimals.size() == 3) {  // two decimals are cents
       const int cents = std::stoi(decimals.substr(1));
       const std::string part =
@@ -67,12 +76,15 @@ inline std::string spoken_english(const std::string& text) {
     // Not part of something longer, as in 1:23:45.
     if ((at && (timed[at - 1] == ':' || timed[at - 1] == '.')) || (end < timed.size() && timed[end] == ':')) return m.str(0);
     const int hour = std::stoi(m.str(1)), minute = std::stoi(m.str(2));
-    std::string said = std::to_string(hour);
-    if (!minute)
-      said += m[3].matched ? "" : hour == 0 || hour > 12 ? " hundred" : " o'clock";
-    else
+    std::string said = std::to_string(hour), half = m.str(3);  // am or pm
+    if (!half.empty() && half.front() != ' ') half.insert(0, " ");
+    if (minute)
       said += (minute < 10 ? " oh " : " ") + std::to_string(minute);
-    return said + m.str(3);
+    else if (!hour && half.empty())
+      return m.str(0);
+    else if (half.empty() && timed.compare(end, 8, " o'clock") != 0)
+      said += hour > 12 ? " hundred" : " o'clock";
+    return said + half;
   });
 
   return spoken::rewrite(out, title, [](const std::smatch& m, size_t, size_t) {

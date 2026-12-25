@@ -90,10 +90,18 @@ bool inside_word(const U & text, std::size_t i, bool decimal_comma) {
     const auto lower = [&](std::size_t at) { return at < text.size() && text[at] >= U'a' && text[at] <= U'z'; };
     const auto letter = [&](std::size_t at) { return lower(at) || (at < text.size() && text[at] >= U'A' && text[at] <= U'Z'); };
     if (i == 0 || i + 1 >= text.size()) return false;
-    if (text[i] == U',')
-        return digit(i - 1) && digit(i + 1) && (decimal_comma || (digit(i + 2) && digit(i + 3) && !digit(i + 4)));
+    if (text[i] == U',') {
+        if (!digit(i - 1) || !digit(i + 1)) return false;
+        if (!decimal_comma) return digit(i + 2) && digit(i + 3) && !digit(i + 4);  // thousands
+        std::size_t first = i - 1, last = i + 1;  // "1,2,3" is a list, not a number
+        while (first > 0 && digit(first - 1)) --first;
+        while (digit(last + 1)) ++last;
+        return !(first >= 2 && text[first - 1] == U',' && digit(first - 2)) &&
+               !(last + 2 < text.size() && text[last + 1] == U',' && digit(last + 2));
+    }
     if (text[i] != U'.') return false;
-    if ((digit(i - 1) || letter(i - 1)) && (digit(i + 1) || lower(i + 1))) return true;
+    if (digit(i - 1) && (digit(i + 1) || lower(i + 1))) return true;
+    if (letter(i - 1) && lower(i + 1)) return true;
     return letter(i - 1) && letter(i + 1) && (i < 2 || !letter(i - 2));  // initials
 }
 

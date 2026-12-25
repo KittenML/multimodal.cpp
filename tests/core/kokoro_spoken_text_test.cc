@@ -31,6 +31,17 @@ int main() {
       {"Dr. Smith and Mrs. Lee", "Dr Smith and Mrs Lee"},
       {"Prof. Green, Mt. Fuji, Ms. Lee", "Professor Green, Mount Fuji, Miz Lee"},
       {"Ask the Dr. then go.", "Ask the Dr. then go."},
+      {"12 Oak Dr. Then he left.", "12 Oak Dr. Then he left."},
+      {"$5m, $1.2bn and $2tn", "5 million dollars, 1.2 billion dollars and 2 trillion dollars"},
+      {"$5 Million and $3 bn", "5 million dollars and 3 billion dollars"},
+      {"$1st $100USD", "$1st $100USD"},
+      {"$5,2019 was", "5 dollars,2019 was"},
+      {"3:05pm and 12:30PM", "3 oh 5 pm and 12 30 PM"},
+      {"at 3:00AM", "at 3 AM"},
+      {"at 3:05 among friends", "at 3 oh 5 among friends"},
+      {"at 3:00 o'clock", "at 3 o'clock"},
+      {"at 0:00", "at 0:00"},
+      {"room 3:051", "room 3:051"},
   };
   int failed = 0;
   for (const auto& c : cases) {
