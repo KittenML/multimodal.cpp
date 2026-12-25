@@ -816,7 +816,7 @@ class Checker:
         options = self.options.image_args if kind == "image" else self.options.video_args
         extra = shlex.split(options) if options is not None else \
             ([] if device != "cpu" else ["--size", "512x512"] if kind == "image" else
-             ["--size", "384x224", "--set", "frames=9"])
+             ["--size", "480x288", "--set", "frames=9"])  # at 384x224 with 9 frames Wan 2.2 draws nonsense
         prompt = IMAGE_PROMPT if kind == "image" else VIDEO_PROMPT
         output, measured = self.request(model, precision, device, [prompt, "--seed", "42", *extra],
                                         self.output_name("png" if kind == "image" else "mp4"))
@@ -1063,7 +1063,7 @@ def parse(argv=None):
                         "long-text, clone, busy-cpu, two-models")
     parser.add_argument("--judge", default="whisper-turbo", help="the model that transcribes generated speech back")
     parser.add_argument("--image-args", help="options for image requests (default on a CPU: --size 512x512)")
-    parser.add_argument("--video-args", help="options for video requests (default on a CPU: a 9-frame 384x224 clip)")
+    parser.add_argument("--video-args", help="options for video requests (default on a CPU: a 9-frame 480x288 clip)")
     parser.add_argument("--timeout", type=float, default=3600, help="seconds for one request")
     parser.add_argument("--delete-weights", action="store_true", help="remove each precision after its checks")
     parser.add_argument("--baseline", type=Path, help="results.jsonl of the previous release on this computer")
