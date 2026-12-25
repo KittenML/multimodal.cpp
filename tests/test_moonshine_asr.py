@@ -178,8 +178,9 @@ def main():
     parts = limited(audio, {"max_chunk_sec": 3}, response_format="verbose_json")  # the sample is 11 s
     assert len(parts) >= 4 and all(part["end"] - part["start"] <= 3.001 for part in parts), parts
     assert "country" in " ".join(part["text"] for part in parts), parts
-    spoken = live(args.url, args.model, clips[25], control={"max_chunk_sec": 3})["text"]  # short parts, live
-    assert spoken.count("fellow Americans") >= 2, spoken
+    # Short parts, live. A cut every 3 s can split a word, so only words between cuts are looked for.
+    spoken = live(args.url, args.model, clips[25], control={"max_chunk_sec": 3})["text"]
+    assert spoken.count("your country") >= 2, spoken
     for wrong in ({"max_tokens": 0}, {"max_tokens": 2.5}, {"max_chunk_sec": 31}, {"temperature": 1}):
         try:
             limited(audio, wrong)
