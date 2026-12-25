@@ -766,7 +766,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     }
     if (!cpu_can_run(runner, options.backend)) {
         throw RunnerError("runner '" + runner + "' needs an ARMv8.2 CPU with dot-product and FP16 instructions, which "
-                          "this one lacks", {}, "use a Raspberry Pi 5 or another ARMv8.2-A computer");
+                          "this one lacks", {},
+                          "use a Raspberry Pi 5 or another ARMv8.2-A computer with dot-product and FP16");
     }
     const auto cancelled = [&] { return options.cancelled && options.cancelled(); };
     if (cancelled()) throw RunnerError("interrupted");

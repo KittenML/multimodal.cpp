@@ -757,7 +757,8 @@ Device chosen_device(const std::string& requested) {
 bool runs_on(const Precision& precision, const Device& device) {
   std::error_code error;
   return contains(precision.backends, device.backend) && architecture_fits(precision, device) != false &&
-         fs::is_regular_file(runner_binary(precision.runner, device.backend), error);
+         fs::is_regular_file(runner_binary(precision.runner, device.backend), error) &&
+         cpu_can_run(precision.runner, device.backend);
 }
 
 const Precision& select_precision(const Model& model, std::string_view tag, const Device& device,
