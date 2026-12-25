@@ -324,7 +324,7 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 7.3,
+          "memory_gb": 5.7,
           "memory_gb_source": "measured"
         },
         "metal": {

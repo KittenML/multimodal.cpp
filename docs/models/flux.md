@@ -129,7 +129,10 @@ On AMD cards with up to 24 GB, `--offload auto` or a size such as `12GB` also le
 | Peak GPU memory, BF16 | 11.9 GiB | **10.8 GiB** |
 | Peak GPU memory, Q8_0 | 7.3 GiB | **6.7 GiB** |
 | Peak system memory, BF16 | **6.8 GiB** | 8.2 GiB |
-| BF16, new prompt | **7.7 s** | 7.8 s |
+| BF16, new prompt | 7.8 s | 7.8 s |
+| The same at 512×512 | **1.92 s** | 1.97 s |
+
+At 512×512 an RX 7900 XTX needs 2.54 s instead of 2.35 s.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 
