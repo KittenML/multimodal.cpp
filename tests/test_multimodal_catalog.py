@@ -115,6 +115,10 @@ def check_manifests(manifests, checksums, runners_path):
                 if (backend == "cpu" or backend not in precision["backends"] or not platforms
                         or not set(platforms) <= PLATFORMS):
                     raise ValueError(f"{model}:{tag}: invalid backend_platforms entry for {backend}")
+            # Kokoro's other precisions run with Metal on the iPhone only: no Mac has run them that way.
+            if (model == "kokoro" and tag != "f32" and "metal" in precision["backends"]
+                    and precision.get("backend_platforms", {}).get("metal") != ["ios-arm64"]):
+                raise ValueError(f"{model}:{tag}: Metal was checked on the iPhone only")
             floors = precision.get("cuda_min_compute_capability_by_platform")
             if floors is not None:
                 cuda_platforms = precision.get("backend_platforms", {}).get("cuda", [])
@@ -273,6 +277,19 @@ def check_runner_configs(root, binary, manifests, checksums):
     print(f"Matched {total} runner configs with the existing pack writers.")
 
 
+def check_iphone_bf16(manifests):
+    """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
+    for model in ("parakeet", "qwen3-asr"):
+        bf16 = manifests[model]["precisions"]["bf16"]
+        for platform in sorted(PLATFORMS):
+            offered = {backend for backend in bf16["backends"]
+                       if platform in bf16.get("backend_platforms", {}).get(backend, [platform])}
+            expected = {"cpu", "metal"} if platform == "ios-arm64" else {"cpu"}
+            if offered != expected or bf16["default_on"]:
+                raise ValueError(f"{model}:bf16: {platform} offers {sorted(offered)}, expected {sorted(expected)} "
+                                 "and no default")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -296,6 +313,7 @@ def main():
             raise ValueError("tools/gguf-release.json: sizes must be positive integers")
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
+            check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

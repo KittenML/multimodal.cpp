@@ -82,7 +82,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
-        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch")]
+        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
+        "ggml_cpu_repack.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -724,6 +725,9 @@ def package(args):
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
     if args.backend == "rocm":
         env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
+        # With that option ccache's direct mode records no headers (clang preprocesses into a compressed bundle), and would
+        # serve an object made with an older header.
+        env["CCACHE_NODIRECT"] = "1"
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
     variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs, python=sys.executable)
     args.android = None

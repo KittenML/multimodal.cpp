@@ -185,7 +185,7 @@ typedef struct kt2n_engine_config {
   uint32_t struct_size;  /* sizeof(kt2n_engine_config) */
   uint32_t abi_version;  /* KT2N_ABI_VERSION */
   uint32_t flags;        /* kt2n_config_flags */
-  int32_t device;        /* CUDA ordinal */
+  int32_t device;        /* GPU number; ggml builds: -1 = the CPU */
 
   /* Files (the container format in tools/kt2n_assets/format.py). */
   /* File and directory paths are UTF-8. On Windows, non-ASCII paths need a UTF-8 process code page (an
@@ -249,6 +249,10 @@ typedef struct kt2n_engine_config {
    * voice-cache mode). 0 = 1,024 (no explicit bound). A value above 1,024 is not enforced at load; the fit then
    * plans for 1,024 ids, as with 0. Ignored by the default profile and with KT2N_CFG_INFERENCE_ONLY. */
   int32_t custom_voice_max_prefix_ids;
+
+  /* Appended (no ABI bump; read only when struct_size covers it). ggml builds: CPU threads the language model and the
+   * decoder share. 0 = half of the logical CPUs. */
+  int32_t threads_compute;
 } kt2n_engine_config;
 
 /* Where voice conditioning lives on the GPU.
