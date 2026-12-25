@@ -50,7 +50,7 @@ iOS limits how much memory one app may use, below the iPhone's total memory. A m
 The CLI downloads the release runner app on first use. For a custom app, follow [Build from source](../build.md#iphone), then set `MULTIMODAL_IPHONE_APP` to the resulting IPA.
 
 ```sh
-export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
+export MULTIMODAL_IPHONE_APP="$PWD/dist/multimodal-local-ios-arm64.ipa"
 ```
 
 ## Benchmark app without the CLI
