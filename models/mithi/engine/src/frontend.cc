@@ -34,7 +34,9 @@ FrontEndPool::FrontEndPool(std::string python, std::string script, std::string a
 
 FrontEndPool::~FrontEndPool() { stop(); }
 
-bool FrontEndPool::spawn(Helper& h, std::string* err) {
+bool FrontEndPool::spawn(Helper& h, std::string* err) { return launch(h, err) && await_ready(h, err); }
+
+bool FrontEndPool::launch(Helper& h, std::string* err) {
     const std::vector<std::string> overrides = {
         "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "MKL_NUM_THREADS=1", "BLIS_NUM_THREADS=1",
         "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1", "HF_HUB_OFFLINE=1", "TOKENIZERS_PARALLELISM=false"};
@@ -110,6 +112,10 @@ bool FrontEndPool::spawn(Helper& h, std::string* err) {
     h.out = pout[0];
 #endif
     h.buf.clear();
+    return true;
+}
+
+bool FrontEndPool::await_ready(Helper& h, std::string* err) {
     std::string line;
     if (!read_line(h, &line, 300000)) {
         kill_helper(h);
@@ -177,8 +183,11 @@ bool FrontEndPool::read_line(Helper& h, std::string* line, int timeout_ms) {
 }
 
 bool FrontEndPool::start(std::string* err) {
+    // Every helper is launched before any is waited for: each spends seconds importing Python on its own.
     for (auto& h : helpers_)
-        if (!spawn(h, err)) return false;
+        if (!launch(h, err)) return false;
+    for (auto& h : helpers_)
+        if (!await_ready(h, err)) return false;
     return true;
 }
 
