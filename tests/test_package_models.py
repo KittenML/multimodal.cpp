@@ -210,19 +210,8 @@ GAPS = {
     ("macos-arm64-cpu", "cohere-transcribe-2.0-nano", "q8_0"),
     ("macos-arm64-cpu", "cohere-transcribe-2.0-nano", "q4_k"),
 
-    ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "f16"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "nvfp4"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q6_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q5_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q5_1"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q5_0"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_1"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_0"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q3_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q2_k"),
 
     ("macos-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
 

@@ -115,10 +115,14 @@
   "precisions": {
     "f32": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -151,6 +155,7 @@
         },
         "$backend": {
           "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}},
           "cuda": {
             "options": {
               "stream_text": true,
@@ -231,11 +236,15 @@
     },
     "f16": {
       "backends": [
+        "cpu",
         "cuda",
         "rocm",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -268,6 +277,7 @@
         },
         "$backend": {
           "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -432,10 +442,14 @@
     },
     "q6_k": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -467,7 +481,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -475,10 +490,14 @@
     },
     "q5_k": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -510,7 +529,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -518,10 +538,14 @@
     },
     "q5_1": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -553,7 +577,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -561,10 +586,14 @@
     },
     "q5_0": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -596,7 +625,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -604,11 +634,15 @@
     },
     "q4_k": {
       "backends": [
+        "cpu",
         "cuda",
         "rocm",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -641,6 +675,7 @@
         },
         "$backend": {
           "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -656,10 +691,14 @@
     },
     "q4_1": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -691,7 +730,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -699,10 +739,14 @@
     },
     "q4_0": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -734,7 +778,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -742,10 +787,14 @@
     },
     "q3_k": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -777,7 +826,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
@@ -785,10 +835,14 @@
     },
     "q2_k": {
       "backends": [
+        "cpu",
         "cuda",
         "metal"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "darwin-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -820,7 +874,8 @@
           "threads": 6
         },
         "$backend": {
-          "metal": {"options": {"device": "MTL0"}}
+          "metal": {"options": {"device": "MTL0"}},
+          "cpu": {"options": {"device": "CPU", "threads": "$cpu_limit:cores"}}
         }
       },
       "memory_gb_source": "measured",
