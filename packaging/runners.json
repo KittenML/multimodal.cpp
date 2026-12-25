@@ -934,6 +934,17 @@
         ],
         "sdk_dirs": ["${sdk}", "${sdk}/lite"]
       },
+      "kitten2": {
+        "models": ["kitten-tts-2-gguf"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_KITTEN_TTS_PLUGINS=kitten2", "-DKT2N_TEXT_DEPS=${sdk}", "-DKT2N_AV=OFF", "-DCMAKE_PREFIX_PATH=${ggml}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["cmake", "-S", "${root}/models/kitten_tts/kt2n/text_deps", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DCMAKE_INSTALL_PREFIX=${sdk}"],
+          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "install"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
+      },
       "whisper": {
         "models": ["whisper-turbo"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
