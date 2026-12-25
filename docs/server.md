@@ -27,6 +27,8 @@ A model loads on its first request, and that answer has a `Server-Timing: load;d
 
 Requests wait in FIFO order for their model and precision until served or disconnected, with HTTP 429 and `Retry-After: 1` when 512 requests are already waiting server-wide.
 
+Models that do not fit under `--max-memory` together take turns. A request for a model that has no room waits until the models at work have finished their requests, and new requests for those wait behind it. A model that just had to load keeps its turn for at least as long as loading took. Models that fit are not held up. If a request has waited 5 minutes for memory, it gets HTTP 503 with the code `memory_busy` and `Retry-After: 1`. A live WebSocket session keeps its model until it ends. Raise `--max-memory` to keep more models loaded if your device has the memory.
+
 ## Choose the hardware
 
 On the page, **Run on** (in a model's settings and on the Models screen) offers Automatic, each graphics card and the processor. It offers only what this installation can run that model on. A program names the same in `device`, such as `cpu`, `cuda:1`, `rocm:0` or `metal`:

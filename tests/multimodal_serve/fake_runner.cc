@@ -110,6 +110,12 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
 
+    if (input.starts_with("work ")) std::this_thread::sleep_for(std::chrono::milliseconds(std::stoi(input.substr(5))));
+    if (input.starts_with("until ")) {
+      const auto deadline = Clock::now() + 20s;
+      while (!fs::exists(state / input.substr(6)) && Clock::now() < deadline) std::this_thread::sleep_for(10ms);
+    }
+
     if (input == "slow") {
       std::ofstream(state / "slow");
       const auto deadline = Clock::now() + 5s;
@@ -201,6 +207,8 @@ int main(int argc, char** argv) {
     if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (const char* load = std::getenv("MM_SERVE_TEST_LOAD_MS"))
+      std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(load)));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");
     if (crash && id == crash) {
       std::cerr << "fake runner failed while loading " << id << std::endl;

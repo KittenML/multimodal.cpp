@@ -152,7 +152,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 configured="flux", mirror=False, gpus=False):
+                 configured="flux", mirror=False, gpus=False, video_gb=None):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -169,6 +169,11 @@ class Router:
             path = self.catalog / f"{configured}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
+            path.write_text(json.dumps(manifest))
+        if video_gb is not None:
+            path = self.catalog / "ltx.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["q8_0"]["memory_by_backend"]["cpu"]["memory_gb"] = video_gb * 1e9 / 2**30
             path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
             for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"],
@@ -898,6 +903,294 @@ def run_refused(router):
     port, log = run_command(router)
     assert port == router.starts("whisper")[0] and "did not take it" in log and "unavailable on this router" in log, log
     print("run loaded the model itself after the server refused it")
+
+
+def picture(router, prompt="kite"):
+    return router.request(IMAGES, {"model": "flux", "prompt": prompt})
+
+
+def words(router):
+    return router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}})
+
+
+def clip(router):
+    return router.request(CLIPS, {"model": "ltx", "prompt": "flowers"})
+
+
+def eventually(done, what, timeout=6):
+    deadline = time.monotonic() + timeout
+    while not done():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
+
+
+def at_work(router, model):
+    models = expect_ok(router.request("/v1/models/loaded"))["data"]
+    return any(entry["id"].startswith(model) and entry["state"] == "busy" for entry in models)
+
+
+def waits(router, model, count=1):
+    """Until `count` requests for this model have said in the server's log that they wait for memory."""
+    eventually(lambda: router.log.read_text().count(f"waiting  {model}") >= count, f"{model} does not wait")
+
+
+@contextmanager
+def within(router, limit_gb, runners):
+    """While this runs, the loaded models never count more than the limit, and no more than `runners` processes answer."""
+    over, stop = [], threading.Event()
+
+    def watch():
+        while not stop.wait(0.005):
+            models = expect_ok(router.request("/v1/models/loaded"))["data"]
+            alive = [port for model in RUNNERS for port in router.starts(model)[-1:] if router.healthy(port)]
+            if sum(model["memory_gb"] for model in models) > limit_gb + 0.01 or len(alive) > runners:
+                over.append((models, alive))
+
+    with ThreadPoolExecutor(1) as pool:
+        watching = pool.submit(watch)
+        try:
+            yield
+        finally:
+            stop.set()
+        watching.result()
+    assert not over, over[0]
+
+
+def memory_turns(router):
+    """Each model counts 1.5 GB of 2 GB. A request for another model than the one at work waits for it to finish."""
+    go, finished = lambda name: (router.state / name).touch(), []
+    with ThreadPoolExecutor(8) as pool, within(router, 2, 1):
+        held = pool.submit(picture, router, "until one")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        waiting = [pool.submit(speech, router)]
+        waits(router, VOICE)
+        waiting.append(pool.submit(words, router))
+        waits(router, "whisper")
+        # What can never be answered does not wait.
+        began = time.monotonic()
+        assert expect_error(clip(router), 503)["code"] == "model_not_pulled"
+        expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
+        assert time.monotonic() - began < 1, "a request that cannot be answered waited"
+        # Later requests for the model at work go behind the others.
+        waiting.append(pool.submit(picture, router))
+        time.sleep(0.2)
+        for name, request in zip((VOICE, "whisper", "flux"), waiting):
+            request.add_done_callback(lambda _, name=name: finished.append(name))
+        assert not held.done() and not finished and not router.starts(VOICE)
+        go("one")
+        expect_ok(held.result())
+        waiting[0].result()
+        expect_ok(waiting[1].result())
+        expect_ok(waiting[2].result())
+        assert finished == [VOICE, "whisper", "flux"], finished
+        starts = [len(router.starts(model)) for model in ("flux", VOICE, "whisper")]
+        assert starts == [2, 1, 1], starts
+
+        # A stream is whole before its model gives way.
+        with closing(router.stream("pcm")) as conn:
+            response = conn.getresponse()
+            assert response.read(5) == b"first"
+            waiting = pool.submit(picture, router)
+            waits(router, "flux", 2)
+            time.sleep(0.2)
+            assert not waiting.done()
+            go("release")
+            assert response.read() == b"last"
+        expect_ok(waiting.result())
+    said = [line for line in router.log.read_text().splitlines() if line.startswith("waiting  ")]
+    assert said[0] == f"waiting  {VOICE}:q8_0 for the memory of flux:q8_0", said
+    print("Models that do not fit together took turns, in the order of their requests")
+
+
+def memory_batch(router):
+    """Four models take turns under load, and loading (0.3 s) must not take most of the time. One cannot load at all."""
+    with ThreadPoolExecutor(32) as pool, within(router, 2, 1):
+        ask = {VOICE: lambda: expect_ok(router.request(SPEECH, {"model": VOICE, "input": "work 40"})),
+               "flux": lambda: expect_ok(picture(router, "work 40")), "whisper": lambda: expect_ok(words(router)),
+               "ltx": lambda: expect_error(clip(router), 503)}
+        loads = lambda: sum(len(router.starts(model)) for model in RUNNERS)
+        # Requests that take turns in arriving are answered model by model.
+        together = [pool.submit(ask[model]) for _ in range(6) for model in (VOICE, "flux", "whisper")]
+        for request in together:
+            request.result()
+        assert loads() <= 9, f"{loads()} loads for {len(together)} requests"
+
+        # Nobody waits for longer than the turns of the others take, however many requests these get.
+        before, slowest, served = loads(), dict.fromkeys(ask, 0), dict.fromkeys(ask, 0)
+        until = time.monotonic() + 8
+
+        def user(model):
+            while time.monotonic() < until:
+                began = time.monotonic()
+                ask[model]()
+                slowest[model] = max(slowest[model], time.monotonic() - began)
+                served[model] += 1
+
+        for request in [pool.submit(user, model) for model, users in ((VOICE, 8), ("flux", 4), ("whisper", 1), ("ltx", 1))
+                        for _ in range(users)]:
+            request.result()
+        assert all(served.values()) and max(slowest.values()) < 6, (served, slowest)
+        per_load = (served[VOICE] + served["flux"]) / (loads() - before)
+        assert per_load > 1.5, (served, loads() - before)
+    print(f"answers {served}, slowest {slowest}, {loads() - before} loads")
+
+
+def memory_gone(router):
+    """The limit is two waiting requests. Those that wait for memory count, and leave when their client does."""
+    def left(count):
+        eventually(lambda: router.log.read_text().count("status=499") == count, "a client that left still waits")
+
+    def ask(model, text):
+        conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)
+        conn.request("POST", SPEECH, json.dumps({"model": model, "input": text}), {"Content-Type": "application/json"})
+        return conn
+
+    with ThreadPoolExecutor(4) as pool:
+        held = pool.submit(picture, router, "until one")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        for turn in (1, 2):
+            first = ask(VOICE, "gone")
+            waits(router, VOICE, turn)
+            second = ask(VOICE, "gone too")
+            time.sleep(0.1)
+            for send in (words, picture):  # one that would wait for memory, and one that would wait for its model
+                began = time.monotonic()
+                assert expect_error(send(router), 429)["code"] == "server_overloaded"
+                assert time.monotonic() - began < 0.5
+            first.close()
+            second.close()
+            left(2 * turn)
+        # Nobody waits for memory now, so the model at work goes on with its own requests.
+        queued = pool.submit(picture, router)
+        time.sleep(0.2)
+        (router.state / "one").touch()
+        expect_ok(held.result())
+        expect_ok(queued.result())
+        assert not router.starts(VOICE) and len(router.starts("flux")) == 1, "a client that left had its model loaded"
+        speech(router)
+    print("Clients that left gave up their places")
+
+
+def memory_limit(router):
+    """Requests wait for memory for 1 s here. The image model takes two requests at once."""
+    def refused(asked, *models):
+        began = time.monotonic()
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("POST", SPEECH, json.dumps({"model": asked, "input": "hello"}), {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            error = expect_error((response.status, json.loads(response.read())), 503)
+        assert error["code"] == "memory_busy" and response.getheader("Retry-After") == "1", (error, response.headers)
+        assert all(model in error["message"] for model in models), error
+        return time.monotonic() - began
+
+    def answered_at_once(prompt="kite"):
+        began = time.monotonic()
+        expect_ok(picture(router, prompt))
+        assert time.monotonic() - began < 0.5, "a request for the model at work waited"
+
+    with ThreadPoolExecutor(8) as pool:
+        # A live session lasts as long as its client wants. The others are told so, and all at the same time.
+        with ws_connect(router, f"{ASR}/stream?model=whisper") as (conn, stream):
+            ws_frame(stream)
+            took = [request.result() for request in [pool.submit(refused, VOICE, "whisper") for _ in range(3)]]
+            assert 0.9 < min(took) and max(took) < 2, took
+            ws_send(conn, 1, b"still here")
+            assert ws_frame(stream) == (1, b"still here"), "the session was cut"
+            waiting = pool.submit(picture, router)
+            waits(router, "flux")
+        expect_ok(waiting.result())  # the session ended in time
+
+        held = pool.submit(picture, router, "until two")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        before = router.log.read_text().count(f"waiting  {VOICE}")
+        refusal = pool.submit(refused, VOICE, "flux")
+        waits(router, VOICE, before + 1)
+        time.sleep(0.2)
+        behind = pool.submit(picture, router)
+        time.sleep(0.2)
+        assert not behind.done(), "a later request for the model at work kept the other one waiting"
+        assert refusal.result() < 2
+        expect_ok(behind.result(timeout=0.5))
+        # This picture has outlasted one that waited. It holds up nobody else for the next one.
+        refusal = pool.submit(refused, VOICE, "flux")
+        waits(router, VOICE, before + 2)
+        for _ in range(5):
+            time.sleep(0.1)
+            answered_at_once()
+        refusal.result()
+        # A live session does not hold up the requests beside it either.
+        (router.state / "two").touch()
+        expect_ok(held.result())
+        speech(router)
+    print("Nobody waited for memory longer than the limit, and nobody else had to wait for that")
+
+
+def memory_beside(router):
+    """The video model needs all of the 3 GB. The image model is at work and the speech model stays loaded beside it."""
+    with ThreadPoolExecutor(8) as pool, within(router, 3, 2):
+        first = speech(router)
+        held = pool.submit(picture, router, "until one")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        waiting = pool.submit(clip, router)
+        waits(router, "ltx")
+        for _ in range(20):
+            began = time.monotonic()
+            assert speech(router)["port"] == first["port"], "the speech model was unloaded for one that cannot load yet"
+            assert time.monotonic() - began < 0.5, "a loaded model waited for one that cannot load yet"
+        # It may also make way for a third model, which fits.
+        expect_ok(words(router))
+        assert not waiting.done()
+
+        def talk():
+            while not waiting.done():
+                expect_ok(words(router))
+
+        talking = [pool.submit(talk) for _ in range(3)]
+        time.sleep(0.2)
+        (router.state / "one").touch()
+        expect_ok(held.result())
+        expect_ok(waiting.result(timeout=4))
+        for request in talking:
+            request.result()
+    print("A model that needs all memory got it, and the others worked until its turn came")
+
+
+def memory_shutdown(router):
+    with ThreadPoolExecutor(8) as pool:
+        held = pool.submit(picture, router, "until never")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        waiting = [pool.submit(send, router) for send in (speech, words, clip, picture, speech)]
+        for model in (VOICE, "whisper", "ltx"):
+            waits(router, model)
+        router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        assert router.process.wait(timeout=4) == 130
+        for request in (held, *waiting):
+            try:
+                request.result()
+            except (AssertionError, OSError, http.client.HTTPException):
+                pass
+            else:
+                raise AssertionError("a request was answered after the server stopped")
+    assert not any(router.healthy(port) for model in RUNNERS for port in router.starts(model)), "a runner is left"
+    assert not router.starts(VOICE) and not router.starts("whisper"), "a model was loaded while the server stopped"
+    print("The server stopped at once with requests waiting for memory")
+
+
+def memory_run(router):
+    """`multimodal run` sends its work to the server and waits there like the others."""
+    router.mirror.flow.set()
+    with ThreadPoolExecutor(2) as pool:
+        held = pool.submit(picture, router, "until one")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        waiting = pool.submit(run_command, router)
+        waits(router, "whisper")
+        time.sleep(0.2)
+        assert not waiting.done()
+        (router.state / "one").touch()
+        expect_ok(held.result())
+        port, log = waiting.result()
+    assert [port] == router.starts("whisper") and "did not take it" not in log, log
+    print("run waited for the server's memory")
 
 
 def crash(router):
@@ -1833,6 +2126,13 @@ def main():
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
+        "memory_turns": (memory_turns, ["--max-memory", "2GB"], {"missing": {"ltx"}}),
+        "memory_batch": (memory_batch, ["--max-memory", "2GB"], {"crash": RUNNERS["ltx"]}),
+        "memory_gone": (memory_gone, ["--max-memory", "2GB"], {"queue_limit": 2}),
+        "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"server_config": {"max_inflight": 2}}),
+        "memory_beside": (memory_beside, ["--max-memory", "3GB"], {"video_gb": 2.5}),
+        "memory_shutdown": (memory_shutdown, ["--max-memory", "2GB"], {}),
+        "memory_run": (memory_run, ["--max-memory", "2GB"], {"mirror": True}),
         "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
                                             "--allow-origin", "https://app.example.com:8443"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
@@ -1843,6 +2143,10 @@ def main():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
+    if case == "memory_limit":
+        os.environ["MULTIMODAL_TEST_MEMORY_WAIT"] = "1"
+    if case == "memory_batch":
+        os.environ["MM_SERVE_TEST_LOAD_MS"] = "300"
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:
