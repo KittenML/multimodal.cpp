@@ -1042,8 +1042,8 @@ std::string model_hint(const Catalog& catalog, std::string_view query) {
     if (matches.empty()) add([&](const std::string& name) { return name.starts_with(typed); });
     // A typing slip: the closest names, one letter away, or two in a longer name.
     const std::size_t slips = typed.size() < 4 ? 0 : typed.size() < 6 ? 1 : 2;
-    for (std::size_t far = 1; matches.empty() && far <= slips; ++far)
-      add([&](const std::string& name) { return edits(typed, name) <= far; });
+    for (std::size_t letters = 1; matches.empty() && letters <= slips; ++letters)
+      add([&](const std::string& name) { return edits(typed, name) <= letters; });
     // Another name of the same family, such as kokoro-v1.0: the longest part before a dash that some model has.
     for (auto dash = typed.rfind('-'); matches.empty() && dash != std::string::npos && dash >= 4;
          dash = typed.rfind('-', dash - 1)) {
