@@ -418,32 +418,44 @@ function hear(take, samples, at) { // `at`: seconds already received
 }
 const position = take => live.take === take ? Math.min(take.seconds, Math.max(0, live.ctx.currentTime - live.start)) : now.take === take ? audio.currentTime : 0;
 const playing = take => live.take === take ? live.ctx.state === "running" : now.take === take && !audio.paused;
+async function loadSound(take) { // false when the sound is gone
+  if (now.take === take) return true;
+  const last = now.take, sound = await soundOf(take).catch(() => null);
+  if (!sound) { note("This sound is no longer in the browser."); return false; }
+  audio.pause();
+  URL.revokeObjectURL(now.url);
+  now.take = take;
+  audio.src = now.url = URL.createObjectURL(sound);
+  if (last) mark(last);
+  return true;
+}
 async function play(take, at = 0, paused = false) {
   if (micOpen()) return note("Stop the recording first, then play it.");
   endLive();
   quiet();
-  if (now.take !== take) {
-    const last = now.take, sound = await soundOf(take).catch(() => null);
-    if (!sound) return note("This sound is no longer in the browser.");
-    audio.pause();
-    URL.revokeObjectURL(now.url);
-    now.take = take;
-    audio.src = now.url = URL.createObjectURL(sound);
-    if (last) mark(last);
-  }
+  if (now.take !== take && !await loadSound(take)) return; // no wait when it is loaded, so that a press reaches play()
   if (at !== audio.currentTime) audio.currentTime = at;
   if (paused) return mark(take);
   audio.play().catch(error => { if (error.name === "NotSupportedError") note(`This browser cannot play ${take.format.toUpperCase()}. Save the file instead.`); });
 }
-// The pieces of a stream play only as they are. For another speed a finished result goes on from its file, paused or not.
+// The pieces of a stream play only as they are. For another speed a finished result goes on from its file, paused or
+// not. The pieces stop only once the file is heard, since a browser may refuse to start it without a press.
 async function handOver() {
   const {take} = live;
-  if (!take?.done || audio.defaultPlaybackRate === 1) return;
-  const at = position(take);
-  if (at < take.seconds - .1) await play(take, at, live.ctx.state !== "running"); // at its very end it would start again
+  if (!take?.done || audio.defaultPlaybackRate === 1 || position(take) >= take.seconds - .1) return; // at its very end it would start again
+  if (live.ctx.state !== "running") return play(take, position(take), true);
+  if (!await loadSound(take) || live.take !== take) return; // something else plays now
+  audio.currentTime = position(take);
+  try { await audio.play(); } catch {
+    if (live.take === take) audio.currentTime = 0; // the pieces play on, and the player shows the start when they end
+    return;
+  }
+  if (live.take === take) endLive(); else audio.pause();
 }
 function toggle(take) {
-  if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
+  // Resuming a finished result that is still in pieces: this press can start the file that could not start by itself.
+  if (live.take === take && !playing(take) && take.done && audio.defaultPlaybackRate !== 1) play(take, position(take));
+  else if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
   else if (playing(take)) audio.pause();
   else if (take.done) play(take, now.take === take && !audio.ended ? audio.currentTime : 0);
   else note("It can play again when it is finished.");
@@ -549,7 +561,7 @@ async function speak(text = $("#text").value.trim()) {
     take.took = performance.now() - began;
     take.done = true;
     await keep(take, sound);
-    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive(); else await handOver();
+    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive(); else handOver();
   } catch (error) {
     endLive();
     drop(take);
