@@ -363,6 +363,15 @@ def main(executable):
                 cli("rm", "fixture-two")
                 assert not dest.exists(), "a failed pull kept its claim"
 
+                # `rm` keeps a file that another model's stopped download has, until that model is removed too.
+                stopped = record.with_name("fixture-other--q8_0.unfinished")
+                cli("pull", "fixture-one", token=token)
+                stopped.write_text(json.dumps([asset]), encoding="utf-8")
+                cli("rm", "fixture-one")
+                assert dest.exists() and stopped.exists(), "rm took a file from another model's stopped download"
+                cli("rm", "fixture-other")
+                assert not dest.exists() and not stopped.exists()
+
                 mode = "bad checksum"
                 failure = cli("pull", "fixture-one", token=token, code=3)
                 assert failure.stderr.startswith(f"error: SHA-256 verification failed for '{asset}'\n")

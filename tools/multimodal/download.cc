@@ -18,6 +18,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -240,6 +241,28 @@ std::string verification_stamp(const fs::path& path, const std::string& hash) {
 
 fs::path claim_path(fs::path marker) { return marker.replace_extension(".pull.json"); }
 
+// What a pull that stopped was for. `rm` of another model keeps those files. Not ".json", so no earlier release reads it.
+fs::path unfinished_path(fs::path marker) { return marker.replace_extension(".unfinished"); }
+
+std::string packed_in(const std::string& file);  // the GGUF that a file comes out of, or ""
+
+// The bytes of these files and their packs that are in the cache folder, whole or in part.
+std::map<std::string, std::uintmax_t> on_disk(const fs::path& files_dir, const std::vector<std::string>& files) {
+  std::map<std::string, std::uintmax_t> here;  // by file name, the whole file and its part
+  for (const auto& file : files) {
+    for (const auto& name : {file, packed_in(file)}) {
+      if (name.empty()) continue;
+      std::uintmax_t bytes = 0;
+      for (const auto& path : {files_dir / name, partial_path(files_dir / name)}) {
+        std::error_code gone;
+        if (const auto size = fs::file_size(path, gone); !gone) bytes += size;
+      }
+      if (bytes) here[name] = bytes;
+    }
+  }
+  return here;
+}
+
 // Names the files of a running pull beside the references of finished ones, so `rm` of another model keeps the shared
 // files without waiting for the pull. A claim that a killed process left behind goes with the next pull or rm.
 class Claim {
@@ -263,6 +286,37 @@ class Claim {
 
  private:
   fs::path dir_, path_;
+};
+
+// Records a pull that stops after it added something, so that this is shown and deleted under the model asked for.
+class Unfinished {
+ public:
+  Unfinished(const fs::path& dir, const fs::path& marker, const std::vector<std::string>& files, const std::string& names)
+      : dir_(dir), path_(marker.empty() ? fs::path() : unfinished_path(marker)), files_(files), names_(names),
+        before_(bytes()), unwinding_(std::uncaught_exceptions()) {}
+  ~Unfinished() {
+    if (path_.empty() || std::uncaught_exceptions() <= unwinding_) return;
+    try {
+      if (bytes() <= before_) return;
+      CacheLock lock(refs_lock_path(dir_));
+      write_cache_file(path_, names_);
+    } catch (const std::exception&) {
+    }
+  }
+  Unfinished(const Unfinished&) = delete;
+  Unfinished& operator=(const Unfinished&) = delete;
+
+ private:
+  std::uintmax_t bytes() const {
+    std::uintmax_t sum = 0;
+    for (const auto& [_, size] : on_disk(dir_, files_)) sum += size;
+    return sum;
+  }
+  fs::path dir_, path_;
+  std::vector<std::string> files_;
+  std::string names_;
+  std::uintmax_t before_;
+  int unwinding_;
 };
 
 class Progress {
@@ -1162,14 +1216,17 @@ std::vector<std::string> reference_files(const fs::path& marker) {
   return names;
 }
 
-// The files that other references name: finished pulls of other models and pulls that are running.
-std::set<std::string> other_references(const fs::path& files_dir, const fs::path& marker) {
+// The files that other references name: finished pulls of other models, pulls that are running and, when `stopped`,
+// pulls that did not finish.
+std::set<std::string> other_references(const fs::path& files_dir, const fs::path& marker, bool stopped) {
   std::set<std::string> names;
   const auto refs = files_dir / ".refs";
   if (!fs::exists(refs)) return names;
   const auto claim = marker.empty() ? fs::path() : claim_path(marker);
+  const auto record = marker.empty() ? fs::path() : unfinished_path(marker);
   for (const auto& ref : fs::directory_iterator(refs)) {
-    if (ref.path() == marker || ref.path() == claim || ref.path().extension() != ".json") continue;
+    if (ref.path() == marker || ref.path() == claim || ref.path() == record) continue;
+    if (ref.path().extension() != ".json" && !(stopped && ref.path().extension() == ".unfinished")) continue;
     if (!regular_file(ref.path())) continue;
     std::ifstream input(ref.path());
     const auto shared = json::parse(input, nullptr, false);
@@ -1224,6 +1281,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
     check_disk_space(files_dir, files);
     const Claim claim(files_dir, marker, names, options);
+    const Unfinished unfinished(files_dir, marker, files, names);
     PullResult result;
     std::uint64_t present = 0;
     auto file_options = options;
@@ -1279,7 +1337,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
       // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
       try {
-        const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker);
+        const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker, true);
         for (const auto& file : before) {
           if (kept.contains(file)) continue;
           try {
@@ -1290,6 +1348,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       } catch (const std::exception&) {
       }
       write_cache_file(marker, names);
+      fs::remove(unfinished_path(marker));
     }
     return result;
   } catch (const std::system_error& error) {
@@ -1307,12 +1366,14 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
     std::optional<CacheLock> model_lock;
     if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
     CacheLock lock(refs_lock_path(files_dir), options);
-    auto kept = other_references(files_dir, marker);
+    auto kept = other_references(files_dir, marker, true);
     kept.insert(retain.begin(), retain.end());
     for (const auto& file : files) pinned_hash(file);
     auto all = files;
-    for (auto& file : reference_files(marker))
-      if (std::ranges::find(all, file) == all.end()) all.push_back(std::move(file));
+    const auto record = marker.empty() ? fs::path() : unfinished_path(marker);
+    for (const auto& list : {marker, record})
+      for (auto& file : reference_files(list))
+        if (std::ranges::find(all, file) == all.end()) all.push_back(std::move(file));
     // shortcut: a concurrent rm can remove the same model after pull and before a runner opens its files;
     // add a runner lifetime lease if concurrent removal of active models must be supported.
     std::size_t removed = 0;
@@ -1321,6 +1382,7 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
     if (!marker.empty()) {
       fs::remove(claim);
       fs::remove(marker);
+      fs::remove(record);
     }
     return removed;
   } catch (const std::system_error& error) {
@@ -1330,22 +1392,14 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
 
 std::uintmax_t unfinished_bytes(const fs::path& files_dir, const std::vector<std::string>& files,
                                 const std::string& cache_key) {
-  std::map<std::string, std::uintmax_t> here;  // by file name, the whole file and its part
-  for (const auto& file : files) {
-    for (const auto& name : {file, packed_in(file)}) {
-      if (name.empty()) continue;
-      std::uintmax_t bytes = 0;
-      for (const auto& path : {files_dir / name, partial_path(files_dir / name)}) {
-        std::error_code gone;
-        if (const auto size = fs::file_size(path, gone); !gone) bytes += size;
-      }
-      if (bytes) here[name] = bytes;
-    }
-  }
-  if (here.empty()) return 0;
   try {
+    const auto marker = marker_path(files_dir, cache_key);
+    // Only a model that was asked for: models share files, and another one's download is not this one's.
+    if (!fs::exists(unfinished_path(marker)) && !fs::exists(claim_path(marker))) return 0;
+    const auto here = on_disk(files_dir, files);
+    if (here.empty()) return 0;
     CacheLock lock(refs_lock_path(files_dir));
-    const auto kept = other_references(files_dir, marker_path(files_dir, cache_key));
+    const auto kept = other_references(files_dir, marker, false);
     std::uintmax_t left = 0;
     for (const auto& [name, bytes] : here) {
       if (!kept.contains(name) && std::ranges::none_of(kept, [&](const auto& other) { return packed_in(other) == name; }))
@@ -1353,7 +1407,7 @@ std::uintmax_t unfinished_bytes(const fs::path& files_dir, const std::vector<std
     }
     return left;
   } catch (const std::exception&) {
-    return 0;  // another model's record cannot be read, so nothing is offered
+    return 0;  // a record cannot be read, so nothing is offered
   }
 }
 

@@ -17,7 +17,7 @@ Object.assign(globalThis, {
   grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawStage, pickModel, pickSize, unref} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawStage, pickModel, pickSize, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -89,3 +89,26 @@ cancelAll();
 assert.equal(back[0], "a boat");
 assert.deepEqual(S.takes.map(t => t.kind), ["video"]);
 assert.equal(element.hidden, true);
+
+// "Edit" on a result made from a very wide picture: the size still goes back when that picture is removed.
+globalThis.OffscreenCanvas = class {
+  getContext() { return {drawImage() {}}; }
+  async convertToBlob() { return new Blob(["x"], {type: "image/png"}); }
+};
+S.models.set(klein.id, klein);
+S.takes = [];
+await attach();
+Object.assign(S, {picked: {}, runOn: {}});
+Object.assign(globalThis, {params: () => ({width: S.values[klein.id].width, height: S.values[klein.id].height}), useDevice: async () => {}, has: () => true, note() {}});
+element.value = "a tall tree";
+await create();
+const made = S.takes.at(-1);
+assert.deepEqual([made.set.width, made.set.height], [1024, 64]);
+unref("image", "image", 0); // the next work starts clean
+drawRefs(klein);
+usePicture(made, "edit");
+await new Promise(setImmediate);
+assert.deepEqual(S.values[klein.id], {width: 1024, height: 64});
+unref("image", "image", 0);
+drawRefs(klein);
+assert.deepEqual(S.values[klein.id], {});
