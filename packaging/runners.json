@@ -1234,6 +1234,21 @@
         ],
         "sdk_dirs": ["${sdk}/lite"]
       },
+      "kyutai": {
+        "models": ["kyutai"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/sentencepiece"],
+          ["git", "-C", "${downloads}/sentencepiece", "fetch", "--depth", "1", "https://github.com/google/sentencepiece.git", "31646a467d2051eb904e0b45de3a73e91fe1c1e3"],
+          ["git", "-C", "${downloads}/sentencepiece", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/sentencepiece", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DSPM_BUILD_TEST=OFF", "-DSPM_ENABLE_SHARED=OFF", "-DSPM_ENABLE_TCMALLOC=OFF", "-DCMAKE_EXE_LINKER_FLAGS=-llog", "-DCMAKE_INSTALL_PREFIX=${sdk}"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/sentencepiece"],
+          ["cmake", "-E", "copy", "${downloads}/sentencepiece/LICENSE", "${sdk}/share/licenses/sentencepiece"]
+        ],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;kyutai", "-DMM_SPM_INCLUDE=${sdk}/include", "-DMM_SPM_LIB=${sdk}/lib/libsentencepiece.a"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+      },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;vieneu", "-DMM_VIENEU_SEAG2P_DIR=${sdk}/sea-g2p"],

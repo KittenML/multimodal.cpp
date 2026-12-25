@@ -1,8 +1,8 @@
-# models/kyutai/cpu: Kyutai TTS 1.6B on x86-64 AVX2/FMA CPUs, pure C++ (no torch, no Python).
+# models/kyutai/cpu: Kyutai TTS 1.6B on x86-64 AVX2/FMA and arm64 NEON CPUs, pure C++ (no torch, no Python).
 # Selected by the models/kyutai dispatcher for non-GPU builds; defines the OBJECT library mm_model_kyutai and the
 # single MM_DECLARE_PLUGINS(kyutai) for this build (plugin "kyutai", lanes.json backend "kyutai-cpu").
-if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-  message(FATAL_ERROR "models/kyutai/cpu needs an x86-64 AVX2/FMA target")
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$" AND NOT ANDROID_ABI STREQUAL "arm64-v8a")
+  message(FATAL_ERROR "models/kyutai/cpu needs an x86-64 AVX2/FMA or an arm64 target")
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/engine.cmake")
 add_library(mm_model_kyutai OBJECT plugin_cpu.cc)

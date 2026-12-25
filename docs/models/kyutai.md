@@ -11,7 +11,7 @@ multimodal serve --device cpu
 
 ### Text to speech
 
-Send a complete prompt to the Linux x86-64 CPU pack.
+Send a complete prompt to the CPU pack, on Linux x86-64 or an Android phone.
 
 ```sh
 multimodal run kyutai 'Hello there.' -o speech.wav
@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voice
 
-The Linux x86-64 CPU pack includes the CC0 `0a67` voice.
+The CPU pack includes the CC0 `0a67` voice.
 
 ```sh
 multimodal run kyutai 'Hello there.' --voice 0a67 -o speech.wav
@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-The Linux x86-64 CPU pack reads English and French. Use text in the language you want.
+The CPU pack reads English and French. Use text in the language you want.
 
 ```sh
 multimodal run kyutai 'Bonjour, comment allez-vous ?' --voice 0a67 -o french.wav
@@ -56,7 +56,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-The Linux x86-64 CPU pack emits raw 24 kHz PCM as it generates speech.
+The CPU pack emits raw 24 kHz PCM as it generates speech.
 
 ```sh
 multimodal run kyutai 'Bonjour, comment allez-vous ?' --voice 0a67 --stream -o french.pcm
@@ -71,6 +71,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precision and memory
 
-The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length.
+The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length. On an Android phone, one sentence peaks at about 5.6 GB.
 
 [Build from source](../build.md#development-builds).
