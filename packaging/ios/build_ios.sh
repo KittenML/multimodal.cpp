@@ -244,7 +244,7 @@ whisper)
   # padded to 64 (masked) so Metal takes its tensor-API kernel; Metal copies into a contiguous dst skip the index
   # divisions (encoder K/V into kv_pad); with automatic language the first window reuses the encoding of the language probe;
   # a window at the token limit is decoded again only if its text repeats. Fail loudly if a patch does not apply.
-  for p in whisper_mapped_weights whisper_encoder_fa_pad whisper_metal_cpy_contig whisper_reuse_language_encoding whisper_token_limit; do
+  for p in whisper_mapped_weights whisper_encoder_fa_pad whisper_metal_cpy_contig whisper_reuse_language_encoding whisper_token_limit whisper_dtw_per_call; do
     git -C "$S/whisper" apply --reverse --check "$repo/tools/$p.patch" 2>/dev/null ||
       git -C "$S/whisper" apply "$repo/tools/$p.patch"
   done
