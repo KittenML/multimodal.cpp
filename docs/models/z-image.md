@@ -1,7 +1,7 @@
 # Z-Image Turbo
 
 Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
-and on x86-64 CPUs. The release packages include it for x86-64 Linux.
+and on x86-64 and ARM64 CPUs. The release packages include it for x86-64 and ARM64 Linux.
 
 ## Run it
 
@@ -74,4 +74,4 @@ than the size, the server says so in its log. On a CPU the option does nothing.
   and `q4_k` (14 GiB) leave room for other programs.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
 - `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
-- macOS, Arm Linux and Windows packages do not include it yet.
+- macOS and Windows packages do not include it yet.
