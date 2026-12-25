@@ -60,7 +60,8 @@
       ],
       "cpu_platforms": [
         "linux-x86_64",
-        "android-arm64"
+        "android-arm64",
+        "linux-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -90,7 +91,8 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "android-arm64"
+        "android-arm64",
+        "linux-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -120,7 +122,8 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "android-arm64"
+        "android-arm64",
+        "linux-arm64"
       ],
       "backend_platforms": {
         "cuda": [
