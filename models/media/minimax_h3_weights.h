@@ -76,6 +76,8 @@ class MiniMaxH3Weights {
   // pack: which of the selected tensors are copied in the form of packed().
   void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
            bool narrow = false, const std::function<bool(std::string_view)>& pack = {});
+  // The tensors of the last pin() come from the file again, and their page-locked memory is free.
+  void unpin();
   // Type, shape and size of a tensor for the block kernels (gpu_block.h): a BF16 matrix has 13 bits for each value there
   // (packed_weights.h). `data` stays that of the source. Every other tensor stays as it is.
   static MiniMaxH3Weight packed(const MiniMaxH3Weight& source);

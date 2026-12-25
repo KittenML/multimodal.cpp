@@ -329,11 +329,20 @@ class MiniMaxH3Weights::Mapping {
       base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
       fill(base);
     }
+    unpinned_.clear();
     for (const auto& [weight, form, offset] : places) {
+      unpinned_.emplace_back(weight, *weight);
       *weight = form;
       weight->data = base + offset;
       if (narrow && weight->type == GGML_TYPE_F32) weight->type = GGML_TYPE_BF16, weight->bytes /= 2;
     }
+  }
+
+  void unpin() {
+    for (const auto& [weight, original] : unpinned_) *weight = original;
+    unpinned_.clear();
+    registered_.reset();
+    pinned_.reset();
   }
 
   bool mapped(const MiniMaxH3Weight& weight) const { return shard_of(weight.data) != nullptr; }
@@ -441,6 +450,7 @@ class MiniMaxH3Weights::Mapping {
   }
 
   std::vector<std::unique_ptr<Shard>> shards_;
+  std::vector<std::pair<MiniMaxH3Weight*, MiniMaxH3Weight>> unpinned_;  // what pin() changed, as it was
   // Page-locked weights: registered_, or pinned_ where the system cannot lock existing memory.
   std::unique_ptr<ggml_context, decltype(&ggml_free)> arena_{nullptr, ggml_free};
   std::unique_ptr<RegisteredMemory> registered_;
@@ -465,6 +475,7 @@ void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::fu
                            bool huge_pages, bool narrow, const std::function<bool(std::string_view)>& pack) {
   mapping_->pin(pinned_host, selected, huge_pages, narrow, pack);
 }
+void MiniMaxH3Weights::unpin() { mapping_->unpin(); }
 MiniMaxH3Weight MiniMaxH3Weights::packed(const MiniMaxH3Weight& source) {
   auto result = source;
   if (source.type != GGML_TYPE_BF16 || source.dimensions != 2 || source.shape[1] < 2 || source.shape[0] % kPackedValues) return result;

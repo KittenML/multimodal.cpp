@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 
 namespace vc {
@@ -119,12 +120,18 @@ class MiniMaxH3Backend final : public Backend {
     if (settings.at("guidance_scale") != 1.0) return invalid("guidance_scale", "the released MiniMax-H3-Image model uses guidance scale 1");
     if (!settings.at("negative_prompt").get_ref<const std::string&>().empty())
       return invalid("negative_prompt", "the released MiniMax-H3-Image model accepts one prompt");
+    if (const auto& pack = settings.at("pack_weights"); pack != "auto" && pack != "on" && pack != "off")
+      return invalid("pack_weights", "expected auto, on or off");
+    if (settings.at("pack_weights") == "on" && !runtime_.can_pack())
+      return invalid("pack_weights", "only bf16 weights on an NVIDIA GPU can be packed");
     return {};
   }
 
   json run(const MediaParams& request, const json& settings) {
     runtime_.clear_cancel();
     worker_.interrupt_if_cancelled();
+    const auto& pack = settings.at("pack_weights");
+    runtime_.pack_weights(pack == "auto" ? std::nullopt : std::optional(pack == "on"));
     const auto prepared = media::minimax_h3_prepare(tokenizer_, request.prompt, request.image_references,
                                                     settings.at("height").get<int64_t>(), settings.at("width").get<int64_t>(),
                                                     settings.at("min_generation_area").get<int64_t>());
@@ -142,6 +149,7 @@ class MiniMaxH3Backend final : public Backend {
     const auto png = encode_png(image, settings.at("height").get<size_t>(), settings.at("width").get<size_t>());
     auto effective = settings;
     effective.update(identity_);
+    effective.erase("pack_weights");  // the image is the same
     effective["model"] = name_;
     effective["steps_run"] = 6;
     return {{"image_b64", base64(png)}, {"format", "png"}, {"effective", std::move(effective)}, {"cache", json::array()}};
@@ -154,7 +162,7 @@ class MiniMaxH3Backend final : public Backend {
   fs::path noise_fixtures_;
   json identity_{{"model_revision", kRevision}, {"dtype", "bf16"}, {"quant", "none"}};
   json defaults_{{"width", 2048}, {"height", 2048}, {"steps", 6}, {"seed", 42}, {"guidance_scale", 1.0},
-                 {"min_generation_area", 2048 * 2048}, {"negative_prompt", ""}};
+                 {"min_generation_area", 2048 * 2048}, {"negative_prompt", ""}, {"pack_weights", "auto"}};
   media::MiniMaxH3ImageRuntime runtime_;
   BufferedMediaQueue worker_;
 };
