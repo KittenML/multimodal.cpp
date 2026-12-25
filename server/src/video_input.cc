@@ -106,6 +106,8 @@ struct Input {
     if (std::strcmp(demuxer, "mov") == 0) {
       av_dict_set(&options, "enable_drefs", "0", 0);
       av_dict_set(&options, "use_mfra_for", "0", 0);  // the other index that leads elsewhere in the file
+      // FFmpeg reads a chapter track once for each time it is listed; every pass after the first is quadratic in length.
+      av_dict_set(&options, "ignore_chapters", "1", 0);
     }
     const int status = avformat_open_input(&format, "", av_find_input_format(demuxer), &options);  // frees on failure
     av_dict_free(&options);

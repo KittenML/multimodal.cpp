@@ -370,6 +370,14 @@ static void video_input_header_test() {
     CHECK(refused(in_header(mp4, box(composition ? "ctts" : "sbgp", be(0, 4) + (composition ? "" : "sync") + be(1, 4) +
                                                                         be(1'000'000'000, 4) + be(1, 4)))));
 
+  // Chapters are not read, however often a track is listed for them: here the sound, which would become their titles.
+  std::string listed = mp4;
+  const size_t header = listed.rfind("moov") - 4, picture = listed.find("trak", header) - 4;
+  const std::string chapters = box("tref", box("chap", be(2, 4) + be(2, 4)));
+  listed.insert(picture + read_be32(listed, picture), chapters);
+  for (const size_t at : {header, picture}) listed.replace(at, 4, be(read_be32(listed, at) + chapters.size(), 4));
+  CHECK(vc::decode_source_video(listed, {}, source).empty() && !source.pcm.empty());
+
   // A fragmented file reads the same with a segment index as without one.
   Remux fragmented;
   fragmented.movflags = "frag_keyframe+empty_moov+default_base_moof";

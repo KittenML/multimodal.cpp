@@ -1,5 +1,6 @@
 // An uploaded video, decoded in memory for video editing. The bytes are untrusted: MP4, MOV, MKV and WebM only, a fixed
-// list of codecs, no other file or protocol is ever opened, and size, length, sound, memory and time are bounded.
+// list of codecs, no other file or protocol is ever opened, and size, length and sound are bounded. Time and memory are
+// not: a crafted file may make FFmpeg spend more of both than the checks here know of.
 #pragma once
 
 #include <algorithm>
