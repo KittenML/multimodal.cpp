@@ -179,6 +179,15 @@ Model load_model(const std::filesystem::path& path) {
           it != precision.cuda_min_compute_capability_by_platform.end())
         precision.cuda_min_compute_capability = it->second;
     }
+    if (const auto* field = "cuda_default_max_compute_capability_by_platform"; entry.contains(field)) {
+      const auto& capabilities = entry.at(field);
+      if (!capabilities.is_object() || capabilities.empty())
+        throw std::runtime_error(std::string(field) + " must map platforms to [major, minor]");
+      for (const auto& [platform, capability] : capabilities.items()) {
+        const auto newest = cuda_floor(capability);
+        if (platform == cpu_platform()) precision.cuda_default_max_compute_capability = newest;
+      }
+    }
     if (entry.contains("rocm_gfx")) {
       precision.rocm_gfx = entry.at("rocm_gfx").get<std::vector<std::string>>();
       const auto valid = [](const std::string& gfx) {

@@ -6,12 +6,13 @@ from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
+from package_runtime import prepare_runtimes
 from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, ios_runners, needs_espeak, only_runners, package,
-                             package_models,
-                             prune_catalog)
+                             package_models, prune_catalog)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
@@ -188,3 +189,12 @@ for option in ("assemble", "export_runners"):
 page = (ROOT / "docs/build.md").read_text(encoding="utf-8")
 missing = sorted({name for runners in platforms.values() for name in runners if f"| `{name}` |" not in page})
 assert not missing, f"docs/build.md, Smaller builds, lacks {missing}"
+
+# On Windows the packager needs the folders release_windows_deps.ps1 prepares, and says so.
+with mock.patch("platform.system", return_value="Windows"):
+    try:
+        prepare_runtimes(Path("cache"), Path("stage"), None, {}, None)
+    except ValueError as error:
+        assert "release_windows_deps.ps1 -RuntimeFiles" in str(error), error
+    else:
+        raise AssertionError("missing runtime folders were accepted")
