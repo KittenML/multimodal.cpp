@@ -79,7 +79,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Audio guidance
 
-For `ltx-2.5`, use ROCm for audio guidance: its CUDA audio guidance failed validation. `ltx-2.5-distilled` takes audio on NVIDIA cards ([below](#fast-version-distilled)). Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
+For `ltx-2.5`, use ROCm for audio guidance: its CUDA audio guidance failed validation. `ltx-2.5-distilled` takes audio too ([below](#fast-version-distilled)). Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --device rocm:0 --set audio_start_time=0.25 --in audio=beat.wav -o audio-guided.mp4
@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes clips with sound from text, a first frame, a last frame or both, or your own audio, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm and on x86-64 Linux CPUs, makes clips with sound from text, a first frame, a last frame or both, or your own audio, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -139,7 +139,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < 
   | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
 ```
 
-Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried on a 48 GB card under Linux. The Windows package has it too, but it has not been run on Windows, and it has not been tried on a 24 GB card.
+Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on a 48 GB NVIDIA card, a Radeon RX 7900 XTX and a server CPU. The Windows package has it too, but it has not been run on Windows, and it has not been tried on a 24 GB NVIDIA card.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o fast-audio.mp4
@@ -153,7 +153,7 @@ jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > fast-audio.mp4
 ```
 
-`q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor, and needs about 29 GB of free memory with `q8_0` and 52 GB with `bf16`. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 
