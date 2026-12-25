@@ -30,14 +30,33 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 ## Smaller builds
 
-Build a package with just the engine you need. Start with:
+One line builds and installs just what you need, on Linux and Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --only kokoro
+export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+`kokoro` can be any runner from the table below or any model name. The script builds from `main`; put a branch, tag or commit after the names to build that instead. It replaces what was installed before, and keeps its sources in `~/.cache/multimodal-build` so a rerun is quicker. Allow 10 GB of free disk, or 30 GB for a GPU.
+
+| Computer | Needs |
+|---|---|
+| Linux CPU, x86-64 | Ubuntu 24.04 or Debian 13 |
+| Linux ARM64 and Raspberry Pi | Ubuntu 24.04 or Raspberry Pi OS 13 |
+| NVIDIA or AMD (Linux x86-64) | The GPU driver, plus Docker or an installed CUDA 12 or ROCm toolkit |
+| Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew |
+
+It lists any missing build tools and installs them with `apt-get` or `brew`. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
+
+To build the archive yourself instead, start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
 cd multimodal.cpp
 ```
 
-Then run the command for your hardware. `kokoro` can be any runner from the table below or any model name.
+Then run the command for your hardware.
 
 ```sh
 # Linux CPU (Ubuntu 24.04 or Debian 13)
