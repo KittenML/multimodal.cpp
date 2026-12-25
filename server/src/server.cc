@@ -67,6 +67,7 @@
 #include "png_encode.h"
 #endif
 #include "util.h"
+#include "speakers.h"
 #include "subtitles.h"
 #include "voice_detector.h"
 #include "realtime.h"
@@ -209,6 +210,9 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   json asr_segments_ = json::array();
   std::vector<vc::AudioPiece> asr_pauses_;  // for srt and vtt
   bool want_words_ = false, want_segments_ = false;
+  // Speaker turns that came with a recording: the transcript says who said what.
+  bool labelled_ = false, label_words_ = false;  // label_words_: the model times words, so use them
+  std::vector<vc::SpeakerTurn> turns_;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
     uint64_t id = 0;
@@ -991,6 +995,8 @@ void HttpSession::transcriptions() {
   asr_stream_ = false;
   want_words_ = false;
   want_segments_ = false;
+  labelled_ = label_words_ = false;
+  turns_.clear();
   for (auto& part : parts) {
     if (part.name == "file") files.push_back(std::move(part));
     else if (part.name == "model") p.model = part.data;
@@ -1019,6 +1025,25 @@ void HttpSession::transcriptions() {
                                              "vad must be true or false (1 or 0)", "vad"));
     }
     else if (part.name == "stream") asr_stream_ = part.data == "true" || part.data == "1";
+    else if (part.name == "speaker_turns") {  // {"words": bool, "turns": [{"speaker", "start", "end"}]}, from the router
+      const auto given = json::parse(part.data, nullptr, false);
+      // Each word is matched against each turn, so the count is bounded: far above a turn a second for four hours.
+      bool valid = given.is_object() && given.contains("turns") && given["turns"].is_array() &&
+                   given["turns"].size() <= 50000 &&
+                   (!given.contains("words") || given["words"].is_boolean());
+      for (size_t i = 0; valid && i < given["turns"].size(); ++i) {
+        const auto& turn = given["turns"][i];
+        valid = turn.is_object() && turn.contains("speaker") && turn["speaker"].is_string() && turn.contains("start") &&
+                turn["start"].is_number() && turn.contains("end") && turn["end"].is_number() &&
+                turn["end"].get<double>() >= turn["start"].get<double>();
+        if (valid) turns_.push_back({turn["start"].get<double>(), turn["end"].get<double>(), turn["speaker"].get<std::string>()});
+      }
+      if (!valid)
+        return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                          "speaker_turns must list each turn's speaker, start and end", "speaker_turns"));
+      labelled_ = true;
+      label_words_ = given.value("words", false);
+    }
     else if (part.name == "timestamp_granularities[]" || part.name == "timestamp_granularities") {
       want_words_ |= part.data == "word";
       want_segments_ |= part.data == "segment";
@@ -1046,6 +1071,9 @@ void HttpSession::transcriptions() {
                                       "response_format must be json, text, verbose_json, srt or vtt", "response_format"));
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
+  if (labelled_ && (asr_stream_ || files.size() > 1))
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                      "speaker labels need one whole recording, without stream", "speaker_turns"));
   if (files.size() > 1) {
     if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -1101,9 +1129,9 @@ void HttpSession::transcriptions() {
 void HttpSession::transcribe(vc::AsrParams p) {
   p.sample_rate = 16000;
   p.request_id = rid_;
-  p.word_timestamps = want_words_;
-  p.segment_timestamps = want_words_ || want_segments_ || asr_format_ == "verbose_json" || asr_format_ == "srt" ||
-                         asr_format_ == "vtt";
+  p.word_timestamps = want_words_ || label_words_;
+  p.segment_timestamps = want_words_ || want_segments_ || labelled_ || asr_format_ == "verbose_json" ||
+                         asr_format_ == "srt" || asr_format_ == "vtt";
   p.partial_text = asr_stream_;
   audio_s_ = double(p.pcm.size()) / p.sample_rate;
   // A long recording gets at least its own length.
@@ -1591,6 +1619,11 @@ void HttpSession::deliver_done(int status, json info) {
       const std::string text = info.value("text", "");
       std::string body, ctype = "application/json";
       json segs = info.contains("segments") ? info["segments"] : asr_segments_;
+      if (labelled_) {
+        json words = info.value("words", json::array());
+        vc::label_speakers(segs, words, turns_, info.value("segment_words", json()));
+        if (!words.empty()) info["words"] = std::move(words);
+      }
       if (sse_) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
@@ -1607,7 +1640,7 @@ void HttpSession::deliver_done(int status, json info) {
       }
       if (asr_format_ == "text") {
         ctype = "text/plain; charset=utf-8";
-        body = text + "\n";
+        body = (turns_.empty() ? text : vc::speaker_lines(segs)) + "\n";
       } else if (asr_format_ == "verbose_json") {
         json out = {{"task", "transcribe"}, {"language", info.value("language", "")},
                     {"duration", info.value("duration", audio_s_)}, {"text", text}, {"segments", segs}};
@@ -1628,10 +1661,18 @@ void HttpSession::deliver_done(int status, json info) {
             double end = words[k].value("end", 0.0);
             // A word that ends where it starts would never show.
             if (end <= start) end = next > start ? std::min(start + 0.2, next) : start + 0.2;
-            lines.push_back({start, end, words[k].value("word", "")});
+            const auto who = words[k].value("speaker", "");
+            lines.push_back({start, end, (who.empty() ? "" : who + ": ") + words[k].value("word", "")});
           }
-        else
+        else if (segs.empty() || !segs[0].contains("speaker"))
           lines = vc::subtitle_lines(segs, asr_pauses_);
+        else
+          // Segment by segment, so that one subtitle never holds two speakers. A diarizer's text is the name already.
+          for (const auto& segment : segs)
+            for (auto& line : vc::subtitle_lines(json::array({segment}), asr_pauses_)) {
+              if (!turns_.empty()) line.text = segment.value("speaker", "") + ": " + line.text;
+              lines.push_back(std::move(line));
+            }
         for (const auto& line : lines) {
           if (!vtt) body += std::to_string(i++) + "\n";
           body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n";
@@ -1645,6 +1686,7 @@ void HttpSession::deliver_done(int status, json info) {
         }
       } else {
         json out = {{"text", text}};
+        if (labelled_) out["segments"] = segs;
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       }

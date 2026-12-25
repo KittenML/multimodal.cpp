@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv", "mpeg", "mpga"], "main": true}},
   "params": {
     "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low"], "server": "control.latency"},
     "attention": {"type": "enum", "values": ["flash", "exact"], "server": "control.attention"},
