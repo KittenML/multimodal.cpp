@@ -120,6 +120,10 @@ GAPS = {
 
     ("macos-arm64-metal", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-metal", "flux-2-klein-4b", "nvfp4"),
+    ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
+    ("macos-arm64-metal", "flux-2-klein-4b", "q2_k"),
+    ("macos-arm64-metal", "flux-2-klein-4b", "q3_k"),
+    ("macos-arm64-metal", "flux-2-klein-4b", "q4_0"),
 
     ("macos-arm64-metal", "indic-conformer-nemo-hi", "f32"),
 
@@ -149,6 +153,8 @@ GAPS = {
     ("macos-arm64-metal", "nemotron-3-diarization", "bf16"),
     ("macos-arm64-metal", "nemotron-3-diarization", "f16"),
     ("macos-arm64-metal", "nemotron-3-diarization", "q8_0"),
+    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f16"),
+    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),
 
 
     ("macos-arm64-metal", "vieneu-v3-turbo", "int8"),
@@ -157,6 +163,9 @@ GAPS = {
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f32"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "bf16"),
+    ("macos-arm64-metal", "z-image-turbo", "bf16"),
+    ("macos-arm64-metal", "z-image-turbo", "f16"),
+    ("macos-arm64-metal", "z-image-turbo", "f32"),
 
 
     ("macos-arm64-cpu", "ast-audioset", "f32"),
@@ -185,6 +194,10 @@ GAPS = {
 
     ("macos-arm64-cpu", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "nvfp4"),
+    ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
+    ("macos-arm64-cpu", "flux-2-klein-4b", "q2_k"),
+    ("macos-arm64-cpu", "flux-2-klein-4b", "q3_k"),
+    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_0"),
 
     ("macos-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
 
@@ -219,6 +232,9 @@ GAPS = {
     ("macos-arm64-cpu", "nemotron-3.5-asr-streaming", "f16"),
     ("macos-arm64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
     ("macos-arm64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f16"),
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
 
 
     ("macos-arm64-cpu", "vieneu-v3-turbo", "int8"),
@@ -227,6 +243,9 @@ GAPS = {
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "bf16"),
+    ("macos-arm64-cpu", "z-image-turbo", "bf16"),
+    ("macos-arm64-cpu", "z-image-turbo", "f16"),
+    ("macos-arm64-cpu", "z-image-turbo", "f32"),
 
 
     ("windows-x64-cpu", "ast-audioset", "f32"),
