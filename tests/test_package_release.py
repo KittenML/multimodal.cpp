@@ -163,7 +163,7 @@ for only in ("whisper, kokoro", "whisper-turbo:q4_k,kokoro"):
     picked = only_runners(iphone, only, "ios-arm64-metal")
     assert archive_basename("v1", "ios-arm64", picked, False, only) == "multimodal-v1-ios-arm64-kokoro+whisper", only
 assert archive_basename("v1", "ios-arm64", iphone, False, None) == "multimodal-v1-ios-arm64"
-ios = dict(platform="ios-arm64", backend="metal", only="nope", kitten=False, runners=None, assemble=None,
+ios = dict(platform="ios-arm64", backend="metal", version="v1", only="nope", kitten=False, runners=None, assemble=None,
            export_runners=None, glibc_floor=None, vck_sdk=None, vck_only=False)
 for wrong, message in ((dict(backend="cpu"), "ios-arm64 is built for Metal"),
                        (dict(only=None, runners="whisper"), "ios-arm64 is built as one app")):
