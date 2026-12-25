@@ -17,7 +17,7 @@ target_compile_features(mm_kyutai_cpu_engine PUBLIC cxx_std_17)
 # fp-contract off: no compiler-fused multiply-adds outside the explicit FMA kernels (matches the reference's rounding
 # in RoPE, norms and elementwise ops). x86-64 uses AVX2/FMA; arm64 runs the same kernels on NEON
 # (kernels/cpu/kyutai/avx2_neon.h).
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" OR ANDROID_ABI STREQUAL "arm64-v8a")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" OR ANDROID_ABI STREQUAL "arm64-v8a")
   target_compile_options(mm_kyutai_cpu_engine PRIVATE -O3 -ffp-contract=off -fno-math-errno)
 elseif(MSVC)
   target_compile_options(mm_kyutai_cpu_engine PRIVATE /O2 /arch:AVX2 /fp:strict)

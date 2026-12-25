@@ -542,7 +542,6 @@ GAPS = {
 
     ("android-arm64", "kitten-tts-2-gguf", "ternary"),
 
-
     ("android-arm64", "ltx-2.5-distilled", "bf16"),
     ("android-arm64", "ltx-2.5-distilled", "q8_0"),
 
