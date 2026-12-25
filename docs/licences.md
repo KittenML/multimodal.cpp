@@ -16,6 +16,9 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
 | Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
 | Moonshine Streaming | [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/tree/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a) | Open download |
+| GigaAM v3 | [MIT](https://huggingface.co/ai-sage/GigaAM-v3/tree/7655ad717f8122257385bb4b2f373db3697e8680) | Open download |
+| GigaAM v4 | [MIT](https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96) | Open download |
+| GigaAM Multilingual v2 | [MIT](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2/tree/c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8) | Open download |
 | Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |

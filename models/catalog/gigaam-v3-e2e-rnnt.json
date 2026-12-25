@@ -1,0 +1,291 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "gigaam-v3-e2e-rnnt",
+  "aliases": [
+    "gigaam-v3"
+  ],
+  "name": "GigaAM v3 E2E RNN-T",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "gigaam-v3-e2e-rnnt",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ai-sage/GigaAM-v3/tree/7655ad717f8122257385bb4b2f373db3697e8680",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav",
+        "mp3",
+        "flac",
+        "opus",
+        "aac",
+        "m4a",
+        "ogg"
+      ],
+      "main": true,
+      "max_items": 16
+    }
+  },
+  "params": {
+    "language": {
+      "type": "enum",
+      "values": [
+        "ru"
+      ],
+      "default": "ru",
+      "flag": "--language",
+      "server": "language"
+    },
+    "timestamps": {
+      "type": "enum",
+      "values": [
+        "word",
+        "segment"
+      ],
+      "server": "timestamp_granularities[]"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
+    },
+    "strict_limit_duration": {
+      "type": "float",
+      "min": 12,
+      "max": 30,
+      "default": 30,
+      "server": "control.strict_limit_duration"
+    },
+    "merge_gap": {
+      "type": "float",
+      "min": 0,
+      "max": 5,
+      "default": 0.7,
+      "server": "control.merge_gap"
+    },
+    "pad": {
+      "type": "float",
+      "min": 0,
+      "max": 2,
+      "default": 0.2,
+      "server": "control.pad"
+    },
+    "threshold": {
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "server": "control.threshold"
+    },
+    "neg_threshold": {
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "default": 0.35,
+      "server": "control.neg_threshold"
+    },
+    "min_speech_duration": {
+      "type": "float",
+      "min": 0,
+      "max": 5,
+      "default": 0.1,
+      "server": "control.min_speech_duration"
+    },
+    "min_silence_duration": {
+      "type": "float",
+      "min": 0,
+      "max": 5,
+      "default": 0.1,
+      "server": "control.min_silence_duration"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "txt",
+      "json",
+      "verbose_json",
+      "srt",
+      "vtt"
+    ],
+    "default": "txt",
+    "stream": true
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "gigaam-v3-e2e-rnnt",
+        "backend": "multimodal",
+        "pack": "$file:GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-f32.gguf",
+        "revision": "7655ad717f8122257385bb4b2f373db3697e8680",
+        "dtype": "f32",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {
+          "cuda": {
+            "max_inflight": 256
+          },
+          "rocm": {
+            "max_inflight": 256
+          }
+        }
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "gigaam-v3-e2e-rnnt",
+        "backend": "multimodal",
+        "pack": "$file:GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-bf16.gguf",
+        "revision": "7655ad717f8122257385bb4b2f373db3697e8680",
+        "dtype": "bf16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {
+          "cuda": {
+            "max_inflight": 256
+          },
+          "rocm": {
+            "max_inflight": 256
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "gigaam-v3-e2e-rnnt",
+        "backend": "multimodal",
+        "pack": "$file:GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-f16.gguf",
+        "revision": "7655ad717f8122257385bb4b2f373db3697e8680",
+        "dtype": "f16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {
+          "cuda": {
+            "max_inflight": 256
+          },
+          "rocm": {
+            "max_inflight": 256
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-q8_0.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "gigaam-v3-e2e-rnnt",
+        "backend": "multimodal",
+        "pack": "$file:GigaAM-v3-GGUF/gigaam-v3-e2e-rnnt-q8_0.gguf",
+        "revision": "7655ad717f8122257385bb4b2f373db3697e8680",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "cpu_max_inflight": 8,
+        "$backend": {
+          "cuda": {
+            "max_inflight": 256
+          },
+          "rocm": {
+            "max_inflight": 256
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "long_audio": "now",
+    "timestamps": "now",
+    "stream": "now",
+    "vad": "now",
+    "batch": "now"
+  }
+}

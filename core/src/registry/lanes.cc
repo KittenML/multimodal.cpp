@@ -208,6 +208,15 @@ const LanesTable& LanesTable::builtin() {
     add("moonshine-streaming-medium", "cpu-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
     add("moonshine-streaming-medium", "android-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_GIGAAM_ASR)
+    for (const char* model : {"gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-ctc", "gigaam-v3-rnnt", "gigaam-v3-ctc", "gigaam-v4-rnnt",
+                              "gigaam-v4-ctc", "gigaam-multilingual-v2-rnnt"}) {
+      for (const char* lane : {"cpu-x86_64", "cpu-arm64", "android-arm64"}) add(model, lane, "gigaam-asr-ggml-cpu", "X", "fp32", "");
+      add(model, "metal", "gigaam-asr-ggml-metal", "X", "fp32", "");
+      add(model, "nvidia", "gigaam-asr-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
+      add(model, "amd", "gigaam-asr-ggml-rocm", "X", "fp32", "");
+    }
+#endif
 #if defined(MM_HAVE_MODEL_WESPEAKER)
     add("wespeaker-resnet34-lm", "cpu-x86_64", "wespeaker-cpu", "X", "fp32", "");
     add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");

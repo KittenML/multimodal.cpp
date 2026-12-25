@@ -53,6 +53,11 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_gigaam_asr)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_gigaam_test SOURCES gigaam_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
