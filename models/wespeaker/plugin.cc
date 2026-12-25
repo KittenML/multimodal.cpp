@@ -23,6 +23,7 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,6 +43,44 @@ bool load_module(const char* name) {
   const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);  // Linux; elsewhere an error
   const auto module = executable.parent_path() / name;
   return !error && std::filesystem::exists(module) && ggml_backend_load(module.string().c_str());
+}
+
+// The controls: similarity, false (`multimodal run` sends the default; the server takes true off a several-file
+// request), and with vad the speech times, which the server finds.
+bool read_controls(const char* json, std::vector<std::pair<double, double>>* speech) {
+  vc::json::Value control;
+  std::string error;
+  if (!vc::json::parse(json, &control, &error) || !control.is_object()) return false;
+  const auto* similarity = control.get("similarity");
+  const auto* times = control.get("speech");
+  if (control.obj.size() != size_t(similarity != nullptr) + size_t(times != nullptr) ||
+      (similarity && (!similarity->is_bool() || similarity->b)) ||
+      (times && (!times->is_array() || times->arr.empty()))) {  // no times at all would mean the whole recording
+    return false;
+  }
+  double latest = 0;
+  for (size_t i = 0; times && i < times->arr.size(); ++i) {
+    const auto& pair = times->arr[i];
+    if (!pair.is_array() || pair.arr.size() != 2 || !pair.arr[0].is_number() || !pair.arr[1].is_number() ||
+        pair.arr[0].num < latest || pair.arr[1].num < pair.arr[0].num) {
+      return false;
+    }
+    latest = pair.arr[1].num;
+    speech->emplace_back(pair.arr[0].num, pair.arr[1].num);
+  }
+  return true;
+}
+
+// The stretches with speech, joined into one recording (the publisher's --vad).
+std::vector<float> spoken(const std::vector<float>& pcm, const std::vector<std::pair<double, double>>& speech) {
+  std::vector<float> joined;
+  const double end = static_cast<double>(pcm.size());  // a time past it may not even fit a size_t
+  for (const auto& [from, to] : speech) {
+    const auto first = static_cast<size_t>(std::min(end, from * kSampleRate));
+    const auto last = static_cast<size_t>(std::min(end, to * kSampleRate));
+    joined.insert(joined.end(), pcm.begin() + static_cast<ptrdiff_t>(first), pcm.begin() + static_cast<ptrdiff_t>(last));
+  }
+  return joined;
 }
 
 class Instance final : public vc::ModelInstance {
@@ -67,17 +106,10 @@ class Instance final : public vc::ModelInstance {
         params.timestamps == MM_TIMESTAMPS_WORD) {
       return unsupported("Speaker embedding with a language, prompt, temperature, beam, streaming or word times");
     }
-    if (params.control_json && *params.control_json) {
-      vc::json::Value control;
-      std::string error;
-      const bool parsed = vc::json::parse(params.control_json, &control, &error) && control.is_object();
-      // `multimodal run` sends the default, similarity false. The server takes `true` off a several-file request.
-      const auto* similarity = parsed ? control.get("similarity") : nullptr;
-      if (!parsed || control.obj.size() != (similarity ? 1u : 0u) ||
-          (similarity && (!similarity->is_bool() || similarity->b))) {
-        return Status::Error(MM_ERR_INVALID_REQUEST,
-                             "WeSpeaker accepts no controls; similarity compares two or more files", "control");
-      }
+    std::vector<std::pair<double, double>> speech;  // with vad: the [begin, end] seconds with speech
+    if (params.control_json && *params.control_json && !read_controls(params.control_json, &speech)) {
+      return Status::Error(MM_ERR_INVALID_REQUEST,
+                           "WeSpeaker accepts no controls; similarity compares two or more files", "control");
     }
     std::vector<float> pcm;
     int rate = params.sample_rate;
@@ -116,6 +148,7 @@ class Instance final : public vc::ModelInstance {
     Request job{handle.id, params.deadline_ns};
     job.duration_ms = static_cast<int64_t>(pcm.size()) * 1000 / rate;
     job.pcm = rate == kSampleRate ? std::move(pcm) : vc::resample(pcm, rate, kSampleRate);
+    if (!speech.empty()) job.pcm = spoken(job.pcm, speech);
     if (mm_wespeaker::frame_count(job.pcm.size()) < mm_wespeaker::kMinFrames) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker needs at least 105 milliseconds of audio", "audio");
     }
@@ -164,7 +197,7 @@ class Instance final : public vc::ModelInstance {
       Status status = Status::Ok();
       std::vector<float> embedding;
       try {
-        if (run) embedding = model_.embed(mm_wespeaker::fbank(job.pcm));
+        if (run) embedding = model_.embed(model_.features(job.pcm));
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
@@ -257,9 +290,12 @@ class Plugin final : public vc::ModelPlugin {
     ggml_backend_t backend = nullptr;
     const bool own_kernels = !wanted && mm_wespeaker::cpu_kernels();
     if (!own_kernels) {
-      // A CUDA start needs only ggml's CUDA module: loading the others too cost it 130 ms (OpenBLAS, for one, starts a
-      // thread per core). Where the module is not found beside the executable, load them all.
-      if (ctx.device_kind != MM_DEVICE_CUDA || !load_module("libggml-cuda.so")) mm_cohere_asr::load_backends();
+      // A GPU start needs only ggml's GPU module: loading the others too cost a CUDA start 130 ms (OpenBLAS, for one,
+      // starts a thread per core). Where the module is not found beside the executable, load them all.
+      const char* module = ctx.device_kind == MM_DEVICE_CUDA  ? "libggml-cuda.so"
+                           : ctx.device_kind == MM_DEVICE_HIP ? "libggml-hip.so"
+                                                              : nullptr;
+      if (!module || !load_module(module)) mm_cohere_asr::load_backends();
       if (!wanted) {
         backend = mm_cohere_asr::init_cpu_backend();
         if (backend) {
@@ -275,7 +311,8 @@ class Plugin final : public vc::ModelPlugin {
       if (!backend) {
         return Status::Error(MM_ERR_NO_BACKEND,
                              std::string("WeSpeaker cannot use ") + (wanted ? wanted : "CPU") + " device " +
-                                 std::to_string(ctx.device) + ". Check the driver or use --device-kind cpu.",
+                                 std::to_string(ctx.device) + ". Check the driver or "
+                                 "run on the CPU (multimodal: --device cpu).",
                              "backend");
       }
     }
