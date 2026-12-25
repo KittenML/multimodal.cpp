@@ -39,8 +39,9 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {
-          "memory_gb": 1.9828125,
-          "memory_gb_source": "measured"
+          "memory_gb": 3.736328125,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
         },
         "cuda": {
           "memory_gb": 4.4,
@@ -100,6 +101,7 @@
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.8662109375, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -148,7 +150,7 @@
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 4.4, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 2.865234375, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}, "cuda": {"memory_gb": 4.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 4.4, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -249,6 +251,7 @@
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.20703125, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
