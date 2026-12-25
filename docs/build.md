@@ -30,7 +30,18 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 ## Smaller builds
 
-Build a package with just the engine you need. Start with:
+Build a package with just the engine you need.
+
+On Windows, one line in PowerShell builds and installs just what you need:
+
+```powershell
+$env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1 | iex
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+`kokoro` can be any runner from the table below or any model name. It builds from `main` (set `$env:MULTIMODAL_VERSION` to a tag or commit for another), replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker. It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`.
+
+To run the steps yourself, start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
@@ -150,7 +161,7 @@ Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ni
 python tools/package_release.py local windows-x64 cpu dist
 ```
 
-For Windows CUDA, install CUDA Toolkit 13.0 with Visual Studio integration and a compatible driver. Set `$env:CUDA_PATH` to the toolkit directory and use `cuda` in the package command. The CUDA package defaults to compute capability 8.9.
+For Windows CUDA, install CUDA Toolkit 13.0 with Visual Studio integration and a compatible driver. Set `$env:CUDA_PATH` to the toolkit directory and use `cuda` in the package command. The CUDA package defaults to compute capability 8.9. For another GPU, set `$env:CUDAARCHS`, such as `86` for an RTX 3090.
 
 ## Android
 

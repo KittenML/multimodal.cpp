@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = 'KittenML/multimodal.cpp'
 $platform = 'windows-x64'
+# Engine or model names, such as 'kokoro': build a package with only these from source, then install it.
+$only = $env:MULTIMODAL_ONLY
 
 function Stop-Install($Message, $Hint, $Code = 1) {
     [Console]::Error.WriteLine("error: $Message`nhint: $Hint")
@@ -20,7 +22,9 @@ function Show-Stage($Name, $Detail) {
 }
 
 function Download-Asset($Name, $Destination) {
-    if ($token) {
+    if ($only) {
+        Copy-Item -LiteralPath $selectedAssets[$Name] -Destination $Destination
+    } elseif ($token) {
         Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$api/assets/$($selectedAssets[$Name])" -OutFile $Destination
     } else {
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/$Version/$Name" -OutFile $Destination
@@ -168,6 +172,199 @@ function Install-SharedLibraries($Staged) {
     }
 }
 
+# Source builds report errors by throwing: `exit` would close the window that ran `irm ... | iex`.
+function Stop-Build($Message, $Hint) {
+    throw "$Message`nhint: $Hint"
+}
+
+function Find-Program($Name, $Path) {
+    $Path -split ';' | Where-Object { $_ } | ForEach-Object { Join-Path $_.Trim('"') $Name } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+
+function Get-ProgramVersion($Program) {
+    if ($Program -and "$(& $Program --version)" -match '\d+\.\d+\.\d+') { [version]$Matches[0] }
+}
+
+# The engines package_release.py will build for MULTIMODAL_ONLY, each with its backend. It reads the names (engines,
+# models, aliases, name:precision), so the tools and the backend are chosen from the same answer as the package.
+function Get-OnlyRunners($Source, $Backend) {
+    $code = @'
+import json, sys
+sys.path.insert(0, 'tools')
+from package_release import only_runners
+manifest = json.load(open('packaging/runners.json', encoding='utf-8'))
+key = 'windows-x64-' + sys.argv[1]
+runners = [(name, recipe, sys.argv[1]) for name, recipe in manifest['platforms'][key].items()]
+fallback = manifest['cpu_fallbacks'].get(key)
+if fallback:
+    runners += [(name + '-cpu' if name in manifest['platforms'][key] else name, recipe, 'cpu')
+                for name, recipe in manifest['platforms'][fallback].items()]
+try:
+    for name, _, backend in only_runners(runners, sys.argv[2], key):
+        print(name.removesuffix('-cpu'), backend)
+except ValueError as error:
+    print(error)
+    sys.exit(1)
+'@
+    Push-Location -LiteralPath $Source
+    try { $lines = @($code | & python -I - $Backend $only) } finally { Pop-Location }
+    if ($LASTEXITCODE) { throw ($lines -join "`n") }
+    @{
+        Wanted = @($lines | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object -Unique)
+        Cuda = [bool]($lines -match ' cuda$')
+    }
+}
+
+function Build-Package($Backend) {
+    if (-not $env:LOCALAPPDATA) { Stop-Build 'LOCALAPPDATA is unavailable' 'run the installer from your user account' }
+    $source = Join-Path $env:LOCALAPPDATA 'mm-src'
+    $ref = if ($Version) { $Version } else { 'main' }
+    $missing = [Collections.Generic.List[string]]::new()
+    $architectures = @()
+    if ($Backend -eq 'cuda') {
+        $architectures = @(& $nvidia.Source --query-gpu=compute_cap --format=csv,noheader |
+            ForEach-Object { $_.Trim() -replace '\.' } | Where-Object { $_ -match '^\d+$' -and [int]$_ -ge 75 } |
+            Sort-Object -Unique)
+        if (-not $architectures) {
+            [Console]::Error.WriteLine('CUDA 13 needs an RTX 20-series GPU or newer: building for the CPU.')
+            $Backend = 'cpu'
+        }
+    }
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { $missing.Add('winget install --id Git.Git -e') }
+    $python = $false
+    try { & python -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>$null; $python = $LASTEXITCODE -eq 0 } catch { }
+    if (-not $python) { $missing.Add('winget install --id Python.Python.3.12 -e') }
+    $pwsh = Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $pwsh) { $missing.Add('winget install --id Microsoft.PowerShell -e') }
+    if (-not (Get-Command rustup -CommandType Application -ErrorAction SilentlyContinue)) {
+        $missing.Add('winget install --id Rustlang.Rustup -e')
+    }
+    $vcvars = $null
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vs) { $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat' }
+    }
+    $path = $env:Path
+    if ($vcvars) {
+        # The developer environment can bring its own CMake and Ninja.
+        $path = @(& cmd.exe /d /c "call `"$vcvars`" >nul 2>&1 && set" | Where-Object { $_ -match '^Path=' }) -replace '^Path='
+    } else {
+        $missing.Add('winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--passive --wait ' +
+            '--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
+    }
+    if ((Get-ProgramVersion (Find-Program 'cmake.exe' $path)) -lt [version]'3.28') {
+        $missing.Add('winget install --id Kitware.CMake -e')
+    }
+    if (-not (Find-Program 'ninja.exe' $path)) { $missing.Add('winget install --id Ninja-build.Ninja -e') }
+
+    $wanted = @($only -split ',' | ForEach-Object { $_.Trim() })
+    if ($git) {
+        Show-Stage fetching "$repo $ref into $source"
+        & $git.Source init -q $source
+        & $git.Source -C $source fetch -q --depth 1 "https://github.com/$repo.git" $ref
+        if ($LASTEXITCODE) { Stop-Build "could not fetch $ref" 'check the connection and the release tag' }
+        & $git.Source -C $source checkout -q --force --detach FETCH_HEAD
+        if ($LASTEXITCODE) { Stop-Build "could not check out $ref" "delete $source and run the line again" }
+    }
+    if ($git -and $python) {
+        $names = Get-OnlyRunners $source $Backend
+        $wanted = $names.Wanted
+        if ($Backend -eq 'cuda' -and -not $names.Cuda) {
+            [Console]::Error.WriteLine("There is no CUDA build of $($wanted -join ', ') for Windows: building for the CPU.")
+            $Backend = 'cpu'
+        }
+    }
+    $cuda = $null
+    if ($Backend -eq 'cuda') {
+        $cuda = Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA\v13.0'
+        if (-not (Test-Path -LiteralPath (Join-Path $cuda 'bin\nvcc.exe'))) {
+            $missing.Add('winget install --id Nvidia.CUDA -e --version 13.0')
+        }
+    }
+    # These engines compile with Clang and LLVM OpenMP, and unpack its source with 7-Zip.
+    $llvm = $null
+    $sevenZip = $null
+    if ($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic' -ccontains $_ }) {
+        $clang = Find-Program 'clang.exe' "$env:ProgramFiles\LLVM\bin;$env:Path"
+        if ((Get-ProgramVersion $clang) -eq [version]'22.1.8') { $llvm = Split-Path $clang }
+        else { $missing.Add('winget install --id LLVM.LLVM -e --version 22.1.8') }
+        $found = Find-Program '7z.exe' "$env:Path;$env:ProgramFiles\7-Zip"
+        if ($found) { $sevenZip = Split-Path $found } else { $missing.Add('winget install --id 7zip.7zip -e') }
+    }
+    if ($missing.Count) {
+        Stop-Build 'build tools are missing' ("install them, open a new PowerShell window and run the same lines again:`n  " +
+            ($missing -join "`n  "))
+    }
+
+    $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($source))
+    $needed = if (Test-Path -LiteralPath (Join-Path $source 'build\vcpkg\installed')) { 3 } else { 12 }
+    if ($disk.AvailableFreeSpace -lt $needed * 1GB) {
+        Stop-Build ('{0} has {1:N0} GB free, and the build needs about {2} GB' -f
+            $disk.Name, ($disk.AvailableFreeSpace / 1GB), $needed) 'free some space and run the line again'
+    }
+    $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+    if ($memory -lt 15GB) {
+        [Console]::Error.WriteLine(('This computer has {0:N0} GB of RAM: the build can be slow or run out. ' +
+            'If it does, set $env:CMAKE_BUILD_PARALLEL_LEVEL=1 and run the line again.') -f ($memory / 1GB))
+    }
+
+    $dist = Join-Path $source 'dist'
+    if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+    $script = Join-Path (New-Item -ItemType Directory -Force (Join-Path $source 'build')).FullName 'install-build.ps1'
+    # A separate PowerShell 7 keeps the developer environment out of this window.
+    Set-Content -LiteralPath $script -Encoding UTF8 -Value @'
+param($Vcvars, $Backend, $Cuda, $Llvm, $SevenZip)
+$ErrorActionPreference = 'Stop'
+foreach ($line in cmd.exe /d /c "call `"$Vcvars`" >nul && set") {
+    $name, $value = $line -split '=', 2
+    if ($name) { Set-Item -LiteralPath "env:$name" -Value $value }
+}
+if ($Llvm) { $env:Path = "$Llvm;$env:Path" }
+if ($SevenZip) { $env:Path = "$env:Path;$SevenZip" }
+if ($Cuda) {
+    $env:CUDA_PATH = $Cuda
+    $env:Path = "$Cuda\bin;$env:Path"
+}
+Set-Location -LiteralPath (Split-Path $PSScriptRoot)
+./tools/release_windows_deps.ps1 -RuntimeFiles
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+python tools/package_release.py local windows-x64 $Backend dist --only $env:MULTIMODAL_ONLY
+exit $LASTEXITCODE
+'@
+    Show-Stage building "$only for $Backend (the first build takes a long time)"
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-Vcvars', $vcvars, '-Backend', $Backend)
+    if ($cuda) { $arguments += '-Cuda', $cuda }
+    if ($llvm) { $arguments += '-Llvm', $llvm }
+    if ($sevenZip) { $arguments += '-SevenZip', $sevenZip }
+    # The release package targets one GPU generation; build for the ones in this computer.
+    $chosen = $env:CUDAARCHS
+    if ($cuda -and -not $chosen) { $env:CUDAARCHS = $architectures -join ';' }
+    try {
+        & $pwsh.Source @arguments | Out-Host
+    } finally {
+        $env:CUDAARCHS = $chosen
+    }
+    if ($LASTEXITCODE) { Stop-Build 'the build failed' "see the error above; build logs are in $source\build\packaging" }
+
+    $archives = @(Get-ChildItem -LiteralPath $dist -Filter "multimodal-local-$platform-$Backend-*.zip" |
+        Where-Object { $_.Name -notlike '*-runtime.zip' })
+    if ($archives.Count -ne 1) { Stop-Build 'the build wrote no single package' "see $dist" }
+    $assets = [hashtable]::new([StringComparer]::Ordinal)
+    foreach ($file in Get-ChildItem -LiteralPath $dist -File) { $assets[$file.Name] = $file.FullName }
+    @{
+        Source = $source
+        Commit = "$(& $git.Source -C $source rev-parse --short HEAD)"
+        Ref = $ref
+        Backend = $Backend
+        Package = $archives[0].BaseName.Substring('multimodal-local-'.Length)
+        Assets = $assets
+    }
+}
+
 $architecture = $env:PROCESSOR_ARCHITEW6432
 if (-not $architecture) { $architecture = $env:PROCESSOR_ARCHITECTURE }
 if ($env:OS -ne 'Windows_NT' -or $architecture -ne 'AMD64') {
@@ -199,36 +396,51 @@ $headers = @{ Accept = 'application/vnd.github+json' }
 if ($token) { $headers.Authorization = "Bearer $token" }
 $api = "https://api.github.com/repos/$repo/releases"
 $selected = $null
-try {
-    $page = 1
-    do {
-        $releases = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "${api}?per_page=100&page=$page"
-        foreach ($release in $releases) {
-            $tag = $release.tag_name
-            if ($release.draft -or $tag -cnotmatch $tagPattern -or ($Version -and $tag -cne $Version)) { continue }
-            if ($selected -and $selected.published_at -ge $release.published_at) { continue }
-            $assets = [hashtable]::new([StringComparer]::Ordinal)
-            foreach ($asset in $release.assets) {
-                if ($asset.state -eq 'uploaded') { $assets[$asset.name] = $asset.id }
+if ($only) {
+    try {
+        if ($Kitten) { Stop-Build '-Kitten and MULTIMODAL_ONLY pick different engines' "set MULTIMODAL_ONLY='kitten-tts,kitten-asr'" }
+        $built = Build-Package $backend
+    } catch {
+        [Console]::Error.WriteLine("error: $($_.Exception.Message)")
+        if ($PSCommandPath) { exit 1 }
+        return
+    }
+    $backend = $built.Backend
+    $package = $built.Package
+    $selectedAssets = $built.Assets
+    $Version = 'local'
+} else {
+    try {
+        $page = 1
+        do {
+            $releases = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "${api}?per_page=100&page=$page"
+            foreach ($release in $releases) {
+                $tag = $release.tag_name
+                if ($release.draft -or $tag -cnotmatch $tagPattern -or ($Version -and $tag -cne $Version)) { continue }
+                if ($selected -and $selected.published_at -ge $release.published_at) { continue }
+                $assets = [hashtable]::new([StringComparer]::Ordinal)
+                foreach ($asset in $release.assets) {
+                    if ($asset.state -eq 'uploaded') { $assets[$asset.name] = $asset.id }
+                }
+                $name = "multimodal-$tag-$package.zip"
+                if (($assets[$name] -or $assets["$name.part001"]) -and $assets['SHA256SUMS']) {
+                    $selected = $release
+                    $selectedAssets = $assets
+                }
             }
-            $name = "multimodal-$tag-$package.zip"
-            if (($assets[$name] -or $assets["$name.part001"]) -and $assets['SHA256SUMS']) {
-                $selected = $release
-                $selectedAssets = $assets
-            }
-        }
-        $page++
-    } while ($releases.Count -eq 100)
-} catch {
-    [Console]::Error.WriteLine("Could not list GitHub releases for $repo; check the connection and set GH_TOKEN for private access.")
-    exit 3
+            $page++
+        } while ($releases.Count -eq 100)
+    } catch {
+        [Console]::Error.WriteLine("Could not list GitHub releases for $repo; check the connection and set GH_TOKEN for private access.")
+        exit 3
+    }
+    if (-not $selected) {
+        $pin = if ($Version) { " for $Version" }
+        [Console]::Error.WriteLine("No release with a $package package was found${pin}; build from source: docs/build.md")
+        exit 3
+    }
+    $Version = $selected.tag_name
 }
-if (-not $selected) {
-    $pin = if ($Version) { " for $Version" }
-    [Console]::Error.WriteLine("No release with a $package package was found${pin}; build from source: docs/build.md")
-    exit 3
-}
-$Version = $selected.tag_name
 
 if (-not $env:LOCALAPPDATA) {
     Stop-Install 'LOCALAPPDATA is unavailable' 'run the installer from your Windows user account'
@@ -290,6 +502,14 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $bin 'multimodal.exe') -PathType Leaf)) {
             Stop-Install "install directory already exists at $prefix" 'move the existing directory and rerun the installer'
         }
+        if ($only) {
+            # `name-cpu` is the CPU fallback of a GPU package's `name`.
+            $names = { param($Root) @(Get-ChildItem -LiteralPath (Join-Path $Root 'libexec\multimodal') -Directory |
+                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'multimodal-server.exe') } |
+                ForEach-Object { $_.Name -replace '-cpu$' } | Sort-Object -Unique) }
+            $kept = & $names $staged
+            $removed = @(& $names $prefix | Where-Object { $kept -notcontains $_ })
+        }
         [IO.Directory]::Move($prefix, $previous)
         $preserveWork = $true
     }
@@ -325,7 +545,18 @@ try {
     [Console]::Error.WriteLine("hint: add $bin to your user PATH")
 }
 
+if ($only) { $Version = if ($built.Ref.StartsWith($built.Commit)) { $built.Commit } else { "$($built.Ref) $($built.Commit)" } }
 Write-Output "installed    $bin\multimodal.exe ($Version, $backend)"
+if ($only) {
+    $size = (Get-ChildItem -LiteralPath $built.Source -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Measure-Object Length -Sum).Sum
+    Write-Output ('source       {0} ({1:N1} GB; a rebuild reuses it, delete it to free the space)' -f
+        $built.Source, ($size / 1GB))
+    if ($removed) {
+        Write-Output "replaced     an install that also had $($removed -join ', ')"
+        Write-Output "             for every engine: Remove-Item Env:MULTIMODAL_ONLY, then run the install line"
+    }
+}
 $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {
     [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
