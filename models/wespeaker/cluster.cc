@@ -1,8 +1,11 @@
+// UMAP and HDBSCAN translated from umap-learn and hdbscan (both BSD-3-Clause); the merging of small and close clusters
+// (PAHC) and of windows into turns follows WeSpeaker (Apache-2.0). See NOTICE.
 #include "cluster.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -68,12 +71,12 @@ std::vector<float> unit_rows(std::span<const float> x, size_t n, size_t dim) {
 }
 
 // UMAP's fuzzy simplicial set over the exact nearest neighbours, itself included among them.
-Graph neighbor_graph(const std::vector<float>& unit, size_t n, size_t dim) {
+Graph neighbor_graph(const std::vector<float>& unit, size_t n, size_t dim, const std::function<bool()>& stop) {
   const size_t k = std::min(kNeighbors, n - 1);
   std::vector<int> index(n * k);
   std::vector<float> distance(n * k);
   std::vector<std::pair<float, int>> row(n);
-  for (size_t i = 0; i < n; ++i) {
+  for (size_t i = 0; i < n && !stop(); ++i) {
     for (size_t j = 0; j < n; ++j) {
       const float d = i == j ? -1.f : std::clamp(1.f - dot(&unit[i * dim], &unit[j * dim], dim), 0.f, 2.f);
       row[j] = {d, static_cast<int>(j)};  // -1 puts the point itself first
@@ -331,7 +334,8 @@ float clip(float gradient) { return std::clamp(gradient, -4.f, 4.f); }
 
 // optimize_layout_euclidean: an edge is drawn together as often as its weight says, and each time its first point is
 // pushed from kNegatives points picked at random.
-void optimize(std::vector<float>& at, size_t dim, const Graph& graph, int epochs, Random& random) {
+void optimize(std::vector<float>& at, size_t dim, const Graph& graph, int epochs, Random& random,
+              const std::function<bool()>& stop) {
   const size_t n = graph.size();
   struct Sampled {
     int head, tail;
@@ -357,7 +361,7 @@ void optimize(std::vector<float>& at, size_t dim, const Graph& graph, int epochs
   };
   constexpr float a = static_cast<float>(kA), b = static_cast<float>(kB);
   float alpha = 1;
-  for (int epoch = 0; epoch < epochs; ++epoch) {
+  for (int epoch = 0; epoch < epochs && !stop(); ++epoch) {
     for (Sampled& e : edges) {
       if (e.next > epoch) continue;
       float* from = &at[static_cast<size_t>(e.head) * dim];
@@ -390,9 +394,11 @@ void optimize(std::vector<float>& at, size_t dim, const Graph& graph, int epochs
   }
 }
 
-std::vector<float> umap(const std::vector<float>& unit, size_t n, size_t dim, size_t out_dim) {
+std::vector<float> umap(const std::vector<float>& unit, size_t n, size_t dim, size_t out_dim,
+                        const std::function<bool()>& stop) {
   Random random;
-  Graph graph = neighbor_graph(unit, n, dim);
+  Graph graph = neighbor_graph(unit, n, dim, stop);
+  if (stop()) return {};
   const int epochs = n <= 10000 ? 500 : 200;
   float heaviest = 0;
   for (const auto& row : graph) {
@@ -402,7 +408,7 @@ std::vector<float> umap(const std::vector<float>& unit, size_t n, size_t dim, si
     std::erase_if(row, [&](const Edge& e) { return e.weight < heaviest / static_cast<float>(epochs); });
   }
   std::vector<float> at = initial_layout(graph, out_dim, random);
-  optimize(at, out_dim, graph, epochs, random);
+  optimize(at, out_dim, graph, epochs, random, stop);
   return at;
 }
 
@@ -574,11 +580,14 @@ std::vector<int> hdbscan(const std::vector<float>& x, size_t n, size_t dim) {
 
 // PAHC: noise points become clusters of their own; the two clusters with the highest mean cosine similarity of their
 // embeddings merge while it reaches the cutoff (HDBSCAN's clusters are never merged with each other); then clusters
-// that are still small join the closest large one.
-std::vector<int> pahc(const std::vector<int>& labels, const std::vector<float>& unit, size_t n, size_t dim) {
+// that are still small join the closest large one. The sum of the similarities of every pair of two clusters' members is
+// the dot product of their sums of unit embeddings, so the memory grows with the number of windows, not with its square.
+std::vector<int> pahc(const std::vector<int>& labels, const std::vector<float>& unit, size_t n, size_t dim,
+                      const std::function<bool()>& stop) {
   struct Cluster {
     std::vector<int> members;
     std::vector<double> sum;
+    bool named = false;  // holds one of HDBSCAN's clusters
     bool alive = true;
   };
   const int named = 1 + (labels.empty() ? -1 : *std::max_element(labels.begin(), labels.end()));
@@ -589,45 +598,51 @@ std::vector<int> pahc(const std::vector<int>& labels, const std::vector<float>& 
     for (size_t k = 0; k < dim; ++k) c.sum[k] += unit[i * dim + k];
   };
   for (size_t i = 0; i < n; ++i) {
-    if (labels[i] >= 0) add(clusters[static_cast<size_t>(labels[i])], i);
+    if (labels[i] < 0) continue;
+    clusters[static_cast<size_t>(labels[i])].named = true;
+    add(clusters[static_cast<size_t>(labels[i])], i);
   }
   for (size_t i = 0; i < n; ++i) {
     if (labels[i] < 0) add(clusters.emplace_back(), i);
   }
-  const size_t first = clusters.size();
-  std::map<std::pair<int, int>, double> cost;  // the sum over all pairs of members of their similarity
-  using Candidate = std::pair<double, std::pair<int, int>>;  // minus the mean similarity, so that the closest is first
-  std::priority_queue<Candidate, std::vector<Candidate>, std::greater<>> heap;
-  const auto consider = [&](int i, int j, double total) {
-    cost[{i, j}] = total;
-    const double mean = total / (static_cast<double>(clusters[static_cast<size_t>(i)].members.size()) *
-                                 static_cast<double>(clusters[static_cast<size_t>(j)].members.size()));
-    if (mean >= kMergeCutoff) heap.push({-mean, {i, j}});
+  const auto similarity = [&](int i, int j) {
+    const Cluster &a = clusters[static_cast<size_t>(i)], &b = clusters[static_cast<size_t>(j)];
+    if (a.named && b.named) return -std::numeric_limits<double>::infinity();
+    return std::inner_product(a.sum.begin(), a.sum.end(), b.sum.begin(), 0.0) /
+           (static_cast<double>(a.members.size()) * static_cast<double>(b.members.size()));
   };
-  for (int i = 0; i < static_cast<int>(first); ++i) {
-    for (int j = i + 1; j < static_cast<int>(first); ++j) {
-      if (j < named) {
-        cost[{i, j}] = -std::numeric_limits<double>::infinity();
-      } else {
-        const auto& a = clusters[static_cast<size_t>(i)].sum;
-        consider(i, j, std::inner_product(a.begin(), a.end(), clusters[static_cast<size_t>(j)].sum.begin(), 0.0));
+  // Each cluster waits with its closest earlier one. A cluster is never newer than the pairs it is offered for, so only a
+  // partner that has merged away makes an entry stale.
+  using Candidate = std::pair<double, std::pair<int, int>>;  // minus the similarity, so that the closest is first
+  std::priority_queue<Candidate, std::vector<Candidate>, std::greater<>> heap;
+  const auto offer = [&](int later) {
+    double highest = -std::numeric_limits<double>::infinity();
+    int partner = -1;
+    for (int k = 0; k < later; ++k) {
+      if (!clusters[static_cast<size_t>(k)].alive) continue;
+      if (const double value = similarity(k, later); value > highest) {
+        highest = value;
+        partner = k;
       }
     }
-  }
-  while (!heap.empty()) {
+    if (partner >= 0 && highest >= kMergeCutoff) heap.push({-highest, {partner, later}});
+  };
+  for (int j = 1; j < static_cast<int>(clusters.size()) && !stop(); ++j) offer(j);
+  while (!heap.empty() && !stop()) {
     const auto [i, j] = heap.top().second;
     heap.pop();
-    if (!clusters[static_cast<size_t>(i)].alive || !clusters[static_cast<size_t>(j)].alive) continue;
+    if (!clusters[static_cast<size_t>(j)].alive) continue;
+    if (!clusters[static_cast<size_t>(i)].alive) {
+      offer(j);
+      continue;
+    }
     Cluster joined = clusters[static_cast<size_t>(i)];
+    joined.named |= clusters[static_cast<size_t>(j)].named;
     for (int member : clusters[static_cast<size_t>(j)].members) add(joined, static_cast<size_t>(member));
     const int next = static_cast<int>(clusters.size());
     clusters.push_back(std::move(joined));
     clusters[static_cast<size_t>(i)].alive = clusters[static_cast<size_t>(j)].alive = false;
-    for (int k = 0; k < next; ++k) {
-      if (!clusters[static_cast<size_t>(k)].alive) continue;
-      const double total = cost.at(std::minmax(k, i)) + cost.at(std::minmax(k, j));
-      consider(k, next, total);
-    }
+    offer(next);
   }
   std::vector<int> large, small;
   for (int c = 0; c < static_cast<int>(clusters.size()); ++c) {
@@ -638,8 +653,8 @@ std::vector<int> pahc(const std::vector<int>& labels, const std::vector<float>& 
     double closest = -std::numeric_limits<double>::infinity();
     int into = -1;
     for (int j : large) {
-      const double mean = cost.at(std::minmax(i, j)) / (static_cast<double>(clusters[static_cast<size_t>(i)].members.size()) *
-                                                        static_cast<double>(clusters[static_cast<size_t>(j)].members.size()));
+      // The publisher keeps the sums as they were before anything was absorbed, and divides by the sizes of now.
+      const double mean = similarity(i, j);
       if (mean > closest) {
         closest = mean;
         into = j;
@@ -663,12 +678,15 @@ std::vector<int> pahc(const std::vector<int>& labels, const std::vector<float>& 
 
 }  // namespace
 
-std::vector<int> cluster_speakers(std::span<const float> embeddings, size_t n, size_t dim) {
+std::vector<int> cluster_speakers(std::span<const float> embeddings, size_t n, size_t dim,
+                                  const std::function<bool()>& stop) {
   if (n <= 2) return std::vector<int>(n, 0);
   const std::vector<float> unit = unit_rows(embeddings, n, dim);
   const size_t out_dim = std::min(kComponents, n - 2);
-  const std::vector<float> at = umap(unit, n, dim, out_dim);
-  return pahc(hdbscan(at, n, out_dim), unit, n, dim);
+  const std::vector<float> at = umap(unit, n, dim, out_dim, stop);
+  if (stop()) return std::vector<int>(n, 0);
+  const std::vector<int> found = hdbscan(at, n, out_dim);
+  return pahc(found, unit, n, dim, stop);
 }
 
 std::vector<Turn> merge_turns(std::span<const Turn> windows) {

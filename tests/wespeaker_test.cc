@@ -270,6 +270,9 @@ TEST(diarization_windows_and_turns_are_the_publisher_s) {
   CHECK((windows(151) == Frames{{0, 150}, {75, 151}}));
   CHECK((windows(226) == Frames{{0, 150}, {75, 225}, {150, 226}}));
   CHECK((windows(400) == Frames{{0, 150}, {75, 225}, {150, 300}, {225, 375}, {300, 400}}));
+  std::vector<std::pair<int64_t, int64_t>> longer;  // --diar_window_secs 2 --diar_period_secs 1
+  for (const auto& window : mm_wespeaker::subsegments(400, 200, 100)) longer.emplace_back(window.first, window.last);
+  CHECK((longer == Frames{{0, 200}, {100, 300}, {200, 400}}));
 
   const std::vector<mm_wespeaker::Turn> spoken{{0.0, 1.5, 0},  {0.75, 2.25, 0}, {1.5, 3.0, 1}, {2.25, 3.75, 1},
                                                {5.0, 6.5, 1}, {5.75, 6.4, 0},  {8.0, 8.3, 2}};

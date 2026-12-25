@@ -1735,7 +1735,8 @@ void HttpSession::deliver_done(int status, json info) {
         }
       } else {
         json out = {{"text", text}};
-        if (labelled_) out["segments"] = segs;
+        // A diarization's text holds the speakers' names alone: the times are in its segments.
+        if (labelled_ || (speaker_ && !segs.empty() && segs[0].contains("speaker"))) out["segments"] = segs;
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       }

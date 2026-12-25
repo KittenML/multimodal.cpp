@@ -40,10 +40,11 @@ struct Request {
   int32_t cancellation = MM_OK;
   bool diarization = false;
   std::vector<std::pair<double, double>> speech{};  // the [begin, end] seconds with speech
+  mm_wespeaker::Settings settings{};                // of diarization
 };
 
-// The controls: similarity (false; the server takes true off a several-file request), diarization, and the speech times,
-// which the server finds with Silero for diarization and for vad.
+// The controls: similarity (false; the server takes true off a several-file request), diarization and its settings, and
+// the speech times, which the server finds with Silero for diarization and for vad.
 bool read_controls(const char* json, Request* job) {
   vc::json::Value control;
   std::string error;
@@ -51,12 +52,39 @@ bool read_controls(const char* json, Request* job) {
   const auto* similarity = control.get("similarity");
   const auto* diarization = control.get("diarization");
   const auto* speech = control.get("speech");
-  const size_t known = (similarity != nullptr) + (diarization != nullptr) + (speech != nullptr);
-  if (control.obj.size() != known || (similarity && (!similarity->is_bool() || similarity->b)) ||
-      (diarization && !diarization->is_bool()) || (speech && !speech->is_array())) {
+  size_t known = (similarity != nullptr) + (diarization != nullptr) + (speech != nullptr);
+  if ((similarity && (!similarity->is_bool() || similarity->b)) || (diarization && !diarization->is_bool()) ||
+      (speech && !speech->is_array())) {
     return false;
   }
   job->diarization = diarization && diarization->b;
+  mm_wespeaker::Settings& settings = job->settings;
+  struct Range {
+    const char* name;
+    double* value;
+    double low, high;
+  };
+  for (const Range& range : {Range{"diar_min_duration", &settings.min_duration, 0, 10},
+                             Range{"diar_window_secs", &settings.window_secs, 0.2, 10},
+                             Range{"diar_period_secs", &settings.period_secs, 0.1, 10}}) {
+    const auto* given = control.get(range.name);
+    if (!given) continue;
+    if (!given->is_number() || !(given->num >= range.low && given->num <= range.high)) return false;
+    *range.value = given->num;
+    ++known;
+  }
+  if (const auto* cmn = control.get("diar_subseg_cmn")) {
+    if (!cmn->is_bool()) return false;
+    settings.subseg_cmn = cmn->b;
+    ++known;
+  }
+  // `multimodal run` sends the defaults with every request; only diarization takes other values.
+  const mm_wespeaker::Settings standard;
+  if (control.obj.size() != known ||
+      (!job->diarization && (settings.min_duration != standard.min_duration || settings.window_secs != standard.window_secs ||
+                             settings.period_secs != standard.period_secs || settings.subseg_cmn != standard.subseg_cmn))) {
+    return false;
+  }
   if (!speech) return !job->diarization;
   double latest = 0;
   for (const auto& pair : speech->arr) {
@@ -116,7 +144,8 @@ class Instance final : public vc::ModelInstance {
     if (params.control_json && *params.control_json && !read_controls(params.control_json, &job)) {
       return Status::Error(MM_ERR_INVALID_REQUEST,
                            "WeSpeaker takes the controls similarity, which compares two or more files, and diarization, "
-                           "which needs the server to find the speech",
+                           "which needs the server to find the speech; with diarization diar_min_duration (0 to 10 s), "
+                           "diar_window_secs (0.2 to 10 s), diar_period_secs (0.1 to 10 s) and diar_subseg_cmn",
                            "control");
     }
     std::vector<float> pcm;
@@ -209,7 +238,8 @@ class Instance final : public vc::ModelInstance {
       try {
         if (run && !job.diarization) embedding = model_.embed(model_.features(job.pcm));
         if (run && job.diarization) {
-          turns = mm_wespeaker::diarize(model_, job.pcm, job.speech, threads_, [&] { return stopped(job); });
+          turns = mm_wespeaker::diarize(model_, job.pcm, job.speech, job.settings, threads_,
+                                        [&] { return stopped(job); });
         }
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());

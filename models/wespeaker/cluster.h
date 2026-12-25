@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -15,7 +16,9 @@ struct Turn {
 
 // A speaker label, from 0 in order of first appearance, for each of the n embeddings of dim values. The same input
 // gives the same labels. The random stream is not the publisher's, so single windows can be labelled differently.
-std::vector<int> cluster_speakers(std::span<const float> embeddings, size_t n, size_t dim);
+// The work grows with the square of n, the memory with n. stop ends it early; the labels are then all 0.
+std::vector<int> cluster_speakers(
+    std::span<const float> embeddings, size_t n, size_t dim, const std::function<bool()>& stop = [] { return false; });
 
 // The publisher's merge_segments, on windows in time order: neighbours of one speaker join, and where the windows of
 // two speakers overlap, the speakers meet halfway.

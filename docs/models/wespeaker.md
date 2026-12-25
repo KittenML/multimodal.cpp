@@ -78,7 +78,26 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'control={"diarization":true}' -F response_format=verbose_json
 ```
 
-It follows the steps of the publisher's `wespeaker --task diarization`: Silero VAD finds the speech, an embedding is computed for every 1.5 seconds of it, 0.75 seconds apart, and the embeddings are clustered with UMAP, HDBSCAN and a merge of close clusters. The clustering uses its own random numbers, so a few windows can be labelled differently from the publisher's program. Only one speaker is named at a time.
+With `verbose_json` and `json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` holds the names only. A recording without speech gets no segments. The [upload limits](../server.md#post-v1audiotranscriptions) of the route apply, not the 10 minutes of an embedding.
+
+It follows the steps of the publisher's `wespeaker --task diarization`: Silero VAD finds the speech, an embedding is computed for every 1.5 seconds of it, 0.75 seconds apart, and the embeddings are clustered with UMAP, HDBSCAN and a merge of close clusters. Only one speaker is named at a time.
+
+The publisher's settings keep their names and defaults:
+
+| Setting | Default | |
+|---|---:|---|
+| `diar_min_duration` | 0.255 | Shortest stretch of speech, in seconds, that gets a speaker |
+| `diar_window_secs` | 1.5 | Seconds of speech behind each embedding |
+| `diar_period_secs` | 0.75 | Seconds from one window to the next |
+| `diar_subseg_cmn` | `true` | Take each window's mean out of its features |
+
+```sh
+multimodal run wespeaker-resnet34-lm meeting.wav --set diarization=true --set diar_window_secs=2
+```
+
+Its batch size changes only the speed, and its frame shift has to match the features' 10 ms, so neither is a setting.
+
+The results are close to the publisher's program but not the same: the clustering uses its own random numbers, several channels are mixed to mono and resampled to 16 kHz, and from 4,096 windows the publisher's UMAP looks up neighbours approximately, while this one stays exact.
 
 [Nemotron 3 Diarization](nemotron-diar.md) is the other model for this. It hears overlapping speech and works on live audio.
 
