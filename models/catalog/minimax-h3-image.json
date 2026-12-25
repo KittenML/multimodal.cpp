@@ -83,9 +83,9 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 22.2,
+          "memory_gb": 19.3,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in the memory that is free, and 5.3 GB are enough"
+          "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in device memory, and 5.3 GB are enough"
         }
       },
       "server_config": {

@@ -1,10 +1,15 @@
 // Check that the weight loader copies only the selected tensors into the given buffer type, byte for byte, and leaves the
-// others in the mapped file; and that a narrowing copy holds an F32 tensor as BF16, or refuses a value BF16 cannot hold.
+// others in the mapped file; that a narrowing copy holds an F32 tensor as BF16, or refuses a value BF16 cannot hold; and that
+// packed BF16 matrices give the FP16 value of every number, in page-locked memory and in parts from the file.
 #include "minimax_h3_weights.h"
+#include "packed_weights.h"
 
 #include <ggml-backend.h>
 #include <gguf.h>
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -71,6 +76,79 @@ int narrowing(const std::string& path) {
   return std::puts("FAIL: an inexact F32 value was narrowed"), 1;
 }
 
+// The FP16 values of 256 packed numbers, unpacked as the kernels do it.
+std::vector<ggml_fp16_t> unpacked(const uint8_t* packed) {
+  std::vector<ggml_fp16_t> result;
+  for (size_t part = 0; part < 8; ++part) {
+    uint32_t words[16];
+    std::memcpy(words, packed + 48 * part + (part < 2 ? 0 : 32), 48);
+    std::memcpy(words + 12, packed + 96 + 16 * (part % 2) + 4 * (part / 2), 4);
+    for (size_t n = 0; n < 3; ++n) {
+      words[13 + n] = words[12] << (15 - n) & 0x80008000;
+      for (size_t i = 0; i < 4; ++i) words[13 + n] |= (words[4 * n + i] & 0x00070007) << (3 + 3 * i);
+    }
+    for (const auto word : words)
+      for (const auto half : {word & 0xfff8, word >> 16 & 0xfff8}) result.push_back(ggml_fp32_to_fp16(ggml_fp16_to_fp32(ggml_fp16_t(half)) / 8));
+  }
+  return result;
+}
+
+int packing(const std::string& path) {
+  // All BF16 numbers below 8192, then 24 MB of others: several parts of 8 MiB.
+  constexpr int64_t kWidth = 1024, kRows = 12000;
+  std::vector<ggml_bf16_t> values;
+  for (uint32_t bits = 0; bits < 65536; ++bits)
+    if (std::fabs(ggml_bf16_to_fp32({uint16_t(bits)})) < 8192) values.push_back({uint16_t(bits)});
+  const size_t all = values.size();
+  while (values.size() < size_t(kWidth * kRows)) values.push_back(values[values.size() * 7919 % all]);
+  for (const bool large : {false, true}) {
+    if (large) values.back() = ggml_fp32_to_bf16(8192.0f);
+    {
+      const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(
+          ggml_init({2 * ggml_tensor_overhead() + values.size() * sizeof(ggml_bf16_t) + 4096, nullptr, false}), &ggml_free);
+      const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), &gguf_free);
+      auto* matrix = ggml_new_tensor_2d(context.get(), GGML_TYPE_BF16, kWidth, kRows);
+      auto* plain = ggml_new_tensor_1d(context.get(), GGML_TYPE_BF16, kWidth);
+      ggml_set_name(matrix, "block.matrix");
+      ggml_set_name(plain, "block.plain");
+      std::memcpy(matrix->data, values.data(), ggml_nbytes(matrix));
+      std::memcpy(plain->data, values.data(), ggml_nbytes(plain));
+      for (auto* tensor : {matrix, plain}) gguf_add_tensor(file.get(), tensor);
+      if (!gguf_write_to_file(file.get(), path.c_str(), false)) return std::puts("FAIL: could not write the packing test file"), 1;
+    }
+    const vc::media::MiniMaxH3Weights mapped(path);
+    vc::media::MiniMaxH3Weights pinned(path);
+    const auto every = [](std::string_view) { return true; };
+    const std::vector sources{&mapped.at("block.matrix"), &mapped.at("block.plain")};
+    const auto form = vc::media::MiniMaxH3Weights::packed(*sources[0]);
+    if (form.type != GGML_TYPE_I8 || form.bytes != sources[0]->bytes / 16 * 13 || vc::media::MiniMaxH3Weights::packed(*sources[1]).type != GGML_TYPE_BF16)
+      return std::puts("FAIL: the packed form"), 1;
+    // Parts of a size that divides nothing, as a ring may ask for.
+    std::vector<uint8_t> parts(form.bytes);
+    std::atomic_bool failed{false};
+    const auto packer = mapped.packer(sources, failed);
+    for (size_t at = 0; at < parts.size(); at += 1000003) packer(parts.data() + at, sources[0]->data + at, std::min(parts.size() - at, size_t(1000003)));
+    if (failed != large) return std::puts("FAIL: a value that cannot be packed was not noticed, or another one was refused"), 1;
+    try {
+      pinned.pin(ggml_backend_cpu_buffer_type(), every, false, false, every);
+    } catch (const std::runtime_error&) {
+      if (large) continue;
+      return std::puts("FAIL: the matrix was not packed"), 1;
+    }
+    if (large) return std::puts("FAIL: a value of 8192 was packed"), 1;
+    const auto &matrix = pinned.at("block.matrix"), &plain = pinned.at("block.plain");
+    if (matrix.type != GGML_TYPE_I8 || matrix.bytes != form.bytes || std::memcmp(matrix.data, parts.data(), form.bytes) != 0 ||
+        plain.type != GGML_TYPE_BF16 || std::memcmp(plain.data, values.data(), plain.bytes) != 0)
+      return std::puts("FAIL: the packed copies differ"), 1;
+    for (size_t at = 0; at < values.size(); at += vc::media::kPackedValues) {
+      const auto got = unpacked(parts.data() + at / vc::media::kPackedValues * vc::media::kPackedBytes);
+      for (size_t i = 0; i < got.size(); ++i)
+        if (got[i] != ggml_fp32_to_fp16(ggml_bf16_to_fp32(values[at + i]))) return std::printf("FAIL: packed value %zu\n", at + i), 1;
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -110,6 +188,6 @@ int main(int argc, char** argv) {
     if (selected(name) == (distance(mapped, name) == distance(pinned, name)))
       return std::printf("FAIL: %s is in the wrong memory\n", name.c_str()), 1;
   }
-  if (narrowing(std::string(argv[1]) + ".narrow.gguf")) return 1;
+  if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf")) return 1;
   return std::puts("PASS"), 0;
 }
