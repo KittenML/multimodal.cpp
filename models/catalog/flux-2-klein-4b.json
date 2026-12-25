@@ -162,7 +162,9 @@
           },
           "rocm": {
             "options": {
-              "device": "ROCm0"
+              "device": "ROCm0",
+              "stream_text": true,
+              "pin_text_weights": true
             }
           },
           "cpu": {
@@ -180,14 +182,14 @@
       ],
       "memory_by_backend": {
         "rocm": {
-          "memory_gb": 23.3,
+          "memory_gb": 18.4,
           "memory_gb_source": "measured",
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
           "memory_gb": 20.4,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -263,7 +265,7 @@
         "cpu": {
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -335,7 +337,7 @@
         "cpu": {
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -411,7 +413,7 @@
         "cpu": {
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -487,7 +489,7 @@
         "cpu": {
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -557,9 +559,9 @@
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
-          "memory_gb": 10.0,
+          "memory_gb": 10.1,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -629,9 +631,9 @@
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
-          "memory_gb": 9.0,
+          "memory_gb": 9.1,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -701,9 +703,9 @@
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
-          "memory_gb": 8.5,
+          "memory_gb": 8.6,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -775,7 +777,7 @@
         "cpu": {
           "memory_gb": 8.8,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -847,7 +849,7 @@
         "cpu": {
           "memory_gb": 8.6,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -919,7 +921,7 @@
         "cpu": {
           "memory_gb": 8.3,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -989,9 +991,9 @@
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
-          "memory_gb": 8.3,
+          "memory_gb": 8.4,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -1061,9 +1063,9 @@
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
-          "memory_gb": 8.1,
+          "memory_gb": 8.2,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -1133,9 +1135,9 @@
           "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
         },
         "cpu": {
-          "memory_gb": 7.6,
+          "memory_gb": 7.7,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     },
@@ -1207,7 +1209,7 @@
         "cpu": {
           "memory_gb": 7.3,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "peak resident host memory, 512x512 image on an x86-64 CPU"
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
         }
       }
     }
