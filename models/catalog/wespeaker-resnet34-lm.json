@@ -41,13 +41,20 @@
       "type": "bool",
       "default": false,
       "server": "vad"
+    },
+    "diarization": {
+      "type": "bool",
+      "default": false,
+      "server": "control.diarization"
     }
   },
   "outputs": {
     "formats": [
       "txt",
       "json",
-      "verbose_json"
+      "verbose_json",
+      "srt",
+      "vtt"
     ],
     "default": "txt",
     "stream": false
@@ -163,6 +170,6 @@
     "speaker_similarity": "now",
     "batch": "now",
     "voice_activity_detection": "now",
-    "speaker_diarization": "planned"
+    "speaker_diarization": "now"
   }
 }
