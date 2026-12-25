@@ -35,7 +35,7 @@ These models run on an NVIDIA GPU.
 | Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 
-These models run on the CPU: Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Sano and VieNeu V3 Turbo.
+These models run on the CPU: Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Sano and VieNeu V3 Turbo.
 
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
 

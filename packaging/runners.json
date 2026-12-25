@@ -1027,7 +1027,7 @@
         "sdk_dirs": ["${ggml}"]
       },
       "indic": {
-        "models": ["indic-conformer"],
+        "models": ["indic-conformer", "indic-conformer-nemo-hi"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_CPU=OFF", "-DMM_INDIC_PHONE=ON", "-DMM_INDIC_GGML=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_dirs": ["${ggml}"],
