@@ -560,12 +560,14 @@ class TextEncoder {
     struct GivesWay {};
     while (ring_ && memory_) {
       const auto lock = turn_.ahead();
+      const auto full = [&] { return (!ahead_ || !ahead_->memory.held()) && memory_->available() < size_t(1) << 30; };
+      if (full()) return {};  // ask before taking anything: the running request may need what is left
       if (!ahead_) {
         auto ahead = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
         if (!create_compute_queue(ahead->queue.get())) return {};  // another request has the card full
         ahead_ = std::move(ahead);
+        if (full()) return {};  // the queue and its library handle took some
       }
-      if (!ahead_->memory.held() && memory_->available() < size_t(1) << 30) return {};
       try {
         auto data = tensor_context(1 << 20);
         const auto inputs = text_input(data.get(), int64_t(tokens.ids.size()));
