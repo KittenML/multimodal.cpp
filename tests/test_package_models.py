@@ -376,7 +376,6 @@ GAPS = {
     ("windows-x64-cpu", "qwen3-tts-custom", "q8_0"),
     ("windows-x64-cpu", "qwen3-tts-custom", "q4_k"),
 
-    ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
@@ -460,7 +459,6 @@ GAPS = {
     ("windows-x64-cuda", "qwen3-tts-custom", "q8_0"),
     ("windows-x64-cuda", "qwen3-tts-custom", "q4_k"),
 
-    ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),

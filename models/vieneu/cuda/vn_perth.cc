@@ -8,8 +8,8 @@
 //   resample 32k -> 48k. fp32 throughout (tolerance tier vs torch/MKL: different FFT and conv summation order).
 #include "vn_perth.h"
 #include "../../turbo/gguf_table.h"
+#include "vn_dl.h"
 
-#include <dlfcn.h>
 #include <immintrin.h>
 
 #include <algorithm>
@@ -20,7 +20,14 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VN_AVX2  // cl compiles AVX2 intrinsics without a flag
+#else
+#define VN_AVX2 __attribute__((target("avx2,fma")))
+#endif
 
 namespace vn {
 namespace {
@@ -79,7 +86,7 @@ void fft(std::vector<std::complex<float>>& a, bool inverse) {
   static thread_local std::vector<std::complex<float>> tw;
   if (tw.size() != n / 2) {
     tw.resize(n / 2);
-    for (size_t k = 0; k < n / 2; ++k) tw[k] = std::complex<float>(std::polar(1.0, -2.0 * M_PI * (double)k / (double)n));
+    for (size_t k = 0; k < n / 2; ++k) tw[k] = std::complex<float>(std::polar(1.0, -2.0 * std::numbers::pi * (double)k / (double)n));
   }
   for (size_t i = 1, j = 0; i < n; ++i) {
     size_t bit = n >> 1;
@@ -105,7 +112,7 @@ void fft(std::vector<std::complex<float>>& a, bool inverse) {
 // Register-blocked: 4 time steps x 16 output channels of accumulators stay in AVX registers across the whole
 // in x k reduction. Weights are packed [out/16][in][k][16] (one 64-byte line per (i, k) step, read sequentially),
 // the input is channel-major with zero padding [in][T + 2p + 4] so the 4 time steps of a step are adjacent.
-__attribute__((target("avx2,fma"))) void conv_tm(const float* wpk, const float* b, int in, int out, int k, bool act,
+VN_AVX2 void conv_tm(const float* wpk, const float* b, int in, int out, int k, bool act,
                                                  int T, const std::vector<float>& x, std::vector<float>& y) {
   const int p = (k - 1) / 2;
   const int Tp = T + 2 * p + 4;
@@ -155,7 +162,7 @@ void rfft(const float* x, int n, std::complex<float>* out) {
   const int h = n / 2;
   if ((int)tw.size() != h) {
     tw.resize(h);
-    for (int k = 0; k < h; ++k) tw[k] = std::complex<float>(std::polar(1.0, -2.0 * M_PI * (double)k / (double)n));
+    for (int k = 0; k < h; ++k) tw[k] = std::complex<float>(std::polar(1.0, -2.0 * std::numbers::pi * (double)k / (double)n));
   }
   z.resize(h);
   for (int i = 0; i < h; ++i) z[i] = {x[2 * i], x[2 * i + 1]};
@@ -176,7 +183,7 @@ void irfft(const std::complex<float>* X, int n, float* x) {
   const int h = n / 2;
   if ((int)tw.size() != h) {
     tw.resize(h);
-    for (int k = 0; k < h; ++k) tw[k] = std::complex<float>(std::polar(1.0, 2.0 * M_PI * (double)k / (double)n));
+    for (int k = 0; k < h; ++k) tw[k] = std::complex<float>(std::polar(1.0, 2.0 * std::numbers::pi * (double)k / (double)n));
   }
   z.resize(h);
   for (int k = 0; k < h; ++k) {
@@ -205,15 +212,14 @@ static PerthModel g_pm;
 
 std::string Perth::load(const std::string& dir) try {
   ok_ = false;
-  const std::string lib = dir + "/libsoxr.so.0";
-  g_soxr.lib = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!g_soxr.lib) g_soxr.lib = dlopen("libsoxr.so.0", RTLD_NOW | RTLD_LOCAL);
-  if (!g_soxr.lib) return std::string("cannot load libsoxr.so.0: ") + dlerror();
-  g_soxr.io_spec = reinterpret_cast<decltype(g_soxr.io_spec)>(dlsym(g_soxr.lib, "soxr_io_spec"));
-  g_soxr.quality_spec = reinterpret_cast<decltype(g_soxr.quality_spec)>(dlsym(g_soxr.lib, "soxr_quality_spec"));
-  g_soxr.create = reinterpret_cast<decltype(g_soxr.create)>(dlsym(g_soxr.lib, "soxr_create"));
-  g_soxr.process = reinterpret_cast<decltype(g_soxr.process)>(dlsym(g_soxr.lib, "soxr_process"));
-  g_soxr.del = reinterpret_cast<decltype(g_soxr.del)>(dlsym(g_soxr.lib, "soxr_delete"));
+  g_soxr.lib = open_library(dir + "/" + kSoxrLibrary);
+  if (!g_soxr.lib) g_soxr.lib = open_library(kSoxrLibrary);
+  if (!g_soxr.lib) return std::string("cannot load ") + kSoxrLibrary + ": " + library_error();
+  g_soxr.io_spec = reinterpret_cast<decltype(g_soxr.io_spec)>(library_symbol(g_soxr.lib, "soxr_io_spec"));
+  g_soxr.quality_spec = reinterpret_cast<decltype(g_soxr.quality_spec)>(library_symbol(g_soxr.lib, "soxr_quality_spec"));
+  g_soxr.create = reinterpret_cast<decltype(g_soxr.create)>(library_symbol(g_soxr.lib, "soxr_create"));
+  g_soxr.process = reinterpret_cast<decltype(g_soxr.process)>(library_symbol(g_soxr.lib, "soxr_process"));
+  g_soxr.del = reinterpret_cast<decltype(g_soxr.del)>(library_symbol(g_soxr.lib, "soxr_delete"));
   if (!g_soxr.io_spec || !g_soxr.quality_spec || !g_soxr.create || !g_soxr.process || !g_soxr.del)
     return "libsoxr lacks the expected symbols";
   g_pm.L.clear();
@@ -268,7 +274,7 @@ std::string Perth::load(const std::string& dir) try {
   // torch.hann_window(2048) (periodic): 0.5 - 0.5 cos(2 pi n / N)
   g_pm.window.resize(g_pm.n_fft);
   for (int i = 0; i < g_pm.n_fft; ++i)
-    g_pm.window[i] = (float)(0.5 - 0.5 * std::cos(2.0 * M_PI * (double)i / (double)g_pm.n_fft));
+    g_pm.window[i] = (float)(0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * (double)i / (double)g_pm.n_fft));
   ok_ = true;
   // warm-up on this thread so every lazily-built libsoxr / FFT table exists before concurrent use
   std::vector<float> warm(15360, 0.f);
