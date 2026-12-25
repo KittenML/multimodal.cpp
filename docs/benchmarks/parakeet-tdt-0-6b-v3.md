@@ -11,7 +11,7 @@
 | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.17 s**<br>1.64 s<br>1.64 s | **2.51 GiB**<br>3.74 GiB<br>5.92 GiB | 2<br>2<br>2 |
 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.9 ms**<br>59.3 ms<br>93.6 ms | 2.91 GiB<br>2.94 GiB<br>5.42 GiB | **65**<br>16<br>56 |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **229 ms**<br>361 ms<br>272 ms | **3.05 GiB**<br>3.18 GiB<br>5.67 GiB | 22<br>8<br>**56** |
-| Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | 6.34 s<br>6.43 s | **2.51 GiB**<br>3.98 GiB | 2<br>**3+** |
+| Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | 3.68 s<br>**1.59 s** | **2.51 GiB**<br>4.02 GiB | 2<br>**6** |
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | 166 ms<br>169 ms | **2.44 GiB**<br>2.60 GiB | 48<br>**48+** |
 | iPhone 17 Pro Max | 32-bit | Multimodal.cpp<br>audio.cpp | **164 ms**<br>182 ms | **2.43 GiB**<br>2.60 GiB | – |
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **389 ms**<br>1.52 s<br>584 ms | **2.59 GiB**<br>5.46 GiB<br>5.39 GiB | 8+<br>8+<br>4 |
