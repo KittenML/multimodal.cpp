@@ -14,10 +14,5 @@ elseif(MM_GPU STREQUAL "HIP")
 endif()
 # GCC keeps the float comparisons in the CPU GELU's clamp as branches, and so does not vectorise it, without this.
 set_source_files_properties(model.cc PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-trapping-math>")
-# The NDK's libc++ keeps std::jthread behind this flag.
-if(ANDROID)
-  target_compile_options(mm_model_nemotron_diar PRIVATE -fexperimental-library)
-  target_link_options(mm_model_nemotron_diar INTERFACE -fexperimental-library)
-endif()
 mm_target(mm_model_nemotron_diar)
 set_target_properties(mm_model_nemotron_diar PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
