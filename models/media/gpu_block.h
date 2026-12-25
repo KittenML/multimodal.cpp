@@ -8,7 +8,7 @@
 namespace vc::media {
 
 // A MiniMax-H3 block in a few kernels of the CUDA backend that tools/ggml_cuda_f16_sums.patch builds. The declarations are
-// the patch's (src/ggml-cuda/mmh.cuh).
+// the patch's (src/ggml-cuda/mmh.cuh). Matrices are BF16, Q8_0 or F16, or BF16 in the packed form of packed_weights.h: I8 rows.
 struct GpuBlock {
   const ggml_tensor *attention_norm, *query, *key, *value, *query_norm, *key_norm, *output, *feed_forward_norm, *up, *down;
   ggml_tensor* hidden = nullptr;  // changed in place

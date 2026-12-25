@@ -2,6 +2,7 @@
 
 #include "json_lite.h"
 #include "nvml_memory.h"
+#include "packed_weights.h"
 #include "registered_memory.h"
 
 #include <ggml-backend.h>
@@ -25,6 +26,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
@@ -34,6 +36,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -41,6 +44,8 @@
 
 namespace vc::media {
 namespace {
+
+constexpr size_t kPackedSource = kPackedValues * sizeof(uint16_t);  // bytes that become kPackedBytes
 
 // Runs work(offset, count) over [0, total) in chunks on every CPU this process may use, or on at most `limit` of them.
 template <class Work>
@@ -232,15 +237,20 @@ class MiniMaxH3Weights::Mapping {
   // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
   // or the page cache.
   void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
-           bool narrow = false) {
+           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}) {
     struct Part {
       const Shard* shard;
       size_t offset, target, bytes;
-      bool narrow;
+      bool narrow, pack;
       const std::string* name;
     };
     const size_t alignment = ggml_backend_buft_get_alignment(type);
-    std::vector<std::pair<MiniMaxH3Weight*, size_t>> places;
+    struct Place {
+      MiniMaxH3Weight* weight;
+      MiniMaxH3Weight form;  // its data does not count
+      size_t offset;
+    };
+    std::vector<Place> places;
     std::vector<Part> parts;
     size_t total = 0;
     for (auto& [name, weight] : tensors) {
@@ -248,11 +258,14 @@ class MiniMaxH3Weights::Mapping {
       const auto* shard = shard_of(weight.data);
       const size_t offset = size_t(weight.data - shard->data);
       const bool halve = narrow && weight.type == GGML_TYPE_F32;
-      const size_t part = size_t(halve ? 8 : 64) << 20;  // a narrowed part passes through a buffer of its own
+      const auto form = pack && pack(name) ? packed(weight) : weight;
+      const bool packs = form.type != weight.type;
+      const size_t part = size_t(halve || packs ? 8 : 64) << 20;  // a changed part passes through a buffer of its own
       for (size_t done = 0; done < weight.bytes; done += part)
-        parts.push_back({shard, offset + done, total + done / (halve ? 2 : 1), std::min(part, weight.bytes - done), halve, &name});
-      places.emplace_back(&weight, total);
-      total += GGML_PAD(weight.bytes / (halve ? 2 : 1), alignment);
+        parts.push_back({shard, offset + done, total + (packs ? done / kPackedSource * kPackedBytes : done / (halve ? 2 : 1)),
+                         std::min(part, weight.bytes - done), halve, packs, &name});
+      places.push_back({&weight, form, total});
+      total += GGML_PAD(form.bytes / (halve ? 2 : 1), alignment);
     }
     if (places.empty()) return;
     const auto fill = [&](void* base) {
@@ -262,6 +275,10 @@ class MiniMaxH3Weights::Mapping {
         const auto& part = parts[index];
         auto* target = static_cast<uint8_t*>(base) + part.target;
         if (!good || inexact) return;
+        if (part.pack) {
+          if (!read_packed(*part.shard, part.offset, target, 0, part.bytes / kPackedSource * kPackedBytes)) good = false;
+          return;
+        }
         if (!part.narrow) {
           if (!part.shard->read(part.offset, target, part.bytes)) good = false;
           return;
@@ -276,7 +293,8 @@ class MiniMaxH3Weights::Mapping {
         for (size_t i = 0; i < bits.size(); ++i) low |= bits[i], to[i] = uint16_t(bits[i] >> 16);
         if (low & 0xffffu) inexact = part.name;
       }, 8);
-      if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
+      if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string() +
+                                          (pack ? ", or one of them is 8192 or more" : ""));
       if (const auto* name = inexact.load())
         throw std::runtime_error("streamed F32 weight " + *name + " of " + shards_.front()->path.string() +
                                  " is not exactly representable in BF16; use a BF16 transformer GGUF or a device that "
@@ -311,13 +329,49 @@ class MiniMaxH3Weights::Mapping {
       base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
       fill(base);
     }
-    for (auto& [weight, offset] : places) {
+    unpinned_.clear();
+    for (const auto& [weight, form, offset] : places) {
+      unpinned_.emplace_back(weight, *weight);
+      *weight = form;
       weight->data = base + offset;
       if (narrow && weight->type == GGML_TYPE_F32) weight->type = GGML_TYPE_BF16, weight->bytes /= 2;
     }
   }
 
+  void unpin() {
+    for (const auto& [weight, original] : unpinned_) *weight = original;
+    unpinned_.clear();
+    registered_.reset();
+    pinned_.reset();
+  }
+
   bool mapped(const MiniMaxH3Weight& weight) const { return shard_of(weight.data) != nullptr; }
+
+  // Bytes `begin` and on of the packed form of the BF16 values at `offset` of the file. False when they cannot be read or packed.
+  static bool read_packed(const Shard& shard, size_t offset, uint8_t* to, size_t begin, size_t bytes) {
+    constexpr size_t kGroups = 128;  // 64 KiB, which stay in the CPU's cache
+    std::array<uint16_t, kGroups * kPackedValues> values;
+    std::array<uint8_t, kPackedBytes> part;
+    while (bytes) {
+      const size_t group = begin / kPackedBytes, skip = begin % kPackedBytes;
+      const size_t groups = std::min(kGroups, (skip + bytes + kPackedBytes - 1) / kPackedBytes);
+      if (!shard.read(offset + group * kPackedSource, reinterpret_cast<uint8_t*>(values.data()), groups * kPackedSource)) return false;
+      for (size_t i = 0; i < groups; ++i) {
+        const std::span<const uint16_t, kPackedValues> from(values.data() + i * kPackedValues, kPackedValues);
+        const size_t first = i ? 0 : skip, count = std::min(kPackedBytes - first, bytes);
+        const bool whole = count == kPackedBytes;
+        if (!pack_bf16(from, std::span<uint8_t, kPackedBytes>(whole ? to : part.data(), kPackedBytes))) return false;
+        if (!whole) std::memcpy(to, part.data() + first, count);
+        to += count, begin += count, bytes -= count;
+      }
+    }
+    return true;
+  }
+
+  bool read_packed(const MiniMaxH3Weight& weight, uint8_t* to, size_t begin, size_t bytes) const {
+    const auto* shard = shard_of(weight.data);
+    return shard && read_packed(*shard, size_t(weight.data - shard->data), to, begin, bytes);
+  }
 
   void read_piece(const uint8_t* source, uint8_t* to, size_t bytes) const {
     const auto* shard = shard_of(source);
@@ -396,6 +450,7 @@ class MiniMaxH3Weights::Mapping {
   }
 
   std::vector<std::unique_ptr<Shard>> shards_;
+  std::vector<std::pair<MiniMaxH3Weight*, MiniMaxH3Weight>> unpinned_;  // what pin() changed, as it was
   // Page-locked weights: registered_, or pinned_ where the system cannot lock existing memory.
   std::unique_ptr<ggml_context, decltype(&ggml_free)> arena_{nullptr, ggml_free};
   std::unique_ptr<RegisteredMemory> registered_;
@@ -417,8 +472,29 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
 void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected,
-                           bool huge_pages, bool narrow) {
-  mapping_->pin(pinned_host, selected, huge_pages, narrow);
+                           bool huge_pages, bool narrow, const std::function<bool(std::string_view)>& pack) {
+  mapping_->pin(pinned_host, selected, huge_pages, narrow, pack);
+}
+void MiniMaxH3Weights::unpin() { mapping_->unpin(); }
+MiniMaxH3Weight MiniMaxH3Weights::packed(const MiniMaxH3Weight& source) {
+  auto result = source;
+  if (source.type != GGML_TYPE_BF16 || source.dimensions != 2 || source.shape[1] < 2 || source.shape[0] % kPackedValues) return result;
+  result.type = GGML_TYPE_I8;
+  result.shape[0] = source.shape[0] / kPackedValues * kPackedBytes;
+  result.bytes = source.bytes / kPackedSource * kPackedBytes;
+  return result;
+}
+std::function<void(uint8_t*, const uint8_t*, size_t)> MiniMaxH3Weights::packer(std::span<const MiniMaxH3Weight* const> sources,
+                                                                              std::atomic_bool& failed) const {
+  return [this, sources = std::vector(sources.begin(), sources.end()), &failed](uint8_t* to, const uint8_t* source, size_t bytes) {
+    for (const auto* weight : sources) {
+      if (source < weight->data || source >= weight->data + weight->bytes) continue;
+      if (packed(*weight).type == weight->type) mapping_->read_piece(source, to, bytes);
+      else if (!mapping_->read_packed(*weight, to, size_t(source - weight->data), bytes)) failed = true;
+      return;
+    }
+    failed = true;
+  };
 }
 bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
