@@ -275,11 +275,6 @@ GAPS = {
     ("windows-x64-cpu", "ast-audioset", "bf16"),
     ("windows-x64-cpu", "ast-audioset", "q8_0"),
 
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
     ("windows-x64-cpu", "flux-2-klein-4b", "f32"),
     ("windows-x64-cpu", "flux-2-klein-4b", "bf16"),
@@ -362,11 +357,6 @@ GAPS = {
     ("windows-x64-cuda", "ast-audioset", "bf16"),
     ("windows-x64-cuda", "ast-audioset", "q8_0"),
 
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "f32"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "bf16"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "f16"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "q8_0"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "q4_k"),
 
     ("windows-x64-cuda", "flux-2-klein-4b", "f32"),
     ("windows-x64-cuda", "flux-2-klein-4b", "bf16"),
