@@ -157,6 +157,10 @@ for key, profile in platforms.items():
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
 
+# A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
+for name, recipe in platforms["linux-arm64-cpu"].items():
+    assert bool(recipe.get("needs_armv8_2")) == ("armv8.2-a+dotprod" in json.dumps(recipe)), name
+
 # Runner parts of a smaller package would take a full export's name, and assembling takes no choice.
 for option in ("assemble", "export_runners"):
     args = dict(platform="linux-x64", backend="cpu", only="kokoro", runners=None, assemble=None, export_runners=None)

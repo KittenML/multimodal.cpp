@@ -39,6 +39,9 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#if defined(__linux__) && defined(__aarch64__)
+#include <sys/auxv.h>
+#endif
 #include <unistd.h>
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -704,10 +707,23 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
     return env_path("MULTIMODAL_RUNNER_DIR").empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
 }
 
+bool cpu_can_run(const std::string& runner, const std::string& backend) {
+#if defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
+    std::error_code error;
+    if (!fs::exists(runner_binary(runner, backend).parent_path() / "needs-armv8.2", error)) return true;
+    constexpr unsigned long needed = (1UL << 9) | (1UL << 10) | (1UL << 20);  // AT_HWCAP: fphp, asimdhp, asimddp
+    return (getauxval(AT_HWCAP) & needed) == needed;
+#else
+    (void)runner, (void)backend;
+    return true;
+#endif
+}
+
 bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone) {
     std::error_code error;
-    return !phone.empty() || fs::is_regular_file(runner_binary(runner, backend), error) ||
-           !fs::is_directory(runners_dir(), error);
+    if (!phone.empty()) return true;
+    if (!fs::is_regular_file(runner_binary(runner, backend), error)) return !fs::is_directory(runners_dir(), error);
+    return cpu_can_run(runner, backend);
 }
 
 bool ffmpeg_available(const fs::path& path) {
@@ -747,6 +763,10 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     if (!fs::is_regular_file(binary)) {
         throw RunnerError("runner '" + runner + "' was not found at " + path_arg(binary), {},
                           "install the matching runner or set MULTIMODAL_RUNNER_DIR to its directory");
+    }
+    if (!cpu_can_run(runner, options.backend)) {
+        throw RunnerError("runner '" + runner + "' needs an ARMv8.2 CPU with dot-product and FP16 instructions, which "
+                          "this one lacks", {}, "use a Raspberry Pi 5 or another ARMv8.2-A computer");
     }
     const auto cancelled = [&] { return options.cancelled && options.cancelled(); };
     if (cancelled()) throw RunnerError("interrupted");

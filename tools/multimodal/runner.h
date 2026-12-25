@@ -157,6 +157,10 @@ std::filesystem::path runner_binary(const std::string& runner, const std::string
 // Whether that runner is here: some packages lack some (packaging/runners.json). True for a phone (the app on it has its
 // own) and with no runners folder at all (a build of the CLI alone), where nothing is known.
 bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone = {});
+// Whether this CPU has the instructions that runner was built for. Packaging marks the Arm64 Linux runners built for
+// Armv8.2; on a CPU without its dot-product and FP16 instructions, such as a Raspberry Pi 4, they stop with an illegal
+// instruction. Always true for every other runner.
+bool cpu_can_run(const std::string& runner, const std::string& backend);
 std::filesystem::path runner_ffmpeg_path();
 // ffmpeg arguments that encode s16le mono PCM at `rate` from stdin as `format` (mp3, opus, aac, flac) to `output`
 // ("pipe:1" for stdout); the same codec settings as the runner's own encoder.

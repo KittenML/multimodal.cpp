@@ -256,6 +256,8 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)
+    if recipe.get("needs_armv8_2"):  # the CLI refuses this runner on a CPU without them (runner.cc)
+        (stage / "libexec" / "multimodal" / name / "needs-armv8.2").touch()
     print(f"  {name:<14} installed", flush=True)
     if env.get("GITHUB_ACTIONS") == "true" and os.name != "nt":
         scratch = [build, build.with_name(build.name + "-dep")]

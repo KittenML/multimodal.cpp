@@ -840,6 +840,11 @@ void check_phone_precision(const Model& model, const Precision& precision, const
 void check_architecture(const Model& model, const Precision& precision, const Device& device,
                         std::string_view display_id) {
   check_phone_precision(model, precision, device, display_id);
+  if (device.phone.empty() && !cpu_can_run(precision.runner, device.backend)) {
+    throw CliError(2, std::string(display_id) + ":" + precision.tag + " needs an ARMv8.2 CPU with dot-product and FP16 "
+                          "instructions, which this one lacks",
+                   "use a Raspberry Pi 5 or newer, or see what runs here with: multimodal list --all");
+  }
   if (!runner_installed(precision.runner, device.backend, device.phone)) {
     throw CliError(2, std::string(display_id) + ":" + precision.tag + " cannot run here: this installation has no " +
                           precision.runner + " runner",
