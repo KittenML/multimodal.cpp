@@ -717,7 +717,7 @@ def package(args):
     if args.backend == "rocm":
         env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
-    variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
+    variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs, python=sys.executable)
     args.android = None
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -870,6 +870,11 @@ def package(args):
         silero = stage / "share" / "licenses" / "silero-vad"
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
+        # Header libraries compiled into the CLI and the runners.
+        for name, notice in (("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+                             ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
+            (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")
         if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
             sano = stage / "share" / "licenses" / "sano"
             sano.mkdir(parents=True)

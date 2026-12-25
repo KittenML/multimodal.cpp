@@ -146,7 +146,8 @@
           ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/speech/include/"],
           ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech.so* \"${sdk}/speech/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/speech/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${root}/packaging/licenses/speech.cpp-v0.11.3.txt", "${sdk}/speech/share/licenses/speech.cpp/LICENSE"]
+          ["cmake", "-E", "copy", "${root}/packaging/licenses/speech.cpp-v0.11.3.txt", "${sdk}/speech/share/licenses/speech.cpp/LICENSE"],
+          ["cmake", "-E", "copy", "${downloads}/speech-source/ggml/LICENSE", "${sdk}/speech/share/licenses/speech.cpp/LICENSE.ggml"]
         ],
         "sdk_dirs": ["${sdk}/speech"]
       },
@@ -197,7 +198,8 @@
           ["cargo", "build", "--manifest-path", "${downloads}/sea-g2p/Cargo.toml", "--locked", "--release", "--no-default-features", "--features", "capi", "--jobs", "${jobs}", "--target-dir", "${build}-dep"],
           ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/lib", "${sdk}/sea-g2p/share/licenses/sea-g2p"],
           ["cmake", "-E", "copy", "${build}-dep/release/libsea_g2p_rs.so", "${sdk}/sea-g2p/lib"],
-          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"],
+          ["${python}", "${root}/tools/cargo_notices.py", "${downloads}/sea-g2p/Cargo.toml", "${sdk}/sea-g2p/share/licenses/sea-g2p/crates", "--locked", "--no-default-features", "--features", "capi"]
         ],
         "sdk_dirs": ["${sdk}/sea-g2p"]
       },
@@ -441,7 +443,8 @@
           ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/include/"],
           ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech.so* \"${sdk}/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"],
+          ["cmake", "-E", "copy", "${downloads}/speech-source/ggml/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE.ggml"]
         ]
       },
       "image": {
@@ -574,7 +577,8 @@
           ["cmake", "-E", "copy", "${build}-dep/release/libsea_g2p_rs.a", "${sdk}/sea-g2p"],
           ["cmake", "-E", "copy", "${downloads}/sea-g2p/include/sea_g2p.h", "${sdk}/sea-g2p/include"],
           ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/share/licenses/sea-g2p"],
-          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"],
+          ["${python}", "${root}/tools/cargo_notices.py", "${downloads}/sea-g2p/Cargo.toml", "${sdk}/sea-g2p/share/licenses/sea-g2p/crates", "--locked", "--no-default-features", "--features", "capi"]
         ],
         "env": {
           "CARGO_HOME": "${downloads}/cargo"
@@ -691,7 +695,8 @@
           ["cmake", "-E", "copy", "${downloads}/speech-metal/include/speech.h", "${sdk}/include/"],
           ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech*.dylib \"${sdk}/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech-metal/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/speech-metal/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"],
+          ["cmake", "-E", "copy", "${downloads}/speech-metal/ggml/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE.ggml"]
         ]
       },
       "image": {
@@ -819,7 +824,8 @@
           ["git", "-C", "${downloads}/sea-g2p", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["bash", "models/vieneu/arm/tools/build_seag2p.sh"],
           ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/macos/share/licenses/sea-g2p"],
-          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/macos/share/licenses/sea-g2p/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/macos/share/licenses/sea-g2p/LICENSE"],
+          ["${python}", "${root}/tools/cargo_notices.py", "${downloads}/sea-g2p/Cargo.toml", "${sdk}/sea-g2p/macos/share/licenses/sea-g2p/crates", "--locked", "--no-default-features", "--features", "capi"]
         ],
         "env": {
           "SRC_SEA": "${downloads}/sea-g2p",
@@ -858,7 +864,8 @@
           ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/include/"],
           ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech*.dylib \"${sdk}/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"],
+          ["cmake", "-E", "copy", "${downloads}/speech-source/ggml/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE.ggml"]
         ]
       }
     },
@@ -1248,7 +1255,8 @@
           ["cmake", "-E", "copy", "${build}-dep/aarch64-linux-android/release/libsea_g2p_rs.a", "${sdk}/sea-g2p"],
           ["cmake", "-E", "copy", "${downloads}/sea-g2p/include/sea_g2p.h", "${sdk}/sea-g2p/include"],
           ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/share/licenses/sea-g2p"],
-          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"],
+          ["${python}", "${root}/tools/cargo_notices.py", "${downloads}/sea-g2p/Cargo.toml", "${sdk}/sea-g2p/share/licenses/sea-g2p/crates", "--locked", "--no-default-features", "--features", "capi", "--target", "aarch64-linux-android"]
         ],
         "env": {
           "CARGO_HOME": "${downloads}/cargo",
@@ -1274,7 +1282,8 @@
           ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/include/"],
           ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech.so* \"${sdk}/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"],
+          ["cmake", "-E", "copy", "${downloads}/speech-source/ggml/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE.ggml"]
         ]
       },
       "cohere-asr": {

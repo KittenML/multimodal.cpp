@@ -91,4 +91,14 @@ if [[ $backend != android ]]; then
 fi
 cp -a "$source"/build/bin/libaudiocpp* "$prefix/lib/"
 cp "$source/include/audiocpp.h" "$prefix/include/"
+# The libraries linked into libaudiocpp besides ggml, with their notices.
+notices="$prefix/share/licenses/audio.cpp"
+for file in cJSON/LICENSE libyaml/License utf8proc/LICENSE.md sentencepiece/LICENSE \
+    sentencepiece/third_party/{absl,darts_clone,esaxx,protobuf-lite}/LICENSE; do
+  mkdir -p "$notices/${file%/*}"
+  cp "$source/external/$file" "$notices/$file"
+done
+# external/llama_tokenizer is code from llama.cpp: MIT, with the copyright line of ggml's LICENSE.
+mkdir -p "$notices/llama_tokenizer"
+cp "$source/external/ggml/LICENSE" "$notices/llama_tokenizer/LICENSE"
 printf 'audio.cpp %s %s %s\n' "$revision" "$variant" "$backend" >"$prefix/SOURCE"
