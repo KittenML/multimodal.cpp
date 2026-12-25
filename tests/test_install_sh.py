@@ -99,6 +99,10 @@ class InstallTest(unittest.TestCase):
         (releases / "tools").mkdir(parents=True, exist_ok=True)
         (releases / "tools/package_release.sh").write_text(BUILD)
         (releases / "tools/release_linux_deps.sh").write_text('[ "$1" = --list ] && exit 0\n')
+        # The name check, which refuses the name "nope".
+        (releases / "tools/package_release.py").write_text(
+            'import sys\nnames = sys.argv[sys.argv.index("--only") + 1]\n'
+            'sys.exit("error: unknown runner or model nope") if "nope" in names else print(names.replace(",", ", "))\n')
         (root / "stubs").mkdir(exist_ok=True)
         for name, body in {**STUBS, **BUILD_STUBS}.items():
             stub = root / "stubs" / name
@@ -164,6 +168,10 @@ class InstallTest(unittest.TestCase):
                 result = self.build(root, "--only", "kokoro", system={"FREE_GB": "3"})
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("needs about 10 GB free", result.stderr)
+            result = self.build(root, "--only", "nope", system={"SYSTEM": "Darwin", "ARCH": "arm64"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("error: unknown runner or model nope", result.stderr)
+            self.assertFalse((root / "build-inputs/brew.log").exists())
             self.assertFalse((root / "prefix").exists())
             self.assertFalse((root / "build-inputs/build.log").exists())
 
@@ -184,6 +192,19 @@ class InstallTest(unittest.TestCase):
                 self.assertIn(f"needs Docker or {wanted}", result.stderr)
                 self.assertIn("get.docker.com", result.stderr)
                 self.assertIn("--backend cpu", result.stderr)
+            self.assertFalse((root / "build-inputs/build.log").exists())
+
+            # A toolkit without cuDNN builds the other engines, not Chatterbox Turbo.
+            if any(Path(f"/usr/include/{sub}cudnn.h").exists() for sub in ("", "x86_64-linux-gnu/")):
+                return
+            (root / "stubs/nvcc").write_text("#!/bin/sh\necho 'release 12.8'\n")
+            (root / "stubs/nvidia-smi").write_text("#!/bin/sh\necho 8.6\n")
+            (root / "stubs/nvidia-smi").chmod(0o755)
+            (root / "lib64").mkdir()
+            (root / "lib64/libcublas.so.12").touch()
+            result = self.build(root, "--only", "kokoro,turbo", system=none)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("the turbo engine also needs cuDNN 9", result.stderr)
             self.assertFalse((root / "build-inputs/build.log").exists())
 
     def test_only_names_the_same_images_and_formulae_as_the_build_page(self):

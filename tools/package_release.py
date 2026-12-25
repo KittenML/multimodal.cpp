@@ -337,8 +337,11 @@ def only_runners(runners, only, key):
     """The runners named by --only, each with its CPU fallback. A name is a runner; otherwise it is a catalog model, an
     alias or name:precision, and stands for the runners this package uses for it."""
     wanted = {name.strip() for name in only.split(",")} - {""}
-    choices = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
     models, names = package_models(runners, key)
+    packaged = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
+    # A runner that can run no model here (VieNeu outside x86-64 Linux and Windows) would make a package of no use.
+    usable = {runner for held in models.values() for runner in held.values()}
+    choices = [name for name in packaged if name in usable]
     chosen, unknown, held_there = set(), [], []
     for name in sorted(wanted):
         if name in choices:
@@ -355,7 +358,10 @@ def only_runners(runners, only, key):
                 held_there.append(f"\n{model} has these precisions there: {', '.join(held)}")
         chosen |= found
     if not wanted or unknown:
-        raise ValueError(f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}\n"
+        known = wanted and all(name in packaged or name.partition(":")[0] in names for name in unknown)
+        problem = f"{', '.join(unknown)} cannot run from a {key} package" if known else (
+            f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}")
+        raise ValueError(f"{problem}\n"
                          f"hint: choose from {', '.join(choices)}\nor a model: {', '.join(models)}{''.join(held_there)}")
     return [runner for runner in runners if runner[0].removesuffix("-cpu") in chosen]
 
@@ -741,6 +747,9 @@ def package(args):
         runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
     if args.only is not None:
         runners = only_runners(runners, args.only, key)
+    if args.check_only:
+        print(", ".join(dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)))
+        return
     to_build = runners
     if args.assemble:
         to_build = []
@@ -928,6 +937,8 @@ if __name__ == "__main__":
     smaller.add_argument("--only", metavar="NAME,NAME",
                          help="package only these runners or the runners of these models (a name, alias or "
                               "name:precision), with their CPU fallbacks and catalog entries (see docs/build.md)")
+    parser.add_argument("--check-only", action="store_true",
+                        help="print the runners the package would hold, or why it cannot be built, and stop")
     parser.add_argument("--quick-archive", action="store_true",
                         help="write only a lightly compressed tar.gz, for a package installed where it is built")
     parser.add_argument("--glibc-floor", metavar="VERSION",

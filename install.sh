@@ -435,6 +435,19 @@ fetch_sources() {
         die "$ref is older than install.sh --only" 'leave out the ref to build main' 3
 }
 
+check_engines() {
+    engines=$(python3 "$sources/tools/package_release.py" check "$platform" "$backend" build/only-package \
+        --only "$only" --check-only </dev/null) || exit 2
+    say engines "$engines"
+    # Chatterbox Turbo's CUDA engine is the one that needs more than the toolkit. The Docker build has it.
+    case "$method $backend, $engines, " in
+        'native cuda, '*', turbo, '*)
+            [ -e /usr/include/x86_64-linux-gnu/cudnn.h ] || [ -e /usr/include/cudnn.h ] ||
+                [ -e "$CUDA_PATH/include/cudnn.h" ] || die 'the turbo engine also needs cuDNN 9' \
+                "install libcudnn9-cuda-12 and libcudnn9-dev-cuda-12 from NVIDIA's apt repository, or use Docker" 3 ;;
+    esac
+}
+
 linux_tools() {
     missing=
     for package in $(bash "$sources/tools/release_linux_deps.sh" --list); do
@@ -507,9 +520,14 @@ build_release() {
     check_machine
     say building "$only for $platform $backend from $ref; sources and build files go to $build_dir"
     fetch_sources
+    # A name this computer cannot run stops here, before any build tool is installed.
+    engines=
+    if command -v python3 >/dev/null; then check_engines; fi
     if [ "$method" = native ]; then
         if [ "$platform" = macos-arm64 ]; then mac_tools; else linux_tools; fi
         rust_tools
+        # A computer without python3 has it now.
+        [ -n "$engines" ] || check_engines
     fi
     local_gpu_targets
     commit=$(git -C "$sources" rev-parse --short=8 HEAD)
