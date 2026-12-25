@@ -1,6 +1,6 @@
 # Z-Image Turbo
 
-Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
+Text to image, image to image and inpainting with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
 and on x86-64 CPUs. The release packages include it for x86-64 Linux.
 
 ## Run it
@@ -21,6 +21,36 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > fox.png
 ```
 
+## Image to image and inpainting
+
+Give a picture and the model redraws it from part of the way through its schedule, as the publisher's
+`ZImageImg2ImgPipeline` does. `strength` (0 to 1, default 0.6) says how much of the schedule runs: more strength, more
+change.
+
+```sh
+multimodal run z-image 'A red fox in fresh snow at night, stars' --in image=fox.png --size auto -o night.png
+```
+
+With a mask, only the marked part is repainted, as `ZImageInpaintPipeline` does (`strength` then defaults to 1). The mask
+has the size of the picture. Its transparent pixels are repainted, as in the OpenAI API; a mask without transparency
+repaints its white pixels, as diffusers does.
+
+```sh
+multimodal run z-image 'A red fox in fresh snow wearing a green scarf' --in image=fox.png --in mask=mask.png --size auto -o scarf.png
+```
+
+Over HTTP, send `image` (and `mask`) to `/v1/images/edits`, base64 in JSON or as files in a form, as the OpenAI SDK does:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/edits \
+  -F model=z-image -F prompt='A red fox in fresh snow at night, stars' -F strength=0.6 -F image=@fox.png \
+  | jq -er .image_b64 | base64 -d > night.png
+```
+
+Over HTTP a request without a size keeps the picture's shape: its sides rounded down to multiples of 16, at most 2048.
+`multimodal run` makes 1024x1024 unless `--size auto` is given. A picture of another shape than the size asked for is
+cropped around its centre.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -28,6 +58,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 | `size`, `width`, `height` | 1024 | 64 to 2048, multiples of 16 |
 | `steps` | 9 | denoising steps |
 | `seed` | 42 | same seed, same picture (not the same noise as PyTorch); -1 draws one |
+| `strength` | 0.6, or 1 with a mask | with a picture: how much of the schedule runs on it |
 | `n` (`-n`) | 1 | up to ten pictures of one prompt, each with the next seed |
 | `guidance_scale` | 0 | Turbo is distilled for 0; above 0 runs classifier-free guidance |
 | `negative_prompt` | empty | used with guidance |
@@ -67,7 +98,6 @@ than the size, the server says so in its log. On a CPU the option does nothing.
 ## Limits
 
 - The server draws one picture at a time; further requests wait their turn for up to 60 seconds.
-- No reference pictures: image-to-image and inpainting are not ported.
 - LoRA, ControlNet and batches of prompts are not supported.
 - 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's
   pipeline with everything on the card runs out of memory there too).

@@ -715,6 +715,10 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
         return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 25 MiB and 64 megapixels"));
       }
     }
+    if (const auto mask = body.find("mask"); task == "image" && mask != body.end() && !mask->is_null()) {
+      if (!mask->is_string() || !picture(mask->get_ref<const std::string&>(), p.mask))
+        return send_error(invalid("mask", "expected a base64-encoded PNG or JPEG mask of at most 25 MiB and 64 megapixels"));
+    }
     if (const auto ref = body.find("end_image"); task == "video" && ref != body.end()) {
       if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.end_reference)) {
         return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image of at most 25 MiB and 64 megapixels for a video request"));

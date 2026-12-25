@@ -553,7 +553,7 @@ struct ZImage::Impl {
           for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2}) cpu_gemm_pack_weight(kernel, weight);
     }
     start = now();
-    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, false, fused, true);  // decoder only
+    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, true, fused);
     log("load vae", start);
   }
 
@@ -731,6 +731,43 @@ struct ZImage::Impl {
     bfloat16_to_float16_in_place(backend, narrow, false);
   }
 
+  // Runs a VAE graph in memory of its own. With offload it also has a backend of its own: ggml keeps a backend's scratch
+  // blocks until it is freed, and the VAE's would otherwise sit on the card through the denoising that follows.
+  std::vector<float> run_vae(ggml_cgraph* graph, ggml_tensor* input, const std::vector<float>& values, ggml_tensor* output) {
+    auto alloc = allocator();
+    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> own{
+        offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
+    // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
+    if (offloaded && (!own || !media::create_compute_queue(own.get())))
+      throw std::runtime_error("Z-Image VAE does not fit on the device");
+    GpuScratch fresh(own ? own.get() : backend);
+    if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(own ? fresh.fits(graph) : scratch.fits(graph)))
+      throw std::runtime_error("Z-Image VAE does not fit on the device");
+    set(input, values.data());
+    if (ggml_backend_graph_compute(own ? own.get() : backend, graph) != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("Z-Image graph execution failed");
+    if (!own) scratch.ran(graph);
+    return get(output);
+  }
+
+  // The latent of the picture to repaint: the posterior's mean, shifted and scaled as the publisher's pipeline does.
+  std::vector<float> encode_picture(const std::vector<uint8_t>& rgb, int width, int height) {
+    const size_t plane = size_t(width) * height;
+    std::vector<float> pixels(3 * plane);
+    for (size_t i = 0; i < plane; ++i)
+      for (size_t channel = 0; channel < 3; ++channel) pixels[channel * plane + i] = float(rgb[i * 3 + channel]) / 127.5f - 1.0f;
+    auto c = context(2048);
+    auto* input = input_tensor(c.get(), GGML_TYPE_F32, width, height, 3);
+    auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
+    auto* moments = vae->encode(c.get(), input, graph);  // mean, then log variance
+    ggml_set_output(moments);
+    ggml_build_forward_expand(graph, moments);
+    auto latent = run_vae(graph, input, pixels, moments);
+    latent.resize(size_t(width / 8) * size_t(height / 8) * kLatent);
+    for (auto& value : latent) value = (value - 0.1159f) * 0.3611f;
+    return latent;
+  }
+
   ZImageOutput generate(const ZImageRequest& r, const std::function<void()>& cancel, const std::function<void(int)>& progress) {
     if (r.width < 16 || r.height < 16 || r.width % 16 || r.height % 16)
       throw std::invalid_argument("Z-Image sides must be divisible by 16");
@@ -753,6 +790,18 @@ struct ZImage::Impl {
     const int steps = int(sigmas.size());
     sigmas.push_back(0.0f);
 
+    // A picture to repaint: the schedule starts part of the way in, from the picture's latent with that much noise.
+    std::vector<float> picture, noise;
+    std::vector<uint8_t> repaint;  // one per latent pixel; empty: every one
+    int first = 0;
+    if (!r.image.empty()) {
+      if (r.image.size() != size_t(r.width) * r.height * 3 ||
+          (!r.mask.empty() && r.mask.size() != size_t(r.width) * r.height))
+        throw std::invalid_argument("Z-Image picture and mask must have the request's size");
+      first = z_image_first_step(steps, r.strength);
+      if (first >= steps) throw std::invalid_argument("Z-Image strength leaves no denoising step");
+    }
+
     const bool guided = r.guidance_scale > 0, exact = r.publisher_precision;
     set_sums16(!exact);
     vae->float16_sums(!exact && has_fast_f16_sums(backend));
@@ -763,6 +812,20 @@ struct ZImage::Impl {
     if (guided) encoded[1] = encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]);
     if (cancel) cancel();
     log("text", start);
+
+    if (!r.image.empty()) {
+      start = now();
+      picture = encode_picture(r.image, r.width, r.height);
+      noise = latent;
+      for (size_t i = 0; i < latent.size(); ++i) latent[i] = sigmas[first] * noise[i] + (1.0f - sigmas[first]) * picture[i];
+      if (!r.mask.empty()) {  // nearest neighbour, as the publisher's interpolate
+        repaint.resize(size_t(lw * lh));
+        for (int64_t y = 0; y < lh; ++y)
+          for (int64_t x = 0; x < lw; ++x) repaint[size_t(y * lw + x)] = r.mask[size_t(y * 8 * r.width + x * 8)];
+      }
+      if (cancel) cancel();
+      log("picture", start);
+    }
 
     // One denoiser graph per caption: noise refiner, then the 30 layers over [image, caption].
     struct Denoiser {
@@ -851,7 +914,7 @@ struct ZImage::Impl {
                 visit(size_t((y * pw + x) * kPatch + (dy * 2 + dx) * kLatent + ch),
                       size_t(ch * lw * lh + (y * 2 + dy) * lw + x * 2 + dx));
     };
-    for (int step = 0; step < steps; ++step) {
+    for (int step = first; step < steps; ++step) {
       if (cancel) cancel();
       start = now();
       each_value([&](size_t patch, size_t at) { patches[patch] = latent[at]; });
@@ -887,8 +950,14 @@ struct ZImage::Impl {
       }
       const float delta = sigmas[step + 1] - sigmas[step];
       each_value([&](size_t patch, size_t at) { latent[at] -= delta * output[0][patch]; });  // the model predicts -velocity
+      // Inpainting: what is not repainted follows the picture, noised to the level of the next step.
+      if (!repaint.empty()) {
+        const float level = sigmas[step + 1];
+        for (size_t i = 0; i < latent.size(); ++i)
+          if (!repaint[i % repaint.size()]) latent[i] = level * noise[i] + (1.0f - level) * picture[i];
+      }
       log("step", start);
-      if (progress) progress(step + 1);
+      if (progress) progress(step - first + 1);
     }
     denoisers.clear();
     shared.reset();
@@ -902,25 +971,11 @@ struct ZImage::Impl {
     auto* decoded = vae->decode(c.get(), input, graph);
     ggml_set_output(decoded);
     ggml_build_forward_expand(graph, decoded);
-    auto alloc = allocator();
-    // With offload the decode has a backend of its own: ggml keeps a backend's scratch blocks until it is freed, and the
-    // decode's would otherwise sit on the card through the next request's denoising.
-    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> decoder{
-        offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
-    // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
-    if (offloaded && (!decoder || !media::create_compute_queue(decoder.get())))
-      throw std::runtime_error("Z-Image decode does not fit on the device");
-    GpuScratch fresh(decoder ? decoder.get() : backend);
-    if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(decoder ? fresh.fits(graph) : scratch.fits(graph)))
-      throw std::runtime_error("Z-Image decode does not fit on the device");
     std::vector<float> scaled(latent.size());
     for (size_t i = 0; i < latent.size(); ++i) scaled[i] = latent[i] / 0.3611f + 0.1159f;
-    set(input, scaled.data());
-    if (ggml_backend_graph_compute(decoder ? decoder.get() : backend, graph) != GGML_STATUS_SUCCESS)
-      throw std::runtime_error("Z-Image graph execution failed");
-    if (!decoder) scratch.ran(graph);
-    const auto pixels = get(decoded);  // [width, height, 3] in [-1, 1]
-    ZImageOutput result{std::vector<uint8_t>(size_t(r.width) * r.height * 3), std::move(latent), r.width, r.height, steps};
+    const auto pixels = run_vae(graph, input, scaled, decoded);  // [width, height, 3] in [-1, 1]
+    ZImageOutput result{std::vector<uint8_t>(size_t(r.width) * r.height * 3), std::move(latent), r.width, r.height,
+                        steps - first};
     const size_t plane = size_t(r.width) * r.height;
     for (size_t channel = 0; channel < 3; ++channel)
       for (size_t i = 0; i < plane; ++i) {

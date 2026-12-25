@@ -109,6 +109,7 @@ struct MediaParams {
   std::string audio_reference;  // WAV bytes for LTX audio-to-video conditioning
   double audio_start_time = 0;
   std::vector<std::string> image_references;
+  std::string mask;  // PNG: which part of the reference an inpainting request repaints
   json settings;
   int count = 1;  // the images of one request ("n")
   int64_t deadline_ns = 0;
