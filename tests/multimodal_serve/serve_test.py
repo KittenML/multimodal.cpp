@@ -1187,9 +1187,11 @@ def long_replies(router):
                 time.sleep(0.02)
             time.sleep(0.5)
             assert router.process.poll() is None, "a reply ended the router"
-            router.send("POST", pull + "/cancel", {"model": whisper})
-            wait(whisper, "cancelled")
-        mirror.status, mirror.location = 200, None
+            # Without OpenSSL, curl downloads: it takes the first reply and gives up on the second.
+            if router.send("POST", pull + "/cancel", {"model": whisper})[0] == 202:
+                wait(whisper, "cancelled")
+        mirror.status, mirror.reason, mirror.location = 200, None, None
+        (router.files / Mirror.asset).unlink(missing_ok=True)
         router.send("POST", pull, {"model": whisper})
         wait(whisper, "done")
     print("A long status line or host name in another program's reply is an ordinary failure")
@@ -1213,16 +1215,17 @@ def endless_headers(router):
     ok, chunked = b"HTTP/1.1 200 OK\r\n", b"Transfer-Encoding: chunked\r\n\r\n"
     lines = b"X-A: 1\r\n" * 8192
     for start, piece in (((b"HTTP/1.1 200 ",), b"a" * 65536), ((ok, b"X-A: "), b"a" * 65536), ((ok,), lines),
-                         ((ok, chunked, b"b;"), b"a" * 65536), ((ok, chunked, b'b\r\n{"data":[]}\r\n0\r\n'), lines)):
+                         ((ok, chunked, b"b;"), b"a" * 65536), ((ok, chunked, b'b\r\n{"data":[]}\r\n0\r\n'), lines),
+                         ((ok, chunked, b'b\r\n{"data":[]}\r\n0\r\nX-A: '), b"a" * 65536)):
         assert sent(*start, piece=piece) < 24 << 20, (start, piece[:8])  # the sockets hold a few MB of it
     headers = b"".join(b"X-%d: %s\r\n" % (n, b"a" * 1000) for n in range(200))
     body = chunked + b'b;note=1\r\n{"data":[]}\r\n0\r\nX-Last: 1\r\n\r\n'
     with other_host([ok + headers + body]) as port:
         assert router_cli(router, "ps", port=port) == "No models loaded.\n"
 
-    # An upload in chunks to the router itself: a few lines after the body are read, and a megabyte of them is refused.
+    # An upload in chunks to the router itself: a few lines after the body are read, and a long line or many are refused.
     say = json.dumps({"model": VOICE, "input": "hello"}).encode()
-    for after, status in ((b"X-Last: 1\r\n", 200), (lines * 16, 400)):
+    for after, status in ((b"X-Last: 1\r\n", 200), (lines * 16, 400), (b"X-A: " + b"a" * 300000 + b"\r\n", 400)):
         with socket.create_connection(("127.0.0.1", router.port), timeout=8) as conn:
             conn.sendall(b"POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n%s%x\r\n%s\r\n0\r\n%s\r\n"
                          % (SPEECH.encode(), chunked, len(say), say, after))

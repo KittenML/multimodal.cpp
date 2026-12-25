@@ -4348,7 +4348,10 @@ inline bool read_content_chunked(Stream &strm, T &x,
   //
   // According to the reference code in RFC 9112, cpp-htpplib now allows
   // chuncked transfer coding data without the final CRLF.
-  if (!line_reader.getline()) { return true; }
+  //
+  // Changed from upstream: a line that has begun and cannot be read, such as
+  // one over the size limit, is an error and not a missing CRLF.
+  if (!line_reader.getline()) { return line_reader.size() == 0; }
 
   size_t total = 0;
   while (strcmp(line_reader.ptr(), "\r\n") != 0) {
