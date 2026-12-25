@@ -1573,7 +1573,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
                                                 std::span<const float> sigmas, const QwenImage21Prompt& prepared,
                                                 const std::function<void(int)>& step_done) const {
-  if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
+  if (prompt.empty() || width < 32 || height < 32 || width > kQwenImage21MaxSide || height > kQwenImage21MaxSide ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
   std::lock_guard lock(model_->mutex);

@@ -199,7 +199,7 @@ class QwenImageBackend final : public Backend {
             return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
           references.push_back(std::move(reference));
         }
-        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have;
+        // The picture follows the shape of the last reference. A side above the largest one shrinks the shape to it;
         // a side that the request sets stays as it is and does not shrink the other one.
         const bool free_width = !request.settings.contains("width"), free_height = !request.settings.contains("height");
         const auto output = media::qwen_image_21_output_extent({free_width ? last.width : 0, free_height ? last.height : 0});
@@ -269,7 +269,8 @@ class QwenImageBackend final : public Backend {
       const auto& value = settings.at(axis);
       if (!value.is_number_integer()) return invalid(axis, "dimensions must be integers");
       const auto size = value.get<int64_t>();
-      if (size < 32 || size > 1024 || size % 32) return invalid(axis, "dimensions must be multiples of 32 from 32 to 1024");
+      if (size < 32 || size > media::kQwenImage21MaxSide || size % 32)
+        return invalid(axis, "dimensions must be multiples of 32 from 32 to " + std::to_string(media::kQwenImage21MaxSide));
     }
     const auto& steps = settings.at("steps");
     if (!steps.is_number_integer() || steps.get<int64_t>() < 1 || steps.get<int64_t>() > 100)
@@ -280,8 +281,8 @@ class QwenImageBackend final : public Backend {
     const auto& negative = settings.at("negative_prompt");
     if (!negative.is_null() && !negative.is_string()) return invalid("negative_prompt", "expected a text value");
     const auto& resolution = settings.at("output_resolution");
-    if (!resolution.is_number_integer() || resolution < 32 || resolution > 1024)
-      return invalid("output_resolution", "expected an integer between 32 and 1024");
+    if (!resolution.is_number_integer() || resolution < 32 || resolution > 2048)
+      return invalid("output_resolution", "expected an integer between 32 and 2048");
     if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
       bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
       float previous = 1.0f;

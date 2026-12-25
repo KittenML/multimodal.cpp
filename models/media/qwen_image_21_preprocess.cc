@@ -83,22 +83,22 @@ std::vector<uint8_t> resample(std::span<const uint8_t> pixels, int source, int t
 
 QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int output_resolution) {
   if (source.width < 1 || source.height < 1 || source.width > 4096 || source.height > 4096 ||
-      output_resolution < 256 || output_resolution > 1024)
-    throw std::invalid_argument("Qwen Image references require input sides of 1 to 4096 and an output resolution of 256 to 1024");
+      output_resolution < 256 || output_resolution > 2048)
+    throw std::invalid_argument("Qwen Image references require input sides of 1 to 4096 and an output resolution of 256 to 2048");
   const double ratio = double(source.width) / source.height;
   const double width = std::sqrt(double(output_resolution) * output_resolution * ratio);
   const QwenImage21Extent target{int(std::nearbyint(width / 32) * 32), int(std::nearbyint(width / ratio / 32) * 32)};
   // The vision processor independently enforces a 256² minimum area. At smaller
   // resized areas its enlarged grid would no longer match the VAE's latent slots.
   if (target.width < 32 || target.height < 32 || int64_t(target.width) * target.height < 256 * 256 ||
-      target.width > 2048 || target.height > 2048)
+      target.width > 4096 || target.height > 4096)
     throw std::invalid_argument("Qwen Image reference aspect ratio and output resolution produce an unsupported image grid");
   return target;
 }
 
 QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference) {
-  const int longest = std::max({1024, reference.width, reference.height});
-  const auto side = [&](int length) { return std::max(32, length * 1024 / longest / 32 * 32); };
+  const int longest = std::max({kQwenImage21MaxSide, reference.width, reference.height});
+  const auto side = [&](int length) { return std::max(32, length * kQwenImage21MaxSide / longest / 32 * 32); };
   return {side(reference.width), side(reference.height)};
 }
 

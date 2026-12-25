@@ -44,9 +44,9 @@ int main() {
     return size.width == width && size.height == height;
   };
   check(output({1024, 1024}, 1024, 1024) && output({512, 384}, 512, 384), "a picture that fits keeps its size");
-  check(output({1248, 832}, 1024, 672) && output({832, 1248}, 672, 1024), "a long picture shrinks to 1024");
-  check(output({1568, 672}, 1024, 416), "the long side is exactly 1024");
-  check(output({2048, 32}, 1024, 32), "no side falls below 32");
+  check(output({1248, 832}, 1248, 832) && output({2720, 1536}, 2720, 1536), "an edit keeps the publisher's size");
+  check(output({4096, 512}, 2752, 320) && output({512, 4096}, 320, 2752), "a side above 2752 shrinks to it");
+  check(output({4096, 32}, 2752, 32), "no side falls below 32");
 
   // {height, width}
   using Canvas = std::pair<int64_t, int64_t>;

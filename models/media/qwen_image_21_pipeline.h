@@ -12,7 +12,10 @@
 
 namespace vc::media {
 
-inline constexpr size_t kQwenImage21MaxLatentTokens = 16384;
+// The widest size the publisher recommends is 2752 x 1536; its code sets no limit.
+inline constexpr int kQwenImage21MaxSide = 2752;
+// Latent tokens (16 x 16 pixels each) of the picture and its references together. The attention mask grows with their square.
+inline constexpr size_t kQwenImage21MaxLatentTokens = 40960;
 
 struct QwenImage21Output {
   std::vector<uint8_t> rgba;
@@ -31,7 +34,7 @@ struct QwenImage21Reference {
 
 // The edit model preserves the source aspect ratio at the requested reference area.
 QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int output_resolution);
-// The size of a picture that follows a reference: the same shape, no side above 1024, multiples of 32.
+// The size of a picture that follows a reference: the same shape, no side above kQwenImage21MaxSide, multiples of 32.
 QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference);
 
 // The device cannot hold what a request needs. Each denoising block that is streamed instead of kept there saves about 0.4 GB.
