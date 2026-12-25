@@ -99,7 +99,7 @@ class ZImageBackend final : public Backend {
     Repaint repaint{};
     if (request.reference.empty()) {
       if (!request.mask.empty()) return invalid("mask", "a mask needs a picture to repaint");
-      if (!settings.at("strength").is_null()) return invalid("strength", "strength needs a picture to repaint");
+      settings["strength"] = nullptr;  // without a picture it changes nothing, as a setting the web page remembers may
     } else {
       try {
         repaint.picture = decode_picture(request.reference);
