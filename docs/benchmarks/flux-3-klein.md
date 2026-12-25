@@ -20,5 +20,5 @@
 | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **473 s**<br>693 s | **4.38 GiB**<br>5.53 GiB | – | – |
 | Apple M6 Mac CPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 122 s<br>**61.0 s** | 11.3 GiB<br>11.4 GiB | – | – |
 | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 120 s<br>**67.8 s** | 10.0 GiB<br>9.87 GiB | – | – |
-| Apple M6 Mac GPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **11.6 s**<br>28.7 s | **12.2 GiB**<br>12.7 GiB | – | – |
-| Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.72 s**<br>27.9 s | **9.80 GiB**<br>10.4 GiB | – | – |
+| Apple M6 Mac GPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **5.63 s**<br>7.03 s | **12.2 GiB**<br>13.5 GiB | **7**<br>1 | 24.0 s<br>**22.1 s** |
+| Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 4.42 s<br>**2.69 s** | **9.78 GiB**<br>11.4 GiB | 7<br>**10** | **15.5 s**<br>16.6 s |

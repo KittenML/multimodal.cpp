@@ -964,27 +964,33 @@ std::vector<std::string> SanoTtsFrontend::split_text(
     std::vector<std::string> chunks;
     std::string current;
     size_t codepoints = 0;
-    for (size_t i = 0; i < text.size();) {
+    const size_t size = text.find_last_not_of(" \t\r\n") + 1;  // trailing blank says nothing (all blank: 0)
+    for (size_t i = 0; i < size;) {
         size_t len = 1;
         const auto lead = static_cast<unsigned char>(text[i]);
         if ((lead & 0xF8U) == 0xF0U) { len = 4; }
         else if ((lead & 0xF0U) == 0xE0U) { len = 3; }
         else if ((lead & 0xE0U) == 0xC0U) { len = 2; }
-        len = std::min(len, text.size() - i);
+        len = std::min(len, size - i);
         current.append(text, i, len);
         i += len;
         ++codepoints;
         const bool sentence_end = len == 1 && (text[i - 1] == '.' || text[i - 1] == '!' ||
                                                text[i - 1] == '?');
         if ((sentence_end && codepoints >= budget / 4) || codepoints >= budget) {
-            chunks.push_back(current);
+            // a long run of blank has nothing to say, and fails as a piece of its own
+            if (current.find_first_not_of(" \t\r\n") != std::string::npos) chunks.push_back(current);
             current.clear();
             codepoints = 0;
         }
     }
-    if (!current.empty()) {
-        chunks.push_back(current);
-    }
+    // So does a short leftover with no letter or digit ("]", a closing quote, a dash): it joins the sentence before it.
+    const bool speaks = std::any_of(current.begin(), current.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= 0xC3 && c != 0xE2);
+    });
+    if (!current.empty() && !speaks && !chunks.empty() && current.size() - current.find_first_not_of(" \t\r\n") <= 16)
+        chunks.back() += current;
+    else if (!current.empty()) chunks.push_back(current);
     if (chunks.empty()) {
         chunks.push_back(text);
     }
