@@ -614,6 +614,7 @@ class VcBackend final : public Backend {
     json segments = json::array(), words = json::array();
     json segment_words = json::array();  // how many of `words` each segment brought
     json frame_probabilities;  // null unless the model reports them
+    json frame_embeddings;     // null unless asked for
     std::string language;
     // A recording longer than the model takes at once is cut at quiet moments, and its pieces run in turn as one
     // request. shortcut: one at a time, run them together when a model that batches needs the speed.
@@ -1112,6 +1113,12 @@ class VcBackend final : public Backend {
           r.frame_probabilities = std::move(f["frame_probabilities"]);
           break;
         }
+        if (f.is_object() && f.contains("frame_embeddings")) {  // the values are the event's bytes
+          r.frame_embeddings = std::move(f["frame_embeddings"]);
+          r.frame_embeddings["dtype"] = "float32";
+          r.frame_embeddings["data"] = base64(std::string_view(reinterpret_cast<const char*>(ev.data), ev.data_len));
+          break;
+        }
         const std::string t = ev.text ? ev.text : "";
         if ((!r.pieces.empty() || r.cut || r.offset_s > 0) &&
             t.find_first_not_of(' ') == std::string::npos) break;  // a silent piece is no subtitle
@@ -1189,6 +1196,7 @@ class VcBackend final : public Backend {
             if (r.want_words) out["words"] = r.words;
             if (r.want_words) out["segment_words"] = r.segment_words;  // for the server's speaker labels
             if (!r.frame_probabilities.is_null()) out["frame_probabilities"] = std::move(r.frame_probabilities);
+            if (!r.frame_embeddings.is_null()) out["frame_embeddings"] = std::move(r.frame_embeddings);
             r.sink->on_done(MM_OK, out);
           }
         } else if (ev.status == MM_ERR_CANCELLED) {

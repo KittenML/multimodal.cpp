@@ -4,15 +4,18 @@
 
 meeting.wav is 100.015 s of the AMI Meeting Corpus recording EN2002a (headset mix, starting at 300 s), as
 16 kHz mono 16-bit PCM WAV: four people talking. The check covers an upload (chunked, long enough to compress the
-speaker cache), the same upload as a stream of events, frame probabilities, the attention setting, a live stream at low
-latency, and eight requests at once.
+speaker cache), the same upload as a stream of events, frame probabilities and embeddings, the attention setting, the
+post-processing order, two files in one request, a live stream at low latency, and eight requests at once.
 """
 
 import argparse
+import array
+import base64
 import hashlib
 import io
 import json
 import urllib.error
+import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -69,6 +72,29 @@ def upload(url, audio, control=None, **fields):
     return post(url, audio, fields)
 
 
+def two_files(url, audio, **fields):
+    """The same WAV twice in one request."""
+    boundary = "mm-diar-two-files"
+    body = bytearray()
+    for name, value in {"model": MODEL, **fields}.items():
+        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+    for name in ("a.wav", "b.wav"):
+        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                    'Content-Type: audio/wav\r\n\r\n'.encode() + audio + b"\r\n")
+    body.extend(f"--{boundary}--\r\n".encode())
+    request = urllib.request.Request(url.rstrip("/") + "/v1/audio/transcriptions", body,
+                                     {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(request, timeout=360) as response:
+        return json.loads(response.read())["transcripts"]
+
+
+def vectors(url, audio, **control):
+    found = json.loads(upload(url, audio, {"frame_embeddings": True, **control}))["frame_embeddings"]
+    values = array.array("f", base64.b64decode(found["data"]))  # little-endian, as every supported platform
+    assert (found["frames"], found["dim"], found["frame_ms"]) == (1250, 512, 80) and len(values) == 1250 * 512
+    return values
+
+
 def check(name, got, want):
     # Half a second of slack over 100 s: F16 attention and TF32 on a GPU move a boundary by a frame or two.
     off = differing(got, want)
@@ -114,6 +140,27 @@ def main():
     rows = probabilities["frame_probabilities"]
     assert len(rows) == 1251 and all(len(row) == 8 and all(0 <= p <= 1 for p in row) for row in rows)
 
+    # One vector for each whole 80 ms of audio, from the pre-encoder, which looks at its own 80 ms only: the latency
+    # setting does not change them.
+    offline, in_steps = vectors(args.url, audio), vectors(args.url, audio, latency="low")
+    assert any(offline) and max(abs(a - b) for a, b in zip(offline, in_steps)) < 0.01
+
+    # filter_speech_first=false joins turns across short gaps before it drops short ones, so it keeps more speech.
+    lengths = {"min_duration_on": 0.5, "min_duration_off": 0.5}
+    first, after = (json.loads(upload(args.url, audio, {**lengths, "filter_speech_first": order}))["segments"]
+                    for order in (True, False))
+    assert differing([turn(s) for s in first], [turn(s) for s in after]) > 0
+    assert sum(s["end"] - s["start"] for s in after) > sum(s["end"] - s["start"] for s in first)
+
+    # Several files in one request, and one with response_format=json, carry each file's turns.
+    for response_format in ({}, {"response_format": "json"}):
+        both = two_files(args.url, audio, **response_format)
+        assert [f["file"] for f in both] == ["a.wav", "b.wav"], both
+        for found in both:
+            check("two files in one request", [turn(s) for s in found["segments"]], UPLOADED)
+    alone = json.loads(upload(args.url, audio, response_format="json"))["segments"]
+    assert [turn(s) for s in alone] == segments, "response_format=json gives different turns"
+
     for attention in ("flash", "exact"):  # --set attention= and the API's control; the server's default is one of them
         chosen = json.loads(upload(args.url, audio, {"attention": attention}))
         check(f"upload, {attention} attention", [turn(s) for s in chosen["segments"]], UPLOADED)
@@ -137,6 +184,11 @@ def main():
     assert any(e["type"] == "transcript.text.segment.partial" for e in live), "no turn was shown while it was open"
     assert not any(e["type"] == "transcript.text.delta" for e in live)
     check("live stream", [turn(e) for e in live if e["type"] == "transcript.text.segment"], LIVE)
+    try:  # the pre-encoded vectors are for whole recordings
+        list(events(args.url, audio, {"model": MODEL, "control": {"frame_embeddings": True}}))
+        raise RuntimeError("a live session took frame_embeddings")
+    except AssertionError as refused:
+        assert "whole recording" in str(refused), refused
 
     # Requests that run together share forward passes (the "batch" option) and must not see each other.
     with ThreadPoolExecutor(8) as pool:

@@ -60,6 +60,7 @@ struct Settings {
   mm_diar::Geometry geometry;
   mm_diar::PostProcessing post;
   bool probabilities = false;  // report the speaker probabilities of every frame
+  bool embeddings = false;     // report the pre-encoded vector of every 80 ms frame
   bool exact = false;          // F32 attention (model.h); the model option until the request says otherwise
 };
 
@@ -82,6 +83,7 @@ struct Job {
   int64_t past = 0;                  // encoder frames scored
   std::vector<mm_diar::Turn> found;  // turns held until a whole recording is scored
   std::vector<float> probabilities;  // kSpeakers per frame, when asked for
+  std::vector<float> embeddings;     // kDim per 80 ms frame, when asked for
   int segments = 0;                  // turns published
 };
 
@@ -181,6 +183,17 @@ Status read_controls(const char* text, bool stream, Settings* out) {
     if (key == "frame_probabilities") {
       if (!value.is_bool()) return invalid_control("frame_probabilities must be true or false");
       out->probabilities = value.b;
+      continue;
+    }
+    if (key == "frame_embeddings") {
+      if (!value.is_bool()) return invalid_control("frame_embeddings must be true or false");
+      if (value.b && stream) return invalid_control("frame_embeddings needs a whole recording, not a live stream");
+      out->embeddings = value.b;
+      continue;
+    }
+    if (key == "filter_speech_first") {
+      if (!value.is_bool()) return invalid_control("filter_speech_first must be true or false");
+      post.speech_first = value.b;
       continue;
     }
     bool known = false;
@@ -476,6 +489,10 @@ class Instance final : public vc::ModelInstance {
     std::vector<float>& probs = pass.logits;
     for (float& p : probs) p = 1.f / (1.f + std::exp(-p));
 
+    if (job.settings.embeddings) {  // the frames this step scored; the look-ahead comes again in the next
+      job.embeddings.insert(job.embeddings.end(), pass.embeds.begin(),
+                            pass.embeds.begin() + static_cast<std::ptrdiff_t>(step.chunk) * kDim);
+    }
     const size_t scored = old + static_cast<size_t>(step.chunk);
     if (!step.last) {
       // The cache scores frames by the mean probability of their 10 ms frames.
@@ -525,8 +542,24 @@ class Instance final : public vc::ModelInstance {
       });
       for (const auto& turn : job.found) publish(job, turn, true);
       if (job.settings.probabilities) publish_probabilities(job);
+      if (job.settings.embeddings) publish_embeddings(job);
     }
     done(job, status);
+  }
+
+  // What the pre-encoder made of each 80 ms of audio, the input of the transformer and of the speaker cache: the
+  // model's internal features, not a voice's identity. The values go as bytes, little-endian float32, frames x kDim.
+  void publish_embeddings(const Job& job) {
+    // As audio.cpp counts them: a last part shorter than 80 ms has no vector.
+    const size_t frames = std::min(job.embeddings.size() / kDim, static_cast<size_t>(job.samples() / (kStack * kHop)));
+    vc::EventRecord event;
+    event.kind = MM_EVENT_TRANSCRIPT;
+    event.fields_json = "{\"frame_embeddings\":{\"frames\":" + std::to_string(frames) + ",\"dim\":" + std::to_string(kDim) +
+                        ",\"frame_ms\":" + std::to_string(kStack * 10) + "}}";
+    const auto* bytes = reinterpret_cast<const uint8_t*>(job.embeddings.data());
+    event.data.assign(bytes, bytes + frames * kDim * sizeof(float));
+    event.is_final = 1;
+    sink_->publish(job.id, std::move(event));
   }
 
   // One row per frame_ms, speaker_0 first. It is not a segment: it has no text.

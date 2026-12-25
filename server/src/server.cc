@@ -219,6 +219,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   struct FileRequest {
     uint64_t id = 0;
     std::string name, text;
+    json more = json::object();  // a diarizer's turns, and the frame values that were asked for
   };
   std::vector<FileRequest> files_;
   size_t files_left_ = 0;
@@ -1335,11 +1336,21 @@ void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, js
     return deliver_done(status, std::move(info));
   }
   files_[index].text = info.value("text", "");
+  // A diarizer's text holds the speakers' names alone: who spoke when is in its segments.
+  if (const auto segments = info.find("segments"); segments != info.end() && !segments->empty() && (*segments)[0].contains("speaker"))
+    files_[index].more["segments"] = std::move(*segments);
+  for (const char* key : {"frame_probabilities", "frame_embeddings"})
+    if (info.contains(key)) files_[index].more[key] = std::move(info[key]);
   if (--files_left_) return;
   json transcripts = json::array();
   std::string lines;
-  for (const auto& file : files_) {
-    transcripts.push_back({{"file", file.name}, {"text", file.text}});
+  const bool turns = std::any_of(files_.begin(), files_.end(), [](const auto& file) { return file.more.contains("segments"); });
+  for (auto& file : files_) {
+    json transcript = std::move(file.more);
+    transcript["file"] = file.name;
+    transcript["text"] = file.text;
+    if (turns && !transcript.contains("segments")) transcript["segments"] = json::array();  // a file with no speech
+    transcripts.push_back(std::move(transcript));
     lines += file.text + "\n";
   }
   if (similarity_ && !add_similarity(transcripts)) {
@@ -1693,7 +1704,8 @@ void HttpSession::deliver_done(int status, json info) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
         if (info.contains("effective")) event["effective"] = info["effective"];
-        if (info.contains("frame_probabilities")) event["frame_probabilities"] = info["frame_probabilities"];
+        for (const char* key : {"frame_probabilities", "frame_embeddings"})
+          if (info.contains(key)) event[key] = std::move(info[key]);
         if (want_words_ || want_segments_) event["segments"] = std::move(segs);
         if (want_words_ && info.contains("words")) event["words"] = std::move(info["words"]);
         enqueue(chunk("data: " + vc::dump_text(event) + "\n\n"));
@@ -1710,7 +1722,8 @@ void HttpSession::deliver_done(int status, json info) {
         json out = {{"task", "transcribe"}, {"language", info.value("language", "")},
                     {"duration", info.value("duration", audio_s_)}, {"text", text}, {"segments", segs}};
         if (want_words_ && info.contains("words")) out["words"] = info["words"];
-        if (info.contains("frame_probabilities")) out["frame_probabilities"] = info["frame_probabilities"];
+        for (const char* key : {"frame_probabilities", "frame_embeddings"})
+          if (info.contains(key)) out[key] = std::move(info[key]);
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       } else if (asr_format_ == "srt" || asr_format_ == "vtt") {
@@ -1762,7 +1775,9 @@ void HttpSession::deliver_done(int status, json info) {
       } else {
         json out = {{"text", text}};
         // A diarization's text holds the speakers' names alone: the times are in its segments.
-        if (labelled_ || (speaker_ && !segs.empty() && segs[0].contains("speaker"))) out["segments"] = segs;
+        if (labelled_ || (!segs.empty() && segs[0].contains("speaker"))) out["segments"] = segs;
+        for (const char* key : {"frame_probabilities", "frame_embeddings"})
+          if (info.contains(key)) out[key] = std::move(info[key]);
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       }
