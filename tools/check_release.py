@@ -1,0 +1,1162 @@
+#!/usr/bin/env python3
+"""Check an installed Multimodal.cpp package with real requests.
+
+    python3 tools/check_release.py ~/.local/bin/multimodal
+
+Makes a request for every model, precision and device that the package offers on this computer, then the hard
+inputs (silence, noise, long recordings and texts, a live session, two models at once, a busy processor). Every
+output is checked against LIMITS, and every request is timed, also when its output fails. Writes report.md and
+results.jsonl into --work and exits 1 if anything failed. Needs only Python 3.9 and downloads models (a full run
+downloads more than 1 TB on a CPU; --delete-weights keeps the disk small).
+"""
+
+from __future__ import annotations
+
+import argparse
+import array
+import base64
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import re
+import shlex
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+import wave
+import zlib
+
+# Fixed before a run. A row fails when its output is outside them.
+LIMITS = {
+    "asr_wer": 0.20,          # words of a clean synthetic recording that may be wrong
+    "asr_hour_wer": 0.25,
+    "sentence_recall": 0.50,  # every sentence must keep this many of its words, in order: none may be dropped
+    "tts_wer": 0.25,          # generated speech transcribed back
+    "hindi_cer": 0.30,
+    "silence_words": 8,       # without voice detection; "Thank you." is normal, a loop is not
+    "vad_words": 0,           # with --set vad=true
+    "seconds_per_char": (0.03, 0.20),
+    "min_dbfs": -45.0,
+    "clipped": 0.005,
+    "pixel_std": 12.0,        # below: a blank picture
+    "noise_ratio": 0.50,      # neighbouring pixel difference over spread; white noise is about 1.1
+    "red_fraction": 0.20,     # of the middle of a picture of a red apple
+    "speaker_margin": 0.15,
+    "busy_factor": 10.0,      # a busy processor may slow a request this much, plus 5 s
+}
+
+SENTENCES = [
+    "The weather is nice today, so we will walk along the river.",
+    "Please bring the chairs and a small table into the garden.",
+    "My brother keeps his old bicycle in the shed behind the house.",
+    "A good cup of coffee helps me think clearly in the morning.",
+    "The library closes early on Friday because of the holiday.",
+    "Children were playing football in the park after school.",
+    "She wrote a long letter to her grandmother in the village.",
+    "The train to the city was delayed by heavy snow.",
+    "We planted roses and tomatoes next to the kitchen window.",
+    "A new song came on the radio while he was driving.",
+    "The doctor told him to drink more water and sleep well.",
+    "Our teacher explained the lesson with a simple drawing.",
+    "The market sells fresh bread, cheese and olives every Saturday.",
+    "An owl sat quietly on the branch above the old gate.",
+    "They painted the bedroom a soft shade of blue last summer.",
+    "The captain asked everyone to stay inside during the storm.",
+    "I forgot my umbrella and got completely wet on the way home.",
+    "The museum has a large room full of ancient maps.",
+    "After dinner we washed the dishes and watched a film.",
+    "The mountain road is narrow, so please drive carefully.",
+]
+LAST_SENTENCE = "Finally, a purple elephant waved goodbye from the lighthouse."
+SHORT = SENTENCES[:2]
+LONG = SENTENCES + [LAST_SENTENCE]
+HINDI = "आज मौसम बहुत अच्छा है। हम नदी के किनारे घूमने जाएंगे। कृपया कुर्सियां बगीचे में ले आइए।"
+VIETNAMESE = ["Xin chào, hôm nay trời rất đẹp.", "Chúng ta sẽ đi dạo dọc theo bờ sông."]
+IMAGE_PROMPT = "A large red apple on a plain white background, studio photo"
+VIDEO_PROMPT = "A large red apple on a white table, slowly turning, studio light"
+
+# The speech model that makes the test recordings: the first that the package offers. (voice A, voice B)
+FIXTURE_VOICES = {"kokoro": ("af_heart", "am_michael"), "kitten-tts-mini-0.8": ("Bella", "Jasper"),
+                  "kitten-tts-nano-0.8": ("Bella", "Jasper")}
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise CheckFailed(message)
+
+
+# --- text ------------------------------------------------------------------------------------------------------
+
+def words(text):
+    text = unicodedata.normalize("NFC", text).lower().replace("\u0901", "\u0902")  # chandrabindu as anusvara
+    kept = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in text if c not in "'’")
+    return kept.split()
+
+
+def edit_distance(a, b):
+    """Levenshtein distance of two sequences (Myers' bit-parallel method: an hour of words takes under a second)."""
+    if not a or not b:
+        return len(a) or len(b)
+    where = {}
+    for i, token in enumerate(a):
+        where[token] = where.get(token, 0) | (1 << i)
+    mask, high = (1 << len(a)) - 1, 1 << (len(a) - 1)
+    up, down, score = mask, 0, len(a)
+    for token in b:
+        equal = where.get(token, 0)
+        x = equal | down
+        h = (((equal & up) + up) ^ up) | equal
+        plus = down | (~(h | up) & mask)
+        minus = up & h
+        score += 1 if plus & high else -1 if minus & high else 0
+        plus = ((plus << 1) | 1) & mask
+        minus = (minus << 1) & mask
+        up = minus | (~(x | plus) & mask)
+        down = plus & x
+    return score
+
+
+def wer(reference, heard):
+    return edit_distance(words(reference), words(heard)) / max(1, len(words(reference)))
+
+
+def cer(reference, heard):
+    a, b = "".join(words(reference)), "".join(words(heard))
+    return edit_distance(a, b) / max(1, len(a))
+
+
+def common_words(a, b):
+    """Positions in a of a longest common subsequence of a and b. Exact also on a text that repeats, such as an hour
+    of the same sentences (Hyyro's bit-parallel table: an hour of words takes seconds)."""
+    where = {}
+    for i, token in enumerate(a):
+        where[token] = where.get(token, 0) | (1 << i)
+    full = (1 << len(a)) - 1
+    columns = [full]
+    for token in b:
+        column = columns[-1]
+        u = column & where.get(token, 0)
+        columns.append(((column + u) | (column - u)) & full)
+    i, j, found = len(a), len(b), []
+    while i and j:
+        if columns[j] >> (i - 1) & 1:
+            i -= 1
+        else:
+            j -= 1
+            if not j or columns[j] >> (i - 1) & 1:
+                i -= 1
+                found.append(i)
+    return found
+
+
+def missing_sentences(sentences, heard):
+    """The sentences of which less than half the words were heard, matched in order against the whole text."""
+    reference, owner = [], []
+    for number, sentence in enumerate(sentences):
+        reference += words(sentence)
+        owner += [number] * (len(reference) - len(owner))
+    found = [0] * len(sentences)
+    for i in common_words(reference, words(heard)):
+        found[owner[i]] += 1
+    return [s for s, n in zip(sentences, found) if n < LIMITS["sentence_recall"] * len(words(s))]
+
+
+def check_transcript(sentences, heard, limit):
+    """Word error rate of the whole text, and no sentence missing from it."""
+    missing = missing_sentences(sentences, heard)
+    check(not missing, f"{len(missing)} of {len(sentences)} sentences are missing, the first {missing[:1]}: "
+                       f"heard {excerpt(heard)!r}")
+    error = wer(" ".join(sentences), heard)
+    check(error <= limit, f"word error rate {error:.2f} > {limit}: heard {excerpt(heard)!r}")
+    return f"WER {error:.2f}"
+
+
+def excerpt(text, size=90):
+    text = " ".join(text.split())
+    return text if len(text) <= size else text[:size] + "..."
+
+
+# --- audio and pictures ----------------------------------------------------------------------------------------
+
+def read_wav(path):
+    """Mono 16-bit samples and the rate of a PCM16 or float32 WAV file."""
+    data = Path(path).read_bytes()
+    check(data[:4] == b"RIFF" and data[8:12] == b"WAVE", "the output is not a WAV file")
+    at, form, body = 12, None, None
+    while at + 8 <= len(data):
+        name, size = data[at:at + 4], struct.unpack_from("<I", data, at + 4)[0]
+        if name == b"fmt ":
+            form = struct.unpack_from("<HHIIHH", data, at + 8)
+        elif name == b"data":  # a streamed file may not know its size
+            body = data[at + 8:at + 8 + size] if 0 < size <= len(data) - at - 8 else data[at + 8:]
+            break
+        at += 8 + size + (size & 1)
+    check(form is not None and body is not None, "the WAV file has no sound")
+    tag, channels, rate, bits = form[0], form[1], form[2], form[5]
+    if bits == 16:
+        samples = array.array("h", body[:len(body) // 2 * 2])
+    elif bits == 32 and tag in (3, 0xFFFE):
+        floats = array.array("f", body[:len(body) // 4 * 4])
+        check(all(f == f and abs(f) < 1e4 for f in floats), "the WAV file has samples that are not numbers")
+        samples = array.array("h", (int(max(-1.0, min(1.0, f)) * 32767) for f in floats))
+    else:
+        raise CheckFailed(f"unexpected WAV format {tag} with {bits} bits")
+    return samples[::channels], rate
+
+
+def write_wav(path, samples, rate):
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(samples.tobytes())
+
+
+def resample(samples, rate, to):
+    if rate == to:
+        return samples
+    out, step, last = array.array("h"), rate / to, len(samples) - 1
+    for i in range(int(len(samples) / step)):
+        at = i * step
+        j = int(at)
+        a, b = samples[j], samples[min(j + 1, last)]
+        out.append(int(a + (b - a) * (at - j)))
+    return out
+
+
+def check_speech_audio(path, text):
+    """Duration, loudness and clipping of generated speech. Returns (seconds, note)."""
+    samples, rate = read_wav(path)
+    seconds = len(samples) / rate
+    check(samples, "the WAV file is empty")
+    loud = (sum(s * s for s in samples) / len(samples)) ** 0.5
+    check(loud > 32768 * 10 ** (LIMITS["min_dbfs"] / 20), "the speech is silent")
+    clipped = sum(1 for s in samples if s >= 32700 or s <= -32700) / len(samples)
+    check(clipped <= LIMITS["clipped"], f"{clipped:.1%} of the samples are clipped")
+    low, high = LIMITS["seconds_per_char"]
+    check(low <= seconds / len(text) <= high, f"{seconds:.1f} s of speech for {len(text)} characters")
+    return seconds
+
+
+def read_png(path):
+    """Width, height and RGB rows of an 8-bit PNG."""
+    data = Path(path).read_bytes()
+    check(data[:8] == b"\x89PNG\r\n\x1a\n", "the output is not a PNG file")
+    at, packed, head = 8, [], None
+    while at + 8 <= len(data):
+        size, name = struct.unpack_from(">I4s", data, at)
+        chunk = data[at + 8:at + 8 + size]
+        at += 12 + size
+        if name == b"IHDR":
+            head = struct.unpack(">IIBBBBB", chunk)
+        elif name == b"IDAT":
+            packed.append(chunk)
+    check(head is not None and head[2] == 8 and head[3] in (2, 6) and not head[6], f"unexpected PNG layout {head}")
+    width, height, channels = head[0], head[1], 3 if head[3] == 2 else 4
+    raw, stride, before, rows = zlib.decompress(b"".join(packed)), width * channels, bytearray(width * channels), []
+    for y in range(height):
+        method = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride if method else 0):
+            left = line[i - channels] if i >= channels else 0
+            up = before[i]
+            if method == 1:
+                add = left
+            elif method == 2:
+                add = up
+            elif method == 3:
+                add = (left + up) // 2
+            else:
+                corner = before[i - channels] if i >= channels else 0
+                guess = left + up - corner
+                add = min((left, up, corner), key=lambda v: abs(guess - v))
+            line[i] = (line[i] + add) & 255
+        before = line
+        rows.append(line if channels == 3 else bytearray(v for i, v in enumerate(line) if i % 4 != 3))
+    return width, height, rows
+
+
+def check_picture(width, height, rows):
+    """Not blank, not noise, and a red thing in the middle, as both prompts ask for a red apple."""
+    grey = [[(row[3 * x] * 3 + row[3 * x + 1] * 6 + row[3 * x + 2]) / 10 for x in range(width)] for row in rows[::4]]
+    values = [v for row in grey for v in row]
+    mean = sum(values) / len(values)
+    spread = (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5
+    check(spread >= LIMITS["pixel_std"], f"a blank picture (spread {spread:.1f})")
+    step = sum(abs(row[x + 1] - row[x]) for row in grey for x in range(width - 1)) / (len(grey) * (width - 1))
+    check(step / spread <= LIMITS["noise_ratio"], f"noise, not a picture (ratio {step / spread:.2f})")
+    red = total = 0
+    for row in rows[height // 4:3 * height // 4:4]:
+        for x in range(width // 4, 3 * width // 4, 4):
+            r, g, b = row[3 * x:3 * x + 3]
+            red += r > 60 and r > 1.3 * g and r > 1.3 * b
+            total += 1
+    check(red / total >= LIMITS["red_fraction"], f"no red apple in the middle ({red / total:.0%} red)")
+    return f"{width}x{height}, {red / total:.0%} red"
+
+
+# --- processes -------------------------------------------------------------------------------------------------
+
+def process_tree_rss(root):
+    """Resident bytes of a process and its children now, and the largest peak of any one of them (Linux)."""
+    parents = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open(f"/proc/{name}/stat", "rb") as stat:
+                    text = stat.read()
+                parents[int(name)] = int(text[text.rindex(b")") + 2:].split()[1])
+            except OSError:
+                pass
+    tree = {root}
+    while True:
+        more = {pid for pid, parent in parents.items() if parent in tree} - tree
+        if not more:
+            break
+        tree |= more
+    now = peak = 0
+    for pid in tree:
+        try:
+            with open(f"/proc/{pid}/status") as status:
+                for line in status:
+                    if line.startswith("VmRSS:"):
+                        now += int(line.split()[1]) * 1024
+                    elif line.startswith("VmHWM:"):
+                        peak = max(peak, int(line.split()[1]) * 1024)
+        except OSError:
+            pass
+    return now, peak
+
+
+class Watch:
+    """Peak memory of a process tree, and of a GPU above what it held before, sampled every 50 ms."""
+
+    def __init__(self, pid, device):
+        self.pid, self.ram, self.gpu, self.done = pid, 0, None, threading.Event()
+        self.smi = None
+        if device.startswith("cuda") and shutil.which("nvidia-smi"):
+            index = device.partition(":")[2] or "0"
+            query = ["nvidia-smi", "-i", index, "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
+            self.idle = int(subprocess.run(query, capture_output=True, text=True, check=False).stdout or 0)
+            self.gpu = 0
+            self.smi = subprocess.Popen(query + ["-lms", "50"], stdout=subprocess.PIPE, text=True)
+            threading.Thread(target=self.read_gpu, daemon=True).start()
+        self.thread = threading.Thread(target=self.read_ram, daemon=True)
+        self.thread.start()
+
+    def read_gpu(self):
+        for line in self.smi.stdout:
+            if line.strip().isdigit():
+                self.gpu = max(self.gpu, int(line) - self.idle)
+
+    def read_ram(self):
+        while Path("/proc").is_dir() and not self.done.wait(0.05):
+            self.ram = max(self.ram, *process_tree_rss(self.pid))
+
+    def stop(self):
+        self.done.set()
+        self.thread.join()
+        if self.smi:
+            self.smi.terminate()
+        return {"ram_gb": round(self.ram / 1e9, 2) if self.ram else None,
+                "gpu_gb": None if self.gpu is None else round(self.gpu * 1048576 / 1e9, 2)}
+
+
+def kill_tree(process):
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.kill()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Package:
+    def __init__(self, binary, home, work):
+        self.binary, self.work = str(Path(binary).expanduser().resolve()), work
+        # The installed catalog, runners and ffmpeg are what is checked.
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("MULTIMODAL_CATALOG_DIR", "MULTIMODAL_RUNNER_DIR", "MULTIMODAL_FFMPEG")}
+        self.env["MULTIMODAL_HOME"] = str(home)
+        bundled = Path(self.binary).with_name("ffmpeg")
+        self.ffmpeg = str(bundled) if bundled.exists() else shutil.which("ffmpeg")
+
+    def run(self, args, device="", timeout=3600):
+        """One command, measured. Returns (exit code, stdout, stderr, seconds and peak memory)."""
+        out, err = self.work / "stdout.txt", self.work / "stderr.txt"
+        with out.open("wb") as o, err.open("wb") as e:
+            started = time.monotonic()
+            process = subprocess.Popen([self.binary, *args], env=self.env, stdin=subprocess.DEVNULL, stdout=o,
+                                       stderr=e, start_new_session=os.name == "posix")
+            watch = Watch(process.pid, device)
+            try:
+                code = process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                kill_tree(process)
+                process.wait()
+                code = "timeout"
+            seconds = time.monotonic() - started
+        measured = {"wall_s": round(seconds, 2), **watch.stop()}
+        return code, out.read_text("utf-8", "replace"), err.read_text("utf-8", "replace"), measured
+
+
+def failure(code, stderr):
+    lines = [line for line in stderr.splitlines() if line.strip()]
+    said = [line for line in lines if line.startswith(("error:", "hint:"))]
+    tail = [line for line in lines if not line.startswith(("error:", "hint:"))][-3:]
+    text = " | ".join(said + tail) or "no message"
+    return f"{'timed out' if code == 'timeout' else f'exit {code}'}: {excerpt(text, 400)}"
+
+
+# --- the server ------------------------------------------------------------------------------------------------
+
+class Server:
+    def __init__(self, package, device=""):
+        self.port, self.device = free_port(), device
+        self.log = package.work / "serve.log"
+        args = ["serve", "--port", str(self.port), "--no-ui"] + (["--device", device] if device else [])
+        with self.log.open("ab") as log:
+            self.process = subprocess.Popen([package.binary, *args], env=package.env, stdout=log, stderr=log,
+                                            start_new_session=os.name == "posix")
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                self.get("/health")
+                return
+            except (OSError, ValueError):
+                if self.process.poll() is not None or time.monotonic() > deadline:
+                    self.close()
+                    raise CheckFailed("multimodal serve did not start: " + excerpt(self.log.read_text()[-600:], 400))
+                time.sleep(0.2)
+
+    def request(self, path, body=None, kind="application/json", timeout=3600):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body,
+                                         headers={"Content-Type": kind} if body else {})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            raise CheckFailed(f"{path} answered {error.code}: {excerpt(error.read().decode('utf-8', 'replace'), 300)}")
+
+    def get(self, path):
+        return json.loads(self.request(path, timeout=30))
+
+    def speech(self, model, text):
+        return self.request("/v1/audio/speech",
+                            json.dumps({"model": model, "input": text, "response_format": "wav"}).encode())
+
+    def transcribe(self, model, path):
+        edge = "check-release-boundary"
+        body = (f'--{edge}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{model}\r\n'
+                f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+                f"Content-Type: audio/wav\r\n\r\n").encode() + Path(path).read_bytes() + f"\r\n--{edge}--\r\n".encode()
+        answer = self.request("/v1/audio/transcriptions", body, f"multipart/form-data; boundary={edge}")
+        return json.loads(answer)["text"]
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(30)
+            except subprocess.TimeoutExpired:
+                pass
+        kill_tree(self.process)
+        self.process.wait()
+
+
+class WebSocket:
+    """The little of RFC 6455 that a live session needs. Text messages are collected with their arrival times."""
+
+    def __init__(self, port, path):
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.socket.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                             f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                             "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+        self.stream = self.socket.makefile("rb")
+        status = self.stream.readline()
+        check(b" 101 " in status, f"no live session: {status!r}")
+        while self.stream.readline() not in (b"\r\n", b""):
+            pass
+        self.socket.settimeout(None)
+        self.messages, self.closed, self.lock = [], threading.Event(), threading.Lock()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def send(self, payload, opcode=1):
+        n, mask = len(payload), os.urandom(4)
+        head = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else
+                                         bytes([0x80 | 126]) + struct.pack(">H", n) if n < 65536 else
+                                         bytes([0x80 | 127]) + struct.pack(">Q", n))
+        keys = (mask * (n // 4 + 1))[:n]
+        hidden = (int.from_bytes(payload, "big") ^ int.from_bytes(keys, "big")).to_bytes(n, "big")
+        with self.lock:
+            self.socket.sendall(head + mask + hidden)
+
+    def read(self):
+        message = b""
+        try:
+            while True:
+                first, second = self.stream.read(2)
+                size = second & 127
+                if size > 125:
+                    size = int.from_bytes(self.stream.read(2 if size == 126 else 8), "big")
+                payload = self.stream.read(size)
+                opcode = first & 15
+                if opcode == 8:
+                    break
+                if opcode == 9:
+                    self.send(payload, 10)
+                elif opcode in (0, 1):
+                    message += payload
+                    if first & 0x80:
+                        self.messages.append((time.monotonic(), json.loads(message)))
+                        message = b""
+        except (OSError, ValueError):
+            pass
+        self.closed.set()
+
+    def close(self):
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.socket.close()
+
+
+# --- what the package offers -----------------------------------------------------------------------------------
+
+def listed_status(text):
+    """`list --all` as {model: status}."""
+    rows = [re.split(r"\s{2,}", line.strip()) for line in text.splitlines()[1:] if line.strip()]
+    return {row[0]: row[-1] for row in rows}
+
+
+def kind_of(manifest):
+    features = manifest.get("features", {})
+    if manifest["kind"] != "transcription":
+        return manifest["kind"]
+    if features.get("audio_classification") == "now":
+        return "classify"
+    if features.get("speaker_embedding") == "now":
+        return "embed"
+    if features.get("diarization") == "now" and "transcription" not in features:
+        return "diarize"
+    return "asr"
+
+
+def discover(package, wanted_devices):
+    """Devices, models with their offered precisions per device, and the models `list` calls available."""
+    server = Server(package)
+    try:
+        found = [d["id"] for d in server.get("/v1/system")["devices"]]
+        devices, kinds = [], set()
+        for device in found:  # one card of each kind
+            if device.split(":")[0] not in kinds:
+                kinds.add(device.split(":")[0])
+                devices.append(device)
+        if wanted_devices:
+            devices = wanted_devices
+        models = {}
+        for device in devices:
+            for row in server.get(f"/v1/models?device={device}")["data"]:
+                model = models.setdefault(row["id"], {"gated": row.get("gated"), "default": {}, "offered": {},
+                                                      "convert": set(), "bytes": {}})
+                offered = [p for p in row.get("precisions", []) if p.get("available") and device in row["devices"]]
+                model["offered"][device] = [p["id"] for p in offered]
+                model["default"][device] = row.get("default_precision")
+                model["convert"].update(p["id"] for p in offered if p.get("needs_conversion"))
+                model["bytes"].update({p["id"]: p.get("download_bytes", 0) for p in offered})
+    finally:
+        server.close()
+    status = listed_status(package.run(["list", "--all"])[1])
+    for name, model in models.items():
+        code, out, err, _ = package.run(["show", name, "--json"])
+        if code != 0:
+            raise SystemExit(f"show {name} --json failed: {failure(code, err)}")
+        model["manifest"] = json.loads(out)
+        model["kind"] = kind_of(model["manifest"])
+        model["status"] = status.get(name, "missing")
+    return found, devices, models
+
+
+# --- the checks ------------------------------------------------------------------------------------------------
+
+class Checker:
+    def __init__(self, package, models, options):
+        self.package, self.models, self.options = package, models, options
+        self.work = package.work
+        self.fixtures = self.work / "fixtures"
+        self.out = self.work / "out"
+        self.results_path = self.work / "results.jsonl"
+        self.done = {}
+        self.label = "fixture"  # names the output files of the row that is running
+        if self.results_path.exists():
+            if not options.resume:
+                self.results_path.unlink()
+            else:
+                for line in self.results_path.read_text("utf-8").splitlines():
+                    row = json.loads(line)
+                    self.done[key_of(row)] = row
+
+    def record(self, case, model, precision, device, result, detail="", **measured):
+        row = {"case": case, "model": model, "precision": precision, "device": device, "result": result,
+               "detail": detail, **measured}
+        self.done[key_of(row)] = row
+        with self.results_path.open("a", encoding="utf-8") as results:
+            results.write(json.dumps(row, ensure_ascii=False) + "\n")
+        print(f"{result:8} {case:11} {model}:{precision} {device}  {measured.get('wall_s', '-')} s  {excerpt(detail, 160)}",
+              flush=True)
+
+    # one CLI request; returns the parsed --json report and the measurements
+    def request(self, model, precision, device, args, output, timeout=None):
+        output = self.out / output
+        output.unlink(missing_ok=True)
+        command = ["run", f"{model}:{precision}" if precision else model, *args, "--device", device, "-o", str(output),
+                   "--json"]
+        code, out, err, measured = self.package.run(command, device, timeout or self.options.timeout)
+        measured["command"] = shlex.join(["multimodal", *command])
+        if code != 0:
+            raise RequestFailed(failure(code, err), measured)
+        with keeping(measured):
+            report = json.loads(out.strip().splitlines()[-1])
+            measured["load_s"] = round(report["timings"].get("load") or 0, 2)
+            check(output.exists() and output.stat().st_size, "no output file")
+        return output, measured
+
+    def output_name(self, extension):
+        return f"{self.label}.{extension}"
+
+    def transcript(self, model, precision, device, wav, extra=(), timeout=None, name=None):
+        output, measured = self.request(model, precision, device, [str(wav), *extra],
+                                        name or self.output_name("txt"), timeout)
+        return output.read_text("utf-8"), measured
+
+    def judge(self, wav, device, language="en"):
+        """What the judge model hears in generated speech."""
+        heard, _ = self.transcript(self.options.judge, "", device, wav, ["--language", language], name="judge.txt")
+        return heard
+
+    def make_fixtures(self, device):
+        """Test recordings, spoken by a speech model of the package and checked by the judge."""
+        self.fixtures.mkdir(parents=True, exist_ok=True)
+        if (self.fixtures / "done").exists():
+            return
+        maker = next((m for m in FIXTURE_VOICES if self.models.get(m, {}).get("offered", {}).get(device)), None)
+        check(maker, f"no speech model to make the test recordings on {device} ({', '.join(FIXTURE_VOICES)})")
+        voice_a, voice_b = FIXTURE_VOICES[maker]
+
+        def speak(name, text, voice, extra=()):
+            output, _ = self.request(maker, "", device, [text, "--voice", voice, *extra], name + ".wav")
+            check_speech_audio(output, text)
+            samples, rate = read_wav(output)
+            write_wav(self.fixtures / (name + ".wav"), samples, rate)
+            return samples, rate
+
+        a1, rate = speak("a1", SENTENCES[0], voice_a)
+        speak("a2", SENTENCES[2], voice_a)
+        b1, _ = speak("b1", SENTENCES[1], voice_b)
+        b2, _ = speak("b2", SENTENCES[3], voice_b)
+        a2, _ = read_wav(self.fixtures / "a2.wav")
+        speak("short", " ".join(SHORT), voice_a)
+        check_transcript(SHORT, self.judge(self.fixtures / "short.wav", device), LIMITS["asr_wer"])
+        gap = array.array("h", [0]) * int(rate * 0.8)
+        write_wav(self.fixtures / "meeting.wav", a1 + gap + b1 + gap + a2 + gap + b2, rate)
+        turns, at = [], 0.0
+        for speaker, clip in zip("abab", (a1, b1, a2, b2)):
+            turns.append([speaker, at + len(clip) / rate / 2])
+            at += (len(clip) + len(gap)) / rate
+        (self.fixtures / "meeting.json").write_text(json.dumps(turns))
+        # Sentence by sentence, so that the recording is long whatever the speech model does with a long text.
+        long = array.array("h")
+        for i, sentence in enumerate(LONG):
+            long += speak(f"s{i}", sentence, voice_a)[0] + gap[:len(gap) // 2]
+        write_wav(self.fixtures / "long.wav", long, rate)
+        block = resample(long, rate, 16000)
+        seconds = len(block) / 16000
+        times = int(3660 // seconds) + 1
+        write_wav(self.fixtures / "hour.wav", block * times, 16000)
+        (self.fixtures / "hour.json").write_text(json.dumps(times))
+        write_wav(self.fixtures / "silence.wav", array.array("h", [0]) * (16000 * 15), 16000)
+        noise = random.Random(7)
+        write_wav(self.fixtures / "noise.wav",
+                  array.array("h", (int(noise.gauss(0, 1000)) for _ in range(16000 * 15))), 16000)
+        if maker == "kokoro":
+            speak("hindi", HINDI, "hf_alpha", ["--language", "hi"])
+        (self.fixtures / "ref.txt").write_text(" ".join(SHORT), "utf-8")  # the words of short.wav, to clone from
+        (self.fixtures / "done").write_text(maker)
+
+    # Each returns (detail, measured) or raises CheckFailed.
+    def asr_case(self, case, model, precision, device):
+        hindi = model.startswith("indic")
+        language = ["--language", "hi"] if model == "indic-conformer" else []
+        fixtures = self.fixtures
+        if hindi:
+            check((fixtures / "hindi.wav").exists(), "no Hindi test recording (made with kokoro only)")
+
+        def heard_in(name, extra=(), timeout=None):
+            return self.transcript(model, precision, device, fixtures / name, [*language, *extra], timeout)
+
+        if case in ("request", "busy-cpu"):
+            name = "hindi.wav" if hindi else "short.wav"
+            heard, measured = heard_in(name)
+            samples, rate = read_wav(fixtures / name)
+            measured["audio_s"] = round(len(samples) / rate, 1)
+            with keeping(measured):
+                if hindi:
+                    error = cer(HINDI, heard)
+                    check(error <= LIMITS["hindi_cer"], f"character error rate {error:.2f}: heard {excerpt(heard)!r}")
+                    return f"CER {error:.2f}", measured
+                return check_transcript(SHORT, heard, LIMITS["asr_wer"]), measured
+        if case in ("silence", "noise", "silence-vad", "noise-vad"):
+            vad = case.endswith("-vad")
+            heard, measured = heard_in(case.split("-")[0] + ".wav", ["--set", "vad=true"] if vad else [])
+            limit = LIMITS["vad_words" if vad else "silence_words"]
+            with keeping(measured):
+                check(len(words(heard)) <= limit, f"words from no speech ({len(words(heard))}): {excerpt(heard)!r}")
+            return f"{len(words(heard))} words heard {excerpt(heard, 40)!r}", measured
+        name, times = ("long.wav", 1) if case == "long" else \
+            ("hour.wav", json.loads((fixtures / "hour.json").read_text()))
+        samples, rate = read_wav(fixtures / name)
+        heard, measured = heard_in(name, timeout=max(self.options.timeout, len(samples) / rate * 2))
+        measured["audio_s"] = round(len(samples) / rate, 1)
+        with keeping(measured):
+            limit = LIMITS["asr_wer" if case == "long" else "asr_hour_wer"]
+            return check_transcript(LONG * times, heard, limit), measured
+
+    def speech_case(self, case, model, precision, device):
+        manifest = self.models[model]["manifest"]
+        sentences, language = (VIETNAMESE, "vi") if model.startswith("vieneu") else (SHORT, "en")
+        if case == "long-text":
+            sentences, language = LONG, "en"
+        text = " ".join(sentences)
+        args = [text]
+        clones_only = "tts" not in manifest["tasks"]
+        if case == "clone" or clones_only:  # a reference of 5 to 30 seconds, as the models ask
+            args += ["--in", f"ref_audio={self.fixtures / 'short.wav'}"]
+            if "ref_text" in manifest["inputs"]:
+                args += ["--in", f"ref_text={self.fixtures / 'ref.txt'}"]
+        output, measured = self.request(model, precision, device, args, self.output_name("wav"))
+        with keeping(measured):
+            seconds = check_speech_audio(output, text)
+            measured["audio_s"] = round(seconds, 1)
+            heard = self.judge(output, device, language)
+            return check_transcript(sentences, heard, LIMITS["tts_wer"]), measured
+
+    def other_case(self, case, model, precision, device):
+        kind, fixtures = self.models[model]["kind"], self.fixtures
+        if kind == "classify":
+            output, measured = self.request(model, precision, device, [str(fixtures / "short.wav")], self.output_name("txt"))
+            top = output.read_text("utf-8").split(";")[0].strip()
+            with keeping(measured):
+                check("speech" in top.lower() or "speaking" in top.lower(), f"speech was labelled {top!r}")
+            return f"top label {top}", measured
+        if kind == "embed":
+            files = [a for name in ("a1", "a2", "b1") for a in ("--in", f"audio={fixtures / (name + '.wav')}")]
+            output, measured = self.request(model, precision, device, files + ["--set", "similarity=true"],
+                                            self.output_name("json"))
+            with keeping(measured):
+                scores = [t["similarity"] for t in json.loads(output.read_text())["transcripts"][1:]]
+                check(scores[0] - scores[1] >= LIMITS["speaker_margin"], f"same voice {scores[0]:.2f}, other {scores[1]:.2f}")
+            return f"same voice {scores[0]:.2f}, other {scores[1]:.2f}", measured
+        if kind == "diarize":
+            name = "silence.wav" if case == "silence" else "meeting.wav"
+            output, measured = self.request(model, precision, device, [str(fixtures / name)], self.output_name("verbose_json"))
+            with keeping(measured):
+                turns = json.loads(output.read_text())["segments"]
+                if case == "silence":
+                    check(not turns, f"{len(turns)} speaker turns in silence")
+                    return "no turns", measured
+                said = {}
+                for speaker, middle in json.loads((fixtures / "meeting.json").read_text()):
+                    at = {t["speaker"] for t in turns if t["start"] <= middle <= t["end"]}
+                    check(len(at) == 1, f"{len(at)} speakers at {middle:.1f} s")
+                    said.setdefault(speaker, set()).update(at)
+                check(len(said["a"]) == 1 and len(said["b"]) == 1 and said["a"] != said["b"],
+                      f"two voices were told apart as {said}")
+            return "two speakers, each turn right", measured
+        options = self.options.image_args if kind == "image" else self.options.video_args
+        extra = shlex.split(options) if options is not None else \
+            ([] if device != "cpu" else ["--size", "512x512"] if kind == "image" else
+             ["--size", "384x224", "--set", "frames=9"])
+        prompt = IMAGE_PROMPT if kind == "image" else VIDEO_PROMPT
+        output, measured = self.request(model, precision, device, [prompt, "--seed", "42", *extra],
+                                        self.output_name("png" if kind == "image" else "mp4"))
+        measured["settings"] = " ".join(extra) or "model defaults"
+        with keeping(measured):
+            size = re.search(r"--size (\d+)x(\d+)", " ".join(extra))
+            if kind == "image":
+                width, height, rows = read_png(output)
+                detail = check_picture(width, height, rows)
+                check(not size or (width, height) == (int(size[1]), int(size[2])), f"asked for another size: {detail}")
+                return detail, measured
+            return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra))), measured
+
+    def check_clip(self, path, frames):
+        probe = subprocess.run([self.package.ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                               check=False).stderr
+        size = re.search(r"Video: .*?, (\d+)x(\d+)", probe)
+        check(size, "no picture in the clip")
+        width, height = int(size[1]), int(size[2])
+        raw = subprocess.run([self.package.ffmpeg, "-loglevel", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt",
+                              "rgb24", "-"], capture_output=True, check=False).stdout
+        count = len(raw) // (width * height * 3)
+        check(count > 1 and (not frames or count == int(frames[1])), f"{count} frames")
+        start = count // 2 * width * height * 3
+        rows = [raw[start + y * width * 3:start + (y + 1) * width * 3] for y in range(height)]
+        return f"{count} frames, {check_picture(width, height, rows)}"
+
+    def live_case(self, model, precision, device):
+        samples, rate = read_wav(self.fixtures / "long.wav")
+        samples = resample(samples, rate, 16000)
+        audio = array.array("f", (s / 32768 for s in samples)).tobytes()
+        server = Server(self.package, device)
+        watch = Watch(server.process.pid, device)
+        measured = {"audio_s": round(len(samples) / 16000, 1)}
+        with keeping(measured):
+            try:
+                final, early, measured["wall_s"], sent = self.stream(server, model, precision, audio)
+            finally:
+                measured.update(watch.stop())
+                server.close()
+            check(early, "no text while the recording was still arriving")
+            detail = check_transcript(LONG, final, LIMITS["asr_hour_wer"])
+        return f"{detail}, final text {measured['wall_s'] - measured['audio_s']:.1f} s after the end", measured
+
+    def stream(self, server, model, precision, audio):
+        """Sends float32 16 kHz audio as fast as it is spoken. Returns the final text, the events that came while the
+        audio was still arriving, the seconds of the session and when the last audio left."""
+        session = WebSocket(server.port, "/v1/audio/transcriptions/stream")
+        session.send(json.dumps({"type": "session.config", "session": {"model": f"{model}:{precision}"}}).encode())
+        started = time.monotonic()
+        for at in range(0, len(audio), 32000):  # half a second
+            time.sleep(max(0, started + at / 64000 - time.monotonic()))
+            check(not session.closed.is_set(), f"the session closed after {at / 64000:.0f} s: {session.messages[-1:]}")
+            session.send(audio[at:at + 32000], 2)
+        sent = time.monotonic()
+        session.send(json.dumps({"type": "input_audio.done"}).encode())
+        final = None
+        while final is None:
+            closed = session.closed.wait(0.1)
+            for _, message in list(session.messages):
+                check(message.get("type") != "error", f"error event: {excerpt(json.dumps(message), 300)}")
+                if message.get("type") == "transcript.text.done":
+                    final = message["text"]
+            check(final is not None or not closed, "the session closed without a final text")
+            check(final is not None or time.monotonic() - sent < 600, "no final text 10 minutes after the end")
+        seconds = round(time.monotonic() - started, 2)
+        early = [t for t, m in session.messages if t < sent and m.get("type", "").startswith("transcript.")]
+        session.close()
+        return final, early, seconds, sent
+
+    def two_models_case(self, speaker, listener, device):
+        server = Server(self.package, device)
+        watch = Watch(server.process.pid, device)
+        measured, answers, errors = {}, {}, []
+
+        def ask(name, call):
+            try:
+                answers[name] = call()
+            except Exception as error:  # reported as the row's failure
+                errors.append(f"{name}: {error}")
+
+        try:
+            started = time.monotonic()
+            text = " ".join(SHORT)
+            threads = [threading.Thread(target=ask, args=("speech", lambda: server.speech(speaker, text))),
+                       threading.Thread(target=ask, args=("text", lambda: server.transcribe(listener, self.fixtures / "short.wav")))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            measured["wall_s"] = round(time.monotonic() - started, 2)
+            loaded = [m["id"] for m in server.get("/v1/models/loaded")["data"]]
+        finally:
+            measured.update(watch.stop())
+            server.close()
+        with keeping(measured):
+            check(not errors, "; ".join(errors))
+            check(len(loaded) >= 2, f"the server holds {loaded}")
+            check_transcript(SHORT, answers["text"], LIMITS["asr_wer"])
+            spoken = self.out / self.output_name("wav")
+            spoken.write_bytes(answers["speech"])
+            check_speech_audio(spoken, text)
+            check_transcript(SHORT, self.judge(spoken, device), LIMITS["tts_wer"])
+        return f"both answered, {', '.join(loaded)} loaded", measured
+
+    def attempt(self, case, model, precision, device, function, *args):
+        """Runs one check and records its row, with the time it took also when it failed."""
+        key = (case, model, precision, device)
+        if key in self.done:
+            return self.done[key]
+        self.label = "-".join(key).replace(":", "")
+        busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(os.cpu_count())] \
+            if case == "busy-cpu" else []
+        started = time.monotonic()
+        try:
+            detail, measured = function(*args)
+            if case == "busy-cpu" and (idle := self.done.get(("request", model, precision, device))):
+                factor = measured["wall_s"] / max(0.01, idle.get("wall_s") or 0)
+                detail += f", {factor:.1f}x the idle time"
+                with keeping(measured):
+                    check(measured["wall_s"] <= LIMITS["busy_factor"] * idle["wall_s"] + 5, f"stalled: {detail}")
+            self.record(case, model, precision, device, "PASS", detail, **measured)
+        except (CheckFailed, RequestFailed) as error:
+            measured = getattr(error, "measured", None) or {"wall_s": round(time.monotonic() - started, 2)}
+            self.record(case, model, precision, device, "FAIL", str(error), **measured)
+        except Exception as error:  # a broken output must not end the run
+            self.record(case, model, precision, device, "FAIL", f"{type(error).__name__}: {error}",
+                        wall_s=round(time.monotonic() - started, 2))
+        finally:
+            for process in busy:
+                process.kill()
+                process.wait()
+        return self.done[key]
+
+    def run_case(self, case, model, precision, device):
+        kind = self.models[model]["kind"]
+        if case == "live":
+            return self.attempt(case, model, precision, device, self.live_case, model, precision, device)
+        function = self.asr_case if kind == "asr" else self.speech_case if kind == "speech" else self.other_case
+        return self.attempt(case, model, precision, device, function, case, model, precision, device)
+
+    def hard_cases(self, model, device):
+        info = self.models[model]
+        manifest, kind = info["manifest"], info["kind"]
+        cpu = ["busy-cpu"] if device == "cpu" else []
+        if kind == "asr":
+            vad = ["silence-vad", "noise-vad"] if "vad" in manifest["params"] else []
+            live = ["live"] if manifest.get("features", {}).get("live_microphone") in ("now", "partial") else []
+            hindi = model.startswith("indic")  # the long recordings are English
+            return ["silence", "noise", *vad] + ([] if hindi else ["long", "hour", *live]) + cpu
+        if kind == "speech":
+            clone = ["clone"] if {"clone", "tts"} <= set(manifest["tasks"]) else []
+            return clone + ([] if model.startswith("vieneu") else ["long-text"]) + cpu
+        return ["silence"] if kind == "diarize" else []
+
+
+class RequestFailed(Exception):
+    def __init__(self, message, measured):
+        super().__init__(message)
+        self.measured = measured
+
+
+class keeping:
+    """Attaches the measurements of a finished request to a failed check, so that the failed row keeps its time."""
+
+    def __init__(self, measured):
+        self.measured = measured
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if error is not None and not isinstance(error, RequestFailed):
+            raise RequestFailed(str(error) if isinstance(error, CheckFailed) else f"{kind.__name__}: {error}",
+                                self.measured) from error
+        return False
+
+
+def key_of(row):
+    return row["case"], row["model"], row["precision"], row["device"]
+
+
+# --- the run ---------------------------------------------------------------------------------------------------
+
+def machine(devices):
+    cpu = platform.processor() or platform.machine()
+    if Path("/proc/cpuinfo").exists():
+        names = [line.partition(": ")[2] for line in Path("/proc/cpuinfo").read_text().splitlines()
+                 if line.startswith("model name")]
+        cpu = names[0] if names else cpu
+    text = f"{cpu}, {os.cpu_count()} threads"
+    if hasattr(os, "sysconf"):
+        text += f", {os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 1e9:.0f} GB RAM"
+    if any(d.startswith("cuda") for d in devices):
+        gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
+                             capture_output=True, text=True, check=False).stdout.strip()
+        text += f"; {gpu}"
+    return f"{platform.system()} {platform.machine()}: {text}"
+
+
+def report(rows, head, previous):
+    """The pass/fail table with times, failures first."""
+    count = {result: sum(r["result"] == result for r in rows) for result in ("PASS", "FAIL", "NOT RUN")}
+    lines = [head, "", f"**{count['PASS']} passed, {count['FAIL']} failed, {count['NOT RUN']} not run.**", ""]
+    columns = ["result", "case", "model", "precision", "device", "wall s", "load s", "audio s", "RAM GB", "GPU GB"]
+    columns += ["previous s"] if previous else []
+    columns += ["detail"]
+
+    def table(selected):
+        out = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
+        for r in selected:
+            cells = [r["result"], r["case"], r["model"], r["precision"], r["device"],
+                     r.get("wall_s"), r.get("load_s"), r.get("audio_s"), r.get("ram_gb"), r.get("gpu_gb")]
+            if previous:
+                old = previous.get(key_of(r), {}).get("wall_s")
+                cells.append(f"{old} ({r['wall_s'] / old:.2f}x)" if old and r.get("wall_s") else old)
+            settings = f" [{r['settings']}]" if r.get("settings") else ""
+            cells.append(excerpt(r["detail"], 220).replace("|", "/") + settings)
+            out.append("| " + " | ".join("" if c is None else str(c) for c in cells) + " |")
+        return out
+
+    failed = [r for r in rows if r["result"] == "FAIL"]
+    if failed:
+        lines += ["### Failures", "", *table(failed), ""]
+    lines += ["### All requests", "", *table(rows), ""]
+    return "\n".join(lines)
+
+
+def parse(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("binary", help="the installed multimodal program")
+    parser.add_argument("--work", type=Path, default=Path("release-check"), help="outputs and the report go here")
+    parser.add_argument("--home", type=Path, help="model cache (default: WORK/home)")
+    parser.add_argument("--models", help="only these, separated by commas")
+    parser.add_argument("--skip", default="", help="not these, separated by commas; they are reported as not run")
+    parser.add_argument("--device", action="append", help="cpu, cuda:0, rocm:0 or metal (default: all of this computer)")
+    parser.add_argument("--default-precision-only", action="store_true")
+    parser.add_argument("--cases", help="only these: request, silence, noise, silence-vad, noise-vad, long, hour, live, "
+                        "long-text, clone, busy-cpu, two-models")
+    parser.add_argument("--judge", default="whisper-turbo", help="the model that transcribes generated speech back")
+    parser.add_argument("--image-args", help="options for image requests (default on a CPU: --size 512x512)")
+    parser.add_argument("--video-args", help="options for video requests (default on a CPU: a 9-frame 384x224 clip)")
+    parser.add_argument("--timeout", type=float, default=3600, help="seconds for one request")
+    parser.add_argument("--delete-weights", action="store_true", help="remove each precision after its checks")
+    parser.add_argument("--baseline", type=Path, help="results.jsonl of the previous release on this computer")
+    parser.add_argument("--resume", action="store_true", help="keep the rows already in WORK/results.jsonl")
+    parser.add_argument("--plan", action="store_true", help="only list what would run and what it downloads")
+    return parser.parse_args(argv)
+
+
+def main():
+    options = parse()
+    work = options.work.resolve()
+    (work / "out").mkdir(parents=True, exist_ok=True)
+    package = Package(options.binary, (options.home or work / "home").resolve(), work)
+    code, version, err, _ = package.run(["--version"])
+    if code != 0:
+        raise SystemExit(f"{package.binary} does not start: {failure(code, err)}")
+    found, devices, models = discover(package, options.device)
+    only = set(options.models.split(",")) if options.models else None
+    skip = set(filter(None, options.skip.split(",")))
+    cases = set(options.cases.split(",")) if options.cases else None
+    kept = {options.judge, *FIXTURE_VOICES}
+    checker = Checker(package, models, options)
+    wanted = lambda case: cases is None or case in cases
+
+    if options.plan:
+        total = 0
+        for name, info in models.items():
+            for device in devices:
+                for precision in info["offered"].get(device, []):
+                    total += info["bytes"].get(precision, 0)
+                    print(name, precision, device, f"{info['bytes'].get(precision, 0) / 1e9:.1f} GB")
+        print(f"{total / 1e9:.0f} GB at most; files shared between precisions are counted each time")
+        return 0
+
+    # The catalog offers a model only where it runs.
+    for name, info in models.items():
+        runs = any(info["offered"].values())
+        if wanted("request") and (only is None or name in only) and not options.device:
+            if info["status"] in ("available", "gated", "convert") and not runs:
+                checker.record("listing", name, "-", ",".join(devices), "FAIL",
+                               f"list --all says '{info['status']}', but no precision runs on this computer")
+            elif info["status"] == "other platforms" and runs:
+                checker.record("listing", name, "-", ",".join(devices), "FAIL",
+                               "list --all says 'other platforms', but the server offers it")
+
+    for device in devices:
+        try:
+            checker.make_fixtures(device)
+            break
+        except (CheckFailed, RequestFailed) as error:
+            checker.record("fixtures", "-", "-", device, "FAIL", str(error))
+    fixtures = (checker.fixtures / "done").exists()
+
+    def pull(name, precision, device):
+        code, _, err, measured = package.run(["pull", f"{name}:{precision}", "--device", device], timeout=14400)
+        if code == 3:  # a download error: once more
+            code, _, err, measured = package.run(["pull", f"{name}:{precision}", "--device", device], timeout=14400)
+        return code, err
+
+    order = sorted(models, key=lambda m: (models[m]["kind"] in ("image", "video"), m not in kept, m))
+    for name in order if fixtures else []:
+        info = models[name]
+        if only is not None and name not in only:
+            continue
+        precisions = sorted({p for d in devices for p in info["offered"].get(d, [])})
+        for precision in precisions:
+            here = [d for d in devices if precision in info["offered"].get(d, [])]
+            reason = "skipped with --skip" if name in skip else \
+                "gated: its licence has to be accepted by the user" if info["gated"] else \
+                "needs a conversion step before it can run" if precision in info["convert"] else None
+            for device in here:
+                is_default = info["default"].get(device) == precision
+                if options.default_precision_only and not is_default:
+                    continue
+                todo = ["request"] + (checker.hard_cases(name, device) if is_default else [])
+                todo = [c for c in todo if wanted(c) and (c, name, precision, device) not in checker.done]
+                if not todo:
+                    continue
+                if reason:
+                    checker.record(todo[0], name, precision, device, "NOT RUN", reason)
+                    continue
+                code, err = pull(name, precision, device)
+                if code != 0:
+                    result = "NOT RUN" if code == 3 else "FAIL"
+                    checker.record(todo[0], name, precision, device, result,
+                                   "offered, but pull failed: " + failure(code, err))
+                    continue
+                for case in todo:
+                    checker.run_case(case, name, precision, device)
+            if options.delete_weights and name not in kept and here and not reason:
+                package.run(["rm", f"{name}:{precision}", "--device", here[0]])
+
+    if fixtures and wanted("two-models") and (only is None or options.judge in only):
+        for device in devices:
+            speaker = (checker.fixtures / "done").read_text()
+            listener = options.judge
+            if all(models.get(m, {}).get("offered", {}).get(device) for m in (speaker, listener)):
+                if pull(speaker, models[speaker]["default"][device], device)[0] == 0 and \
+                        pull(listener, models[listener]["default"][device], device)[0] == 0:
+                    checker.attempt("two-models", f"{speaker}+{listener}", "default", device,
+                                    checker.two_models_case, speaker, listener, device)
+
+    previous = {}
+    if options.baseline:
+        previous = {key_of(row): row for row in map(json.loads, options.baseline.read_text("utf-8").splitlines())}
+    rows = list(checker.done.values())
+    head = (f"## {version.strip()} on {machine(devices)}\n\nDevices offered: {', '.join(found)}; checked: "
+            f"{', '.join(devices)}. Each request is a new process, so wall s includes loading the model. RAM is the "
+            f"peak resident memory of the process tree, mapped weights included; GPU is memory used above idle.\n\n"
+            f"Limits: {', '.join(f'{k} {v}' for k, v in LIMITS.items())}.")
+    (work / "report.md").write_text(report(rows, head, previous), "utf-8")
+    failed = sum(r["result"] == "FAIL" for r in rows)
+    print(f"\n{sum(r['result'] == 'PASS' for r in rows)} passed, {failed} failed, "
+          f"{sum(r['result'] == 'NOT RUN' for r in rows)} not run. Report: {work / 'report.md'}")
+    return 1 if failed or not rows else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
