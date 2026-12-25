@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -202,7 +203,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
           pack(layer.down, kHidden, kDim);
         }
 #ifdef MM_BF16_TARGET
-        // On all the threads: one takes a tenth of a second for the model's BF16 weights.
+        // On all the threads: with one, a warm start was about 50 ms slower than with F32 weights.
         w_->packed16.resize(narrow.size());
         std::atomic<size_t> next{0};
         std::atomic<bool> full{false};
@@ -219,7 +220,12 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
           }
         };
         std::vector<std::thread> helpers;
-        for (int t = 1; t < threads; ++t) helpers.emplace_back(work);
+        helpers.reserve(static_cast<size_t>(std::max(threads - 1, 0)));  // no reallocation once a thread runs
+        try {
+          for (int t = 1; t < threads; ++t) helpers.emplace_back(work);
+        } catch (const std::system_error&) {
+          // No more threads can start (a process limit): those that did, and this one, repack the rest.
+        }
         work();
         for (std::thread& helper : helpers) helper.join();
         if (full) throw std::bad_alloc();
