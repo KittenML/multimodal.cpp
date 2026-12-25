@@ -518,11 +518,6 @@ GAPS = {
     ("windows-x64-cuda", "z-image-turbo", "q8_0"),
     ("windows-x64-cuda", "z-image-turbo", "q4_k"),
 
-    ("android-arm64", "chatterbox-turbo-clone", "f32"),
-    ("android-arm64", "chatterbox-turbo-clone", "bf16"),
-    ("android-arm64", "chatterbox-turbo-clone", "f16"),
-    ("android-arm64", "chatterbox-turbo-clone", "q8_0"),
-    ("android-arm64", "chatterbox-turbo-clone", "q4_k"),
 
     ("android-arm64", "flux-2-klein-4b", "f32"),
     ("android-arm64", "flux-2-klein-4b", "bf16"),

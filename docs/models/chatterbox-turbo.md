@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Expression tags
 
-Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 CPU.
+Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 CPU, and the clone pack on Android.
 
 ```sh
 multimodal run chatterbox-turbo '[laugh] Hello there.' --voice default -o speech.wav
@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-The clone pack runs on Linux x86-64 CPU. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
+The clone pack runs on the CPU of Linux x86-64 and Android. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -72,7 +72,7 @@ printf '{"model":"chatterbox-turbo-clone","input":"Hello there.","response_forma
 
 ### Streaming
 
-The Linux x86-64 CPU clone returns watermarked PCM by sentence. Use the same reference WAV.
+The CPU clone returns watermarked PCM by sentence. Use the same reference WAV.
 
 ```sh
 multimodal run chatterbox-turbo-clone '[laugh] Hello there. How are you today?' --in ref_audio=reference.wav --stream -o clone.pcm
@@ -93,7 +93,7 @@ The same seed gives exactly the same audio only while no other request is spoken
 
 ### Watermark
 
-The preset adds a watermark to the generated audio. The Linux CPU clone adds one too.
+The preset adds a watermark to the generated audio. The CPU clone adds one too.
 
 ```sh
 multimodal run chatterbox-turbo 'Hello there.' -o watermarked.wav

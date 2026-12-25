@@ -453,7 +453,8 @@ int main(int argc, char** argv) {
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
       require(!cpu_here(phone, "kyutai", "bf16"), std::string("Kyutai should be refused on ") + phone);
       require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
-      require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
+      require(cpu_here(phone, "chatterbox-turbo-clone", "f32") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should clone with Turbo: ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
                 !cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
