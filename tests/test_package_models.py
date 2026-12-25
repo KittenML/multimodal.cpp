@@ -286,20 +286,6 @@ GAPS = {
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q8_0"),
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
-    ("windows-x64-cpu", "flux-2-klein-4b", "f32"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "f16"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "fp8"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "nvfp4"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q6_k"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q5_k"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q5_1"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q5_0"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q4_k"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q4_1"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q4_0"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q3_k"),
-    ("windows-x64-cpu", "flux-2-klein-4b", "q2_k"),
-
     ("windows-x64-cpu", "indic-conformer-nemo-hi", "f32"),
 
     ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
@@ -362,20 +348,6 @@ GAPS = {
     ("windows-x64-cuda", "chatterbox-turbo-clone", "f16"),
     ("windows-x64-cuda", "chatterbox-turbo-clone", "q8_0"),
     ("windows-x64-cuda", "chatterbox-turbo-clone", "q4_k"),
-
-    ("windows-x64-cuda", "flux-2-klein-4b", "f32"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "f16"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "fp8"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "nvfp4"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q6_k"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q5_k"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q5_1"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q5_0"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q4_k"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q4_1"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q4_0"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q3_k"),
-    ("windows-x64-cuda", "flux-2-klein-4b", "q2_k"),
 
     ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
 
