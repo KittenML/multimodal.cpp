@@ -153,7 +153,8 @@ if [[ $gpu == cpu || $gpu == android ]]; then
     fi
 elif [[ $gpu == metal || $gpu == ios ]]; then
     patches+=(edge_wan_q6k_embedding.patch)
-    ggml_patches=(edge_wan_metal_ggml_graph_ops.patch)
+    # ggml_metal_on_demand_single: compile the Metal kernels a graph uses, not all of them at a first start.
+    ggml_patches=(edge_wan_metal_ggml_graph_ops.patch ggml_metal_on_demand_single.patch)
     if [[ $gpu == ios && ${MM_EDGE_WAN_IOS_ACCELERATE_CPU:-0} == 1 ]]; then
         # The single-request iPhone sample can use Accelerate for its CPU phases.
         patches+=(edge_wan_apple_cpu_conv.patch)

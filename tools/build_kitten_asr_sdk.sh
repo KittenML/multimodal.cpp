@@ -80,6 +80,8 @@ for patch in "${patches[@]}"; do
   git -C "$llama" apply "$patch"
 done
 if [[ $backend == metal || $backend == ios ]]; then
+  # Compile the Metal kernels a graph uses, not all of them at a first start. Made for ggml 4b32604, hence -C1.
+  git -C "$llama" apply -C1 --directory=ggml "$root/ggml_metal_on_demand.patch"
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$llama" apply -C2 --directory=ggml "$root/ggml_metal_report_failure.patch"
   git -C "$llama" apply "$engine/llama-metal-report-failure.patch"

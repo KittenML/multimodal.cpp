@@ -188,6 +188,20 @@ else()
   if(MSVC)
     target_compile_options(multimodal-server PRIVATE /bigobj)
   endif()
+  if(APPLE)
+    # macOS keeps one cache of compiled Metal kernels per bundle id, and programs without an id share one. In there the
+    # kernels of other programs push ours out, and a start compiles them again.
+    set(MM_BUNDLE_ID "ai.kittenml.multimodal.$<IF:$<BOOL:${MM_INSTALL_RUNNER}>,${MM_INSTALL_RUNNER},server>")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/server-Info.plist" CONTENT
+"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>
+<key>CFBundleIdentifier</key><string>${MM_BUNDLE_ID}</string>
+<key>CFBundleName</key><string>multimodal-server</string>
+</dict></plist>
+")
+    target_link_options(multimodal-server PRIVATE
+      "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/server-Info.plist")
+  endif()
   set_target_properties(multimodal-server PROPERTIES BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "${MM_EXE_INSTALL_RPATH}")
   install(TARGETS multimodal-server RUNTIME DESTINATION ${MM_EXE_INSTALL_DIR})
 endif()
