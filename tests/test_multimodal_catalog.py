@@ -115,6 +115,10 @@ def check_manifests(manifests, checksums, runners_path):
                 if (backend == "cpu" or backend not in precision["backends"] or not platforms
                         or not set(platforms) <= PLATFORMS):
                     raise ValueError(f"{model}:{tag}: invalid backend_platforms entry for {backend}")
+            # Kokoro's other precisions run with Metal on the iPhone only: no Mac has run them that way.
+            if (model == "kokoro" and tag != "f32" and "metal" in precision["backends"]
+                    and precision.get("backend_platforms", {}).get("metal") != ["ios-arm64"]):
+                raise ValueError(f"{model}:{tag}: Metal was checked on the iPhone only")
             floors = precision.get("cuda_min_compute_capability_by_platform")
             if floors is not None:
                 cuda_platforms = precision.get("backend_platforms", {}).get("cuda", [])

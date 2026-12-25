@@ -8,6 +8,7 @@
 #include "phase_memory.h"
 #include "qwen3_vl_text.h"
 #include "qwen_image_21_checkpoint.h"
+#include "qwen_image_21_noise.h"
 #include "ggml_weight_stream.h"
 #include "qwen_image_21_preprocess.h"
 #include "qwen_image_21_vae.h"
@@ -32,7 +33,6 @@
 #include <map>
 #include <mutex>
 #include <numeric>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1594,11 +1594,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   const size_t samples = size_t(grid_width) * grid_height * 64;
   std::vector<float> generated_noise;
   if (noise.empty()) {
-    std::seed_seq sequence{static_cast<uint32_t>(seed), static_cast<uint32_t>(seed >> 32)};
-    std::mt19937 random(sequence);
-    std::normal_distribution<float> gaussian;
-    generated_noise.resize(samples);
-    for (auto& sample : generated_noise) sample = gaussian(random);
+    generated_noise = qwen_image_21_noise(seed, references, samples);
     noise = generated_noise;
   }
   if (noise.size() != samples) throw std::invalid_argument("Qwen Image noise shape does not match the requested image");
