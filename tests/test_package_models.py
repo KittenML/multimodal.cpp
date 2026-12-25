@@ -160,8 +160,6 @@ GAPS = {
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f32"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "bf16"),
-    ("macos-arm64-metal", "z-image-turbo", "bf16"),
-    ("macos-arm64-metal", "z-image-turbo", "f16"),
     ("macos-arm64-metal", "z-image-turbo", "f32"),
 
 
