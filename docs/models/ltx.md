@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes clips with sound from text, a first frame, a last frame or both, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -123,7 +123,21 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > fast.mp4
 ```
 
-It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Last-frame guidance and audio guidance need `ltx-2.5`.
+It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Audio guidance needs `ltx-2.5`.
+
+Guide the first and last frame as with `ltx-2.5`, with `day.png` and `night.png` from above:
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in image=day.png --in end_image=night.png -o fast-two-frames.mp4
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < night.png | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","image":$ref1,"end_image":$ref2}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
+```
 
 `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 

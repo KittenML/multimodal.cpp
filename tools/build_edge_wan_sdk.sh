@@ -452,6 +452,9 @@ if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windo
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
     [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
 fi
+# LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Last: written against the rest.
+patches+=(edge_ltx_keyframe_two_pass.patch)
+[[ $gpu == cuda && " ${patches[*]} " == *" edge_ltx_fused_dit.patch "* ]] && patches+=(edge_ltx_fused_keyframes.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"
