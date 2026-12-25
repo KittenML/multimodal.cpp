@@ -834,10 +834,17 @@ int kk_grow_arena(kk_engine* h, int mb) {
     const size_t want = (size_t)mb << 20;
     if (want <= e->arena_size) return 0;
     HC(hipStreamSynchronize(e->st));
+    const size_t had = e->arena_size;
     HC(hipFree(e->arena));
     e->arena = nullptr;
     e->arena_size = 0;
-    HC(hipMalloc(&e->arena, want));
+    if (hipMalloc(&e->arena, want) != hipSuccess) {  // no room on the card: keep the old size, the caller splits the batch
+      (void)hipGetLastError();                       // else this thread's next check reports it
+      HC(hipMalloc(&e->arena, had));
+      e->arena_size = had;
+      g_err = "no room to grow the arena";
+      return -1;
+    }
     e->arena_size = want;
     return 0;
   } catch (std::exception& ex) {
