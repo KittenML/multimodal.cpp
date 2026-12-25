@@ -56,6 +56,11 @@ std::string numbered_output(const std::string& output, int index);
 
 // The most that one request may hold, and one with recordings to transcribe: an hour of 16 kHz WAV is 115 MB.
 constexpr std::size_t max_request_mb = 25, max_recording_mb = 256;
+// Whether the upscalers take this file as a video, by its name, and as a picture or video at all.
+bool video_input(const std::string& path);
+bool upscaler_input(const std::string& path);
+// An upscaler's default output, in the current folder: <name>_out.<ending>, as the publisher's script writes it.
+std::string upscaled_name(const std::string& input);
 std::string read_input_file(const std::string& path, std::size_t limit_mb = max_request_mb);
 
 GenerationResult generate(const Model& model, const Precision& precision, int port, const json& params, const json& inputs,

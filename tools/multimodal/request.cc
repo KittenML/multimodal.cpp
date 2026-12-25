@@ -136,6 +136,14 @@ private:
     std::ostream* sink_ = nullptr;
 };
 
+std::string lower_ending(const std::string& path) {
+    auto ending = file_path(path).extension().string();
+    if (!ending.empty()) ending.erase(0, 1);
+    std::transform(ending.begin(), ending.end(), ending.begin(),
+                   [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    return ending;
+}
+
 std::string media_bytes(const json& body, const char* key) {
     const auto it = body.find(key);
     if (it == body.end() || !it->is_string())
@@ -273,7 +281,15 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     }
 
     const bool speech = model.kind == "speech";
-    fields[speech ? "input" : "prompt"] = main.empty() ? prompt : read_input_file(inputs.at(main).get<std::string>());
+    const bool upscale = model.route == "/v1/images/upscale";  // its main input is a picture or a video; no prompt
+    if (upscale) {
+        const auto path = inputs.at(main).get<std::string>();
+        const bool video = video_input(path);
+        if (video) request.path = "/v1/videos/upscale";
+        fields[video ? "video" : "image"] = vc::base64(read_input_file(path, video ? max_recording_mb : max_request_mb));
+        fields["output_format"] = format;
+    }
+    else fields[speech ? "input" : "prompt"] = main.empty() ? prompt : read_input_file(inputs.at(main).get<std::string>());
     fields["response_format"] = speech ? format : "b64_json";
     if (speech) {
         const auto& input = fields["input"].get_ref<const std::string&>();
@@ -390,6 +406,30 @@ void probe_output(const std::string& output) {
     const Output probe(output);
 }
 
+bool video_input(const std::string& path) {
+    const auto ending = lower_ending(path);
+    for (const char* video : {"mp4", "mov", "mkv", "webm", "avi", "flv", "gif", "ts", "m4v"})
+        if (ending == video) return true;
+    return false;
+}
+
+bool upscaler_input(const std::string& path) {
+    const auto ending = lower_ending(path);
+    for (const char* picture : {"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"})
+        if (ending == picture) return true;
+    return video_input(path);
+}
+
+std::string upscaled_name(const std::string& input) {
+    auto ending = lower_ending(input);
+    if (video_input(input)) ending = "mp4";
+    else if (!upscaler_input(input)) ending = "png";
+    auto name = file_path(input).stem();
+    name += "_out." + ending;
+    const auto utf8 = name.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream) {
     if (stream && !precision.stream)
         throw std::runtime_error(model.id + ":" + precision.tag + " does not support streaming output");
@@ -468,7 +508,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                      << std::fixed << std::setprecision(1) << seconds_since(start) << " s";
                 const auto count = chunks.load();
                 if (done) {
-                    line << "    step " << done << " of " << all;
+                    line << (request.path == "/v1/videos/upscale" ? "    frame " : "    step ") << done << " of " << all;
                     // The first step also loads and warms up, so the time left is counted from the next.
                     const double left = done > first_step ? (step_s - first_step_s) / (done - first_step) * (all - done) : 0;
                     if (left >= 90) line << ", " << std::lround(left / 60) << " min left";
@@ -660,7 +700,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         }
         if (media.size() != static_cast<size_t>(count))
             throw std::runtime_error("runner returned " + std::to_string(media.size()) + " of " + std::to_string(count) + " images");
-        const char* key = media_events || count > 1 ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64";
+        const bool video = model.kind == "video" || request.path == "/v1/videos/upscale";
+        const char* key = media_events || count > 1 ? "b64_json" : video ? "video_b64" : "image_b64";
         for (int index = 0; index < count; ++index) {
             const auto& item = media[static_cast<size_t>(index)];
             if (index == 0) {

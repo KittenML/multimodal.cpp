@@ -555,13 +555,22 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (output == "-" && model->kind != "transcription" && terminal(stdout)) {
       throw CliError(1, "refusing to write binary output to a terminal", "redirect stdout or use -o FILE");
     }
+    const bool upscaling = model->route == "/v1/images/upscale";
+    std::string source;  // the picture or video an upscaler reads
+    if (upscaling && inputs.contains("image")) source = inputs.at("image").get<std::string>();
+    if (upscaling && output.empty() && !source.empty()) output = upscaled_name(source);
     std::string format;
     try {
-      format = output_format(*model, precision, options.output, options.stream);
+      format = output_format(*model, precision, upscaling ? output : options.output, options.stream);
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
+    if (upscaling && output != "-" && video_input(source) != (format == "mp4"))
+      throw CliError(1, video_input(source) ? "a video is upscaled to a .mp4 file" : "a picture is not saved as .mp4",
+                     video_input(source) ? "use -o with a name that ends in .mp4" : "use -o with .png, .jpg, .webp, .bmp or .tiff");
     if (output.empty() && model->kind != "transcription") output = model->id + "." + format;
+    if (options.count > 1 && upscaling)
+      throw CliError(1, "-n makes several images, and " + model->id + " upscales one", "leave out -n");
     if (options.count > 1 && model->kind != "image")
       throw CliError(1, "-n makes several images, and " + model->id + " is not an image model", "leave out -n");
     if (options.count > 1 && output == "-")
@@ -979,7 +988,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   timings["first_output"] = result.first_output_s;
   if (show_stages && !live) {  // live speech spends its time waiting for text and playing
-    const std::string mode = model->kind == "speech" ? "speaking" : model->kind == "transcription" ? "listening" : "generating";
+    const std::string mode = model->kind == "speech" ? "speaking" : model->kind == "transcription" ? "listening"
+                             : model->route == "/v1/images/upscale" ? "upscaling" : "generating";
     const double generation_time = elapsed(generating) - result.load_s;
     if (model->kind == "speech") {
       std::ostringstream description;
@@ -1030,9 +1040,13 @@ bool only_ending(const fs::path& output) {
   return name.size() > 1 && name.front() == '.' && name.find('.', 1) == std::string::npos;
 }
 
+int run_upscales(const Catalog& catalog, CliOptions options, const fs::path& home, const fs::path& files_dir);
+
 // Transcribes recordings one after the other with one start of the model. A recording that fails does not stop the rest.
 int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& home, const fs::path& files_dir) {
   const auto* model = catalog.find(parse_model(options.model).first);
+  if (model && model->route == "/v1/images/upscale" && options.command == "run" && !options.positional.empty())
+    return run_upscales(catalog, std::move(options), home, files_dir);
   if (!model || model->kind != "transcription") {
     if (!model || options.more.empty()) return run_model(catalog, options, home, files_dir);
     throw CliError(1, "unexpected argument '" + options.more.front() + "'", "put a prompt of several words in quotes");
@@ -1087,6 +1101,78 @@ int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& h
     failed += (failed.empty() ? "" : ", ") + recordings[i];
   }
   if (!failed.empty() && recordings.size() > 1) diagnostic("not transcribed: " + failed, "");
+  return first_error;
+}
+
+// Upscales several pictures and videos, or those in a folder, with one start of the model. A file that fails does not
+// stop the rest. "-o folder/" puts each result in that folder, and "-o .jpg" names them <name>.jpg.
+int run_upscales(const Catalog& catalog, CliOptions options, const fs::path& home, const fs::path& files_dir) {
+  auto given = std::move(options.more);
+  given.insert(given.begin(), options.positional);
+  std::vector<std::string> sources;
+  bool folder_given = false;
+  for (const auto& name : given) {
+    std::error_code error;
+    const auto path = utf8_path(name);
+    if (fs::is_directory(path, error)) {
+      folder_given = true;
+      std::vector<std::string> found;
+      for (const auto& entry : fs::directory_iterator(path, error))
+        if (entry.is_regular_file(error) && upscaler_input(utf8(entry.path()))) found.push_back(utf8(entry.path()));
+      std::sort(found.begin(), found.end());
+      if (found.empty()) throw CliError(1, "no pictures or videos in '" + name + "'", "name the files to upscale");
+      sources.insert(sources.end(), found.begin(), found.end());
+    } else {
+      if (!fs::is_regular_file(path, error))
+        throw CliError(1, "cannot read input file '" + name + "'", "provide an existing picture, video or folder");
+      sources.push_back(name);
+    }
+  }
+  const auto output = utf8_path(options.output);
+  std::error_code error;
+  const bool into = !options.output.empty() && (options.output.back() == '/' || options.output.back() == '\\' ||
+                                                fs::is_directory(output, error));
+  const bool ending = !into && !options.output.empty() && only_ending(output);
+  if (!into && !ending && !options.output.empty() && (folder_given || sources.size() > 1))
+    throw CliError(1, "several files cannot share the output '" + options.output + "'",
+                   "use a folder such as -o results/, or an ending such as -o .jpg");
+  if (!folder_given && sources.size() == 1 && !into && !ending) return run_model(catalog, options, home, files_dir);
+  RunnerHandle runner;
+  int first_error = 0;
+  std::string failed;
+  std::set<std::string> places;
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    const auto source = utf8_path(sources[i]);
+    fs::path target;
+    if (ending) {
+      target = (output.has_parent_path() ? output.parent_path() : source.parent_path()) / source.stem();
+      target += output.filename();
+    } else {
+      target = utf8_path(upscaled_name(sources[i]));
+      if (into) target = output / target;
+    }
+    int code = 0;
+    try {
+      if (!places.insert(utf8(fs::absolute(target))).second)
+        throw CliError(1, "two inputs would be written to '" + utf8(target) + "'", "upscale them in separate runs");
+      if (into) fs::create_directories(output, error);
+      options.positional = sources[i];
+      options.output = utf8(target);
+      code = run_model(catalog, options, home, files_dir, &runner);
+      options.output = utf8(output);
+    } catch (const CliError& problem) {
+      options.output = utf8(output);
+      if (i == 0) throw;  // most often an option, which is wrong for all of them
+      diagnostic(problem.what(), problem.hint);
+      code = problem.code;
+    }
+    if (interrupted()) return 130;
+    if (!code) continue;
+    if (!runner_alive(runner)) runner = RunnerHandle();
+    if (!first_error) first_error = code;
+    failed += (failed.empty() ? "" : ", ") + sources[i];
+  }
+  if (!failed.empty() && sources.size() > 1) diagnostic("not upscaled: " + failed, "");
   return first_error;
 }
 
@@ -1178,7 +1264,10 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
-    if (options.command == "run" && !options.positional.empty() && (!options.more.empty() || only_ending(utf8_path(options.output))))
+    // Upscalers also take folders and "-o folder/".
+    const auto* named = options.command == "run" ? catalog.find(parse_model(options.model).first) : nullptr;
+    if (options.command == "run" && !options.positional.empty() &&
+        (!options.more.empty() || only_ending(utf8_path(options.output)) || (named && named->route == "/v1/images/upscale")))
       return run_recordings(catalog, options, home, files);
     return run_model(catalog, options, home, files);
   } catch (const CliError& ex) {
