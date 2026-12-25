@@ -195,8 +195,8 @@ async function pull(key, cancel) {
   }
   drawPulls();
 }
-async function unload(key) {
-  const {busy} = await (await api("/v1/models/unload", {body: {model: key}})).json();
+async function unload(key, device) {
+  const {busy} = await (await api("/v1/models/unload", {body: {model: key, ...device && {device}}})).json();
   if (busy.length) throw {message: "This model is still working.", hint: "Stop it or wait, then try again."};
 }
 async function remove(key) {
@@ -391,6 +391,9 @@ const soundOf = async take => unsaved.get(take.id) ?? await records("readonly", 
 const audio = new Audio();
 const live = {ctx: null, nodes: new Set(), take: null, next: 0, start: 0};
 const now = {take: null, url: ""};
+// How fast to listen, kept for the next visit. Sound that is being made plays as it is, and goes on at this speed once done.
+const SPEEDS = [.75, 1, 1.25, 1.5, 2];
+audio.defaultPlaybackRate = audio.playbackRate = SPEEDS.find(speed => String(speed) === store.get("speed")) ?? 1;
 function openLive(rate) {
   if (live.ctx?.sampleRate !== rate) { live.ctx?.close(); live.ctx = new AudioContext({sampleRate: rate}); }
   live.ctx.resume();
@@ -418,24 +421,46 @@ function hear(take, samples, at) { // `at`: seconds already received
 }
 const position = take => live.take === take ? Math.min(take.seconds, Math.max(0, live.ctx.currentTime - live.start)) : now.take === take ? audio.currentTime : 0;
 const playing = take => live.take === take ? live.ctx.state === "running" : now.take === take && !audio.paused;
-async function play(take, at = 0) {
+async function loadSound(take) { // false when the sound is gone
+  if (now.take === take) return true;
+  const last = now.take, sound = await soundOf(take).catch(() => null);
+  if (now.take === take) return true; // another call put it in meanwhile: loading it again would stop its start
+  if (!sound) { note("This sound is no longer in the browser."); return false; }
+  audio.pause();
+  URL.revokeObjectURL(now.url);
+  now.take = take;
+  audio.src = now.url = URL.createObjectURL(sound);
+  if (last) mark(last);
+  return true;
+}
+async function play(take, at = 0, paused = false) {
   if (micOpen()) return note("Stop the recording first, then play it.");
   endLive();
   quiet();
-  if (now.take !== take) {
-    const last = now.take, sound = await soundOf(take).catch(() => null);
-    if (!sound) return note("This sound is no longer in the browser.");
-    audio.pause();
-    URL.revokeObjectURL(now.url);
-    now.take = take;
-    audio.src = now.url = URL.createObjectURL(sound);
-    if (last) mark(last);
-  }
+  if (now.take !== take && !await loadSound(take)) return; // no wait when it is loaded, so that a press reaches play()
   if (at !== audio.currentTime) audio.currentTime = at;
+  if (paused) return mark(take);
   audio.play().catch(error => { if (error.name === "NotSupportedError") note(`This browser cannot play ${take.format.toUpperCase()}. Save the file instead.`); });
 }
+// The pieces of a stream play only as they are. For another speed a finished result goes on from its file, paused or
+// not. The pieces stop only once the file is heard, since a browser may refuse to start it without a press.
+async function handOver() {
+  const {take} = live;
+  if (!take?.done || audio.defaultPlaybackRate === 1 || position(take) >= take.seconds - .1) return; // at its very end it would start again
+  if (live.ctx.state !== "running") return play(take, position(take), true);
+  if (!await loadSound(take) || live.take !== take) return; // something else plays now
+  audio.currentTime = position(take);
+  try { await audio.play(); } catch {
+    if (live.take === take) audio.currentTime = 0; // the pieces play on, and the player shows the start when they end
+    return;
+  }
+  // None live: an earlier call for this take has handed over already, and the file is the sound now.
+  if (live.take === take) endLive(); else if (live.take) audio.pause();
+}
 function toggle(take) {
-  if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
+  // Resuming a finished result that is still in pieces: this press can start the file that could not start by itself.
+  if (live.take === take && !playing(take) && take.done && audio.defaultPlaybackRate !== 1) play(take, position(take));
+  else if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
   else if (playing(take)) audio.pause();
   else if (take.done) play(take, now.take === take && !audio.ended ? audio.currentTime : 0);
   else note("It can play again when it is finished.");
@@ -541,7 +566,7 @@ async function speak(text = $("#text").value.trim()) {
     take.took = performance.now() - began;
     take.done = true;
     await keep(take, sound);
-    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive();
+    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive(); else handOver();
   } catch (error) {
     endLive();
     drop(take);
@@ -630,7 +655,7 @@ function drawPlayer() {
   const menuOf = kind => `data-menu="${kind}" aria-haspopup="dialog" aria-expanded="${S.menu === kind}"`;
   el.dataset.tone = take.tone;
   const line = `<svg viewBox="0 0 ${(take.done ? take.bars.length : BARS) * 4} 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="${path(take.bars)}"/></svg>`;
-  swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>`)
+  swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>${take.done ? `<select id="speed" aria-label="Playback speed" title="Playback speed">${SPEEDS.map(speed => `<option value="${speed}"${speed === audio.defaultPlaybackRate ? " selected" : ""}>${speed}×</option>`).join("")}</select>` : "<span></span>"}`)
     + (!take.done ? `<div class="tools"></div>` : S.asking === take.id ? `<div class="tools"><span>Delete it?</span><button type="button" class="chip danger" data-tool="delete">Delete</button><button type="button" class="chip" id="tool-keep" data-tool="keep">Keep</button></div>`
       : `<div class="tools">${seen ? pictureTools(take) : take.kind === "speech" ? tool("again", "Say it again") + tool("edit", "Edit the text") + tool("save", `Save ${take.format.toUpperCase()}`)
         : tool("again", "Transcribe again") + (take.lines.length ? tool("edit", "Correct the text", `aria-pressed="${S.editing === take.id}"`) + tool("copy", "Copy the text") : "") + tool("save", "Save", menuOf("save"))}${tool("star", take.star ? "Remove from favourites" : "Keep in favourites", `aria-pressed="${!!take.star}"`)}${tool("code", "Command and API request", menuOf("code"))}${tool("bin", "Delete")}</div>`)
@@ -713,8 +738,16 @@ const MENU = {
     return `<div class="cmd"><div>${["Command", "API"].map(view => `<button type="button" data-view="${view}" aria-pressed="${view === S.view}">${view}</button>`).join("")}<button type="button" data-act="copy">Copy</button></div><pre tabindex="0">${esc(command(take, m))}</pre></div>`;
   },
   memory() {
-    const {models} = S.loaded;
-    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(x => `<p>${esc(S.models.get(x.id.split(":")[0])?.name ?? x.id)}<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small></p>`).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
+    const {models} = S.loaded, several = models.length > 1; // then each copy can be unloaded by itself
+    const row = x => {
+      const [id, precision] = x.id.split(":"), known = S.models.get(id)?.name;
+      const name = !known ? x.id : models.filter(other => other.id.split(":")[0] === id).length > 1 ? `${known} ${precision}` : known;
+      const held = `<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small>`;
+      if (!several) return `<p>${esc(name)}${held}</p>`;
+      // A busy copy keeps its button, so that the keyboard does not land on another one. Pressing it says why not.
+      return `<p class="held"><span>${esc(name)}${held}</span><button type="button" class="chip" id="${esc(`u-${x.id} ${x.device}`)}" data-unload="${esc(x.id)}" data-device="${esc(x.device)}" aria-label="Unload ${esc(name)} on ${esc(deviceName(x.device))}"${x.state === "idle" ? "" : ' aria-disabled="true"'}>Unload</button></p>`;
+    };
+    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(row).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" id="unload-idle" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
   },
   settings() {
     const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames");
@@ -752,7 +785,7 @@ function markPlace(step) {
 function goTo(i) { const place = places[i]; if (place) { closeMenu("go"); place[2](); } }
 const ram = models => models.reduce((sum, m) => sum + (m.ram_gb ?? 0), 0) * 1e9;
 const opener = kind => $(`[data-menu="${kind}"]`);
-function openMenu(kind) {
+function openMenu(kind, again) { // `again`: a redraw, which leaves the keyboard to its caller
   S.menu = kind;
   menu.innerHTML = MENU[kind]();
   menu.className = kind;
@@ -767,7 +800,7 @@ function openMenu(kind) {
   menu.scrollTop = 0;
   $('[aria-pressed="true"]', menu)?.scrollIntoView({block: "nearest"});
   // On a touch screen, a focused field would open the keyboard over the menu.
-  if (kind === "go" || matchMedia("(pointer:fine)").matches) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
+  if (!again && (kind === "go" || matchMedia("(pointer:fine)").matches)) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
 }
 function closeMenu(focus) {
   if (!S.menu) return;
@@ -836,7 +869,11 @@ function drawTabs() {
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
   $("#memory b").textContent = used ? size(used) : models.some(m => m.state === "loading") ? "Loading" : models.length ? "In use" : "0 MB";
-  if (S.menu === "memory") openMenu("memory");
+  if (S.menu !== "memory") return;
+  // The keyboard stays on its button. When that one is gone it goes to the menu itself, so that Enter unloads nothing.
+  const on = menu.contains(document.activeElement) && (document.activeElement.id || "menu");
+  openMenu("memory", true);
+  if (on) (document.getElementById(on) ?? menu).focus({preventScroll: true});
 }
 function theme(flip) {
   const dark = matchMedia("(prefers-color-scheme:dark)").matches, own = store.get("theme"), now = own || (dark ? "dark" : "light"), next = flip ? now === "dark" ? "light" : "dark" : now;
@@ -967,6 +1004,7 @@ document.addEventListener("click", async event => {
   else if (d.act === "pull-go") { S.problem = null; S.after = keyOf(S.model); if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate); pull(S.after); }
   else if (d.copy) pickVoice(d.copy, S.manifests[S.model]);
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
+  else if (d.unload) unload(d.unload, d.device).catch(error => note(error.message));
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
   else if (d.place) goTo(d.place);
@@ -1004,6 +1042,7 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) useFiles([...el.files]);
   else if (el.id === "format") S.format = el.value;
+  else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
