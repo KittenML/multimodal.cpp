@@ -86,9 +86,11 @@ def check_cards(executable, catalog, env, temp):
         for device, fit in [((), fits[0]), *((("--device", f"{backend}:{i}"), fit) for i, fit in enumerate(fits))]:
             result = run("pull", GATED, *device)
             assert (result.returncode != 2) == fit, (cards, device, result)
+            if not fit and any(fits):  # the refusal names a card that runs it
+                assert f"{GATED}:bf16 --device {backend}:{fits.index(True)}" in result.stderr, (cards, device, result)
         print(f"checked {backend} cards {', '.join(cards)}")
 
-    if backend == "cuda":  # a driver tool that never answers is left behind, and the card counts as too old
+    if backend == "cuda":  # a driver tool that never answers is stopped, and the card counts as too old
         stand_in(temp / "bin", name, "#!/bin/sh\nexec sleep 60\n")
         del env["MULTIMODAL_TEST_CUDA_ORDER"]  # the driver follows nvidia-smi: no answer, no cards
         assert status() == "other platforms"

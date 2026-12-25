@@ -67,8 +67,10 @@ const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion)
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 function tagOf(id) {
-  const m = S.models.get(id), first = m.default_precision, picked = m.precisions.find(p => p.id === S.picked[id] && p.available)?.id;
-  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(tag => m.precisions.some(p => p.id === tag && p.available)) ?? first) ?? (m.precisions.find(p => p.available) ?? m.precisions[0]).id;
+  const m = S.models.get(id), open = tag => m.precisions.some(p => p.id === tag && p.available), picked = open(S.picked[id]) ? S.picked[id] : undefined;
+  // The server's default can be one that does not run here: a GPU's, when the GPU could not be asked about itself.
+  const first = open(m.default_precision) ? m.default_precision : (usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
+  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(open) ?? first) ?? m.precisions[0].id;
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
 const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};

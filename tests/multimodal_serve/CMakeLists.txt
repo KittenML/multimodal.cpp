@@ -30,15 +30,15 @@ foreach(case routing idle lru budget oversize keep_alone keep_shared streaming q
 endforeach()
 set_tests_properties(mm_serve_page PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
 
-if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
-  foreach(case devices devices_seats devices_card devices_cpu page_old_card)
+if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
+  foreach(case devices devices_seats devices_card devices_cpu devices_late page_old_card page_no_gpu)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
         "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
-  set_tests_properties(mm_serve_page_old_card PROPERTIES TIMEOUT 90)  # it starts a browser too
+  set_tests_properties(mm_serve_page_old_card mm_serve_page_no_gpu PROPERTIES TIMEOUT 90)  # they start a browser too
 endif()
 foreach(case stuck recording_seats cpu_recording_seats cpu_seats)
   add_test(NAME mm_serve_${case}

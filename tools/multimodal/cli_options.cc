@@ -28,12 +28,15 @@
 #include <utility>
 
 #if defined(_WIN32)
-#include <io.h>
-#include <windows.h>
-#include <thread>
+#include "vc/windows_process.h"
 #else
+#include "vc/posix_process.h"
+#include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
@@ -207,66 +210,163 @@ std::string build_backend() {
   return MM_BUILD_BACKEND;
 }
 
-// What a driver tool prints, or "" when it fails. One that hangs is left behind after 10 s, so that `list` and `serve`
-// go on: closing its pipe would wait for it.
-std::string command_output(std::string command) {
-#ifdef _WIN32
-  command += " 2>NUL";
-  auto* pipe = _popen(command.c_str(), "r");
-#else
-  command = "exec " + command + " 2>/dev/null";  // no shell stays behind, holding this program's stderr
-  auto* pipe = popen(command.c_str(), "r");
+// Driver tools that have not answered this thread in time. What was found out meanwhile is not kept.
+thread_local unsigned unanswered = 0;
+
+// An answer about the hardware, which does not change while the process runs. It is worked out once, unless a driver
+// tool did not answer meanwhile: then the next call works it out again.
+template <class T>
+class Kept {
+ public:
+  template <class Ask>
+  T operator()(const Ask& ask) {
+    const std::lock_guard lock(mutex_);
+    if (value_) return *value_;
+    const auto before = unanswered;
+    T found = ask();
+    if (unanswered == before) value_ = found;
+    return found;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::optional<T> value_;
+};
+
+std::chrono::milliseconds driver_wait() {
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: a test does not wait ten seconds for a stand-in
+  if (const char* value = std::getenv("MULTIMODAL_TEST_DRIVER_WAIT_MS")) return std::chrono::milliseconds(std::atoi(value));
 #endif
-  if (!pipe) return {};
+  return std::chrono::seconds(10);
+}
+
+// One run of a driver tool: what it prints, "" when it fails, or nothing when it has not ended in `wait`, and then it is
+// killed. `left` is then its process, which the driver may still hold. The tool gets no handle of this program but its
+// own pipes, so what reads this program's output is not left waiting for it.
+std::optional<std::string> run_query(const std::vector<std::string>& args, std::chrono::milliseconds wait,
+                                     [[maybe_unused]] int& left) {
+  const auto deadline = std::chrono::steady_clock::now() + wait;
+  const auto remaining = [&] {
+    const auto time = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    return static_cast<int>(std::max<std::chrono::milliseconds::rep>(time.count(), 0));
+  };
   std::string output;
   char block[512];
 #ifdef _WIN32
-  // An anonymous pipe cannot be waited on, so a second thread reads it, and is stopped when the time is up.
-  const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(pipe)));
-  std::thread reader([&] {
-    for (DWORD size = 0; ReadFile(handle, block, sizeof(block), &size, nullptr) && size;) output.append(block, size);
-  });
-  const auto thread = static_cast<HANDLE>(reader.native_handle());
-  const bool late = WaitForSingleObject(thread, 10'000) == WAIT_TIMEOUT;
-  while (late && WaitForSingleObject(thread, 10) == WAIT_TIMEOUT) CancelSynchronousIo(thread);
-  reader.join();
-  if (late) return {};
-  std::erase(output, '\r');  // the pipe was read underneath the text mode that drops them
-  if (_pclose(pipe) != 0) return {};
+  // Closing the job, as every return does, ends the tool and whatever it started.
+  const vc::win::Handle job(CreateJobObjectW(nullptr, nullptr));
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (job) SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+  vc::win::Child child;
+  std::string error;
+  if (!vc::win::spawn(args, &child, &error, {}, {}, job.get())) return "";
+  child.input.reset();
+  for (DWORD size = 0;;) {
+    const int time = remaining();
+    const DWORD status =
+        time ? vc::win::transfer(child.output.get(), block, sizeof(block), false, time, &size) : ERROR_TIMEOUT;
+    if (status == ERROR_TIMEOUT) return std::nullopt;
+    if (status != ERROR_SUCCESS) break;  // the tool closed its end
+    output.append(block, size);
+  }
+  if (WaitForSingleObject(child.process.get(), remaining()) != WAIT_OBJECT_0) return std::nullopt;
+  DWORD code = 1;
+  if (!GetExitCodeProcess(child.process.get(), &code) || code != 0) return "";
+  std::erase(output, '\r');
 #else
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  for (pollfd ready{fileno(pipe), POLLIN, 0};;) {
-    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-    const int found = left > 0 ? poll(&ready, 1, static_cast<int>(left)) : 0;
+  int out[2];
+  if (vc::pipe_cloexec(out) != 0) return "";
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  std::vector<char*> argv;
+  for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = -1;
+  const int failed = vc::spawn_with_pipes(&pid, argv[0], &actions, argv.data(), environ, true);
+  posix_spawn_file_actions_destroy(&actions);
+  close(out[1]);
+  bool late = false;
+  for (pollfd ready{out[0], POLLIN, 0}; !failed;) {
+    const int time = remaining();
+    const int found = time ? poll(&ready, 1, time) : 0;
     if (found < 0 && errno == EINTR) continue;
-    if (found <= 0) return {};
+    if ((late = found <= 0)) break;
     const auto size = read(ready.fd, block, sizeof(block));
     if (size < 0 && errno == EINTR) continue;
     if (size <= 0) break;
     output.append(block, static_cast<std::size_t>(size));
   }
-  if (pclose(pipe) != 0) return {};
+  close(out[0]);
+  if (failed) return "";
+  if (late) {
+    kill(pid, SIGKILL);
+    if (waitpid(pid, nullptr, WNOHANG) == 0) left = pid;  // reaped when the same question comes up again
+    return std::nullopt;
+  }
+  int status = 0;
+  pid_t ended = -1;
+  do ended = waitpid(pid, &status, 0);
+  while (ended < 0 && errno == EINTR);
+  if (ended != pid || status != 0) return "";
 #endif
   return output;
 }
 
+// What a driver tool prints, or "" when it fails or does not answer in 10 s, so that `list` and `serve` go on. The same
+// question is then not put again for a minute, so that one `list` waits for it once.
+std::string command_output(const std::vector<std::string>& args) {
+  struct Silence {
+    std::chrono::steady_clock::time_point since;
+    int left = 0;  // a tool that was killed and has not ended
+  };
+  static std::mutex mutex;
+  static std::map<std::vector<std::string>, Silence> silent;
+  const auto wait = driver_wait();
+  {
+    const std::lock_guard lock(mutex);
+    if (const auto it = silent.find(args); it != silent.end()) {
+      auto& last = it->second;
+#ifndef _WIN32
+      if (last.left > 0 && waitpid(last.left, nullptr, WNOHANG) != 0) last.left = 0;
+#endif
+      // While the driver holds the last one, another would be held too.
+      if (last.left > 0 || std::chrono::steady_clock::now() - last.since < 6 * wait) {
+        ++unanswered;
+        return {};
+      }
+      silent.erase(it);
+    }
+  }
+  int left = 0;
+  if (const auto output = run_query(args, wait, left)) return *output;
+  const std::lock_guard lock(mutex);
+  silent[args] = {std::chrono::steady_clock::now(), left};
+  ++unanswered;
+  return {};
+}
+
 // The GPUs as nvidia-smi lists them: by slot.
-const std::vector<std::string>& smi_uuids() {
-  static const std::vector<std::string> uuids = [] {
-    std::istringstream rows(command_output("nvidia-smi --query-gpu=uuid --format=csv,noheader"));
+std::vector<std::string> smi_uuids() {
+  static Kept<std::vector<std::string>> uuids;
+  return uuids([] {
+    std::istringstream rows(command_output({"nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader"}));
     std::vector<std::string> found;
     for (std::string row; std::getline(rows, row);) {
       if (row.starts_with("GPU-")) found.push_back(row);
     }
     return found;
-  }();
-  return uuids;
+  });
 }
 
 // The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: the fastest first,
 // unless CUDA_DEVICE_ORDER says otherwise. Empty when the driver cannot be asked.
-const std::vector<std::string>& cuda_uuids() {
-  static const std::vector<std::string> uuids = [] {
+std::vector<std::string> cuda_uuids() {
+  static Kept<std::vector<std::string>> uuids;
+  return uuids([] {
     std::vector<std::string> found;
 #ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the driver
     if (const char* order = std::getenv("MULTIMODAL_TEST_CUDA_ORDER")) {
@@ -275,7 +375,7 @@ const std::vector<std::string>& cuda_uuids() {
       return found;
     }
 #endif
-    if (smi_uuids().size() < 2) return smi_uuids();  // one GPU has no order, so the driver is left alone
+    if (const auto slots = smi_uuids(); slots.size() < 2) return slots;  // one GPU has no order: the driver is left alone
 #if defined(_WIN32)
     const auto driver = LoadLibraryA("nvcuda.dll");
     const auto symbol = [&](const char* name) {
@@ -302,8 +402,7 @@ const std::vector<std::string>& cuda_uuids() {
       found.emplace_back(text);
     }
     return found;
-  }();
-  return uuids;
+  });
 }
 
 std::string cuda_value(std::string_view field, int index) {
@@ -313,7 +412,8 @@ std::string cuda_value(std::string_view field, int index) {
     const auto row = std::find(slots.begin(), slots.end(), cards[index]);
     if (row != slots.end()) index = static_cast<int>(row - slots.begin());
   }
-  std::istringstream rows(command_output("nvidia-smi --query-gpu=" + std::string(field) + " --format=csv,noheader,nounits"));
+  std::istringstream rows(
+      command_output({"nvidia-smi", "--query-gpu=" + std::string(field), "--format=csv,noheader,nounits"}));
   std::string row;
   while (std::getline(rows, row)) {
     if (index-- == 0) return row;
@@ -377,8 +477,8 @@ std::string rocm_gfx(int index) {
 #undef MM_SYMBOL_NAME
 #undef MM_SYMBOL_NAME_
 #endif
-  auto info = command_output("rocminfo");
-  if (info.empty()) info = command_output("/opt/rocm/bin/rocminfo");
+  auto info = command_output({"rocminfo"});
+  if (info.empty()) info = command_output({"/opt/rocm/bin/rocminfo"});
   std::istringstream rows(info);
   std::string row;
   while (std::getline(rows, row)) {
@@ -692,7 +792,8 @@ json offload_value(const std::string& value) {
 
 namespace {
 
-// The GPU behind a device index does not change while the process runs, so probe it once (serve asks per request).
+// The GPU behind a device index does not change while the process runs, so probe it until it answers (serve asks per
+// request).
 struct Architecture {
   std::optional<std::pair<int, int>> capability;
   std::string gfx;
@@ -704,10 +805,12 @@ Architecture device_architecture(const Device& device) {
   const std::lock_guard lock(mutex);
   const auto key = std::pair{device.backend, device.index};
   if (const auto it = seen.find(key); it != seen.end()) return it->second;
+  const auto before = unanswered;
   Architecture found;
   if (device.backend == "cuda") found.capability = cuda_capability(device.index);
   if (device.backend == "rocm") found.gfx = rocm_gfx(device.index);
-  return seen.emplace(key, std::move(found)).first->second;
+  if (unanswered == before) seen.emplace(key, found);
+  return found;
 }
 
 // Whether a precision's GPU architecture requirement holds; unknown when the probe found nothing.
@@ -725,10 +828,26 @@ std::optional<bool> architecture_fits(const Precision& precision, const Device& 
   return true;
 }
 
+// A GPU of this package that meets a precision's architecture requirement. Only such a precision can run on one GPU and
+// not on another, so for no other is one looked for.
+std::optional<Device> fitting_gpu(const Precision& precision) {
+  const auto build = build_backend();
+  const bool cuda = build == "cuda" && precision.cuda_min_compute_capability.has_value();
+  const bool rocm = build == "rocm" && !precision.rocm_gfx.empty();
+  for (int index = 0; cuda || rocm; ++index) {
+    const auto gpu = select_device(build + ":" + std::to_string(index));
+    // One that cannot be asked ends the search.
+    if (cuda ? index >= static_cast<int>(cuda_uuids().size()) : device_architecture(gpu).gfx.empty()) break;
+    if (runs_on(precision, gpu)) return gpu;
+  }
+  return {};
+}
+
 }  // namespace
 
-const std::vector<Choice>& device_choices() {
-  static const std::vector<Choice> choices = [] {
+std::vector<Choice> device_choices() {
+  static Kept<std::vector<Choice>> choices;
+  return choices([] {
     const auto build = build_backend();
     const auto set = [](const char* name) { return std::getenv(name) != nullptr; };
     std::vector<Choice> found;
@@ -755,8 +874,7 @@ const std::vector<Choice>& device_choices() {
     if (build == "metal") found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
     found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
     return found;
-  }();
-  return choices;
+  });
 }
 
 Device chosen_device(const std::string& requested) {
@@ -787,18 +905,8 @@ bool runs_here(const Model& model, const Precision& precision, const std::string
   // Only the devices that pull and run take: this package's GPUs, and the processor. A runner is found by name, so
   // asked about another package's GPU, runner_installed() would answer for this package's runner.
   if (phone.empty()) {
-    const auto build = build_backend();
-    if (runs_on(precision, select_device(build)) || runs_on(precision, select_device("cpu"))) return true;
-    // A GPU after the first can only answer differently about a requirement, so only then is it asked.
-    const bool cuda = build == "cuda" && precision.cuda_min_compute_capability.has_value();
-    const bool rocm = build == "rocm" && !precision.rocm_gfx.empty() &&
-                      !device_architecture(select_device(build)).gfx.empty();  // one that cannot be asked ends it
-    for (int index = 1; cuda || rocm; ++index) {
-      const auto gpu = select_device(build + ":" + std::to_string(index));
-      if (cuda ? index >= static_cast<int>(cuda_uuids().size()) : device_architecture(gpu).gfx.empty()) break;
-      if (runs_on(precision, gpu)) return true;
-    }
-    return false;
+    return runs_on(precision, select_device(build_backend())) || runs_on(precision, select_device("cpu")) ||
+           fitting_gpu(precision).has_value();
   }
   const auto device = select_device(phone, &model, precision.tag);
   try {
@@ -907,6 +1015,9 @@ void check_architecture(const Model& model, const Precision& precision, const De
 
   const std::string id(display_id);
   std::vector<std::string> alternatives;
+  if (const auto other = fitting_gpu(precision)) {  // another card of this computer runs what was asked for
+    alternatives.push_back(id + ":" + precision.tag + " --device " + other->name);
+  }
   for (const auto& [tag, candidate] : model.precisions) {
     if (compatible(candidate)) alternatives.push_back(id + ":" + tag + " --device " + device.name);
   }
@@ -1007,7 +1118,8 @@ void set_offload(json& entry, const json& offload, const Device& device) {
 json system_info(const Device& device, const fs::path& home) {
   const auto gb = [](double bytes) { return std::round(bytes / 1e7) / 100; };
   // The hardware does not change while the server runs, and asking the driver takes a moment.
-  static const json hardware = [&] {
+  static Kept<json> hardware;
+  auto result = hardware([&] {
     json result = {{"device", {{"id", device.name}, {"name", device.label}}}};
     if (!device.phone.empty()) return result;
     result["device"]["name"] = hardware_name(device);
@@ -1019,8 +1131,7 @@ json system_info(const Device& device, const fs::path& home) {
       result["devices"].push_back(std::move(one));
     }
     return result;
-  }();
-  auto result = hardware;
+  });
   std::error_code error;
   auto existing = home / "models";  // may be a link to another disk
   while (!fs::exists(existing, error) && existing.has_relative_path()) existing = existing.parent_path();

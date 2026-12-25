@@ -157,7 +157,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 configured="flux", mirror=False, gpus=False, old_card=False):
+                 configured="flux", mirror=False, gpus=False, old_card=False, driver=None):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -196,6 +196,15 @@ class Router:
                 "q8_0": {**usual, "backends": ["cuda"], "default_on": ["cuda"], "cuda_min_compute_capability": [9, 0]},
                 "small": {**usual, "aliases": [], "backends": ["cpu"], "default_on": ["cpu"]}}
             path.write_text(json.dumps(manifest))
+        if driver:  # KittenTTS 2's two precisions: q8_0 anywhere, and the default on a new enough card of the Linux package
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            manifest["precisions"] = {
+                "q8_0": {**usual, "backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]},
+                "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
+                            "cuda_min_compute_capability": [7, 5], "backend_platforms": {"cuda": ["linux-x86_64"]}}}
+            path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
             for model in (VOICE, "whisper"):
@@ -222,14 +231,17 @@ class Router:
         )
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
-        if gpus:  # a test build stands in for the CUDA package on a computer with two unlike cards
+        if gpus or driver:  # a test build stands in for the CUDA package, and a script for nvidia-smi
             smi = state / "bin" / "nvidia-smi"
             smi.parent.mkdir()
-            smi.write_text(f"#!{sys.executable}\n" + STAND_IN_SMI)
+            smi.write_text(f"#!{sys.executable}\n" + (driver or STAND_IN_SMI))
             smi.chmod(0o700)
             env.pop("CUDA_VISIBLE_DEVICES", None)
-            env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"],
-                       MULTIMODAL_TEST_CUDA_ORDER="GPU-fast,GPU-slow")  # CUDA counts the card in the second slot first
+            env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"])
+        if gpus:  # a computer with two unlike cards, where CUDA counts the card in the second slot first
+            env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
+        if driver:
+            env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -1786,6 +1798,39 @@ for card in cards:
 """
 
 
+FAILING_SMI = "raise SystemExit(9)\n"
+
+# nvidia-smi that does not answer until the file `awake` is there, and then lists one card.
+LATE_SMI = """import os, sys, time
+from pathlib import Path
+state = Path(os.environ["MM_SERVE_TEST_STATE"])
+with (state / "queries").open("a") as log:
+    print(sys.argv[1], file=log)
+if not (state / "awake").exists():
+    time.sleep(30)
+card = {"uuid": "GPU-late", "name": "Late GPU", "memory.total": "24564", "memory.free": "24000", "compute_cap": "8.9"}
+print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
+"""
+
+
+def devices_late(router):
+    """A nvidia-smi that does not answer in time has not said that there is no GPU: it is asked again."""
+    def seen():
+        listed = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+        cards = [d["id"] for d in expect_ok(router.request("/v1/system"))["devices"]]
+        return cards, [p["id"] for p in listed["precisions"] if p["available"]]
+
+    assert seen() == (["cpu"], ["q8_0"])
+    asked = (router.state / "queries").read_text()
+    assert seen() == (["cpu"], ["q8_0"]) and (router.state / "queries").read_text() == asked, "waited for it again"
+    (router.state / "awake").touch()
+    deadline = time.monotonic() + 25
+    while (found := seen()) != (["cuda:0", "cpu"], ["q8_0", "ternary"]):
+        assert time.monotonic() < deadline, found
+        time.sleep(0.5)
+    print("The card was found once nvidia-smi answered, without a restart")
+
+
 def devices(router):
     models = lambda query="": {model["id"]: model for model in expect_ok(router.request("/v1/models" + query))["data"]}
     listing = models()
@@ -2021,6 +2066,20 @@ def page_old_card(router):
         until(f"""location.hash = "models", !!document.querySelector('#rows [data-pull="{VOICE}:small"]')""")
 
 
+def page_no_gpu(router):
+    """nvidia-smi fails on a CUDA package: the server still names the GPU's precision as the default, and the page offers
+    the one that runs."""
+    listed = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert listed["default_precision"] == "ternary", listed
+    assert [p["id"] for p in listed["precisions"] if p["available"]] == ["q8_0"], listed
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+        until(f"""!!document.querySelector('#rows [data-pull="{VOICE}:q8_0"]')""")
+        until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
@@ -2075,6 +2134,8 @@ def main():
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
+        "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
+        "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
