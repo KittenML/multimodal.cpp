@@ -716,7 +716,8 @@ const MENU = {
       const name = !known ? x.id : models.filter(other => other.id.split(":")[0] === id).length > 1 ? `${known} ${precision}` : known;
       const held = `<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small>`;
       if (!several) return `<p>${esc(name)}${held}</p>`;
-      return `<p class="held"><span>${esc(name)}${held}</span>${x.state === "idle" ? `<button type="button" class="chip" id="${esc(`u-${x.id} ${x.device}`)}" data-unload="${esc(x.id)}" data-device="${esc(x.device)}" aria-label="Unload ${esc(name)} on ${esc(deviceName(x.device))}">Unload</button>` : ""}</p>`;
+      // A busy copy keeps its button, so that the keyboard does not land on another one. Pressing it says why not.
+      return `<p class="held"><span>${esc(name)}${held}</span><button type="button" class="chip" id="${esc(`u-${x.id} ${x.device}`)}" data-unload="${esc(x.id)}" data-device="${esc(x.device)}" aria-label="Unload ${esc(name)} on ${esc(deviceName(x.device))}"${x.state === "idle" ? "" : ' aria-disabled="true"'}>Unload</button></p>`;
     };
     return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(row).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
   },
