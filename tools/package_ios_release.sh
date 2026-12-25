@@ -7,15 +7,14 @@ out=$(mkdir -p "${1:?usage: package_ios_release.sh OUT [RUNNER...]}" && cd "$1" 
 shift
 
 if [[ $# == 0 ]]; then
-  runners=$(python3 - "$repo/packaging/runners.json" <<'PY'
+  runners=$(PYTHONPATH="$repo/tools" python3 - "$repo/packaging/runners.json" <<'PY'
 import json
 import sys
 
+from package_release import ios_runners
+
 with open(sys.argv[1]) as source:
-    platforms = json.load(source)["platforms"]
-metal, cpu = (platforms[name] for name in ("macos-arm64-metal", "macos-arm64-cpu"))
-print(" ".join(name for name in dict.fromkeys([*metal, *cpu])
-               if metal.get(name, {}).get("iphone", True) and cpu.get(name, {}).get("iphone", True)))
+    print(*(name for name, _, _ in ios_runners(json.load(source)["platforms"])))
 PY
   )
   read -r -a selected <<< "$runners"

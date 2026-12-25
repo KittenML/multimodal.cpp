@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 
 from check_glibc_floor import check_glibc_floor
+from check_windows_dlls import check_windows_dlls
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
@@ -99,6 +100,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "metal":
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+    # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
+    patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     flags = [expand(flag, variables) for flag in profile]
     if not shutil.which("g++-14", path=env.get("PATH")):
         # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
@@ -367,6 +370,14 @@ def only_runners(runners, only, key):
         raise ValueError(f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}\n"
                          f"hint: choose from {', '.join(choices)}\nor a model: {', '.join(models)}{''.join(held_there)}")
     return [runner for runner in runners if runner[0].removesuffix("-cpu") in chosen]
+
+
+def ios_runners(profiles):
+    """The runners of the iPhone app: the Mac release's, without those marked "iphone": false."""
+    metal, cpu = profiles["macos-arm64-metal"], profiles["macos-arm64-cpu"]
+    return [(name, metal.get(name, cpu.get(name)), "metal" if name in metal else "cpu")
+            for name in dict.fromkeys([*metal, *cpu])
+            if metal.get(name, {}).get("iphone", True) and cpu.get(name, {}).get("iphone", True)]
 
 
 def needs_espeak(runners):
@@ -674,6 +685,36 @@ def unpack_runner_parts(directory, stage, key, fallback, runners):
             print(f"  {target:<14} unpacked from {path.name}", flush=True)
 
 
+def package_ios(args, profiles):
+    """Build the iPhone runner app: one app for every runner, or only the ones --only names."""
+    if args.backend != "metal":
+        raise ValueError("ios-arm64 is built for Metal and the CPU together\nhint: pass metal as the backend")
+    if args.runners is not None or args.assemble or args.export_runners or args.glibc_floor or args.vck_sdk or args.vck_only:
+        raise ValueError("ios-arm64 is built as one app\nhint: pass only --only or --kitten")
+    if platform.system() != "Darwin":
+        raise ValueError("ios-arm64 requires a macOS host with Xcode")
+    runners = ios_runners(profiles)
+    if args.kitten:
+        runners = [runner for runner in runners if runner[0] in KITTEN_RUNNERS]
+    if args.only is not None:
+        runners = only_runners(runners, args.only, "ios-arm64-metal")
+    build_dir = ROOT / "build" / "packaging" / "ios-arm64-metal"
+    subprocess.run(["bash", ROOT / "tools" / "package_ios_release.sh", build_dir, *(name for name, _, _ in runners)],
+                   cwd=ROOT, check=True)
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    # The CLI reads the description beside the app under the app's own name.
+    basename = archive_basename(args.version, "ios-arm64", runners, args.kitten, args.only)
+    entries = []
+    for suffix in (".ipa", ".json"):
+        archive = out / (basename + suffix)
+        shutil.copy2(build_dir / f"MultimodalRunner{suffix}", archive)
+        with archive.open("rb") as stream:
+            entries.append(f"{sha256_stream(stream)}  {archive.name}\n")
+        print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes)", flush=True)
+    (out / "SHA256SUMS").write_text("".join(entries), encoding="ascii")
+
+
 def package(args):
     android = args.platform == "android-arm64"
     if android and args.backend != "cpu":
@@ -686,6 +727,10 @@ def package(args):
     key = args.platform if android else f"{args.platform}-{args.backend}"
     manifest = json.loads((ROOT / "packaging/runners.json").read_text())
     profiles = manifest["platforms"]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
+        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
+    if args.platform == "ios-arm64":
+        return package_ios(args, profiles)
     if key not in profiles:
         raise ValueError(f"unsupported package {key}\nhint: choose from {', '.join(profiles)}")
     systems = {"linux-x64": "Linux", "linux-arm64": "Linux", "macos-arm64": "Darwin", "windows-x64": "Windows",
@@ -695,8 +740,6 @@ def package(args):
     if systems[args.platform] != platform.system() or platform.machine() not in machine[args.platform]:
         host = "Linux x86-64 cross-compilation" if android else f"native {args.platform} build"
         raise ValueError(f"{key} requires a {host} host")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
-        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
 
     cache_home = ROOT / ".mmhome"
     cache = cache_home / "packaging" / key
@@ -905,6 +948,8 @@ def package(args):
         if args.glibc_floor:
             count = check_glibc_floor(stage, args.glibc_floor)
             print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
+        if os.name == "nt":
+            print(f"  windows        {check_windows_dlls(stage)} programs and DLLs need nothing that Windows lacks", flush=True)
         basename = archive_basename(args.version, key, runners, args.kitten, args.only)
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)

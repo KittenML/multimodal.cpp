@@ -187,7 +187,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #menu h2{margin:10px 11px 2px}
 #go-to{width:100%;margin-bottom:6px}#places p{padding:7px 11px;color:var(--dim)}
 .fields{display:grid;gap:14px;padding:10px}
-.fields p{display:flex;gap:6px}.fields p small{margin-left:auto;color:var(--dim)}.fields .dim{color:var(--dim);font-size:14px}#menu .fields h2{margin:0}
+.fields p{display:flex;gap:6px}.fields p small{margin-left:auto;color:var(--dim)}.fields .held{align-items:center}.held span{margin-right:auto}.fields .held small{display:block}.held [aria-disabled]{opacity:.45}.fields .dim{color:var(--dim);font-size:14px}#menu .fields h2{margin:0}
 .cmd{display:grid;gap:8px;padding:6px}
 .cmd div{display:flex;gap:4px}
 .cmd button{padding:0 13px;border-radius:11px;color:var(--dim);font-weight:550}
