@@ -30,7 +30,11 @@ public:
                 if (now() < due_) continue;
                 fprintf(stderr, "LTX fused denoiser: another program keeps the GPU busy and its memory full, so this step "
                                 "does not finish. This process ends now.\n");
+#ifdef _WIN32
+                TerminateProcess(GetCurrentProcess(), code);  // _exit would first call the driver's DLL, which can wait too
+#else
                 _exit(code);
+#endif
             }
         }).detach();
     }
