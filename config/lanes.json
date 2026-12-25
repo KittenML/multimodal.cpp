@@ -35,6 +35,8 @@
     {"model": "moonshine-streaming-medium", "lane": "cpu-arm64", "mode": "default", "backend": "moonshine-asr-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "moonshine-streaming-medium", "lane": "android-arm64", "mode": "default", "backend": "moonshine-asr-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "nemotron-3.5-asr-streaming", "lane": "amd", "mode": "default", "backend": "nemotron-asr-ggml-rocm", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "wespeaker-resnet34-lm", "lane": "cpu-arm64", "mode": "default", "backend": "wespeaker-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "wespeaker-resnet34-lm", "lane": "metal", "mode": "default", "backend": "wespeaker-ggml-metal", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "wespeaker-resnet34-lm", "lane": "cpu-x86_64", "mode": "default", "backend": "wespeaker-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "wespeaker-resnet34-lm", "lane": "nvidia", "mode": "default", "backend": "wespeaker-ggml-cuda", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "wespeaker-resnet34-lm", "lane": "amd", "mode": "default", "backend": "wespeaker-ggml-rocm", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},

@@ -83,6 +83,6 @@ Text arrives each time the speaker pauses for over half a second, or after 20 se
 
 ## Precisions and memory
 
-Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`. It runs on Linux x86-64, on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm). The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
+Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`. It runs on Linux x86-64, on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm), and on Apple silicon Macs, on the CPU or with Metal. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
 
 [Build from source](../build.md)
