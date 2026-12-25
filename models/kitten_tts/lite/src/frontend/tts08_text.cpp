@@ -516,8 +516,14 @@ Normalizer08::Normalizer08() {
     // from 1100 to 2099 is a year, and letters that follow are not glued to the words ("3x" is not "threex").
     add(R"re((?<![a-zA-Z])-?\d+(?:,\d+)*(?:\.\d+)?)re", false, [](const Regex::Match& m, const U& s) {
         const U match = m.group(s, 0);
-        const char32_t next = m.end < s.size() ? s[m.end] : U' ';
-        const std::string gap = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') ? " " : "";
+        std::string tail;
+        for (size_t i = m.end; i < s.size() && tail.size() < 4; ++i) {
+            if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z'))) break;
+            tail += static_cast<char>(s[i]);
+        }
+        // A plural or another ending stays on the number: "5s" is "fives", not "five s".
+        const bool ending = tail == "s" || tail == "es" || tail == "ers" || tail == "ish";
+        const std::string gap = tail.empty() || ending ? "" : " ";
         U raw = remove_commas(match);
         if (contains(raw, U'.')) return float_to_words(raw) + gap;
         if (match.size() == 4 && raw.size() == 4) {
