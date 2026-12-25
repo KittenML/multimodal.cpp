@@ -152,9 +152,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Kokoro | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **717 ms**<br>820 ms |
 | Chatterbox Turbo | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **3.05 s**<br>7.61 s |
 | Qwen3-TTS Base | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.47 s**<br>7.66 s |
-| BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **19.7 s**<br>20.3 s |
-| Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 13.9 s<br>**11.3 s** |
-| Qwen3-ASR 0.6B | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>5.32 s |
+| BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 19.7 s<br>20.3 s |
+| Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 13.9 s<br>**11.0 s** |
+| Qwen3-ASR 0.6B | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>5.22 s |
 | Qwen3-ASR 0.6B | Galaxy S25 Ultra | 32-bit | Multimodal.cpp<br>audio.cpp | **3.92 s**<br>4.58 s |
 | Parakeet TDT 0.6B v3 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **1.21 s**<br>1.59 s |
 | Nemotron 3.5 ASR | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.25 s**<br>1.52 s<br>4.36 s |

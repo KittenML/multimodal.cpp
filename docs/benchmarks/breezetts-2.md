@@ -13,5 +13,5 @@
 | NVIDIA RTX 4090 | 16-bit, BF16 cache | Multimodal.cpp<br>PyTorch | 1.37 s<br>**1.20 s** | 16.3 GiB<br>16.6 GiB | 2<br>2 |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **5.33 s**<br>26.0 s | **15.3 GiB**<br>21.2 GiB | **1+**<br>0 |
 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp | 5.70 s<br>5.79 s | 6.72 GiB<br>6.63 GiB | 0<br>0 |
-| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **19.7 s**<br>20.3 s | 4.80 GiB<br>4.87 GiB | 0<br>0 |
+| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 19.7 s<br>20.3 s | 4.80 GiB<br>4.87 GiB | 0<br>0 |
 | Apple M4 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 2.84 s<br>2.84 s | **4.13 GiB**<br>5.76 GiB | 0<br>0 |
