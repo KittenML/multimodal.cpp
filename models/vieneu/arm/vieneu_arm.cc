@@ -8,9 +8,9 @@
 // codec overlap on different cores) and publishes AUDIO events. The codec block partition is a function of the frame
 // index only (options "partition", default per device class), so output bytes never depend on timing.
 //
-// Inputs: mm_tts_params.text (UTF-8). Until the native frontend (SEA-G2P) lands in this backend, the caller passes
-// the vendor frontend's phonemes for that text in control_json {"phonemes": "..."}; the text still seeds the
-// sampler, so outputs are reproducible per (text, seed). Without phonemes the request fails with MM_ERR_UNSUPPORTED.
+// Inputs: mm_tts_params.text (UTF-8), which the native frontend (SEA-G2P) splits into chunks and phonemizes; a
+// caller may instead pass the vendor frontend's phonemes for one chunk in control_json {"phonemes": "..."}. The text
+// seeds the sampler either way, so outputs are reproducible per (text, seed).
 //
 // Pack (mm_model_desc.pack, a directory): the published CPU pack, as the x86 backend reads it: vieneu-cpu, moss-codec,
 // voices and perth (each .gguf or .vcpk), voices.tsv, model.json, tokenizer.json, sea_g2p.bin.

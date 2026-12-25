@@ -54,6 +54,8 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 - KittenTTS 2 text processing includes OpenFst (https://www.openfst.org), Apache-2.0.
 - The turbo runner includes SIMDe (https://github.com/simd-everywhere/simde),
   Copyright (c) 2017 Evan Nemerson, MIT.
+- VieNeu's watermarker is a C++ port of resemble-perth (https://github.com/resemble-ai/Perth),
+  Copyright (c) 2025 Resemble AI, MIT.
 - Binary archives bundle eSpeak NG 1.52.0 (GPL-3.0-or-later, source:
   https://github.com/espeak-ng/espeak-ng/tree/1.52.0). Only separate helper
   programs load it: Kokoro's pronunciation helper, Mithi's eSpeak helper and Sano.
