@@ -423,7 +423,7 @@ int main(int argc, char** argv) {
     require(mm::render_show(kitten).find("linux-x86_64 only") != std::string::npos,
             "KittenTTS 2 Mini show should name the CUDA platform limit");
 
-    // KittenTTS 2 runs on the kt2n engine on Linux GPUs and on the GGUF runner everywhere else.
+    // KittenTTS 2 runs on the kt2n engine on Linux GPUs and Windows NVIDIA, and on the GGUF runner everywhere else.
     const auto& kitten2 = find(catalog, "kitten-tts-2-gguf");
     require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
             "KittenTTS 2 precisions should name their runners");
@@ -431,8 +431,17 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && defined(__x86_64__)
     require(mm::default_precision(kitten2, "cuda") == "ternary" && mm::default_precision(kitten2, "rocm") == "ternary",
             "KittenTTS 2 should default to kt2n on Linux GPUs");
+#elif defined(_WIN32)
+    // The Windows package has kernels for compute capability 8.9: an older card cannot run them, and a newer one is
+    // not tested, so only 8.9 takes kt2n by default.
+    const auto& ternary = kitten2.precisions.at("ternary");
+    require(mm::default_precision(kitten2, "cuda") == "ternary" &&
+                ternary.cuda_min_compute_capability == std::pair{8, 9} &&
+                ternary.cuda_default_max_compute_capability == std::pair{8, 9},
+            "KittenTTS 2 should default to kt2n on Windows only for compute capability 8.9");
+    require(mm::default_precision(kitten2, "rocm") == "q8_0", "KittenTTS 2 should default to q8_0 on Windows ROCm");
 #else
-    require(mm::default_precision(kitten2, "cuda") == "q8_0", "KittenTTS 2 should default to q8_0 off Linux");
+    require(mm::default_precision(kitten2, "cuda") == "q8_0", "KittenTTS 2 should default to q8_0 elsewhere");
 #endif
     require(kitten2.precisions.at("ternary").stream && !kitten2.precisions.at("q8_0").stream,
             "KittenTTS 2 should stream only on kt2n");
@@ -473,6 +482,14 @@ int main(int argc, char** argv) {
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
       }
     }
+    // The clone's f32 and f16 need more than a 4 GB Arm board has, so Arm64 Linux defaults to q8_0.
+    for (const auto& [platform, tag] : {std::pair{"linux-arm64", "q8_0"}, std::pair{"linux-x86_64", "f32"}}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
+              std::string("Wrong CPU default for Turbo cloning on ") + platform);
+    }
     // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
     // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
     // Arm machine with a large GPU.
@@ -501,8 +518,8 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
-            "VieNeu GPU packs should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
+            "VieNeu BF16 should be offered on Linux x86-64 only");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {
@@ -597,6 +614,40 @@ int main(int argc, char** argv) {
       std::filesystem::create_directories(environment / "bin");
       std::ofstream(environment / "bin" / "python").put('\n');
       require(helper() == environment / "bin" / "python", "Mithi should prefer bin/python when it exists");
+      std::filesystem::remove_all(root);
+    }
+    // cpu_default_platforms: a precision that is the CPU default where the general one does not fit, such as a phone.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_cpu_default";
+      const auto load = [&](const json& manifest, const std::string& platform) {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+        std::ofstream(root / "whisper-turbo.json") << manifest.dump();
+        mm::override_cpu_platform(platform);
+        const auto there = mm::Catalog::load(root);
+        mm::override_cpu_platform("");
+        return mm::default_precision(find(there, "whisper-turbo"), "cpu") + " " +
+               mm::default_precision(find(there, "whisper-turbo"), "cuda");
+      };
+      const auto refused = [&](const json& manifest) {
+        try {
+          load(manifest, "linux-x86_64");
+        } catch (const std::runtime_error&) {
+          mm::override_cpu_platform("");
+          return true;
+        }
+        return false;
+      };
+      auto manifest = find(catalog, "whisper-turbo").manifest;
+      manifest["precisions"]["q8_0"]["cpu_default_platforms"] = {"android-arm64"};
+      require(load(manifest, "android-arm64") == "q8_0 f16", "the platform should take its own CPU default only");
+      require(load(manifest, "linux-x86_64") == "f16 f16", "other platforms should keep the general default");
+      auto twice = manifest;
+      twice["precisions"]["q4_k"]["cpu_default_platforms"] = {"android-arm64"};
+      require(refused(twice), "two CPU defaults on one platform should be refused");
+      auto no_cpu = manifest;
+      no_cpu["precisions"]["q8_0"]["backends"] = {"cuda"};
+      require(refused(no_cpu), "a CPU default without the cpu backend should be refused");
       std::filesystem::remove_all(root);
     }
     // Wan's files: transformer and decoder.

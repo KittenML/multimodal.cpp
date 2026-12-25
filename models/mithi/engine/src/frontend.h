@@ -41,7 +41,9 @@ class FrontEndPool {
         std::string buf;
         bool busy = false;
     };
-    bool spawn(Helper& h, std::string* err);
+    bool spawn(Helper& h, std::string* err);        // launch + await_ready
+    bool launch(Helper& h, std::string* err);       // starts the process
+    bool await_ready(Helper& h, std::string* err);  // waits for its {"ready":true}
     void kill_helper(Helper& h);
     bool read_line(Helper& h, std::string* line, int timeout_ms);
     std::string python_, script_, assets_;

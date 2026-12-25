@@ -120,6 +120,7 @@ class Mirror(ThreadingHTTPServer):
         assert len(self.payload) == release["sizes"][self.asset]
         self.flow = threading.Event()
         self.status = 200
+        self.reason = self.location = None
         self.ranges = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -133,7 +134,9 @@ class Mirror(ThreadingHTTPServer):
             mirror.ranges.append(asked)
             start = int(asked[6:-1]) if asked else 0
             body = mirror.payload[start:] if mirror.status == 200 else b""
-            self.send_response(206 if start and body else mirror.status)
+            self.send_response(206 if start and body else mirror.status, mirror.reason)
+            if mirror.location:
+                self.send_header("Location", mirror.location)
             self.send_header("Content-Length", str(len(body)))
             if start:
                 self.send_header("Content-Range", f"bytes {start}-{len(mirror.payload) - 1}/{len(mirror.payload)}")
@@ -1135,6 +1138,127 @@ def ps_other_server(router):
     print("Replies from another or an older server are explained")
 
 
+@contextmanager
+def other_host(reply):
+    """The port of a program that answers one request with these pieces."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(8)
+
+        def answer():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(65536)
+                try:
+                    for piece in reply:
+                        conn.sendall(piece)
+                except OSError:
+                    pass  # the client left
+
+        thread = threading.Thread(target=answer)
+        thread.start()
+        try:
+            yield listener.getsockname()[1]
+        finally:
+            thread.join(timeout=8)
+
+
+def long_replies(router):
+    # cpp-httplib read a reply's status line and a host's name with std::regex, which could use up a thread's stack.
+    # main() gives the threads 2 MB, as in upload_headers.
+    def ps(first_line, code=0):
+        with other_host([first_line + b'\r\nContent-Length: 11\r\n\r\n{"data":[]}']) as port:
+            return router_cli(router, "ps", code=code, port=port)
+
+    for first_line in (b"HTTP/1.1 200 OK", b"HTTP/1.0 200", b"HTTP/1.1 200 ", b"HTTP/1.1 200 " + b"a" * 8177):
+        assert ps(first_line) == "No models loaded.\n", first_line[:40]
+    for first_line in (b"HTTP/1.1 200 " + b"a" * 64000, b"HTTP/1.1 200 " + b"a" * 8178, b"HTTP/2.0 200 OK", b"HTTP/1.1 20 OK",
+                       b"HTTP/1.1 2000", b"200 OK"):
+        assert "no multimodal server answers" in ps(first_line, code=1), first_line[:40]
+
+    # The router's own downloads: neither reply ends it, and the next pull works.
+    pull, mirror, whisper = "/v1/models/pull", router.mirror, "whisper:q8_0"
+    mirror.flow.set()
+
+    def download():
+        (router.files / Mirror.asset).unlink(missing_ok=True)  # a file that is there is not asked for
+        asked = len(mirror.ranges)
+        assert router.send("POST", pull, {"model": whisper})[0] == 202
+        deadline = time.monotonic() + 5
+        while len(mirror.ranges) == asked and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(mirror.ranges) > asked, "the download did not ask the host"
+
+    with events(router) as wait:
+        for mirror.status, mirror.reason, mirror.location in ((200, "a" * 64000, None), (302, None, f"https://{'a' * 8000}/x")):
+            download()
+            time.sleep(0.5)
+            assert router.process.poll() is None, "a reply ended the router"
+            # Without OpenSSL, curl downloads: it takes the first reply and gives up on the second.
+            if router.send("POST", pull + "/cancel", {"model": whisper})[0] == 202:
+                wait(whisper, "cancelled")
+        mirror.status, mirror.reason, mirror.location = 200, None, None
+        download()
+        wait(whisper, "done")
+    print("A long status line or host name in another program's reply is an ordinary failure")
+
+
+def endless_headers(router):
+    # The client side of cpp-httplib had no limit here, and neither side had one for the lines after a chunked body.
+    def sent(*start, piece):
+        """How much of 32 MB `multimodal ps` takes before it gives up."""
+        count = [0]
+
+        def reply():
+            yield from start
+            for count[0] in range(1, 513):
+                yield piece
+
+        with other_host(reply()) as port:
+            assert "no multimodal server answers" in router_cli(router, "ps", code=1, port=port)
+        return count[0] * len(piece)
+
+    interim, body = b"HTTP/1.1 100 Continue\r\n\r\n", b'Content-Length: 11\r\n\r\n{"data":[]}'
+    with other_host([interim * 8 + b"HTTP/1.1 200 OK\r\n" + body]) as port:
+        assert router_cli(router, "ps", port=port) == "No models loaded.\n"
+    assert sent(piece=interim * 2048) < 24 << 20
+
+    ok, chunked = b"HTTP/1.1 200 OK\r\n", b"Transfer-Encoding: chunked\r\n\r\n"
+    lines = b"X-A: 1\r\n" * 8192
+    for start, piece in (((b"HTTP/1.1 200 ",), b"a" * 65536), ((ok, b"X-A: "), b"a" * 65536), ((ok,), lines),
+                         ((ok, chunked, b"b;"), b"a" * 65536), ((ok, chunked, b'b\r\n{"data":[]}\r\n0\r\n'), lines),
+                         ((ok, chunked, b'b\r\n{"data":[]}\r\n0\r\nX-A: '), b"a" * 65536)):
+        assert sent(*start, piece=piece) < 24 << 20, (start, piece[:8])  # the sockets hold a few MB of it
+    headers = b"".join(b"X-%d: %s\r\n" % (n, b"a" * 1000) for n in range(200))
+    body = chunked + b'b;note=1\r\n{"data":[]}\r\n0\r\nX-Last: 1\r\n\r\n'
+    with other_host([ok + headers + body]) as port:
+        assert router_cli(router, "ps", port=port) == "No models loaded.\n"
+
+    # An upload in chunks to the router itself: a few lines after the body are read, and a long line or many are refused.
+    say = json.dumps({"model": VOICE, "input": "hello"}).encode()
+    for after, status in ((b"X-Last: 1\r\n", 200), (lines * 16, 400), (b"X-A: " + b"a" * 300000 + b"\r\n", 400)):
+        with socket.create_connection(("127.0.0.1", router.port), timeout=8) as conn:
+            conn.sendall(b"POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n%s%x\r\n%s\r\n0\r\n%s\r\n"
+                         % (SPEECH.encode(), chunked, len(say), say, after))
+            response = http.client.HTTPResponse(conn)
+            response.begin()
+            assert response.status == status, (status, response.status, response.read()[:300])
+    # A body that ends just where the size limit does: the router answers once and closes the connection.
+    with socket.create_connection(("127.0.0.1", router.port), timeout=8) as conn:
+        head = b"POST /v1/models/unload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" + chunked
+        size = (256 << 10) + (25 << 20) - len(head) - len(b"1900000\r\n\r\n0\r\n")
+        conn.sendall(head + b"%x\r\n" % size + (b'{"model":"%s"' % VOICE.encode()).ljust(size - 1) + b"}\r\n0\r\n")
+        answers = b""
+        try:
+            conn.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            while piece := conn.recv(65536):
+                answers += piece
+        except ConnectionError:
+            pass  # closed before it was read
+        assert answers.count(b"HTTP/1.1 ") < 2, answers[:300]
+    assert router.healthy(router.port)
+    print("Header lines without end are refused early, and long but ordinary ones are read")
+
+
 def ps_stop(router):
     cli = lambda *args, **kwargs: router_cli(router, *args, **kwargs)
     loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
@@ -1249,6 +1373,84 @@ def upload_pause(router):
     print("An upload that paused was answered, and one that stopped was told why")
 
 
+def upload_headers(router):
+    # cpp-httplib before 0.37.0 read these headers with std::regex, which could use up a thread's stack
+    # (CVE-2026-29076). main() gives the router's threads 2 MB, what glibc uses when the stack limit is "unlimited".
+    def upload(disposition, boundary=b"serve-test"):
+        body = (b'--%s\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n'
+                b"--%s\r\nContent-Type: audio/wav\r\n%s\r\n\r\nRIFF sample\r\n--%s--\r\n"
+                % (boundary, boundary, disposition, boundary))
+        with socket.create_connection(("127.0.0.1", router.port), timeout=8) as conn:
+            conn.sendall(b"POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n"
+                         b"Content-Type: multipart/form-data; boundary=%s\r\n\r\n" % (ASR.encode(), len(body), boundary))
+            time.sleep(0.1)  # the router then reads the whole body at once
+            conn.sendall(body)
+            response = http.client.HTTPResponse(conn)
+            response.begin()
+            return response.status, json.loads(response.read())
+
+    def line(size, start=b"Content-Disposition: form-data; name=\"file\"; filename*=UTF-8''"):
+        return start + b"a" * (size - len(start))
+
+    for disposition, name in (
+        (b'Content-Disposition: form-data; name="file"; filename="one two.wav"', "one two.wav"),
+        (b"content-disposition:FORM-DATA;name=file;filename=plain.wav", "plain.wav"),
+        (b"Content-Disposition: form-data; name=\"file\"; filename=\"x\"; filename*=utf-8''na%C3%AFve%20one.wav", "na\u00efve one.wav"),
+        (line(8192), "a" * 8130),
+    ):
+        contents = expect_ok(upload(disposition))["contents"]
+        assert f'name="file"; filename="{name}"' in contents and "\r\n\r\nRIFF sample\r\n" in contents, contents[:600]
+    # A line may have 8192 characters, the first in a read or not, and a boundary 70 (RFC 2046).
+    for size in (8193, 16000):
+        assert expect_error(upload(line(size)), 400)["code"] == "invalid_request"
+        assert expect_error(upload(line(size, b'Content-Disposition: form-data; name="file"; filename=')), 400)
+    for charset in (b"ISO-8859-1''a", b"UTF-8''"):
+        expect_error(upload(b'Content-Disposition: form-data; name="file"; filename*=' + charset), 400)
+    expect_ok(upload(line(100), b"b" * 70))
+    assert expect_error(upload(line(100), b"b" * 71), 400)["code"] == "invalid_request"
+    assert router.process.poll() is None and router.healthy(router.port)
+    print("Upload headers are read in full, and one that is too long is refused")
+
+
+def long_paths(router):
+    # cpp-httplib matches a path with std::regex, which could use up a thread's stack. main() gives the threads 2 MB, as
+    # in upload_headers. No model has so long a name, and no voice: 100 characters are allowed.
+    for name in ("a" * 1000, "%C3%A9" * 500, "a" * 1100, "a" * 8000, "%C3%A9" * 1300):
+        for method, path in (("GET", f"/v1/models/{name}"), ("DELETE", f"/v1/models/{name}"),
+                             ("GET", f"/v1/audio/voices/{name}/audio"), ("DELETE", f"/v1/audio/voices/{name}")):
+            expect_error(router.send(method, path), 404)
+    assert expect_ok(router.request("/v1/models/test-voice"))["id"] == VOICE
+    assert expect_ok(router.request("/v1/models?note=" + "a" * 8000))["data"], "only the path is limited"
+    print("A path with a very long name is an unknown one")
+
+
+def deep_json(router):
+    # The JSON library copies and writes a value with one call a level. 64 levels are read, as in the engines.
+    def deep(levels, **fields):
+        """These fields and "x", which holds arrays, as JSON of so many levels."""
+        return json.dumps(fields)[:-1].encode() + b', "x": ' + b"[" * (levels - 1) + b"]" * (levels - 1) + b"}"
+
+    brackets = r'a "quote\\" and ' + "[{" * 100  # in text they are no levels
+    assert expect_ok(router.request(SPEECH, deep(64, model=VOICE, input=brackets)))["request"]["input"] == brackets
+    for levels in (65, 200000):
+        for path, fields in ((SPEECH, {"model": VOICE, "input": "hello"}), (IMAGES, {"model": "flux", "prompt": "kite"}),
+                             ("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}),
+                             ("/v1/models/unload", {"model": VOICE})):
+            assert "JSON" in expect_error(router.request(path, deep(levels, **fields)), 400)["message"], (path, levels)
+    # A form field that is no JSON is text, and the model refuses it.
+    field = lambda name, value: b'--b\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (name, value)
+    for levels, kind in ((64, list), (65, str)):
+        form = field(b"model", b"flux") + field(b"prompt", b"kite") + field(b"boxes", b"[" * levels + b"]" * levels)
+        sent = expect_ok(router.request(EDITS, form + b"--b--\r\n", "multipart/form-data; boundary=b"))["request"]["boxes"]
+        assert isinstance(sent, kind), (levels, sent)
+    for levels, kind in ((64, "speech.create"), (65, "error")):
+        with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+            ws_frame(stream)
+            ws_send(conn, 1, deep(levels, type="speech.create", input="hi", model=VOICE))
+            assert json.loads(ws_frame(stream)[1])["type"] == kind, levels
+    print("JSON of more than 64 levels is refused like invalid JSON")
+
+
 def client_gone(router):
     speech(router)
     conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
@@ -1290,9 +1492,10 @@ def ws_frame(stream):
 
 
 def ws_send(conn, opcode, payload):
-    mask = b"test"
+    mask, size = b"test", len(payload)
     masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
-    conn.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
+    head = bytes([0x80 | opcode, 0x80 | size]) if size < 126 else struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, size)
+    conn.sendall(head + mask + masked)
 
 
 @contextmanager
@@ -1400,6 +1603,9 @@ def downloads(router):
     partial = weights.with_name(weights.name + ".part")
     pulled = lambda: {model["id"] for model in expect_ok(router.request("/v1/models"))["data"] if model["pulled"]}
     size = len(Mirror.payload)
+    # The models that say a part of them is on this computer. Both of this test's models are made of the same file.
+    partly = lambda: {model["id"]: p["partial_bytes"] for model in expect_ok(router.request("/v1/models"))["data"]
+                      for p in model["precisions"] if "partial_bytes" in p}
 
     # Refused before anything starts: other pages, and anything that is not a catalog name.
     port = {"Origin": "http://127.0.0.1:3000"}
@@ -1437,14 +1643,16 @@ def downloads(router):
         wait(voice, "cancelled")
         assert time.monotonic() - start < 3 and partial.read_bytes() == Mirror.payload[:19]
         assert len(mirror.ranges) == 1, mirror.ranges
+        assert partly() == {VOICE: 19}, "what one model's stopped download left was not its own"
         assert expect_error(router.send("POST", cancel, {"model": voice}), 404)["code"] == "download_not_found"
 
         resumed = [router.send("POST", pull, {"model": voice})[1] for _ in range(2)]
         assert resumed[0]["done"] == 19 and [job["attempt"] for job in resumed] == [2, 2], resumed
+        assert partly() == {VOICE: 19}, "a running download says what it has"
         mirror.flow.set()
         wait(voice, "done", done=size, total=size)
         assert mirror.ranges == [None, "bytes=19-"] and weights.read_bytes() == Mirror.payload
-        assert VOICE in pulled()
+        assert VOICE in pulled() and partly() == {}
 
         # Files that were verified count at once: they are not read again, so a change that keeps size and time goes unseen.
         stamp = weights.stat()
@@ -1475,9 +1683,18 @@ def downloads(router):
         wait(whisper, "failed", attempt=failed["attempt"] + 1)
         assert router.log.read_text().count(f"pull  model={voice}  state=done") == 2
 
-        # Stopping the server ends a stalled download and the open event streams.
+        # A stopped download is deleted under its own model, and its record goes with it.
         mirror.status = 200
         mirror.flow.clear()
+        router.send("POST", pull, {"model": voice})
+        wait(voice, "downloading", done=19)
+        router.send("POST", cancel, {"model": voice})
+        wait(voice, "cancelled")
+        assert partly() == {VOICE: 19}
+        expect_ok(router.send("DELETE", f"/v1/models/{voice}", headers=own))
+        assert partly() == {} and not partial.exists() and not list((weights.parent / ".refs").glob("*.unfinished"))
+
+        # Stopping the server ends a stalled download and the open event streams.
         router.send("POST", pull, {"model": voice})
         wait(voice, "downloading", done=19)
         router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
@@ -1818,8 +2035,13 @@ def main():
         "run": (run_uses_server, [], {"mirror": True}),
         "run_refused": (run_refused, ["--models", VOICE], {"mirror": True}),
         "ps_other_server": (ps_other_server, [], {}),
+        "long_replies": (long_replies, [], {"missing": {"whisper"}, "mirror": True}),
+        "endless_headers": (endless_headers, [], {}),
+        "long_paths": (long_paths, [], {}),
+        "deep_json": (deep_json, [], {}),
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
+        "upload_headers": (upload_headers, [], {}),
         "memory": (memory, [], {}),
         "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {}),
@@ -1843,6 +2065,9 @@ def main():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
+    if case in ("upload_headers", "long_replies", "long_paths") and os.name == "posix":
+        import resource
+        resource.setrlimit(resource.RLIMIT_STACK, (2 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:
