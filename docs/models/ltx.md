@@ -153,7 +153,7 @@ jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > fast-audio.mp4
 ```
 
-`q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. For smaller cards use `ltx-2.5-distilled:q4_k`: it uses about 17 GB when the card has room, and in tests it ran with 8 GB free, a few seconds slower. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+`q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. For smaller cards use `ltx-2.5-distilled:q4_k`, which uses about 17 GB when the card has room. With 8 GB free, a 49-frame clip took 6.5-7.2 s, against 5.0-6.1 s with the whole card and 12.0-12.6 s for `q8_0`. Those 8 GB were simulated on a 48 GB card by another program holding the rest; a real 8 GB card has not been tried. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 
