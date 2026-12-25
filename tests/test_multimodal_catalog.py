@@ -84,6 +84,10 @@ def check_manifests(manifests, checksums, runners_path):
             if (source != "convert" and precision.get("memory_gb", 0) > 0
                     and precision.get("memory_gb_source") not in ("measured", "estimate")):
                 raise ValueError(f"{model}:{tag}: positive memory budget needs a source")
+            # Voice cloning runs with Metal on the iPhone only: no Mac has run it that way.
+            if (model == "chatterbox-turbo-clone" and "metal" in precision["backends"]
+                    and precision.get("backend_platforms", {}).get("metal") != ["ios-arm64"]):
+                raise ValueError(f"{model}:{tag}: Metal was checked on the iPhone only")
             for backend in precision["default_on"]:
                 # One general default per backend, plus at most one that replaces it on some platforms.
                 limited = backend in precision.get("backend_platforms", {})
