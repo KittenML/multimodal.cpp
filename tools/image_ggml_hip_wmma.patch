@@ -42,7 +42,7 @@ index 0a31c21..3dac7c1 100644
          return n;
      }
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index eebd3d9..badadc4 100644
+index eebd3d9..8d8d5a9 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -37,6 +37,7 @@
@@ -64,7 +64,7 @@ index eebd3d9..badadc4 100644
      // src1 asked to stay at F16 or wider: never quantize it to Q8_1 (MMVQ/MMQ); RDNA3 Q8_0 has a WMMA kernel
      if (ggml_cuda_should_use_q8f16(src0, src1, dst, cc)) {
          ggml_cuda_mul_mat_q8f16(ctx, src0, src1, dst);
-@@ -3982,6 +3987,24 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
+@@ -3982,6 +3987,27 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
  }
  
  
@@ -82,6 +82,9 @@ index eebd3d9..badadc4 100644
 +static void ggml_backend_cuda_release_scratch(ggml_backend_t backend) {
 +    auto * ctx = (ggml_backend_cuda_context *) backend->context;
 +    ggml_backend_synchronize(backend);
++#ifdef USE_CUDA_GRAPH
++    ctx->cuda_graphs.clear();  // captured graphs keep the addresses of the pool's blocks: a replay would use freed memory
++#endif
 +    ctx->pools[ctx->device][ctx->curr_stream_no].reset();
 +}
 +#endif
@@ -89,7 +92,7 @@ index eebd3d9..badadc4 100644
  // backend device
  
  struct ggml_backend_cuda_device_context {
-@@ -4689,7 +4712,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -4689,7 +4715,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
          case GGML_OP_TOP_K_MASK:
              return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
          case GGML_OP_CUSTOM:
@@ -102,7 +105,7 @@ index eebd3d9..badadc4 100644
          case GGML_OP_SLEEP:
  #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
              return false;
-@@ -4882,6 +4909,14 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4882,6 +4912,14 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
          return (void *)ggml_backend_cuda_comm_init_rank;
      }
  #endif // GGML_USE_NCCL
