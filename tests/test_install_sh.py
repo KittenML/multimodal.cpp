@@ -359,7 +359,7 @@ tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
             # As in a container given one GPU of several, the node before it cannot be read.
             hidden = root / "system/sys/class/kfd/kfd/topology/nodes/0"
             hidden.mkdir(parents=True)
-            (hidden / "properties").touch(mode=0)
+            (hidden / "properties").symlink_to(root / "nothing")  # cannot be opened, even by root
             node = root / "system/sys/class/kfd/kfd/topology/nodes/1"
             node.mkdir(parents=True)
             (node / "properties").write_text("gfx_target_version 100306\n")

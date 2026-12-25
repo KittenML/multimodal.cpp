@@ -28,11 +28,12 @@ say() { printf '%-12s %s\n' "$1" "$2" >&2; }
 # MULTIMODAL_SYSTEM_ROOT stands in for / in the tests.
 system_root=${MULTIMODAL_SYSTEM_ROOT:-}
 
-# A display or accelerator device of this PCI vendor is in the computer, with or without a driver.
+# A GPU of this PCI vendor is in the computer, with or without a driver. AMD's Instinct cards are accelerators
+# (class 0x12), not display devices.
 pci_gpu() {
     for device in "$system_root"/sys/bus/pci/devices/*; do
         [ "$(cat "$device/vendor" 2>/dev/null)" = "$1" ] || continue
-        case $(cat "$device/class" 2>/dev/null) in 0x03*|0x12*) return 0 ;; esac
+        case $1:$(cat "$device/class" 2>/dev/null) in *:0x03*|0x1002:0x12*) return 0 ;; esac
     done
     return 1
 }
