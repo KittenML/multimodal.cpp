@@ -91,7 +91,7 @@
         "dtype": "f32",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "linux-arm64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
@@ -132,7 +132,7 @@
         "dtype": "f16",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "linux-arm64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
@@ -173,7 +173,7 @@
         "dtype": "bf16",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "linux-arm64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     }
