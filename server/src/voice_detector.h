@@ -28,7 +28,7 @@ class VoiceDetector {
     std::array<float, 128> hidden{}, cell{};
   };
   // How likely it is that somebody speaks in the next window.
-  float probability(State& state, std::span<const float, kWindow> window) const;
+  float probability(State& state, std::span<const float, kWindow> window, float limit = 8) const;
 
   // The stretches of a recording with speech, each with a margin. A pause has to last two seconds to end one.
   // `pauses` gets all the stretches without a voice, however short.

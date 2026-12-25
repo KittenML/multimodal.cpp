@@ -88,13 +88,13 @@ std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path
   }
 }
 
-float VoiceDetector::probability(State& state, std::span<const float, kWindow> window) const {
+float VoiceDetector::probability(State& state, std::span<const float, kWindow> window, float limit) const {
   // The end of the last window, this one, and this one's end mirrored.
   std::array<float, 64 + kWindow + 64> x;
   std::copy(state.before.begin(), state.before.end(), x.begin());
   // A broken sample, such as NaN, would spoil the memory of the network for good.
   std::transform(window.begin(), window.end(), x.begin() + 64,
-                 [](float sample) { return std::isfinite(sample) ? std::clamp(sample, -8.0f, 8.0f) : 0; });
+                 [limit](float sample) { return std::isfinite(sample) ? std::clamp(sample, -limit, limit) : 0; });
   for (size_t i = 0; i < 64; ++i) x[64 + kWindow + i] = x[64 + kWindow - 2 - i];
   std::copy_n(x.begin() + kWindow, 64, state.before.begin());
 
@@ -219,7 +219,7 @@ std::vector<std::pair<double, double>> VoiceDetector::timestamps(std::span<const
     window.fill(0);
     std::copy_n(pcm.begin() + ptrdiff_t(at), std::min(kWindow, pcm.size() - at), window.begin());
     for (float& sample : window) sample *= gain;
-    probabilities.push_back(probability(state, window));
+    probabilities.push_back(probability(state, window, 8 * gain));
   }
   return speech_timestamps(probabilities, pcm.size());
 }
