@@ -30,8 +30,6 @@ GAPS = {
     ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
-    ("linux-x64-rocm", "ast-audioset", "q8_0"),
-
     ("linux-x64-rocm", "flux-2-klein-4b", "f32"),
     ("linux-x64-rocm", "flux-2-klein-4b", "fp8"),
     ("linux-x64-rocm", "flux-2-klein-4b", "nvfp4"),
