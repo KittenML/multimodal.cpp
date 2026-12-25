@@ -99,7 +99,7 @@
         ]
       },
       "video": {
-        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
+        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DMM_EDGE_WAN_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -416,7 +416,7 @@
         ]
       },
       "video": {
-        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
+        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DMM_EDGE_WAN_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [

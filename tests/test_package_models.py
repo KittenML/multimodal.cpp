@@ -16,15 +16,11 @@ GAPS = {
 
 
 
-    ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
 
 
 
 
-    ("linux-x64-rocm", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-rocm", "ltx-2.5-distilled", "q8_0"),
 
     ("linux-arm64-cpu", "ast-audioset", "f32"),
     ("linux-arm64-cpu", "ast-audioset", "f16"),
