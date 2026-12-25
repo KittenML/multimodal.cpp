@@ -126,7 +126,7 @@ class InstallTest(unittest.TestCase):
             installed = os.readlink(root / "prefix/bin/multimodal")
             self.assertIn("/releases/main-1234abcd-linux-arm64-cpu.", installed)
             self.assertEqual((root / "build-inputs/build.log").read_text(),
-                             "main-1234abcd linux-arm64 cpu build/only-package --only kokoro\n")
+                             "main-1234abcd linux-arm64 cpu build/only-package --only kokoro --quick-archive\n")
             # Nothing of the build is left but the sources, and the downloads' own place is not used.
             self.assertEqual([path.name for path in (root / ".cache/multimodal-build").iterdir()], ["source"])
             self.assertFalse((root / ".cache/multimodal-build/source/build/only-package").exists())

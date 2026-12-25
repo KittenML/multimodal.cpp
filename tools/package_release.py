@@ -517,9 +517,14 @@ def split_cuda_runtime(stage, companion, paths):
     (stage / licences).replace(companion / licences)
 
 
-def archive_release(output, name, stage, windows, backend, jobs):
+def archive_release(output, name, stage, windows, backend, jobs, quick=False):
     if windows:
         return [Path(shutil.make_archive(str(output / name), "zip", stage))]
+    if quick:  # for a package installed right where it was built: one archive, compressed lightly
+        gzip = output / f"{name}.tar.gz"
+        with tarfile.open(gzip, "w:gz", compresslevel=1) as archive:
+            archive.add(stage, arcname=".")
+        return [gzip]
     gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
     if not shutil.which("xz"):
         return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
@@ -896,7 +901,8 @@ def package(args):
                 split_cuda_runtime(stage, companion, cuda_files)
                 archives.append((basename + "-runtime", companion))
             pending = [file for name, root in archives
-                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs)]
+                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs,
+                                                   args.quick_archive)]
             entries = []
             for archive in pending:
                 with archive.open("rb") as stream:
@@ -922,6 +928,8 @@ if __name__ == "__main__":
     smaller.add_argument("--only", metavar="NAME,NAME",
                          help="package only these runners or the runners of these models (a name, alias or "
                               "name:precision), with their CPU fallbacks and catalog entries (see docs/build.md)")
+    parser.add_argument("--quick-archive", action="store_true",
+                        help="write only a lightly compressed tar.gz, for a package installed where it is built")
     parser.add_argument("--glibc-floor", metavar="VERSION",
                         help="fail if a Linux file needs a newer glibc, or a library the package does not bundle")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")

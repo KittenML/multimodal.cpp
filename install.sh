@@ -519,7 +519,7 @@ build_release() {
     esac
     output=build/only-package
     rm -rf "${sources:?}/$output"
-    set -- "$tag" "$platform" "$backend" "$output" --only "$only"
+    set -- "$tag" "$platform" "$backend" "$output" --only "$only" --quick-archive
     if [ "$method" = docker ]; then
         docker_build "$@"
     else
@@ -533,7 +533,6 @@ build_release() {
         mv "$file" "$tmp/"
     done
     rm -rf "${sources:?}/$output"
-    bytes=$(wc -c < "$tmp/$archive")
 }
 
 if [ -n "$only" ]; then
@@ -649,7 +648,7 @@ esac
 printf 'installed    %s (%s, %s)\n' "$bin/multimodal" "$tag" "$backend"
 if [ -f "$release/RUNTIME.txt" ]; then cat "$release/RUNTIME.txt" >&2; fi
 if [ -n "$only" ]; then
-    say built "a $((bytes / 1000000)) MB package in $((($(date +%s) - started + 59) / 60)) minutes"
+    say built "in $((($(date +%s) - started + 59) / 60)) minutes; $(du -sh "$release" 2>/dev/null | cut -f1) installed"
     say '' "$build_dir holds $(du -sh "$build_dir" 2>/dev/null | cut -f1): a rerun reuses it, delete it to free the space"
     if [ -n "$replaced" ]; then
         say note "this replaces an install that also had:$replaced"
