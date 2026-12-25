@@ -4,6 +4,7 @@
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
 #include "minimax_h3_weights.h"
+#include "registered_memory.h"
 
 #include <ggml-backend.h>
 
@@ -22,6 +23,7 @@ using Tensors = std::map<std::string, ggml_tensor*>;
 
 // The ggml_internal_map_* kernels of tools/image_ggml_hip_wmma.patch, which only some Radeon GPUs run.
 bool has_map_ops(ggml_backend* backend) {
+  if (!is_rocm(ggml_backend_get_device(backend))) return false;  // the CPU backend reports any custom op as supported
   std::unique_ptr<ggml_context, decltype(&ggml_free)> context{ggml_init({4 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
   auto* map = ggml_new_tensor_3d(context.get(), GGML_TYPE_BF16, 128, 64, 64);
   auto* statistics = dit_op(context.get(), "ggml_internal_map_stats", GGML_TYPE_F32, {2, 9, 32}, {map}, {dit_bits(1e-6f)});

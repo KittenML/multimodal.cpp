@@ -64,8 +64,9 @@ class GgmlWeightStream {
     if (!overlapped()) return;
     uploading_ = true;
     if (taken_) ggml_backend_event_wait(copy_, consumed_.get());  // staging is free once the last take() copied it
-    for (size_t i = 0; i < staging_.size(); ++i)
-      ggml_backend_tensor_set_async(copy_, staging_[i], pending_[i], 0, ggml_nbytes(staging_[i]));
+    std::vector<media::Upload> uploads;
+    for (size_t i = 0; i < staging_.size(); ++i) uploads.push_back({pending_[i], staging_[i]});
+    media::upload_async(copy_, uploads);
     ggml_backend_event_record(uploaded_.get(), copy_);
   }
 

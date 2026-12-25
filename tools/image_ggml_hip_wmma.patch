@@ -42,7 +42,7 @@ index 0a31c21..3dac7c1 100644
          return n;
      }
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index eebd3d9..125bd26 100644
+index eebd3d9..1cb4c43 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -37,6 +37,7 @@
@@ -64,7 +64,25 @@ index eebd3d9..125bd26 100644
      // src1 asked to stay at F16 or wider: never quantize it to Q8_1 (MMVQ/MMQ); RDNA3 Q8_0 has a WMMA kernel
      if (ggml_cuda_should_use_q8f16(src0, src1, dst, cc)) {
          ggml_cuda_mul_mat_q8f16(ctx, src0, src1, dst);
-@@ -4689,7 +4694,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -3982,6 +3987,17 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
+ }
+ 
+ 
++#if defined(GGML_USE_HIP)
++// Nodes [first, last) of a graph that was allocated as a whole, without waiting for them.
++static enum ggml_status ggml_backend_cuda_graph_compute_part(ggml_backend_t backend, ggml_cgraph * cgraph, int first, int last) {
++    ggml_cgraph part = *cgraph;
++    part.nodes  += first;
++    part.n_nodes = last - first;
++    part.uid     = 0;
++    return ggml_backend_graph_compute_async(backend, &part);
++}
++#endif
++
+ // backend device
+ 
+ struct ggml_backend_cuda_device_context {
+@@ -4689,7 +4705,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
          case GGML_OP_TOP_K_MASK:
              return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
          case GGML_OP_CUSTOM:
@@ -77,6 +95,18 @@ index eebd3d9..125bd26 100644
          case GGML_OP_SLEEP:
  #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
              return false;
+@@ -4882,6 +4902,11 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+         return (void *)ggml_backend_cuda_comm_init_rank;
+     }
+ #endif // GGML_USE_NCCL
++#if defined(GGML_USE_HIP)
++    if (strcmp(name, "ggml_backend_graph_compute_part") == 0) {
++        return (void *)ggml_backend_cuda_graph_compute_part;
++    }
++#endif
+     if (strcmp(name, "ggml_backend_register_host_buffer") == 0) {
+         return (void *)ggml_backend_cuda_register_host_buffer;
+     }
 diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
 index 428a4a8..282e18f 100644
 --- a/src/ggml-cuda/internal-ops.cu

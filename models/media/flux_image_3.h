@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 struct ggml_backend;
 struct ggml_context;
@@ -111,7 +112,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
-                                 bool fused = false, bool bfloat_conditioning = false);
+                                 bool fused = false, bool bfloat_conditioning = false,
+                                 std::vector<ggml_tensor*>* joint_states = nullptr);  // the hidden state before the first joint block and after each
 
 // The fused denoiser for x86 CPUs, on the kernels of cpu_gemm.h (cpu_gemm_kernel() must not be none). Takes the unfused
 // weights; `rows` (I32) holds for every token of text, target and references, in this order, the number of its stream among

@@ -137,6 +137,12 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.9,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -173,7 +179,9 @@
           },
           "rocm": {
             "options": {
-              "device": "ROCm0"
+              "device": "ROCm0",
+              "stream_text": true,
+              "streamed_layers": 6
             }
           }
         }
@@ -247,6 +255,12 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.9,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -283,7 +297,9 @@
           },
           "rocm": {
             "options": {
-              "device": "ROCm0"
+              "device": "ROCm0",
+              "stream_text": true,
+              "streamed_layers": 6
             }
           }
         }
@@ -305,6 +321,12 @@
       ],
       "memory_gb": 14.6,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 7.3,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -341,7 +363,9 @@
           },
           "rocm": {
             "options": {
-              "device": "ROCm0"
+              "device": "ROCm0",
+              "stream_text": true,
+              "streamed_layers": 6
             }
           }
         }
@@ -363,6 +387,12 @@
       ],
       "memory_gb": 11.7,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 5.0,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -399,7 +429,9 @@
           },
           "rocm": {
             "options": {
-              "device": "ROCm0"
+              "device": "ROCm0",
+              "stream_text": true,
+              "streamed_layers": 6
             }
           }
         }

@@ -183,7 +183,8 @@ int activation_planes(const json& options) {
 json flux_options(json options) {
   if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
   else if (offload.mode == Offload::Mode::none)
-    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
+    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"streamed_layers", 0},
+                    {"text_device", options.value("device", "CUDA0")}});
   return options;
 }
 
@@ -204,6 +205,7 @@ media::FluxImage3Tuning flux_tuning(const json& options, ggml_backend* image_bac
   tuning.direct_vae_encode = options.value("direct_vae_encode", false);
   tuning.fused_attention = options.value("fused_attention", false);
   tuning.cpu_repack = options.value("cpu_repack", false);
+  tuning.streamed_layers = options.value("streamed_layers", 0);
   return tuning;
 }
 

@@ -89,7 +89,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ## Precision and memory
 
-Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
+Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about 7.6 GB and 5.5 GB. On AMD GPUs six of the denoiser's 28 joint blocks take turns in the memory of one, so more of the model waits in system memory (up to 9 GB in all with BF16); `--offload none` keeps everything on the card. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
 
 ### More memory for faster new prompts
 
