@@ -26,7 +26,7 @@
       "flag": "--size",
       "server": "size"
     },
-    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames", "note": "9 frames gave broken quality (on a Radeon card and on a CPU); keep the default of 49"},
+    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames"},
     "fps": {"type": "int", "min": 1, "max": 120, "default": 24, "server": "fps"},
     "seed": {
       "type": "int",
