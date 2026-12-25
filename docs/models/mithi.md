@@ -75,4 +75,4 @@ jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
 
 The pack uses `f32`. Peak memory depends on the backend and text length.
 
-For Android text input, use the native pronunciation helper. See [Android setup](../hardware/android.md).
+On Android the text front end does not yet spell out times, dates, money, percentages, ordinals, fractions, web addresses or e-mail addresses: write them as words.
