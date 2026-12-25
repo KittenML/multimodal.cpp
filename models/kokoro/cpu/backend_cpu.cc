@@ -17,7 +17,7 @@
 // Options (mm_model_desc.options_json), all optional:
 //   "instances": K executors (default = threads budget), "threads": OpenMP budget (default = CPUs in the process
 //   affinity mask), "adaptive": true, "g2p_instances": 2, "g2p_langs": "a", "g2p_cmd": [...],
-//   "default_voice": "af_heart", "warmup": 1, "verify_sha256": true, "max_input_chars": 100000
+//   "default_voice": "af_heart", "warmup": 0, "verify_sha256": true, "max_input_chars": 100000
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -597,7 +597,7 @@ Status make_cpu_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelIn
   auto inst = std::make_unique<KokoroCpu>(ctx.sink, std::move(pack), std::move(pool), langs,
                                           size_t(opt.number_or("max_input_chars", 100000)));
   s = inst->start(gguf ? dir : dir + "/cpu/kokoro_fp32_arch.json", gguf ? dir : dir + "/cpu/kokoro_fp32.bin", instances, budget,
-                  opt.bool_or("adaptive", true), int(opt.number_or("warmup", 1)));
+                  opt.bool_or("adaptive", true), int(opt.number_or("warmup", 0)));
   if (!s.ok()) return s;
   *out = std::move(inst);
   return Status::Ok();
