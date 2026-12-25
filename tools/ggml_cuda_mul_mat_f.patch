@@ -1,0 +1,643 @@
+diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
+index 207ded0..3853c0d 100644
+--- a/src/ggml-cuda/fusion.cu
++++ b/src/ggml-cuda/fusion.cu
+@@ -1960,6 +1960,45 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+     }
+ }
+ 
++// a matrix product, then bias, scale and GELU: the same operations with the last three in the product's last kernel
++static int ggml_cuda_try_fuse_mul_mat_epilogue(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
++    const ggml_tensor * mm = cgraph->nodes[i];
++    if (mm->op != GGML_OP_MUL_MAT) {
++        return 0;
++    }
++
++    ggml_cuda_mm_epilogue epilogue;
++    ggml_op ops[3] = { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_NONE };
++    int n = 1;
++    if (ggml_can_fuse(cgraph, i, ops, 2)) {
++        const ggml_tensor * add  = cgraph->nodes[i + 1];
++        const ggml_tensor * bias = add->src[0] == mm ? add->src[1] : add->src[0];
++        if (add->type == GGML_TYPE_F32 && bias->type == GGML_TYPE_F32 && ggml_is_vector(bias) && bias->ne[0] == mm->ne[0] && ggml_is_contiguous(bias)) {
++            epilogue.bias = (const float *) bias->data;
++            n = 2;
++        }
++    }
++    const ggml_tensor * next = i + n < cgraph->n_nodes ? cgraph->nodes[i + n] : nullptr;
++    if (next && next->type == GGML_TYPE_F32 && (next->op == GGML_OP_SCALE || (next->op == GGML_OP_UNARY && ggml_get_unary_op(next) == GGML_UNARY_OP_GELU))) {
++        ops[n] = next->op;
++        if (ggml_can_fuse(cgraph, i, ops, n + 1)) {
++            epilogue.gelu      = next->op == GGML_OP_UNARY;
++            epilogue.has_scale = next->op == GGML_OP_SCALE;
++            if (epilogue.has_scale) {
++                epilogue.scale      = ggml_get_op_params_f32(next, 0);
++                epilogue.scale_bias = ggml_get_op_params_f32(next, 1);
++            }
++            ++n;
++        }
++    }
++    const int out = i + n - 1;
++    if (n == 1 || !ggml_is_contiguous(cgraph->nodes[out]) || !ggml_cuda_check_fusion_memory_ranges(cgraph, i, n, &out, 1) ||
++            !ggml_cuda_mul_mat_epilogue(*cuda_ctx, mm, cgraph->nodes[out], epilogue)) {
++        return 0;
++    }
++    return n - 1;
++}
++
+ // try and fuse nodes and return the number of nodes to skip
+ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
+@@ -2431,6 +2470,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+         return fused_node_count - 1;
+     }
+ 
++    if (const int n_fused = ggml_cuda_try_fuse_mul_mat_epilogue(cuda_ctx, cgraph, i)) {
++        return n_fused;
++    }
++
+     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
+         ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 4]);
+         return 4;
+diff --git a/src/ggml-cuda/fusion.cuh b/src/ggml-cuda/fusion.cuh
+index c214fe5..889c845 100644
+--- a/src/ggml-cuda/fusion.cuh
++++ b/src/ggml-cuda/fusion.cuh
+@@ -6,6 +6,10 @@
+ // whether a mat-vec node can use the fused MMVQ path
+ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor);
+ 
++// computes the product and its epilogue into out if the product takes a kernel that can do both, else returns false
++struct ggml_cuda_mm_epilogue;
++bool ggml_cuda_mul_mat_epilogue(ggml_backend_cuda_context & ctx, const ggml_tensor * mm, ggml_tensor * out, const ggml_cuda_mm_epilogue & epilogue);
++
+ // try and fuse nodes starting at node i and return the number of nodes to skip
+ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i);
+ 
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 74f8f71..6e159a2 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -1915,8 +1915,40 @@ struct batched_mul_mat_traits<GGML_TYPE_F16> {
+     static inline auto convert_nc(ggml_type src_type) { return ggml_get_to_fp16_nc_cuda(src_type); }
+ };
+ 
++template <typename T> // four rows
++struct alignas(4*sizeof(T)) mm_vec4 {
++    T v[4];
++};
++
++// one column of the product per block row
++template <typename T>
++static __global__ void mul_mat_epilogue(const mm_vec4<T> * x, mm_vec4<float> * dst, const ggml_cuda_mm_epilogue epilogue, const int nrows4) {
++    const int row4 = blockIdx.x*blockDim.x + threadIdx.x;
++    if (row4 >= nrows4) {
++        return;
++    }
++    const size_t i = size_t(blockIdx.y)*nrows4 + row4;
++
++    const mm_vec4<T> xi = x[i];
++    mm_vec4<float> yi;
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++        yi.v[j] = epilogue.apply(ggml_cuda_cast<float>(xi.v[j]), 4*row4 + j);
++    }
++    dst[i] = yi;
++}
++
++template <typename T>
++static void mul_mat_epilogue_cuda(const void * x, const ggml_tensor * dst, const ggml_cuda_mm_epilogue & epilogue, cudaStream_t stream) {
++    const int nrows4 = dst->ne[0]/4;
++    mul_mat_epilogue<T><<<dim3((nrows4 + 255)/256, ggml_nrows(dst)), 256, 0, stream>>>
++        ((const mm_vec4<T> *) x, (mm_vec4<float> *) dst->data, epilogue, nrows4);
++    CUDA_CHECK(cudaGetLastError());
++}
++
+ template<ggml_type compute_type>
+-static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++static bool ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
++        const ggml_cuda_mm_epilogue * epilogue = nullptr) {
+     using traits = batched_mul_mat_traits<compute_type>;
+     using cuda_t = typename traits::cuda_type;
+ 
+@@ -2135,12 +2167,19 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+ 
+     // Convert output back to F32 if needed
+     if (!typed_dst && cu_data_type != CUDA_R_32F) {
++        if (epilogue) {
++            mul_mat_epilogue_cuda<cuda_t>(dst_temp.get(), dst, *epilogue, main_stream);
++            return true;
++        }
+         const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(traits::ggml_type_val);
+         to_fp32_cuda(dst_temp.get(), dst_ddf, ne_dst, main_stream);
+     }
++    return false; // the epilogue is still to do
+ }
+ 
+-static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++// returns whether it applied the epilogue
++static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
++        const ggml_cuda_mm_epilogue * epilogue = nullptr) {
+     const int cc = ggml_cuda_info().devices[ctx.device].cc;
+     const ggml_prec prec = ggml_prec_get_acc(dst);
+     ggml_type compute_type = src0->type;
+@@ -2205,25 +2244,48 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
+ 
+                 ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>(ctx, &src0_chunk, src1, &dst_chunk);
+             }
+-            return;
++            return false;
+         }
+     }
+ 
+     switch (compute_type) {
+         case GGML_TYPE_F32:
+-            ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>(ctx, src0, src1, dst);
+-            break;
++            return ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>(ctx, src0, src1, dst, epilogue);
+         case GGML_TYPE_BF16:
+-            ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_BF16>(ctx, src0, src1, dst);
+-            break;
++            return ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_BF16>(ctx, src0, src1, dst, epilogue);
+         case GGML_TYPE_F16:
+-            ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F16>(ctx, src0, src1, dst);
+-            break;
++            return ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F16>(ctx, src0, src1, dst, epilogue);
+         default:
+             GGML_ABORT("fatal error");
+     }
+ }
+ 
++bool ggml_cuda_mul_mat_epilogue(ggml_backend_cuda_context & ctx, const ggml_tensor * mm, ggml_tensor * out, const ggml_cuda_mm_epilogue & epilogue) {
++    const ggml_tensor * src0 = mm->src[0];
++    const ggml_tensor * src1 = mm->src[1];
++    const auto & dev = ggml_cuda_info().devices[ctx.device];
++    const int64_t ncols = src1->ne[1];
++
++    // only where ggml_cuda_mul_mat takes MMF or cuBLAS
++    if ((src0->type != GGML_TYPE_F16 && src0->type != GGML_TYPE_BF16 && src0->type != GGML_TYPE_F32) || src1->type != GGML_TYPE_F32 || mm->type != GGML_TYPE_F32 ||
++            !ggml_is_matrix(src0) || !ggml_is_matrix(src1) || src0->ne[1] % 4 != 0 || ncols > 65535 || (uintptr_t) out->data % alignof(mm_vec4<float>) != 0 ||
++            ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS ||
++            ggml_get_src_scale(mm, 0) || ggml_cuda_exact_columns(mm) || ggml_cuda_op_mul_mat_use_fwht(mm) || ggml_cuda_should_use_mmh(src0, src1, mm, dev.cc) ||
++            ggml_cuda_should_use_mmvf(src0, src1->type, dev.cc, dev.warp_size, ncols, /*mul_mat_id =*/ false)) {
++        return false;
++    }
++
++    ggml_tensor dst = *mm; // with the flags of the product
++    dst.data   = out->data;
++    dst.buffer = out->buffer;
++    if (ggml_cuda_should_use_mmf(src0->type, dev.cc, dev.warp_size, src0->ne, src0->nb, ncols, /*mul_mat_id =*/ false)) {
++        ggml_cuda_mul_mat_f(ctx, src0, src1, nullptr, &dst, &epilogue);
++    } else if (!ggml_cuda_mul_mat_cublas(ctx, src0, src1, &dst, &epilogue)) {
++        mul_mat_epilogue_cuda<float>(dst.data, &dst, epilogue, ctx.stream());
++    }
++    return true;
++}
++
+ // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
+ // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
+ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+diff --git a/src/ggml-cuda/mmf.cu b/src/ggml-cuda/mmf.cu
+index 396ad1c..6ff4cea 100644
+--- a/src/ggml-cuda/mmf.cu
++++ b/src/ggml-cuda/mmf.cu
+@@ -10,7 +10,8 @@ static __forceinline__ int mmf_get_rows_per_block(const int cc) {
+     }
+ }
+ 
+-void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
++void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
++        const ggml_cuda_mm_epilogue * epilogue) {
+     GGML_ASSERT(        src1->type == GGML_TYPE_F32);
+     GGML_ASSERT(!ids ||  ids->type == GGML_TYPE_I32);
+     GGML_ASSERT(         dst->type == GGML_TYPE_F32);
+@@ -47,6 +48,11 @@ void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * sr
+ 
+     mmf_ids_data ids_info{};
+     mmf_ids_data * ids_info_ptr = nullptr;
++    if (epilogue) {
++        GGML_ASSERT(!ids);
++        ids_info.epilogue = *epilogue;
++        ids_info_ptr = &ids_info;
++    }
+     ggml_cuda_pool_alloc<int32_t> ids_src_compact_dev;
+     ggml_cuda_pool_alloc<int32_t> ids_dst_compact_dev;
+ 
+@@ -101,7 +107,10 @@ void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * sr
+ 
+     const int device    = ggml_cuda_get_device();
+     const int cc        = ggml_cuda_info().devices[device].cc;
+-    const int rows_per_block = mmf_get_rows_per_block(cc);
++    int rows_per_block = mmf_get_rows_per_block(cc);
++    if (!ids && turing_mma_available(cc) && ne01*ne2*ne3 < int64_t(rows_per_block)*ggml_cuda_info().devices[device].nsm) {
++        rows_per_block = MMF_ROWS_PER_BLOCK_FEW; // the same sums from twice as many SMs
++    }
+ 
+     switch (src0->type) {
+         case GGML_TYPE_F32: {
+diff --git a/src/ggml-cuda/mmf.cuh b/src/ggml-cuda/mmf.cuh
+index 101c247..a31506a 100644
+--- a/src/ggml-cuda/mmf.cuh
++++ b/src/ggml-cuda/mmf.cuh
+@@ -4,10 +4,12 @@
+ #include "mma.cuh"
+ #include "mmid.cuh"
+ #include "convert.cuh"
++#include "unary.cuh"
+ 
+ using namespace ggml_cuda_mma;
+ 
+ #define MMF_ROWS_PER_BLOCK 32
++#define MMF_ROWS_PER_BLOCK_FEW 16 // NVIDIA, matrices with less than 32 rows per SM
+ #define MMF_ROWS_PER_BLOCK_CDNA 64
+ 
+ static __forceinline__ int64_t mmf_get_max_block_size(int cc) {
+@@ -35,6 +37,7 @@ static constexpr __device__ int mmf_get_padding() {
+ }
+ 
+ struct mmf_ids_data {
++    ggml_cuda_mm_epilogue epilogue;
+     const int32_t * ids_src_compact = nullptr;
+     const int32_t * ids_dst_compact = nullptr;
+     const ggml_cuda_mm_id_tile_spec * tile_spec_dev = nullptr;
+@@ -43,7 +46,8 @@ struct mmf_ids_data {
+     int sis1 = 0;
+ };
+ 
+-void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst);
++void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
++        const ggml_cuda_mm_epilogue * epilogue = nullptr);
+ 
+ bool ggml_cuda_should_use_mmf(enum ggml_type type, int cc, int warp_size, const int64_t * scr0_ne, const size_t * src0_nb, const int src1_ncols, bool mul_mat_id);
+ 
+@@ -53,7 +57,8 @@ static __global__ void mul_mat_f(
+         const T * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
+         const int ncols, const int stride_row, const int stride_col_y, const int stride_col_dst,
+         const int channel_ratio, const int stride_channel_x, const int stride_channel_y, const int stride_channel_dst,
+-        const int sample_ratio, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst) {
++        const int sample_ratio, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst,
++        const ggml_cuda_mm_epilogue epilogue) {
+ // TODO: handle this in a consistent and simpler way after AMD MFMA support has been added
+ #if defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
+ #if defined(AMD_WMMA_AVAILABLE)
+@@ -73,7 +78,7 @@ static __global__ void mul_mat_f(
+     typedef tile< 8, 4, T,     DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
+     typedef tile<32, 8, float, DATA_LAYOUT_I_MAJOR>          tile_C;
+ #else
+-    if constexpr (rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
++    if constexpr (rows_per_block != MMF_ROWS_PER_BLOCK && rows_per_block != MMF_ROWS_PER_BLOCK_FEW) {NO_DEVICE_CODE;} else {
+     typedef tile<16, 8, T>     tile_A;
+     typedef tile<8,  8, T>     tile_B;
+     typedef tile<16, 8, float> tile_C;
+@@ -110,14 +115,47 @@ static __global__ void mul_mat_f(
+ 
+     T * tile_xy = (T *) data_mmv + threadIdx.y*(tile_A::I * tile_k_padded);
+ 
++    // The values of one iteration are all requested before the first of them is used, and those of the next iteration
++    // while this one is computed: with few rows only some SMs have work, and waiting for each tile left the memory idle.
++    struct tile_vals {
++        T a[rows_per_block];
++        T b[ntB*tile_B::I];
++    };
++    const auto load = [&](tile_vals & v, const int col) {
++#pragma unroll
++        for (int i = 0; i < rows_per_block; ++i) {
++            v.a[i] = x[int64_t(i)*stride_row + col];
++        }
++#pragma unroll
++        for (int j = 0; j < ntB*tile_B::I; ++j) {
++            if constexpr (std::is_same_v<T, float>) {
++                v.b[j] = j < cols_per_block ? y[j*stride_col_y + col] : 0.0f;
++            } else if constexpr (std::is_same_v<T, half2> || std::is_same_v<T, nv_bfloat162>) {
++                v.b[j] = ggml_cuda_cast<T>(j < cols_per_block ? y2[j*stride_col_y + col] : make_float2(0.0f, 0.0f));
++            } else {
++                static_assert(std::is_same_v<T, void>, "unsupported type");
++            }
++        }
++    };
++
++    tile_vals next;
++    if (threadIdx.y*warp_size + threadIdx.x < ncols) {
++        load(next, threadIdx.y*warp_size + threadIdx.x);
++    }
++
+     for (int col = threadIdx.y*warp_size + threadIdx.x; col < ncols; col += nwarps*warp_size) {
++        const tile_vals cur = next;
++        if (col + nwarps*warp_size < ncols) {
++            load(next, col + nwarps*warp_size);
++        }
++
+         tile_A A[ntA][warp_size / tile_A::J];
+ #pragma unroll
+         for (int itA = 0; itA < ntA; ++itA) {
+             ggml_cuda_syncwarp();
+ #pragma unroll
+             for (int i = 0; i < tile_A::I; ++i) {
+-                tile_xy[i*tile_k_padded + threadIdx.x] = x[(itA*tile_A::I + i)*stride_row  + col];
++                tile_xy[i*tile_k_padded + threadIdx.x] = cur.a[itA*tile_A::I + i];
+             }
+             ggml_cuda_syncwarp();
+ #pragma unroll
+@@ -129,23 +167,9 @@ static __global__ void mul_mat_f(
+ #pragma unroll
+         for (int itB = 0; itB < ntB; ++itB) {
+             ggml_cuda_syncwarp();
+-            if constexpr (std::is_same_v<T, float>) {
+-#pragma unroll
+-                for (int j0 = 0; j0 < tile_B::I; ++j0) {
+-                    const int j = j0 + itB*tile_B::I;
+-
+-                    tile_xy[j0*tile_k_padded + threadIdx.x] = j < cols_per_block ? y[j*stride_col_y + col] : 0.0f;
+-                }
+-            } else if constexpr (std::is_same_v<T, half2> || std::is_same_v<T, nv_bfloat162>) {
+ #pragma unroll
+-                for (int j0 = 0; j0 < tile_B::I; ++j0) {
+-                    const int j = j0 + itB*tile_B::I;
+-
+-                    const float2 tmp = j < cols_per_block ? y2[j*stride_col_y + col] : make_float2(0.0f, 0.0f);
+-                    tile_xy[j0*tile_k_padded + threadIdx.x] = ggml_cuda_cast<T>(tmp);
+-                }
+-            } else {
+-                static_assert(std::is_same_v<T, void>, "unsupported type");
++            for (int j0 = 0; j0 < tile_B::I; ++j0) {
++                tile_xy[j0*tile_k_padded + threadIdx.x] = cur.b[itB*tile_B::I + j0];
+             }
+             ggml_cuda_syncwarp();
+ #pragma unroll
+@@ -187,6 +211,10 @@ static __global__ void mul_mat_f(
+         ggml_cuda_syncwarp();
+     }
+ 
++    if (threadIdx.x >= rows_per_block) {
++        return;
++    }
++
+ #pragma unroll
+     for (int j0 = 0; j0 < cols_per_block; j0 += nwarps) {
+         const int j = j0 + threadIdx.y;
+@@ -195,8 +223,8 @@ static __global__ void mul_mat_f(
+             return;
+         }
+ 
+-        float sum[rows_per_block/warp_size] = {0.0f};
+-        static_assert((rows_per_block % warp_size) == 0, "rows_per_block must be a multiple of warp_size.");
++        float sum[(rows_per_block + warp_size - 1)/warp_size] = {0.0f};
++        static_assert((rows_per_block % warp_size) == 0 || rows_per_block < warp_size, "rows_per_block must be a multiple of warp_size.");
+ #pragma unroll
+         for (int i0 = 0; i0 < nwarps*rows_per_block; i0 += rows_per_block) {
+ #pragma unroll
+@@ -209,7 +237,8 @@ static __global__ void mul_mat_f(
+ 
+ #pragma unroll
+         for (int i0 = 0; i0 < sizeof(sum)/sizeof(sum[0]); ++i0) {
+-            dst[j*stride_col_dst + row0 + i0*warp_size + threadIdx.x] = sum[i0];
++            const int row = row0 + i0*warp_size + threadIdx.x;
++            dst[j*stride_col_dst + row] = epilogue.apply(sum[i0], row);
+         }
+     }
+     }
+@@ -217,7 +246,7 @@ static __global__ void mul_mat_f(
+     GGML_UNUSED_VARS(x, y, dst,
+         ncols, stride_row, stride_col_y, stride_col_dst,
+         channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
+-        sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst);
++        sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, epilogue);
+     NO_DEVICE_CODE;
+ #endif // defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
+ }
+@@ -536,7 +565,7 @@ static inline void mul_mat_f_switch_ids(
+         mul_mat_f<T, rows_per_block, cols_per_block, nwarps><<<block_nums, block_dims, nbytes_shared_total, stream>>>
+             (x, y, dst, ncols_x, stride_row, stride_col_y, stride_col_dst,
+              channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
+-             sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst);
++             sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_data ? ids_data->epilogue : ggml_cuda_mm_epilogue{});
+     }
+ }
+ 
+@@ -751,6 +780,12 @@ static void mul_mat_f_switch_rows_per_block(
+         const int64_t nsamples_dst, const int64_t stride_sample_x, const int64_t stride_sample_y, const int64_t stride_sample_dst,
+         cudaStream_t stream, const mmf_ids_data * ids_data) {
+     switch (rows_per_block) {
++        case MMF_ROWS_PER_BLOCK_FEW: {
++            mul_mat_f_switch_cols_per_block<T, MMF_ROWS_PER_BLOCK_FEW>(
++                x, y, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row, stride_col_y, stride_col_dst,
++                nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
++                nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, stream, ids_data);
++        } break;
+         case MMF_ROWS_PER_BLOCK: {
+             mul_mat_f_switch_cols_per_block<T, MMF_ROWS_PER_BLOCK>(
+                 x, y, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row, stride_col_y, stride_col_dst,
+@@ -779,6 +814,9 @@ static void mul_mat_f_switch_rows_per_block(
+ 
+ #if !defined(GGML_USE_MUSA)
+ #define DECL_MMF_CASE_EXTERN(ncols_dst) \
++    extern DECL_MMF_CASE_HELPER(float, MMF_ROWS_PER_BLOCK_FEW, ncols_dst) \
++    extern DECL_MMF_CASE_HELPER(half2, MMF_ROWS_PER_BLOCK_FEW, ncols_dst) \
++    extern DECL_MMF_CASE_HELPER(nv_bfloat162, MMF_ROWS_PER_BLOCK_FEW, ncols_dst) \
+     extern DECL_MMF_CASE_HELPER(float, MMF_ROWS_PER_BLOCK, ncols_dst) \
+     extern DECL_MMF_CASE_HELPER(half2, MMF_ROWS_PER_BLOCK, ncols_dst) \
+     extern DECL_MMF_CASE_HELPER(nv_bfloat162, MMF_ROWS_PER_BLOCK, ncols_dst) \
+@@ -787,6 +825,9 @@ static void mul_mat_f_switch_rows_per_block(
+     extern DECL_MMF_CASE_HELPER(nv_bfloat162, MMF_ROWS_PER_BLOCK_CDNA, ncols_dst)
+ 
+ #define DECL_MMF_CASE(ncols_dst) \
++    DECL_MMF_CASE_HELPER(float, MMF_ROWS_PER_BLOCK_FEW, ncols_dst) \
++    DECL_MMF_CASE_HELPER(half2, MMF_ROWS_PER_BLOCK_FEW, ncols_dst) \
++    DECL_MMF_CASE_HELPER(nv_bfloat162, MMF_ROWS_PER_BLOCK_FEW, ncols_dst) \
+     DECL_MMF_CASE_HELPER(float, MMF_ROWS_PER_BLOCK, ncols_dst) \
+     DECL_MMF_CASE_HELPER(half2, MMF_ROWS_PER_BLOCK, ncols_dst) \
+     DECL_MMF_CASE_HELPER(nv_bfloat162, MMF_ROWS_PER_BLOCK, ncols_dst) \
+diff --git a/src/ggml-cuda/mmvf.cu b/src/ggml-cuda/mmvf.cu
+index 600c92a..e854e56 100644
+--- a/src/ggml-cuda/mmvf.cu
++++ b/src/ggml-cuda/mmvf.cu
+@@ -13,6 +13,29 @@ static __device__ __forceinline__ float2 mmvf_load_fp8x2(const ggml_fp8_e4m3_t *
+ #endif
+ }
+ 
++// A row's next 4 values, requested together: a thread that waits for each value leaves the memory idle.
++template <typename V, int step>
++struct mmvf_ahead {
++    V v[4];
++    int n = 0;
++
++    __device__ __forceinline__ V get(const V * x, const int col, const int ncols) {
++        if (n++ % 4 == 0) {
++#pragma unroll
++            for (int k = 0; k < 4; ++k) {
++                if (col + k*step < ncols) {
++                    v[k] = x[col + k*step];
++                }
++            }
++        }
++        const V ret = v[0];
++        v[0] = v[1];
++        v[1] = v[2];
++        v[2] = v[3];
++        return ret;
++    }
++};
++
+ template <typename T, typename type_acc, int ncols_dst, int block_size, bool has_fusion = false, bool is_multi_token_id = false,
+     typename T_y = float>
+ static __global__ void mul_mat_vec_f(
+@@ -128,15 +151,18 @@ static __global__ void mul_mat_vec_f(
+     float * buf_iw = (float *) data_mmv;
+     [[maybe_unused]] float * buf_iw_gate = nullptr;
+     if constexpr (has_fusion) {
+-        buf_iw_gate = (float *) (data_mmv + warp_size*sizeof(float));
++        buf_iw_gate = (float *) (data_mmv + ncols_dst*warp_size*sizeof(float));
+     }
+ 
+     if (block_size > warp_size) {
+         if (tid < warp_size) {
+-            buf_iw[tid] = 0.0f;
+-            if constexpr (has_fusion) {
+-                if (use_gate) {
+-                    buf_iw_gate[tid] = 0.0f;
++#pragma unroll
++            for (int j = 0; j < ncols_dst; ++j) {
++                buf_iw[j*warp_size + tid] = 0.0f;
++                if constexpr (has_fusion) {
++                    if (use_gate) {
++                        buf_iw_gate[j*warp_size + tid] = 0.0f;
++                    }
+                 }
+             }
+         }
+@@ -162,8 +188,9 @@ static __global__ void mul_mat_vec_f(
+             }
+         }
+ 
++        mmvf_ahead<float2, block_size> ahead;
+         for (int col2 = tid; col2 < ncols2; col2 += block_size) {
+-            const float2 tmpx = x2[col2];
++            const float2 tmpx = ahead.get(x2, col2, ncols2);
+             float2 tmpx_gate = make_float2(0.0f, 0.0f);
+             if constexpr (has_fusion) {
+                 if (use_gate) {
+@@ -196,8 +223,9 @@ static __global__ void mul_mat_vec_f(
+         }
+ 
+         if (std::is_same_v<type_acc, float>) {
++            mmvf_ahead<half2, block_size> ahead;
+             for (int col2 = tid; col2 < ncols2; col2 += block_size) {
+-                const float2 tmpx = __half22float2(x2[col2]);
++                const float2 tmpx = __half22float2(ahead.get(x2, col2, ncols2));
+                 float2 tmpx_gate = make_float2(0.0f, 0.0f);
+                 if constexpr (has_fusion) {
+                     if (use_gate) {
+@@ -223,8 +251,9 @@ static __global__ void mul_mat_vec_f(
+             half2 sumh2[ncols_dst] = {{0.0f, 0.0f}};
+             half2 sumh2_gate[ncols_dst] = {{0.0f, 0.0f}};
+ 
++            mmvf_ahead<half2, block_size> ahead;
+             for (int col2 = tid; col2 < ncols2; col2 += block_size) {
+-                const half2 tmpx = x2[col2];
++                const half2 tmpx = ahead.get(x2, col2, ncols2);
+                 half2 tmpx_gate = make_half2(0.0f, 0.0f);
+                 if constexpr (has_fusion) {
+                     if (use_gate) {
+@@ -306,8 +335,9 @@ static __global__ void mul_mat_vec_f(
+                 gate_x2 = (const nv_bfloat162 *) gate_x;
+             }
+         }
++        mmvf_ahead<nv_bfloat162, block_size> ahead;
+         for (int col2 = tid; col2 < ncols2; col2 += block_size) {
+-            const nv_bfloat162 tmpx = x2[col2];
++            const nv_bfloat162 tmpx = ahead.get(x2, col2, ncols2);
+             [[maybe_unused]] nv_bfloat162 tmpx_gate;
+             if constexpr (has_fusion) {
+                 if (use_gate) {
+@@ -366,30 +396,31 @@ static __global__ void mul_mat_vec_f(
+             }
+         }
+ 
+-        if (block_size > warp_size) {
+-            // one write per warp
+-            if (tid % warp_size == 0) {
+-                buf_iw[tid/warp_size] = sumf[j];
+-                if constexpr (has_fusion) {
+-                    if (use_gate) {
+-                        buf_iw_gate[tid/warp_size] = sumf_gate[j];
+-                    }
+-                }
+-            }
+-            __syncthreads();
+-            if (tid < warp_size) {
+-                sumf[j] = buf_iw[tid];
+-                sumf[j] = warp_reduce_sum<warp_size, ncols_dst == 1>(sumf[j]);
+-                if constexpr (has_fusion) {
+-                    if (use_gate) {
+-                        sumf_gate[j] = buf_iw_gate[tid];
+-                        sumf_gate[j] = warp_reduce_sum<warp_size, ncols_dst == 1>(sumf_gate[j]);
+-                    }
++        // one write per warp
++        if (block_size > warp_size && tid % warp_size == 0) {
++            buf_iw[j*warp_size + tid/warp_size] = sumf[j];
++            if constexpr (has_fusion) {
++                if (use_gate) {
++                    buf_iw_gate[j*warp_size + tid/warp_size] = sumf_gate[j];
+                 }
+             }
++        }
++    }
+ 
+-            if (j < ncols_dst) {
+-                __syncthreads();
++    if (block_size > warp_size) {
++        __syncthreads();
++        if (tid >= warp_size) {
++            return;
++        }
++#pragma unroll
++        for (int j = 0; j < ncols_dst; ++j) {
++            sumf[j] = buf_iw[j*warp_size + tid];
++            sumf[j] = warp_reduce_sum<warp_size, ncols_dst == 1>(sumf[j]);
++            if constexpr (has_fusion) {
++                if (use_gate) {
++                    sumf_gate[j] = buf_iw_gate[j*warp_size + tid];
++                    sumf_gate[j] = warp_reduce_sum<warp_size, ncols_dst == 1>(sumf_gate[j]);
++                }
+             }
+         }
+     }
+@@ -516,7 +547,7 @@ void launch_mul_mat_vec_f_cuda(
+ 
+     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr;
+ 
+-    const int nbytes_shared = warp_size*sizeof(float) + (has_fusion ? warp_size*sizeof(float) : 0);
++    const int nbytes_shared = ncols_dst*warp_size*sizeof(float)*(has_fusion ? 2 : 1);
+     const dim3 block_nums(nrows, nchannels_dst, nsamples_or_ntokens);
+     const dim3 block_dims(block_size_best, 1, 1);
+     switch (block_size_best) {
+diff --git a/src/ggml-cuda/unary.cuh b/src/ggml-cuda/unary.cuh
+index c6ffdb9..c31ebfd 100644
+--- a/src/ggml-cuda/unary.cuh
++++ b/src/ggml-cuda/unary.cuh
+@@ -106,6 +106,25 @@ __device__ __forceinline__ float ggml_cuda_op_gelu_single(float x) {
+     return 0.5f * x * (1.0f + tanhf(SQRT_2_OVER_PI * x * (1.0f + GELU_COEF_A * x * x)));
+ }
+ 
++// what follows a matrix product in its last kernel: x -> gelu(scale*(x + bias) + scale_bias), each part optional
++struct ggml_cuda_mm_epilogue {
++    const float * bias = nullptr; // one value per row of the weights
++    bool  has_scale  = false;
++    bool  gelu       = false;
++    float scale      = 1.0f;
++    float scale_bias = 0.0f;
++
++    __device__ __forceinline__ float apply(float x, const int row) const {
++        if (bias) {
++            x += bias[row];
++        }
++        if (has_scale) {
++            x = scale*x + scale_bias;
++        }
++        return gelu ? ggml_cuda_op_gelu_single(x) : x;
++    }
++};
++
+ __device__ __forceinline__ float ggml_cuda_op_swiglu_oai_single(float x, float g, float alpha = 1.702f, float limit = 7.0f) {
+     x = fminf(x, limit);
+     g = fmaxf(fminf(g, limit), -limit);
