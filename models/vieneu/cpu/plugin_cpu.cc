@@ -14,6 +14,7 @@
 // model.json, sea_g2p.bin, tokenizer.json (tools/build_pack.sh writes it with manifest.json).
 // Options (options_json, all optional): lm_cpus "0-4", worker_cpus "6-10", max_rows 16, max_pos 1024, leadin 4,
 // block 8, frame_cap 300, workers 64, solo_codec_threads 4, max_chars 256, min_chunk_chars 20, watermark true,
+// warmup false (true synthesizes a short phrase before the model is ready),
 // sea_g2p_bin "<pack>/sea_g2p.bin" and perth "<pack>/perth.vcpk" (paths to a shared copy outside the pack; the
 // manifest check hashes the named copy).
 #if defined(_WIN32)
@@ -575,8 +576,8 @@ class VieneuCpu final : public vc::ModelInstance {
     if (!lm_) return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("LM: ") + vcvn_last_error(), "pack");
     if (opt_.solo_codec_threads > 1) solo_ = std::make_unique<PoolPar>(opt_.solo_codec_threads, worker_cpus_);
     host_bytes_ = lmpack_.bytes() + codec_->weight_bytes();
-    // warm-up (first touch of every weight page), as the initial server
-    {
+    // Off by default: synthesizing at load costs seconds, and the first request is as fast without it.
+    if (o.bool_or("warmup", false)) {
       std::vector<float> pcm;
       Status st = synth_collect("Xin chào.", &pcm);
       if (!st.ok()) return Status::Error(MM_ERR_INTERNAL, "warm-up failed: " + st.message);
