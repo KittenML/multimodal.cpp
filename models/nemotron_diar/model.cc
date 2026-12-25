@@ -212,6 +212,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
             try {
               w_->packed16[i] = mm_diar::pack_bf16(static_cast<const uint16_t*>(l.w->data), narrow[i].in, narrow[i].out,
                                                    l.b ? static_cast<const float*>(l.b->data) : nullptr);
+              pack_->release(l.w->data, ggml_nbytes(l.w));  // at once: the file's pages and the copy add up
             } catch (const std::bad_alloc&) {
               full = true;
             }
@@ -222,10 +223,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
         work();
         for (std::thread& helper : helpers) helper.join();
         if (full) throw std::bad_alloc();
-        for (size_t i = 0; i < narrow.size(); ++i) {
-          narrow[i].l->cpu16 = &w_->packed16[i];
-          pack_->release(narrow[i].l->w->data, ggml_nbytes(narrow[i].l->w));
-        }
+        for (size_t i = 0; i < narrow.size(); ++i) narrow[i].l->cpu16 = &w_->packed16[i];
 #endif
       }
     }
