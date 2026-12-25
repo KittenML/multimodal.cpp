@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, or Windows x86-64 CPU.
+Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, Windows x86-64 CPU or an Android phone.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' --voice 'Hải Đăng' -o speech.wav
@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-The Linux CPU pack accepts Vietnamese and English in the same prompt.
+The CPU pack on Linux and Android accepts Vietnamese and English in the same prompt.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào. Today is a good day.' --voice 'Hải Đăng' -o speech.wav
@@ -58,7 +58,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Expression tags
 
-Put cues such as `[cười]` in the text on Linux CPU.
+Put cues such as `[cười]` in the text on a Linux or Android CPU.
 
 ```sh
 multimodal run vieneu-v3-turbo '[cười] Xin chào.' --voice 'Hải Đăng' -o speech.wav
@@ -73,7 +73,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-On Linux CPU, request raw 48 kHz PCM as the model generates speech.
+On a Linux or Android CPU, request raw 48 kHz PCM as the model generates speech.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào. Hôm nay trời rất đẹp.' --voice 'Hải Đăng' --stream -o speech.pcm
@@ -92,6 +92,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-The Linux x86-64 CPU pack uses dynamic `int8` acoustic weights. CUDA and ROCm use `bf16`. Peak memory depends on the backend and text length.
+The CPU pack uses dynamic `int8` acoustic weights. CUDA and ROCm use `bf16`. Peak memory depends on the backend and text length.
 
-The CPU pack runs on x86-64 Linux and Windows, and the GPU packs on Linux. On Arm64 (macOS, Linux and Android), `multimodal` refuses VieNeu before it downloads anything.
+The CPU pack runs on x86-64 Linux and Windows and on Android phones, and the GPU packs on Linux. On Arm64 macOS and Linux, `multimodal` refuses VieNeu before it downloads anything.

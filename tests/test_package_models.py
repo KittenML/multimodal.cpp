@@ -575,7 +575,6 @@ GAPS = {
     ("android-arm64", "qwen-image-2.1-turbo", "q8_0"),
     ("android-arm64", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),
 
     ("android-arm64", "wespeaker-resnet34-lm", "f32"),

@@ -1,14 +1,19 @@
 // Native Perth implicit watermarker (see perth.h for the exact pipeline it reproduces).
 #include "perth.h"
 
+#if defined(__aarch64__)
+#include "../../../kernels/cpu/vieneu/vn_avx2_neon.h"
+#else
 #include <immintrin.h>
 #include <soxr.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstring>
 #include <numbers>
+#include <numeric>
 
 #include "vcpk.h"
 
@@ -65,6 +70,7 @@ const std::vector<float>& hann() {
   return w;
 }
 
+#if !defined(__aarch64__)
 // librosa.resample(..., res_type='soxr_hq') on float32 mono: python-soxr divide_proc (SOXR_HQ, 1 thread,
 // float32 interleaved I/O, process + flush) followed by librosa.util.fix_length(ceil(n * out / in)).
 bool resample(const float* in, size_t n, double ir, double orr, std::vector<float>& out, std::string* err) {
@@ -93,6 +99,47 @@ bool resample(const float* in, size_t n, double ir, double orr, std::vector<floa
   out.resize(want, 0.f);  // fix_length: trim or zero-pad
   return true;
 }
+#else
+double bessel_i0(double x) {
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 32; ++k) {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+  }
+  return sum;
+}
+
+// The Arm builds have no libsoxr: the same linear-phase Kaiser-windowed sinc polyphase resampler as the watermarker of
+// the GGML TTS models (models/ggml_tts/perth.cc), with librosa's output length, ceil(n * out / in).
+bool resample(const float* x, size_t n, double ir, double orr, std::vector<float>& y, std::string*) {
+  const int g = std::gcd(int(ir), int(orr)), up = int(orr) / g, down = int(ir) / g;
+  const double rolloff = 0.95, beta = 9.0;
+  const int zc = 32;
+  const double a = (up >= down ? 1.0 : double(up) / down) * rolloff, i0b = bessel_i0(beta);
+  const int nh = int(std::ceil(zc / a));
+  std::vector<std::vector<float>> taps(up, std::vector<float>(2 * nh));
+  for (int p = 0; p < up; ++p) {
+    for (int k = -nh + 1; k <= nh; ++k) {
+      const double d = k - double(p) / up, u = d / (nh + 1), sx = a * d;
+      const double sinc = std::fabs(sx) < 1e-12 ? 1.0 : std::sin(std::numbers::pi * sx) / (std::numbers::pi * sx);
+      taps[p][k + nh - 1] =
+          std::fabs(u) < 1.0 ? float(a * sinc * bessel_i0(beta * std::sqrt(1.0 - u * u)) / i0b) : 0.f;
+    }
+  }
+  y.assign(size_t(std::ceil(double(n) * orr / ir)), 0.f);
+  for (size_t m = 0; m < y.size(); ++m) {
+    const int64_t num = int64_t(m) * down, base = num / up;
+    const float* h = taps[size_t(num % up)].data();
+    double acc = 0.0;
+    for (int k = -nh + 1; k <= nh; ++k) {
+      const int64_t i = base + k;
+      if (i >= 0 && i < int64_t(n)) acc += double(x[i]) * h[k + nh - 1];
+    }
+    y[m] = float(acc);
+  }
+  return true;
+}
+#endif
 
 struct ConvLayer {
   int cin = 0, cout = 0, k = 0;
