@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,73 @@ PACKAGES = {
     "windows-x64-cuda": "windows",
     "android-arm64": "android-arm64",
 }
+
+
+# A package's GPUs in slot order, as their compute capability or architecture. GATED runs on the newer ones only.
+CARDS = {
+    "linux-x64-cuda": (["6.1"], ["8.9"], ["6.1", "8.9"], ["8.9", "6.1"], ["6.1", "7.5"]),
+    "linux-x64-rocm": (["gfx1030"], ["gfx1100"], ["gfx1030", "gfx1100"]),
+}
+NEW_ENOUGH = {"8.9", "gfx1100"}
+GATED = "vieneu-v3-turbo"  # without its CPU precision
+# The tools that a package asks about its GPUs, for the cards in CARDS.
+TOOLS = {
+    "cuda": ("nvidia-smi", """import sys
+for slot, capability in enumerate(CARDS):
+    card = {"uuid": f"GPU-{slot}", "compute_cap": capability, "name": "GPU", "memory.total": "8192", "memory.free": "8000"}
+    print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
+"""),
+    "rocm": ("rocminfo", """for architecture in CARDS:
+    print("  Name:    " + architecture)
+"""),
+}
+
+
+def stand_in(folder, name, script):
+    """A program on the PATH, ahead of any real one."""
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(script)
+    (folder / name).chmod(0o700)
+    return {"PATH": str(folder) + os.pathsep + os.environ["PATH"]}
+
+
+def check_cards(executable, catalog, env, temp):
+    """With GPUs that answer: GATED is available when one of them is new enough, and `pull` takes it on that one."""
+    backend = env["MULTIMODAL_TEST_BACKEND"]
+    gated = temp / "catalog"
+    shutil.copytree(catalog, gated, dirs_exist_ok=True)
+    manifest = json.loads((gated / f"{GATED}.json").read_text(encoding="utf-8"))
+    manifest["precisions"] = {"bf16": manifest["precisions"]["bf16"]}
+    (gated / f"{GATED}.json").write_text(json.dumps(manifest), encoding="utf-8")
+    env = dict(env, MULTIMODAL_CATALOG_DIR=str(gated))
+    env.pop("CUDA_VISIBLE_DEVICES", None)
+
+    def run(*args, timeout=30):
+        return subprocess.run([str(executable), *args], env=env, capture_output=True, text=True, timeout=timeout,
+                              check=False)
+
+    def status():
+        listed = run("list", "--all", timeout=45)
+        assert listed.returncode == 0, listed
+        return next(re.split(r"\s{2,}", line)[-1] for line in listed.stdout.splitlines() if line.startswith(GATED))
+
+    name, script = TOOLS[backend]
+    for cards in CARDS[f"linux-x64-{backend}"]:
+        env.update(stand_in(temp / "bin", name, f"#!{sys.executable}\nCARDS = {cards}\n{script}"),
+                   MULTIMODAL_TEST_CUDA_ORDER=",".join(f"GPU-{slot}" for slot in range(len(cards))))  # as the driver
+        fits = [card in NEW_ENOUGH for card in cards]
+        assert status() == ("available" if any(fits) else "other platforms"), (cards, status())
+        # With no --device, pull goes to the first GPU.
+        for device, fit in [((), fits[0]), *((("--device", f"{backend}:{i}"), fit) for i, fit in enumerate(fits))]:
+            result = run("pull", GATED, *device)
+            assert (result.returncode != 2) == fit, (cards, device, result)
+        print(f"checked {backend} cards {', '.join(cards)}")
+
+    if backend == "cuda":  # a driver tool that never answers is left behind, and the card counts as too old
+        stand_in(temp / "bin", name, "#!/bin/sh\nexec sleep 60\n")
+        del env["MULTIMODAL_TEST_CUDA_ORDER"]  # the driver follows nvidia-smi: no answer, no cards
+        assert status() == "other platforms"
+        print(f"checked a {name} that hangs")
 
 
 class NoFiles(http.server.BaseHTTPRequestHandler):
@@ -104,6 +172,10 @@ def main(executable, catalog):
                     wrong.append(f"{package}: {model} is listed '{status}', "
                                  + (f"and pull accepts {taken}" if taken else "and pull refuses it"))
             print(f"checked {package}: {len(statuses[package])} models")
+            # The stand-ins are scripts, and a real Radeon would answer in place of rocminfo.
+            if os.name != "nt" and (package == "linux-x64-cuda" or (
+                    package == "linux-x64-rocm" and sys.platform == "linux" and not Path("/dev/kfd").exists())):
+                check_cards(executable, Path(catalog).resolve(), env, Path(temp) / f"cards-{backend}")
     server.shutdown()
     assert not wrong, "\n".join(wrong)
     # Agreement alone would pass if both refused everything.

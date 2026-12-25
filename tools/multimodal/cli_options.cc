@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -26,11 +28,15 @@
 #include <utility>
 
 #if defined(_WIN32)
+#include <io.h>
 #include <windows.h>
-#elif defined(__APPLE__)
-#include <sys/sysctl.h>
+#include <thread>
 #else
+#include <poll.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #endif
 
 #ifdef __linux__
@@ -201,21 +207,44 @@ std::string build_backend() {
   return MM_BUILD_BACKEND;
 }
 
+// What a driver tool prints, or "" when it fails. One that hangs is left behind after 10 s, so that `list` and `serve`
+// go on: closing its pipe would wait for it.
 std::string command_output(std::string command) {
 #ifdef _WIN32
   command += " 2>NUL";
   auto* pipe = _popen(command.c_str(), "r");
 #else
-  command += " 2>/dev/null";
+  command = "exec " + command + " 2>/dev/null";  // no shell stays behind, holding this program's stderr
   auto* pipe = popen(command.c_str(), "r");
 #endif
   if (!pipe) return {};
   std::string output;
-  char line[512];
-  while (std::fgets(line, sizeof(line), pipe)) output += line;
+  char block[512];
 #ifdef _WIN32
+  // An anonymous pipe cannot be waited on, so a second thread reads it, and is stopped when the time is up.
+  const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(pipe)));
+  std::thread reader([&] {
+    for (DWORD size = 0; ReadFile(handle, block, sizeof(block), &size, nullptr) && size;) output.append(block, size);
+  });
+  const auto thread = static_cast<HANDLE>(reader.native_handle());
+  const bool late = WaitForSingleObject(thread, 10'000) == WAIT_TIMEOUT;
+  while (late && WaitForSingleObject(thread, 10) == WAIT_TIMEOUT) CancelSynchronousIo(thread);
+  reader.join();
+  if (late) return {};
+  std::erase(output, '\r');  // the pipe was read underneath the text mode that drops them
   if (_pclose(pipe) != 0) return {};
 #else
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  for (pollfd ready{fileno(pipe), POLLIN, 0};;) {
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    const int found = left > 0 ? poll(&ready, 1, static_cast<int>(left)) : 0;
+    if (found < 0 && errno == EINTR) continue;
+    if (found <= 0) return {};
+    const auto size = read(ready.fd, block, sizeof(block));
+    if (size < 0 && errno == EINTR) continue;
+    if (size <= 0) break;
+    output.append(block, static_cast<std::size_t>(size));
+  }
   if (pclose(pipe) != 0) return {};
 #endif
   return output;
@@ -755,10 +784,22 @@ bool runs_on(const Precision& precision, const Device& device) {
 }
 
 bool runs_here(const Model& model, const Precision& precision, const std::string& phone) {
-  // Only the devices that pull and run take: this package's own, and the processor. A runner is found by name, so
+  // Only the devices that pull and run take: this package's GPUs, and the processor. A runner is found by name, so
   // asked about another package's GPU, runner_installed() would answer for this package's runner.
-  if (phone.empty())
-    return runs_on(precision, select_device(build_backend())) || runs_on(precision, select_device("cpu"));
+  if (phone.empty()) {
+    const auto build = build_backend();
+    if (runs_on(precision, select_device(build)) || runs_on(precision, select_device("cpu"))) return true;
+    // A GPU after the first can only answer differently about a requirement, so only then is it asked.
+    const bool cuda = build == "cuda" && precision.cuda_min_compute_capability.has_value();
+    const bool rocm = build == "rocm" && !precision.rocm_gfx.empty() &&
+                      !device_architecture(select_device(build)).gfx.empty();  // one that cannot be asked ends it
+    for (int index = 1; cuda || rocm; ++index) {
+      const auto gpu = select_device(build + ":" + std::to_string(index));
+      if (cuda ? index >= static_cast<int>(cuda_uuids().size()) : device_architecture(gpu).gfx.empty()) break;
+      if (runs_on(precision, gpu)) return true;
+    }
+    return false;
+  }
   const auto device = select_device(phone, &model, precision.tag);
   try {
     check_phone_precision(model, precision, device, model.id);

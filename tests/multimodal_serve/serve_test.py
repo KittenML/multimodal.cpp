@@ -5,6 +5,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -152,7 +154,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 configured="flux", mirror=False, gpus=False):
+                 configured="flux", mirror=False, gpus=False, old_card=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -182,6 +184,14 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
                                                "default_on": [], "cuda_min_compute_capability": [9, 0]}
+            path.write_text(json.dumps(manifest))
+        if old_card:  # the speech model with a precision for the processor, and one for cards newer than these two
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            manifest["precisions"] = {
+                "q8_0": {**usual, "backends": ["cuda"], "default_on": ["cuda"], "cuda_min_compute_capability": [9, 0]},
+                "small": {**usual, "aliases": [], "backends": ["cpu"], "default_on": ["cpu"]}}
             path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
@@ -1297,7 +1307,9 @@ def ws_frame(stream):
 def ws_send(conn, opcode, payload):
     mask = b"test"
     masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
-    conn.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
+    size = len(payload)
+    length = bytes([0x80 | size]) if size < 126 else bytes([0x80 | 126]) + size.to_bytes(2, "big")
+    conn.sendall(bytes([0x80 | opcode]) + length + mask + masked)
 
 
 @contextmanager
@@ -1785,6 +1797,78 @@ def page_off(router):
     assert "open " not in router.log.read_text()
 
 
+@contextmanager
+def in_browser(browser, url):
+    """The page in a headless browser. Yields a function that waits until an expression of JavaScript is truthy there,
+    and returns it (Chrome DevTools Protocol)."""
+    with tempfile.TemporaryDirectory(prefix="mm-page-", ignore_cleanup_errors=True) as profile:
+        tab = subprocess.Popen([browser, "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run",
+                                f"--user-data-dir={profile}", "--remote-debugging-port=0", url],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 60  # a shared build machine can take 20 s to start the browser
+            pages = []
+            while not pages:
+                assert time.monotonic() < deadline, "the browser did not open the page"
+                time.sleep(0.1)
+                try:
+                    port = int((Path(profile) / "DevToolsActivePort").read_text().split()[0])
+                    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                        conn.request("GET", "/json/list")
+                        pages = [t for t in json.loads(conn.getresponse().read()) if t["url"] == url]
+                except (OSError, IndexError, ValueError):
+                    pass
+            with ws_connect(SimpleNamespace(port=port), urlsplit(pages[0]["webSocketDebuggerUrl"]).path) as (conn, stream):
+                ids = itertools.count(1)
+
+                def until(expression):
+                    end = time.monotonic() + 30
+                    while True:
+                        ws_send(conn, 1, json.dumps({"id": next(ids), "method": "Runtime.evaluate",
+                                                     "params": {"expression": expression, "returnByValue": True}}).encode())
+                        result = json.loads(ws_frame(stream)[1])["result"]
+                        value = result["result"].get("value")
+                        if value and "exceptionDetails" not in result:
+                            return value
+                        assert time.monotonic() < end, (expression, result, until("document.body.innerText"))
+                        time.sleep(0.1)
+
+                yield until
+        finally:
+            tab.kill()
+            tab.wait()
+
+
+def page_old_card(router):
+    """A card too old for a model's GPU precision: the page still offers the model, on the processor."""
+    listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
+    assert (listed["device"], listed["devices"]) == ("cuda:0", ["cpu"]), listed
+    assert not any(precision["available"] for precision in listed["precisions"]), listed
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+        row = f"""document.querySelector('#rows [data-run-on="{VOICE}"]')?.closest("li")"""
+        text = until(f"{row}?.textContent")
+        assert "Choose Processor under Run on" in text and "Not for this device" not in text, text
+        # Search finds it before anything is chosen.
+        until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true})),
+                 !!document.querySelector("#go-to")""")
+        until(f"""(field => (field.value = "{VOICE}", field.dispatchEvent(new Event("input", {{bubbles: true}})),
+                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === "{VOICE}Download")))
+                   (document.querySelector("#go-to"))""")
+        # The list of models offers it, and picking it there puts it on the processor.
+        until("""location.hash = "create", document.querySelector("#c-model") && document.querySelector("#alert").textContent.includes(
+                 "Choose Processor under Run on, in Settings.")""")
+        picked = until(f"""(document.querySelector("#menu:popover-open [data-pick]") || document.querySelector("#c-model").click(),
+                           document.querySelector('#menu [data-pick="{VOICE}"] small')?.textContent)""")
+        assert picked == "Processor", picked
+        until(f"""(document.querySelector('#menu [data-pick="{VOICE}"]').click(), true)""")
+        until("""document.querySelector('#go[data-act="pull-go"]') && document.querySelector("#note").textContent.includes(
+                 "Run on is now Processor")""")
+        until(f"""location.hash = "models", !!document.querySelector('#rows [data-pull="{VOICE}:small"]')""")
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
@@ -1834,6 +1918,7 @@ def main():
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
+        "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
