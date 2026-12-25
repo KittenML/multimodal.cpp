@@ -286,7 +286,6 @@ GAPS = {
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q8_0"),
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
-    ("windows-x64-cpu", "indic-conformer-nemo-hi", "f32"),
 
     ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
@@ -349,7 +348,6 @@ GAPS = {
     ("windows-x64-cuda", "chatterbox-turbo-clone", "q8_0"),
     ("windows-x64-cuda", "chatterbox-turbo-clone", "q4_k"),
 
-    ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
 
     ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
     ("windows-x64-cuda", "moonshine-streaming-medium", "bf16"),
