@@ -2,7 +2,7 @@ diff --git a/ggml/src/ggml-cpu/kasr-arm-bf16.h b/ggml/src/ggml-cpu/kasr-arm-bf16
 new file mode 100644
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/kasr-arm-bf16.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,94 @@
 +// kitten: BF16 x BF16 products on 64-bit Arm. ggml has no Arm kernel for them: every product was a scalar loop.
 +#pragma once
 +
@@ -53,7 +53,7 @@ new file mode 100644
 +#endif
 +}
 +
-+// Chosen once from the CPU: BFDOT where it has FEAT_BF16, else the NEON kernel with F32 sums.
++// Chosen once: BFDOT where the CPU has FEAT_BF16 (Apple systems: not by default), else the NEON kernel with F32 sums.
 +// KITTEN_ASR_ARM_BF16 names another one.
 +inline const kasr_arm_bf16_kernel & kasr_arm_bf16_select() {
 +    static const kasr_arm_bf16_kernel kernel = [] {
@@ -62,7 +62,11 @@ new file mode 100644
 +        kasr_arm_bf16_kernel k = { 0, false, value != nullptr };
 +        if (!value) {
 +#if defined(KASR_ARM_AUTO)
++#if defined(__APPLE__)
++            k.dot  = 2; // Apple cores run the NEON kernel faster than BFDOT (M6: 0.59 s against 0.61 s for 10 s of speech)
++#else
 +            k.dot  = bf16 ? 3 : 2;
++#endif
 +            k.tile = true;
 +#endif
 +            return k;
