@@ -210,7 +210,7 @@ std::vector<std::pair<double, double>> speech_timestamps(std::span<const float> 
   return seconds;
 }
 
-std::vector<std::pair<double, double>> VoiceDetector::timestamps(std::span<const float> pcm) const {
+std::vector<std::pair<double, double>> VoiceDetector::timestamps(std::span<const float> pcm, float gain) const {
   State state;
   std::vector<float> probabilities;
   probabilities.reserve(pcm.size() / kWindow + 1);
@@ -218,6 +218,7 @@ std::vector<std::pair<double, double>> VoiceDetector::timestamps(std::span<const
   for (size_t at = 0; at < pcm.size(); at += kWindow) {
     window.fill(0);
     std::copy_n(pcm.begin() + ptrdiff_t(at), std::min(kWindow, pcm.size() - at), window.begin());
+    for (float& sample : window) sample *= gain;
     probabilities.push_back(probability(state, window));
   }
   return speech_timestamps(probabilities, pcm.size());

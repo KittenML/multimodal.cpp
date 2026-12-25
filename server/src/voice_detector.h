@@ -34,8 +34,8 @@ class VoiceDetector {
   // `pauses` gets all the stretches without a voice, however short.
   std::vector<AudioPiece> speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses = nullptr) const;
 
-  // The stretches with speech as speech_timestamps gives them.
-  std::vector<std::pair<double, double>> timestamps(std::span<const float> pcm) const;
+  // The stretches with speech as speech_timestamps gives them, with the samples multiplied by `gain` first.
+  std::vector<std::pair<double, double>> timestamps(std::span<const float> pcm, float gain = 1) const;
 
  private:
   struct Layer {

@@ -446,8 +446,9 @@ class VcBackend final : public Backend {
     if (wespeaker && p.vad.value_or(false)) {
       if (!p.detector || p.sample_rate != 16000)
         return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "vad is not available here", "vad");
+      // There it hands Silero the 16-bit sample values, not ones in [-1, 1], which finds more of a quiet voice.
       std::vector<float> spoken;
-      for (const auto& [from, to] : p.detector->timestamps(p.pcm))
+      for (const auto& [from, to] : p.detector->timestamps(p.pcm, 32768.f))
         spoken.insert(spoken.end(), p.pcm.begin() + static_cast<ptrdiff_t>(from * 16000),
                       p.pcm.begin() + std::min(static_cast<ptrdiff_t>(to * 16000), std::ssize(p.pcm)));
       if (spoken.empty())
