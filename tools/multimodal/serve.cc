@@ -1931,6 +1931,30 @@ public:
     std::shared_ptr<void> lease;
 };
 
+#ifdef _WIN32
+// A runner listens on this machine, so a blocking connect completes at once. cpp-httplib connects without blocking and
+// waits in WSAPoll, which in the router reports the connection only at a later clock tick: about 10 ms a request.
+socket_t connect_local(int port) {
+    const socket_t socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (socket == INVALID_SOCKET) return socket;
+    const int on = 1;
+    const DWORD wait_ms = 30000;  // cpp-httplib's read and write timeouts, as open_runner gave it before
+    setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof(wait_ms));
+    setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof(wait_ms));
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(static_cast<u_short>(port));
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) {
+        closesocket(socket);
+        return INVALID_SOCKET;
+    }
+    return socket;
+}
+#endif
+
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
                                               int port, httplib::Response& response, bool websocket) {
     if (!forward.target.starts_with("/") || std::any_of(forward.target.begin(), forward.target.end(),
@@ -1938,9 +1962,13 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
+#ifdef _WIN32
+    const auto socket = connect_local(port);
+#else
     httplib::Error connect_error;
     const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
                                                   2, 0, 30, 0, 30, 0, "", connect_error);
+#endif
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
                        "Check the runner log and retry.", "runner_unavailable");
