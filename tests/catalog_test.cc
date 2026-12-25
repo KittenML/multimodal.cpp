@@ -517,8 +517,8 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
-            "VieNeu GPU packs should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
+            "VieNeu BF16 should be offered on Linux x86-64 only");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {

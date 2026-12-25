@@ -35,7 +35,6 @@ GAPS = {
     ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
 
-    ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("linux-x64-rocm", "ast-audioset", "q8_0"),
 
