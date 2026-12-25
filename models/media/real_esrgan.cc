@@ -486,6 +486,21 @@ std::vector<float> take(const std::vector<float>& in, int stride, int x, int y, 
 }  // namespace
 
 SrImage RealEsrgan::upscale(const SrImage& input, const SrOptions& options, const std::function<bool()>& cancelled) {
+  if (options.repeats < 1 || options.repeats > 4) throw std::invalid_argument("repeats must be from 1 to 4");
+  SrOptions each = options;
+  each.outscale = 0;
+  SrImage between;
+  const SrImage* from = &input;
+  for (int i = 1; i < options.repeats; ++i) {
+    between = pass(*from, each, cancelled);
+    from = &between;
+  }
+  // outscale is the size of the final result against the first input; a scale of 2 or 4 divides it exactly
+  if (options.outscale > 0) each.outscale = options.outscale / std::pow(impl_->net.scale, options.repeats - 1);
+  return pass(*from, each, cancelled);
+}
+
+SrImage RealEsrgan::pass(const SrImage& input, const SrOptions& options, const std::function<bool()>& cancelled) {
   const int scale = impl_->net.scale;
   const int width = input.width, height = input.height, channels = input.channels;
   const size_t pixels = size_t(width) * height;

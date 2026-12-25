@@ -12,6 +12,13 @@ multimodal run real-esrgan pictures/ -o results/     # every picture in a folder
 multimodal run real-esr-animevideov3 clip.mp4        # writes clip_out.mp4
 ```
 
+To upscale the picture an image model makes, name the upscaler in its run. `outscale`, `tile` and `repeats` then apply to
+the upscaler:
+
+```sh
+multimodal run z-image 'A red fox in fresh snow' --set upscaler=real-esrgan -o fox.png
+```
+
 ```sh
 multimodal serve
 curl -fsS http://127.0.0.1:8000/v1/images/upscale \
@@ -41,10 +48,11 @@ Give a setting with `--set name=value`, or as a field of the request.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `outscale` | the model's scale | size of the result relative to the input, for example 3.5 |
+| `outscale` | the model's scale, once per repeat | size of the result relative to the input, for example 3.5 |
 | `tile` | 0 (off) | upscale in tiles of this side, for large pictures on a small GPU |
 | `tile_pad` | 10 | overlap around each tile |
 | `pre_pad` | 0 | reflected border added before upscaling |
+| `repeats` | 1 | run the model this many times, up to 4; each run multiplies the size |
 | `alpha_upsampler` | `realesrgan` | how transparency is upscaled: `realesrgan` or `bicubic` |
 | `denoise_strength` | 0.5 | `real-esr-general-x4v3` only: 0 keeps noise, 1 removes it |
 | `fps` | 0 | videos: output frame rate; 0 keeps the input's |

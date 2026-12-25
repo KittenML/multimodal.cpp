@@ -43,7 +43,6 @@
     "outscale": {
       "type": "float",
       "server": "outscale",
-      "default": 4,
       "min": 0.1,
       "max": 16
     },
@@ -67,6 +66,13 @@
       "default": 0,
       "min": 0,
       "max": 1024
+    },
+    "repeats": {
+      "type": "int",
+      "server": "repeats",
+      "default": 1,
+      "min": 1,
+      "max": 4
     },
     "alpha_upsampler": {
       "type": "string",

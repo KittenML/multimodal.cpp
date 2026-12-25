@@ -1001,8 +1001,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // Also with --quiet: without its seed, a result made with --seed -1 cannot be made again.
   if (result.random_seed && !options.json) std::cerr << "seed     " << *result.random_seed << '\n';
   for (const auto& [file, seed] : result.images)
-    if (show_stages) std::cerr << "wrote    " << file << "   seed " << seed << '\n';
-  if (show_stages && result.images.empty() && !result.output_path.empty() && result.output_path != "-") {
+    if (show_stages && !options.intermediate) std::cerr << "wrote    " << file << "   seed " << seed << '\n';
+  if (show_stages && !options.intermediate && result.images.empty() && !result.output_path.empty() && result.output_path != "-") {
     std::cerr << "wrote    " << result.output_path;
     if (!result.summary.empty()) std::cerr << "   " << result.summary;
     std::cerr << '\n';
@@ -1041,6 +1041,89 @@ bool only_ending(const fs::path& output) {
 }
 
 int run_upscales(const Catalog& catalog, CliOptions options, const fs::path& home, const fs::path& files_dir);
+
+// "--set upscaler=" on a picture model makes the picture and then upscales it, as sd.cpp does with --upscale-model.
+// Settings that only the upscaler takes, such as outscale or repeats, go to it.
+int run_then_upscale(const Catalog& catalog, const CliOptions& options, const Model& model, const fs::path& home,
+                     const fs::path& files_dir) {
+  std::string name;
+  for (const auto& param : options.params)
+    if (param.name == "upscaler") name = param.value;
+  const auto* upscaler = catalog.find(parse_model(name).first);
+  if (!upscaler || upscaler->route != "/v1/images/upscale")
+    throw CliError(1, "'" + name + "' is not an upscaler", "use --set upscaler=real-esrgan");
+  CliOptions make = options, enlarge = options;
+  make.params.clear();
+  enlarge.params.clear();
+  for (const auto& param : options.params)
+    if (param.name != "upscaler")
+      (upscaler->params.contains(param.name) && !model.params.contains(param.name) ? enlarge : make).params.push_back(param);
+
+  // what would stop the upscaler is said before the picture is made
+  auto [upscaler_id, upscaler_tag] = parse_model(name);
+  if (upscaler_tag.empty()) upscaler_tag = catalog.alias_precision(upscaler_id);
+  if (const auto error = validate_request(*upscaler, parse_params(*upscaler, enlarge.params), nullptr, {}); !error.empty())
+    throw CliError(1, error, params_hint(*upscaler));
+  select_precision(*upscaler, upscaler_tag, select_device(options.device, upscaler, upscaler_tag), upscaler_id);
+  const auto target = options.output.empty() ? model.id + ".png" : options.output;
+  if (options.count > 1 && target == "-")
+    throw CliError(1, "several images cannot go to standard output", "pass -o FILE, and each image gets a number");
+  if (target != "-" && (video_input(target) || !upscaler_input(target)))
+    throw CliError(1, "an upscaled picture is not saved as '" + target + "'", "use -o with .png, .jpg, .webp, .bmp or .tiff");
+  if (target != "-") {
+    try {
+      for (int index = 0; index < options.count; ++index) probe_output(numbered_output(target, index));
+    } catch (const std::exception& ex) {
+      throw CliError(1, ex.what(), "choose a writable path with -o");
+    }
+  }
+
+  PhoneScratch scratch;
+  const auto made = utf8(fs::temp_directory_path() /
+                         ("multimodal-made-" + std::to_string(Clock::now().time_since_epoch().count()) + ".png"));
+  for (int index = 0; index < options.count; ++index) scratch.paths.push_back(utf8_path(numbered_output(made, index)));
+  make.output = made;
+  make.intermediate = true;
+  // run_model prints where it wrote, or its report; neither is the result yet
+  const auto quietly = [](std::ostringstream& into, const auto& run) {
+    struct Restore {
+      std::streambuf* out;
+      ~Restore() { std::cout.rdbuf(out); }
+    } const restore{std::cout.rdbuf(into.rdbuf())};
+    return run();
+  };
+  std::ostringstream first;
+  if (const int code = quietly(first, [&] { return run_model(catalog, make, home, files_dir); })) return code;
+  const auto made_report = options.json ? json::parse(first.str(), nullptr, false) : json();
+
+  enlarge.model = name;
+  enlarge.inputs.clear();
+  enlarge.task.clear();
+  enlarge.offload.clear();
+  enlarge.count = 1;
+  enlarge.stream = enlarge.play = false;
+  enlarge.has_positional = true;
+  RunnerHandle runner;
+  for (int index = 0; index < options.count; ++index) {
+    enlarge.positional = numbered_output(made, index);
+    enlarge.output = numbered_output(target, index);
+    if (!options.json) {
+      if (const int code = run_model(catalog, enlarge, home, files_dir, &runner)) return code;
+      continue;
+    }
+    std::ostringstream second;
+    if (const int code = quietly(second, [&] { return run_model(catalog, enlarge, home, files_dir, &runner); })) return code;
+    auto report = json::parse(second.str(), nullptr, false);
+    if (!report.is_object() || !made_report.is_object()) throw CliError(5, "the run gave no report", "leave out --json");
+    report.erase("input");
+    if (const auto images = made_report.find("images"); images != made_report.end()) report["seed"] = images->at(index).at("seed");
+    else if (made_report.contains("seed")) report["seed"] = made_report.at("seed");
+    report["generation"] = {{"model", made_report.value("model", model.id)}, {"precision", made_report.value("precision", "")},
+                            {"timings", made_report.value("timings", json::object())}};
+    std::cout << report.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
+  }
+  return 0;
+}
 
 // Transcribes recordings one after the other with one start of the model. A recording that fails does not stop the rest.
 int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& home, const fs::path& files_dir) {
@@ -1266,6 +1349,9 @@ int main(int argc, char** argv) {
     }
     // Upscalers also take folders and "-o folder/".
     const auto* named = options.command == "run" ? catalog.find(parse_model(options.model).first) : nullptr;
+    if (named && named->kind == "image" && std::any_of(options.params.begin(), options.params.end(),
+                                                     [](const auto& param) { return param.name == "upscaler"; }))
+      return run_then_upscale(catalog, options, *named, home, files);
     if (options.command == "run" && !options.positional.empty() &&
         (!options.more.empty() || only_ending(utf8_path(options.output)) || (named && named->route == "/v1/images/upscale")))
       return run_recordings(catalog, options, home, files);

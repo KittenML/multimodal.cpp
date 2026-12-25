@@ -140,6 +140,11 @@ class Runner(BaseHTTPRequestHandler):
             self.stream("text/event-stream", [delta[:12], delta[12:], final])
 
     def media(self, body):
+        if self.path == "/v1/images/upscale":
+            assert body["model"] == "fake-upscaler" and base64.b64decode(body["image"]) == PNG, body
+            assert body["response_format"] == "b64_json" and "prompt" not in body, body
+            self.json_reply({"image_b64": base64.b64encode(PNG + b"x%d" % body["repeats"]).decode()})
+            return
         assert body["prompt"] == "a kite" and body["response_format"] == "b64_json", body
         if self.path == "/v1/clips":
             assert body["model"] == "fake-video", body
@@ -218,6 +223,8 @@ def fixtures(root):
     manifest(catalog, "video", "video", "/v1/clips", ["t2v", "i2v"],
              {"prompt": text, "image": dict(image, tasks=["i2v"])},
              {"frames": dict(type="int", server="num_frames")}, ["mp4"])
+    manifest(catalog, "upscaler", "upscale", "/v1/images/upscale", ["upscale"], {"image": dict(image, main=True)},
+             {"outscale": dict(type="float", min=0.1, max=16), "repeats": dict(type="int", default=1, min=1, max=4)}, ["png"])
     (root / "input.txt").write_text("read this from café", encoding="utf-8")
     (root / "ref.txt").write_text("reference transcript", encoding="utf-8")
     (root / "ref.wav").write_bytes(wav_bytes())
@@ -423,6 +430,20 @@ def test(executable, root):
     cli("image", "a kite", "-n", "2", "-o", "-", code=1)
     cli("video", "a kite", "-n", "2", code=1)
     print("PASS several images with consecutive seeds in numbered files")
+    chain = ("image", "a kite", "--set", "upscaler=upscaler")
+    result = cli(*chain, "--set", "repeats=2", "-o", "big.png")
+    assert result.stdout == b"big.png\n" and (root / "big.png").read_bytes() == PNG + b"x2", result.stdout
+    assert [line.split()[1] for line in result.stderr.splitlines() if line.startswith(b"wrote")] == [b"big.png"], result.stderr
+    result = cli(*chain, "-n", "2", "-o", "big.png")
+    assert result.stdout.split() == [b"big.png", b"big-2.png"] and (root / "big-2.png").read_bytes() == PNG + b"x1", result.stdout
+    reports = [json.loads(line) for line in cli(*chain, "-n", "2", "--seed", "-1", "--json", "-o", "big.png").stdout.splitlines()]
+    assert [(r["output_path"], r["seed"], r["generation"]["model"], "input" in r) for r in reports] == [
+        ("big.png", 1234, "image", False), ("big-2.png", 1235, "image", False)], reports
+    assert b"generating" not in cli(*chain, "--set", "outscale=99", code=1).stderr
+    cli("image", "a kite", "--set", "upscaler=voice", code=1)
+    cli(*chain, "-o", "big.mp4", code=1)
+    cli(*chain, "-n", "2", "-o", "-", code=1)
+    print("PASS an image model's picture goes through an upscaler")
     if os.name != "nt":
         import pty
         ours, theirs = pty.openpty()

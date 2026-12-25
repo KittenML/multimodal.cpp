@@ -96,6 +96,7 @@ class RealEsrganBackend final : public Backend {
     if (!whole("tile", 0, 1 << 16)) return invalid("tile", "expected an integer from 0 (no tiles) to 65536");
     if (!whole("tile_pad", 0, 1024)) return invalid("tile_pad", "expected an integer from 0 to 1024");
     if (!whole("pre_pad", 0, 1024)) return invalid("pre_pad", "expected an integer from 0 to 1024");
+    if (!whole("repeats", 1, 4)) return invalid("repeats", "expected an integer from 1 to 4");
     const auto& outscale = settings.at("outscale");
     if (!outscale.is_number() || !(outscale.get<double>() >= 0 && outscale.get<double>() <= 16))
       return invalid("outscale", "expected a number up to 16, or 0 for the network's scale");
@@ -117,6 +118,7 @@ class RealEsrganBackend final : public Backend {
     options.tile = settings.at("tile");
     options.tile_pad = settings.at("tile_pad");
     options.pre_pad = settings.at("pre_pad");
+    options.repeats = settings.at("repeats");
     options.outscale = settings.at("outscale");
     options.alpha_network = settings.at("alpha_upsampler") == "realesrgan";
     if (settings.contains("denoise_strength")) options.denoise_strength = settings.at("denoise_strength");
@@ -162,9 +164,9 @@ class RealEsrganBackend final : public Backend {
   json identity_;
   json options_;
   std::string device_;
-  // inference_realesrgan.py's defaults.
+  // inference_realesrgan.py's defaults, and sd.cpp's repeats.
   json defaults_{{"outscale", 0}, {"tile", 0}, {"tile_pad", 10}, {"pre_pad", 0}, {"alpha_upsampler", "realesrgan"},
-                 {"denoise_strength", 0.5}, {"fps", 0}};
+                 {"denoise_strength", 0.5}, {"fps", 0}, {"repeats", 1}};
   media::RealEsrgan model_;
   std::atomic<bool> cancelled_{false};
   BufferedMediaQueue queue_;

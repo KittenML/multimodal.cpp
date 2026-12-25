@@ -25,6 +25,7 @@ struct SrOptions {
   double outscale = 0;           // 0: the network's own scale
   bool alpha_network = true;     // --alpha_upsampler realesrgan; else its resize to bilinear
   float denoise_strength = 0.5f;  // realesr-general-x4v3 only
+  int repeats = 1;               // the network again on its own result, as sd.cpp's --upscale-repeats
 };
 
 class RealEsrgan {
@@ -43,6 +44,7 @@ class RealEsrgan {
   SrImage upscale(const SrImage& input, const SrOptions& options, const std::function<bool()>& cancelled = {});
 
  private:
+  SrImage pass(const SrImage& input, const SrOptions& options, const std::function<bool()>& cancelled);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

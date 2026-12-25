@@ -246,6 +246,16 @@ int main() {
         std::printf("%-8s %s %-5s: largest difference %d, %.4f %% of values differ\n", network, half ? "f16" : "f32",
                     device.c_str(), worst, 100.0 * off / out.bytes.size());
         failures += worst > allowed;
+        // repeats runs the network again on its own result; outscale is the size of the final one
+        vc::media::SrOptions twice;
+        twice.repeats = 2;
+        const bool same = model.upscale(input, twice).bytes == model.upscale(out, {}).bytes;
+        twice.outscale = 3;
+        const auto sized = model.upscale(input, twice);
+        if (!same || sized.width != input.width * 3 || sized.height != input.height * 3) {
+          std::printf("%s %s: repeats differs from two runs, or outscale from the input's size\n", path.c_str(), device.c_str());
+          ++failures;
+        }
       }
     }
   }
