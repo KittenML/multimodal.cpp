@@ -122,8 +122,11 @@ ggml_cgraph* build_graph(ggml_backend_t backend, ggml_context* context, ggml_ten
       const auto* weight = node->src[0]->view_src ? node->src[0]->view_src : node->src[0];
       auto* input = node->src[1];
       if (narrow && weight->op == GGML_OP_NONE && weight->type != GGML_TYPE_F32 && input->type == GGML_TYPE_F32 &&
-          input->ne[1] > 1)  // a single vector (the timestep's) keeps FP32
+          input->ne[1] > 1) {  // a single vector keeps FP32
         node->src[1] = ggml_cast(context, input, weight->type == GGML_TYPE_BF16 ? GGML_TYPE_BF16 : GGML_TYPE_F16);
+        // Packed weights take F16 activations only on Metal's matrix path, so not the timesteps' two rows.
+        if (!ggml_backend_supports_op(backend, node)) node->src[1] = input;
+      }
     }
     if (float16_sums) allow_float16_sums(node), keep_group_input(node);
   }
