@@ -54,6 +54,14 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
+  # Kernels of tools/ggml_cpu_repack.patch; on a ggml without them the test fails.
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_ggml_cpu_repack_test
+    SOURCES ggml_cpu_repack_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
+    LIBS ggml::ggml mm_platform LABELS cpu)
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
