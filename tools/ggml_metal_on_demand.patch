@@ -33,10 +33,20 @@ index 0ecc07c..e964750 100644
                      kernels/${kind}.metal
              COMMENT "Generate embedded Metal library for ${kind}"
 diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
-index c370ce9..50ce05d 100644
+index c370ce9..4618e93 100644
 --- a/src/ggml-metal/ggml-metal-device.h
 +++ b/src/ggml-metal/ggml-metal-device.h
-@@ -107,6 +107,13 @@ ggml_metal_device_t ggml_metal_library_get_device(ggml_metal_library_t lib);
+@@ -80,6 +80,9 @@ void ggml_metal_encoder_debug_group_pop (ggml_metal_encoder_t encoder);
+ 
+ void ggml_metal_encoder_set_pipeline(ggml_metal_encoder_t encoder, struct ggml_metal_pipeline_with_params pipeline);
+ 
++// a pipeline could not be built: nothing after it was encoded
++bool ggml_metal_encoder_failed(ggml_metal_encoder_t encoder);
++
+ void ggml_metal_encoder_set_bytes (ggml_metal_encoder_t encoder, void * data, size_t size, int idx);
+ void ggml_metal_encoder_set_buffer(ggml_metal_encoder_t encoder, struct ggml_metal_buffer_id buffer, int idx);
+ 
+@@ -107,6 +110,19 @@ ggml_metal_device_t ggml_metal_library_get_device(ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline    (ggml_metal_library_t lib, const char * name);
  struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_metal_library_t lib, const char * base, const char * name, ggml_metal_cv_t cv);
  
@@ -47,11 +57,17 @@ index c370ce9..50ce05d 100644
 +// plans the rest of the graph this thread is encoding; false if it is not encoding one (ggml-metal-ops.cpp)
 +bool ggml_metal_op_plan_rest(void);
 +
++// The graphs being encoded that need a pipeline that could not be built: the threads that encode the rest of the graph stop
++// too, and the call that computes it takes it from the list and fails. The next graph is not affected.
++void ggml_metal_device_add_failed_graph (ggml_metal_device_t dev, const struct ggml_cgraph * gf);
++bool ggml_metal_device_is_failed_graph  (ggml_metal_device_t dev, const struct ggml_cgraph * gf);
++bool ggml_metal_device_take_failed_graph(ggml_metal_device_t dev, const struct ggml_cgraph * gf);
++
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_base              (ggml_metal_library_t lib, enum ggml_op op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy               (ggml_metal_library_t lib, enum ggml_type tsrc, enum ggml_type tdst);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mat_scale     (ggml_metal_library_t lib);
 diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-device.m
-index 50e8fd9..d211b6f 100644
+index 50e8fd9..2d9d1ca 100644
 --- a/src/ggml-metal/ggml-metal-device.m
 +++ b/src/ggml-metal/ggml-metal-device.m
 @@ -10,6 +10,7 @@
@@ -67,13 +83,13 @@ index 50e8fd9..d211b6f 100644
  
  int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_with_params pipeline) {
 +    if (!pipeline.pipeline->obj) {
-+        return 1024; // while planning (see ggml_metal_library_plan_begin): not built yet, and nothing is encoded
++        return 1024; // stands in for one that is not there (see g_no_pipeline), and nothing is encoded
 +    }
 +
      return pipeline.pipeline->obj.maxTotalThreadsPerThreadgroup;
  }
  
-@@ -181,6 +186,11 @@ struct ggml_metal_library {
+@@ -181,6 +186,12 @@ struct ggml_metal_library {
      // kernels from a second metallib, resolved ahead of the combined library
      NSSet<NSString *> * override_fns;
  
@@ -81,11 +97,12 @@ index 50e8fd9..d211b6f 100644
 +    // kernel (see ggml_metal_library_get_unit). Keyed by unit name; nil: the libraries above were compiled at init.
 +    NSMutableDictionary<NSString *, id<MTLLibrary>> * units;
 +    NSDictionary * prep; // preprocessor macros for the units
++    bool full_failed;    // the libraries in full did not compile either: they are not tried again
 +
      ggml_metal_device_t dev;
      ggml_metal_pipelines_t pipelines; // cache of compiled pipelines
  
-@@ -313,6 +323,19 @@ static NSString * ggml_metal_library_flatten_source(NSString * path_source, NSEr
+@@ -313,6 +324,19 @@ static NSString * ggml_metal_library_flatten_source(NSString * path_source, NSEr
      return src;
  }
  
@@ -105,7 +122,7 @@ index 50e8fd9..d211b6f 100644
  // Compile all per-kind libraries in parallel. `source_for_kind` returns the MSL
  // source for a kind (the helper takes ownership and releases it), or nil with
  // *err set on failure. On success the objs[] slots are populated and the routing
-@@ -350,13 +373,7 @@ static bool ggml_metal_library_compile_all(
+@@ -350,13 +374,7 @@ static bool ggml_metal_library_compile_all(
              id<MTLLibrary> lib = nil;
  
              @autoreleasepool {
@@ -120,7 +137,7 @@ index 50e8fd9..d211b6f 100644
  
                  // retain the error before the autorelease pool drains it
                  if (!lib) {
-@@ -409,6 +426,221 @@ static bool ggml_metal_library_compile_all(
+@@ -409,6 +427,223 @@ static bool ggml_metal_library_compile_all(
      return ok;
  }
  
@@ -274,9 +291,9 @@ index 50e8fd9..d211b6f 100644
 +// full, once, and look there. Any thread.
 +static id<MTLLibrary> ggml_metal_library_get_full(ggml_metal_library_t lib, const char * base) {
 +    @synchronized (lib->prep) {
-+        if (!lib->fn_to_lib) {
++        if (!lib->fn_to_lib && !lib->full_failed) {
 +            GGML_LOG_WARN("%s: compiling all libraries for '%s'\n", __func__, base);
-+            ggml_metal_library_compile_all(lib, ggml_metal_device_get_obj(lib->dev), lib->prep,
++            lib->full_failed = !ggml_metal_library_compile_all(lib, ggml_metal_device_get_obj(lib->dev), lib->prep,
 +                ^NSString * (int kind, NSError ** err) {
 +                    (void) err;
 +                    return [[NSString alloc] initWithBytes:k_lib_start[kind] length:(k_lib_end[kind] - k_lib_start[kind])
@@ -289,8 +306,9 @@ index 50e8fd9..d211b6f 100644
 +}
 +#endif
 +
-+// The compiled library that holds `base`, or nil. Any thread.
-+static id<MTLLibrary> ggml_metal_library_get_unit(ggml_metal_library_t lib, const char * base) {
++// The compiled library that holds `base`, or nil. Any thread. `full`: if the kernel does not compile by itself, compile every
++// library in full; not for the threads of a plan, which are the ones that the full compilation needs.
++static id<MTLLibrary> ggml_metal_library_get_unit(ggml_metal_library_t lib, const char * base, bool full) {
 +    id<MTLLibrary> res = nil;
 +#if GGML_METAL_EMBED_LIBRARY
 +    id<MTLDevice> device = ggml_metal_device_get_obj(lib->dev);
@@ -298,7 +316,7 @@ index 50e8fd9..d211b6f 100644
 +    NSString * unit = ggml_metal_library_unit_name(base);
 +    if (!unit) {
 +        GGML_LOG_WARN("%s: '%s' is not in the kernel lists\n", __func__, base);
-+        return ggml_metal_library_get_full(lib, base);
++        return full ? ggml_metal_library_get_full(lib, base) : nil;
 +    }
 +
 +    @synchronized (lib->units) {
@@ -318,7 +336,7 @@ index 50e8fd9..d211b6f 100644
 +        if (!obj) {
 +            GGML_LOG_WARN("%s: failed to compile '%s' (%s) by itself: %s\n", __func__, [unit UTF8String], k_lib_names[kind],
 +                          error ? [[error description] UTF8String] : "out of memory");
-+            return ggml_metal_library_get_full(lib, base);
++            return full ? ggml_metal_library_get_full(lib, base) : nil;
 +        }
 +
 +        GGML_LOG_DEBUG("%s: compiled '%s' (%s) in %.3f sec\n", __func__, [unit UTF8String], k_lib_names[kind],
@@ -335,6 +353,7 @@ index 50e8fd9..d211b6f 100644
 +#else
 +    (void) lib;
 +    (void) base;
++    (void) full;
 +#endif
 +    return res;
 +}
@@ -342,7 +361,7 @@ index 50e8fd9..d211b6f 100644
  // look for <name>.metallib as a bundle resource, then next to the running binary
  static NSString * ggml_metal_find_metallib(NSBundle * bundle, NSString * name) {
      NSError * error = nil;
-@@ -470,36 +702,12 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -470,36 +705,12 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
  #endif
  
  #if GGML_METAL_EMBED_LIBRARY
@@ -383,7 +402,7 @@ index 50e8fd9..d211b6f 100644
  
      return res;
  #else
-@@ -693,6 +901,9 @@ void ggml_metal_library_free(ggml_metal_library_t lib) {
+@@ -693,6 +904,9 @@ void ggml_metal_library_free(ggml_metal_library_t lib) {
          [lib->override_fns release];
      }
  
@@ -393,7 +412,7 @@ index 50e8fd9..d211b6f 100644
      ggml_metal_pipelines_free(lib->pipelines);
  
      [lib->lock release];
-@@ -724,107 +935,233 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline(ggml_meta
+@@ -724,107 +938,233 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline(ggml_meta
      return res;
  }
  
@@ -407,9 +426,10 @@ index 50e8fd9..d211b6f 100644
 -        /*.c4       =*/ false,
 -        /*.cnt      =*/ false,
 -    };
-+// Builds the pipeline state of a kernel; nil (logged) if that fails. Any thread, no lock held or needed.
++// Builds the pipeline state of a kernel; nil (logged) if that fails. Any thread, no lock held or needed. `full`: see
++// ggml_metal_library_get_unit.
 +static id<MTLComputePipelineState> ggml_metal_library_new_pipeline_state(
-+        ggml_metal_library_t lib, const char * base, const char * name, MTLFunctionConstantValues * cv) {
++        ggml_metal_library_t lib, const char * base, const char * name, MTLFunctionConstantValues * cv, bool full) {
 +    NSError * error = nil;
  
 -    [lib->lock lock];
@@ -423,7 +443,7 @@ index 50e8fd9..d211b6f 100644
 -        return res;
 +    id<MTLLibrary> mtl_lib = nil;
 +    if (lib->units) {
-+        mtl_lib = ggml_metal_library_get_unit(lib, base);
++        mtl_lib = ggml_metal_library_get_unit(lib, base, full);
 +    } else if (lib->override_fns && [lib->override_fns containsObject:base_func]) {
 +        mtl_lib = lib->objs[GGML_METAL_LIB_MUL_MM];
 +    } else if (lib->single_library) {
@@ -557,8 +577,9 @@ index 50e8fd9..d211b6f 100644
 +// the plan being collected by this thread
 +static _Thread_local struct ggml_metal_plan * t_plan = NULL;
 +
-+// stands in for a missing pipeline while planning
-+static struct ggml_metal_pipeline g_plan_pipeline = { nil };
++// stands in for a pipeline that is not built yet (while planning) or that could not be built. With the second, setting it
++// fails the graph (ggml_metal_encoder_set_pipeline)
++static struct ggml_metal_pipeline g_no_pipeline = { nil };
 +
 +void ggml_metal_library_plan_begin(void) {
 +    t_plan = calloc(1, sizeof(struct ggml_metal_plan));
@@ -571,11 +592,11 @@ index 50e8fd9..d211b6f 100644
 +            if ([plan->items[i].name isEqualToString:ns_name]) {
 +                return;
 +            }
-+        }
+         }
 +        if (plan->n == plan->n_max) {
 +            plan->n_max = plan->n_max ? 2*plan->n_max : 32;
 +            plan->items = realloc(plan->items, plan->n_max*sizeof(plan->items[0]));
-         }
++        }
 +        plan->items[plan->n++] = (struct ggml_metal_plan_item) {
 +            /*.base =*/ [[NSString alloc] initWithUTF8String:base],
 +            /*.name =*/ [ns_name retain],
@@ -618,15 +639,15 @@ index 50e8fd9..d211b6f 100644
 +            NSArray<NSNumber *> * idxs = units[unit];
 +            dispatch_group_async(group, queue, ^{
 +                @autoreleasepool {
-+                    if (lib->units) {
-+                        ggml_metal_library_get_unit(lib, [plan->items[[idxs[0] intValue]].base UTF8String]);
++                    if (lib->units && !ggml_metal_library_get_unit(lib, [plan->items[[idxs[0] intValue]].base UTF8String], false)) {
++                        return; // the op that needs it tries again, with every library in full
 +                    }
 +                    for (NSNumber * idx in idxs) {
 +                        dispatch_group_async(group, queue, ^{
 +                            @autoreleasepool {
 +                                struct ggml_metal_plan_item * item = &plan->items[[idx intValue]];
 +                                id<MTLComputePipelineState> obj = ggml_metal_library_new_pipeline_state(
-+                                        lib, [item->base UTF8String], [item->name UTF8String], item->cv);
++                                        lib, [item->base UTF8String], [item->name UTF8String], item->cv, false);
 +                                if (obj) {
 +                                    ggml_metal_library_add_pipeline(lib, [item->name UTF8String], obj);
 +                                }
@@ -668,11 +689,11 @@ index 50e8fd9..d211b6f 100644
 -            GGML_LOG_ERROR("%s: incompatible pipeline %s\n", __func__, name);
 +    if (t_plan) {
 +        ggml_metal_plan_add(t_plan, base, name, cv);
-+        res.pipeline = &g_plan_pipeline;
- 
++        res.pipeline = &g_no_pipeline;
++
 +        return res;
 +    }
-+
+ 
 +    // build this pipeline together with the others the rest of the graph is missing
 +    if (ggml_metal_op_plan_rest()) {
 +        res = ggml_metal_library_get_pipeline(lib, name);
@@ -688,15 +709,61 @@ index 50e8fd9..d211b6f 100644
  
 -    [lib->lock unlock];
 +    @autoreleasepool {
-+        id<MTLComputePipelineState> obj = ggml_metal_library_new_pipeline_state(lib, base, name, cv ? cv->obj : nil);
-+        if (obj) {
-+            res.pipeline = ggml_metal_library_add_pipeline(lib, name, obj);
-+        }
++        id<MTLComputePipelineState> obj = ggml_metal_library_new_pipeline_state(lib, base, name, cv ? cv->obj : nil, true);
++        res.pipeline = obj ? ggml_metal_library_add_pipeline(lib, name, obj) : &g_no_pipeline;
 +    }
  
      return res;
  }
-@@ -1177,106 +1514,74 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -835,6 +1175,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
+ 
+ struct ggml_metal_encoder {
+     id<MTLComputeCommandEncoder> obj;
++
++    bool failed; // a pipeline could not be built
+ };
+ 
+ ggml_metal_encoder_t ggml_metal_encoder_init(ggml_metal_cmd_buf_t cmd_buf_raw, bool concurrent) {
+@@ -869,13 +1211,26 @@ void ggml_metal_encoder_debug_group_pop (ggml_metal_encoder_t encoder) {
+ }
+ 
+ void ggml_metal_encoder_set_pipeline(ggml_metal_encoder_t encoder, struct ggml_metal_pipeline_with_params pipeline) {
+-    if (!pipeline.pipeline) {
+-        GGML_ABORT("%s: nil Metal pipeline (missing kernel; see compile_pipeline log above)\n", __func__);
++    if (!pipeline.pipeline->obj) {
++        // while planning there is no encoder. Otherwise the pipeline could not be built, for example because Apple's compiler
++        // service had no memory: nothing more is encoded, Metal ignores messages to nil, and only this graph fails
++        if (encoder->obj) {
++            encoder->failed = true;
++
++            [encoder->obj endEncoding];
++            [encoder->obj release];
++            encoder->obj = nil;
++        }
++        return;
+     }
+ 
+     [encoder->obj setComputePipelineState:pipeline.pipeline->obj];
+ }
+ 
++bool ggml_metal_encoder_failed(ggml_metal_encoder_t encoder) {
++    return encoder->failed;
++}
++
+ void ggml_metal_encoder_set_bytes(ggml_metal_encoder_t encoder, void * data, size_t size, int idx) {
+     [encoder->obj setBytes:data length:size atIndex:idx];
+ }
+@@ -915,6 +1270,9 @@ struct ggml_metal_device {
+ 
+     ggml_metal_library_t library;
+ 
++    NSMutableSet<NSValue *> * failed_graphs; // see ggml_metal_device_add_failed_graph; guarded by mtl_device
++    atomic_bool has_failed_graphs;
++
+     struct ggml_metal_device_props props;
+ 
+     // shared fusion debugging context
+@@ -1177,106 +1535,74 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
  
                  dev->props.has_tensor = ggml_metal_has_tensor(dev->mtl_device);
  
@@ -791,7 +858,7 @@ index 50e8fd9..d211b6f 100644
 +                        ok = lib != NULL;
 +                        for (NSString * type in types) {
 +                            const char * name = [@"dummy_kernel_" stringByAppendingString:type].UTF8String;
-+                            ok = ok && ggml_metal_library_compile_pipeline(lib, name, name, nil).pipeline;
++                            ok = ok && ggml_metal_library_compile_pipeline(lib, name, name, nil).pipeline->obj;
 +                        }
 +                        if (lib) {
 +                            ggml_metal_library_free(lib);
@@ -863,8 +930,60 @@ index 50e8fd9..d211b6f 100644
                  dev->props.use_residency_sets = true;
  #if defined(GGML_METAL_HAS_RESIDENCY_SETS)
                  dev->props.use_residency_sets = getenv("GGML_METAL_NO_RESIDENCY") == nil;
+@@ -1396,6 +1722,8 @@ void ggml_metal_device_free(ggml_metal_device_t dev) {
+         ggml_metal_library_free(dev->library);
+         dev->library = NULL;
+ 
++        [dev->failed_graphs release];
++
+         if (dev->mtl_queue) {
+             [dev->mtl_queue release];
+             dev->mtl_queue = nil;
+@@ -1410,6 +1738,42 @@ void ggml_metal_device_free(ggml_metal_device_t dev) {
+     free(dev);
+ }
+ 
++void ggml_metal_device_add_failed_graph(ggml_metal_device_t dev, const struct ggml_cgraph * gf) {
++    @autoreleasepool {
++        @synchronized (dev->mtl_device) {
++            if (!dev->failed_graphs) {
++                dev->failed_graphs = [[NSMutableSet alloc] init];
++            }
++            [dev->failed_graphs addObject:[NSValue valueWithPointer:gf]];
++            atomic_store(&dev->has_failed_graphs, true);
++        }
++    }
++}
++
++bool ggml_metal_device_is_failed_graph(ggml_metal_device_t dev, const struct ggml_cgraph * gf) {
++    if (!atomic_load(&dev->has_failed_graphs)) {
++        return false;
++    }
++    @autoreleasepool {
++        @synchronized (dev->mtl_device) {
++            return [dev->failed_graphs containsObject:[NSValue valueWithPointer:gf]];
++        }
++    }
++}
++
++bool ggml_metal_device_take_failed_graph(ggml_metal_device_t dev, const struct ggml_cgraph * gf) {
++    if (!ggml_metal_device_is_failed_graph(dev, gf)) {
++        return false;
++    }
++    @autoreleasepool {
++        @synchronized (dev->mtl_device) {
++            [dev->failed_graphs removeObject:[NSValue valueWithPointer:gf]];
++            atomic_store(&dev->has_failed_graphs, dev->failed_graphs.count > 0);
++        }
++    }
++    return true;
++}
++
+ void * ggml_metal_device_get_obj(ggml_metal_device_t dev) {
+     return dev->mtl_device;
+ }
 diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
-index 8856ef2..5aea95c 100644
+index 8856ef2..6bad84f 100644
 --- a/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/src/ggml-metal/ggml-metal-ops.cpp
 @@ -98,6 +98,9 @@ struct ggml_metal_op {
@@ -877,7 +996,7 @@ index 8856ef2..5aea95c 100644
          ggml_metal_fusion_info_count_fusion(finfo, fusion);
      }
  
-@@ -114,7 +117,13 @@ struct ggml_metal_op {
+@@ -114,7 +117,17 @@ struct ggml_metal_op {
  
      int debug_graph;
  
@@ -885,13 +1004,17 @@ index 8856ef2..5aea95c 100644
 +    // ignores messages to a nil encoder, so only the pipelines that the nodes ask for are left
 +    void plan_rest(int idx) const;
 +
++    const ggml_cgraph * graph() const {
++        return gf;
++    }
++
  private:
 +    bool planning = false;
 +
      ggml_cgraph * gf;
  
      int idx_start;
-@@ -548,7 +557,43 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+@@ -548,7 +561,47 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
      return n_fuse;
  }
  
@@ -929,18 +1052,42 @@ index 8856ef2..5aea95c 100644
 +}
 +
  int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx) {
++    if (ggml_metal_device_is_failed_graph(ctx->dev, ctx->graph())) {
++        return 0;
++    }
++
 +    t_op     = ctx;
 +    t_op_idx = idx;
 +
      if (ctx->use_capture) {
          ggml_metal_encoder_debug_group_push(ctx->enc, ggml_op_desc(ctx->node(idx)));
      }
-@@ -563,6 +608,8 @@ int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx) {
+@@ -563,6 +616,13 @@ int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_debug_group_pop(ctx->enc);
      }
  
 +    t_op = nullptr;
 +
++    if (ggml_metal_encoder_failed(ctx->enc)) {
++        ggml_metal_device_add_failed_graph(ctx->dev, ctx->graph());
++        return 0;
++    }
++
      return res;
  }
  
+diff --git a/src/ggml-metal/ggml-metal.cpp b/src/ggml-metal/ggml-metal.cpp
+index bcd70c7..5913e77 100644
+--- a/src/ggml-metal/ggml-metal.cpp
++++ b/src/ggml-metal/ggml-metal.cpp
+@@ -624,7 +624,9 @@ static bool ggml_backend_metal_cpy_tensor_async(ggml_backend_t backend_src, ggml
+ static enum ggml_status ggml_backend_metal_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_metal_t ctx = (ggml_metal_t)backend->context;
+ 
+-    return ggml_metal_graph_compute(ctx, cgraph);
++    const enum ggml_status status = ggml_metal_graph_compute(ctx, cgraph);
++
++    return ggml_metal_device_take_failed_graph((ggml_metal_device_t)backend->device->context, cgraph) ? GGML_STATUS_FAILED : status;
+ }
+ 
+ static void ggml_backend_metal_event_record(ggml_backend_t backend, ggml_backend_event_t event) {

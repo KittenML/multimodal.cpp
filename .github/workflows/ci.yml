@@ -212,7 +212,9 @@ jobs:
           git init -q build/ggml-source
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
-          if [[ $RUNNER_OS == macOS ]]; then git -C build/ggml-source apply "$PWD/tools/ggml_metal_report_failure.patch"; fi
+          if [[ $RUNNER_OS == macOS ]]; then
+            git -C build/ggml-source apply "$PWD/tools/ggml_metal_on_demand.patch" "$PWD/tools/ggml_metal_report_failure.patch"
+          fi
           cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
           cmake --build build/ggml-build --parallel ${{ matrix.jobs }}

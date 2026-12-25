@@ -2408,17 +2408,18 @@ std::string read_file(const std::string& p) {
 #if defined(__APPLE__)
 // Starting a model waits for macOS to open the GPU (28 ms on an M6), then for the disk if its file is not in memory.
 // Begin both here, so that they run while the engine's libraries load. Nothing depends on them: without them the engine
-// does the same work later.
-void begin_model_start(const json& config) {
+// does the same work later. Join the thread it returns, if there is one, before the process ends.
+std::thread begin_model_start(const json& config) {
   bool metal = false;
   for (const auto& engine : config.value("engines", json::object()))
     metal |= engine.is_object() && engine.value("device_kind", json()) == "metal";
+  std::thread gpu;
   if (metal) {
-    std::thread([] {
+    gpu = std::thread([] {
       void* framework = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
       void* open_gpu = framework ? dlsym(framework, "MTLCreateSystemDefaultDevice") : nullptr;
       if (open_gpu) reinterpret_cast<void* (*)()>(open_gpu)();  // one object for the whole process, never released
-    }).detach();
+    });
   }
   for (const auto& model : config.value("models", json::array())) {
     const auto pack = model.is_object() ? model.value("pack", json()) : json();
@@ -2431,6 +2432,7 @@ void begin_model_start(const json& config) {
     fcntl(file, F_RDADVISE, &ahead);
     close(file);
   }
+  return gpu;
 }
 #endif
 
@@ -2566,7 +2568,8 @@ int main(int argc, char** argv) {
     return 2;
   }
 #if defined(__APPLE__)
-  if (cfg.is_object()) begin_model_start(cfg);
+  std::thread opening_gpu;
+  if (cfg.is_object()) opening_gpu = begin_model_start(cfg);
 #endif
   // A file of the package, or of the source tree, next to the binary.
   const auto packaged = [](const std::string& name) -> std::string {
@@ -2613,6 +2616,9 @@ int main(int argc, char** argv) {
   const int64_t t0 = vc::now_ns();
   std::string err;
   auto host = vc::Host::create(cfg, &err);
+#if defined(__APPLE__)
+  if (opening_gpu.joinable()) opening_gpu.join();  // a start that failed at once would end the process under it
+#endif
   if (!host) {
     vc::log_json({{"level", "error"}, {"event", "start_failed"}, {"error", err}});
     return 1;
