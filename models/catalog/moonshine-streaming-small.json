@@ -63,15 +63,18 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -79,6 +82,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -92,19 +98,21 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f32",
         "quant": "none",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     },
     "bf16": {
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -112,6 +120,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -125,19 +136,21 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "bf16",
         "quant": "none",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     },
     "f16": {
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -145,6 +158,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -158,19 +174,21 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f16",
         "quant": "none",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     },
     "q8_0": {
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -178,6 +196,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -191,8 +212,8 @@
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "q8_0",
         "quant": "q8_0",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     }
   },

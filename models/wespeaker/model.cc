@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <condition_variable>
 #include <cstring>
 #include <map>
@@ -33,6 +34,9 @@ const Kernels* cpu_kernels(bool bf16) {
     if (!cpu.avx512f) return &avx2_kernels();
     return bf16 && cpu.avx512bw && cpu.avx512_bf16 ? &avx512bf16_kernels() : &avx512_kernels();
   }
+#elif defined(MM_WESPEAKER_NEON)
+  (void)bf16;
+  return &neon_kernels();
 #endif
   return nullptr;
 }
@@ -353,10 +357,11 @@ struct Model::Net {
   }
 
   void prepare_ggml(int threads) {
-    // ggml's HIP backend has no BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa is wider.
-    const bool hip = !std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend))),
-                                  "ROCm");
-    const ggml_type held = hip && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
+    // Neither ggml's HIP backend nor Metal has a BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa
+    // is wider.
+    const char* registry = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+    const bool hip = !std::strcmp(registry, "ROCm"), metal = !std::strcmp(registry, "MTL");
+    const ggml_type held = (hip || metal) && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
     if (hip) {
       // On one core the front end of 30 s of audio is as long as a sixth of the graph on a Radeon; four share it.
       vc::platform::PoolOptions options;
@@ -533,10 +538,21 @@ struct Model::Net {
   }
 };
 
+bool supports(ggml_backend_t backend) {
+  std::unique_ptr<ggml_context, void (*)(ggml_context*)> c(ggml_init({ggml_tensor_overhead() * 2, nullptr, true}),
+                                                           ggml_free);
+  return ggml_backend_supports_op(backend, ggml_mean(c.get(), ggml_new_tensor_2d(c.get(), GGML_TYPE_F32, 8, 8)));
+}
+
 Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads) : net_(std::make_unique<Net>()) {
   net_->backend = backend;  // owned from here on
+  if (backend && !supports(backend) && cpu_kernels()) {
+    std::fprintf(stderr, "WeSpeaker: this GPU cannot average rows (a virtual machine's Metal device); using the CPU\n");
+    ggml_backend_free(backend);
+    net_->backend = nullptr;
+  }
   net_->read(pack);
-  if (backend) {
+  if (net_->backend) {
     net_->prepare_ggml(threads);
   } else {
     net_->kernels = cpu_kernels(net_->type == GGML_TYPE_BF16);

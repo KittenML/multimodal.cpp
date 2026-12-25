@@ -167,11 +167,17 @@ TEST(cpu_kernels_match_ggml) {
     // A GPU has its own convolution kernels, so check them too where there is one.
     std::vector<std::unique_ptr<mm_wespeaker::Model>> references;
     if (ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
-      try {
-        references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml_backend_dev_init(gpu, nullptr), 1));
-      } catch (const std::runtime_error& error) {
-        if (weights != GGML_TYPE_BF16) throw;
-        std::printf("skipped: %s\n", error.what());
+      ggml_backend_t backend = ggml_backend_dev_init(gpu, nullptr);
+      if (!mm_wespeaker::supports(backend)) {  // the model would run on the CPU: nothing to compare
+        ggml_backend_free(backend);
+        std::printf("skipped: this GPU has no MEAN\n");
+      } else {
+        try {
+          references.push_back(std::make_unique<mm_wespeaker::Model>(path, backend, 1));
+        } catch (const std::runtime_error& error) {
+          if (weights != GGML_TYPE_BF16) throw;
+          std::printf("skipped: %s\n", error.what());
+        }
       }
     }
     // ggml's CPU has no BF16 convolution: BF16 is checked against the same random weights in F32.
@@ -194,7 +200,13 @@ TEST(cpu_kernels_match_ggml) {
         // 16-bit weights and products against the CPU's F32 arithmetic agree less closely.
         const bool f32 = weights == GGML_TYPE_F32;
         CHECK(dot / std::sqrt(aa * bb) > (f32 ? 0.99999 : 0.999));
-        CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < (f32 ? 1e-3 : 2e-2) * std::sqrt(bb));
+        double length = f32 ? 1e-3 : 2e-2;
+#if defined(__APPLE__)
+        // Where the GPU has tensor cores (Apple M5 and newer), ggml runs Metal's convolutions on them, less exactly:
+        // the embedding's length is up to 0.3 % off, its direction is not.
+        if (f32 && references.size() == 2 && &reference == &references.front()) length = 5e-3;
+#endif
+        CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < length * std::sqrt(bb));
       }
     }
   }

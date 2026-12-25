@@ -444,7 +444,15 @@ class Instance final : public vc::ModelInstance {
     std::vector<std::vector<float>> mel(batch.size()), cached(batch.size());
     std::vector<mm_diar::Model::Pass> passes(batch.size());
     {
-      std::vector<std::jthread> front;  // one per further request: the model waits for the slowest, not for the sum
+      // std::jthread, which Xcode 16.4's libc++ lacks.
+      struct Joined : std::thread {
+        using std::thread::thread;
+        Joined(Joined&&) = default;
+        ~Joined() {
+          if (joinable()) join();
+        }
+      };
+      std::vector<Joined> front;  // one per further request: the model waits for the slowest, not for the sum
       for (size_t b = 0; b < batch.size(); ++b) {
         const Work& item = batch[b];
         mel[b].assign(static_cast<size_t>(item.step.fresh) * kStacked, 0.f);
@@ -556,6 +564,7 @@ class Plugin final : public vc::ModelPlugin {
   const char* name() const override { return "nemotron-3-diarization"; }
   int32_t task() const override { return MM_TASK_ASR; }
   uint32_t caps() const override { return kCaps; }
+  bool supports_metal() const override { return true; }
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
     const char* wanted = nullptr;  // the ggml registry of the GPU asked for
@@ -563,7 +572,9 @@ class Plugin final : public vc::ModelPlugin {
       case MM_DEVICE_CPU: break;
       case MM_DEVICE_CUDA: wanted = "CUDA"; break;
       case MM_DEVICE_HIP: wanted = "ROCm"; break;
-      default: return Status::Error(MM_ERR_NO_BACKEND, "Nemotron diarization runs on the CPU, CUDA or ROCm", "backend");
+      case MM_DEVICE_METAL: wanted = "MTL"; break;
+      default:
+        return Status::Error(MM_ERR_NO_BACKEND, "Nemotron diarization runs on the CPU, CUDA, ROCm or Metal", "backend");
     }
     if (!ctx.desc || !ctx.desc->pack || !*ctx.desc->pack) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "A Nemotron GGUF pack is required", "pack");
