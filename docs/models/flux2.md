@@ -80,7 +80,7 @@ Every precision changes the image transformer only; the text encoder and VAE sta
 | `q4_k`, `q4_1`, `q4_0`, `q3_k` | Pictures change visibly. |
 | `q2_k` | Broken: distorted faces and misspelt text. |
 
-Every precision also runs on AMD gfx1100 cards such as the Radeon RX 7900 XTX and on x86-64 Linux CPUs. There `fp8` and `nvfp4` are unpacked to BF16 in memory, so they save neither memory nor time over `bf16`. On the 7900 XTX a repeated 1024x1024 picture takes about 3 s (`q6_k` 6 s, `f32` 21 s with a peak of 23 GiB); on a CPU a 512x512 picture takes 1 to 4 minutes.
+Every precision also runs on AMD gfx1100 cards such as the Radeon RX 7900 XTX and on x86-64 Linux CPUs. There `fp8` and `nvfp4` are unpacked to BF16 in memory, so they save neither memory nor time over `bf16`. On the 7900 XTX a repeated 1024x1024 picture takes about 3 s (`q6_k` 6 s, `f32` 21 s with a peak of 23 GiB); on a CPU a 512x512 picture takes from under a minute to 4 minutes, by precision and processor.
 
 ## Benchmarks
 
