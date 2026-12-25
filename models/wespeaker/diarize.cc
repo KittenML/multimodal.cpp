@@ -90,7 +90,10 @@ std::vector<Turn> diarize(Model& model, const std::vector<float>& pcm,
     batch.clear();
     waiting = 0;
   };
-  for (const auto& [begin, end] : speech) {
+  const double duration = static_cast<double>(pcm.size()) / kSampleRate;
+  for (const auto& [from, to] : speech) {
+    // A time past the end may not even fit an integer.
+    const double begin = std::min(from, duration), end = std::min(to, duration);
     if (end - begin < settings.min_duration) continue;
     // Times are cut to whole samples and milliseconds as the publisher cuts them.
     const size_t first = std::min(pcm.size(), static_cast<size_t>(begin * kSampleRate));

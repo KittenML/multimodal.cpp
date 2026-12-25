@@ -253,6 +253,15 @@ TEST(a_recording_over_ten_minutes_is_refused) {
   CHECK(model->asr_submit({2, 0}, params).code == MM_ERR_INVALID_REQUEST);
   params.control_json = "{\"speech\":[[0.5,1e300]]}";
   CHECK(model->asr_submit({3, 0}, params).ok());
+  // Diarization takes no speech at all, clamps the same, and alone takes other settings than the publisher's defaults.
+  params.control_json = "{\"diarization\":true,\"speech\":[]}";
+  CHECK(model->asr_submit({4, 0}, params).ok());
+  params.control_json = "{\"diarization\":true,\"speech\":[[0.5,1e300]],\"diar_window_secs\":2}";
+  CHECK(model->asr_submit({5, 0}, params).ok());
+  params.control_json = "{\"diar_window_secs\":1.5}";
+  CHECK(model->asr_submit({6, 0}, params).ok());
+  params.control_json = "{\"diar_window_secs\":2}";
+  CHECK(model->asr_submit({7, 0}, params).code == MM_ERR_INVALID_REQUEST);
   model.reset();
   std::filesystem::remove(path);
 }
