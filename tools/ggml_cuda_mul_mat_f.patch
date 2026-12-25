@@ -1,8 +1,8 @@
 diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
-index 207ded0..3853c0d 100644
+index 207ded0..2f070c9 100644
 --- a/src/ggml-cuda/fusion.cu
 +++ b/src/ggml-cuda/fusion.cu
-@@ -1960,6 +1960,45 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -1960,6 +1960,47 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
      }
  }
  
@@ -25,7 +25,9 @@ index 207ded0..3853c0d 100644
 +        }
 +    }
 +    const ggml_tensor * next = i + n < cgraph->n_nodes ? cgraph->nodes[i + n] : nullptr;
-+    if (next && next->type == GGML_TYPE_F32 && (next->op == GGML_OP_SCALE || (next->op == GGML_OP_UNARY && ggml_get_unary_op(next) == GGML_UNARY_OP_GELU))) {
++    // a scale that begins a fusion of its own (softcap, the gate before DSV4_HC_POST) stays with that one
++    if (next && next->type == GGML_TYPE_F32 && !ggml_can_fuse(cgraph, i + n, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE }) &&
++            (next->op == GGML_OP_SCALE || (next->op == GGML_OP_UNARY && ggml_get_unary_op(next) == GGML_UNARY_OP_GELU))) {
 +        ops[n] = next->op;
 +        if (ggml_can_fuse(cgraph, i, ops, n + 1)) {
 +            epilogue.gelu      = next->op == GGML_OP_UNARY;
@@ -48,7 +50,7 @@ index 207ded0..3853c0d 100644
  // try and fuse nodes and return the number of nodes to skip
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
      if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
-@@ -2431,6 +2470,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -2431,6 +2472,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return fused_node_count - 1;
      }
  
