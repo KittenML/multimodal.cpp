@@ -14,10 +14,6 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 GAPS = {
     ("linux-x64-cpu", "ast-audioset", "q8_0"),
 
-    ("linux-x64-cpu", "chatterbox-turbo", "f32"),
-    ("linux-x64-cpu", "chatterbox-turbo", "bf16"),
-    ("linux-x64-cpu", "chatterbox-turbo", "f16"),
-    ("linux-x64-cpu", "chatterbox-turbo", "q4_k"),
 
 
     ("linux-x64-cpu", "kitten-tts-2-gguf", "ternary"),
@@ -25,7 +21,6 @@ GAPS = {
     ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
-    ("linux-x64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
 
     ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
@@ -62,7 +57,6 @@ GAPS = {
     ("linux-arm64-cpu", "flux-2-klein-4b", "q3_k"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "q2_k"),
 
-    ("linux-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
@@ -420,8 +414,6 @@ GAPS = {
     ("windows-x64-cuda", "flux-2-klein-4b", "q2_k"),
 
     ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
-
-    ("windows-x64-cuda", "kitten-tts-2-gguf", "ternary"),
 
     ("windows-x64-cuda", "ltx-2.5-dev", "f32"),
     ("windows-x64-cuda", "ltx-2.5-dev", "bf16"),
