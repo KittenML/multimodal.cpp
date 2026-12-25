@@ -53,7 +53,7 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 9.0,
+          "memory_gb": 2.0,
           "memory_gb_source": "measured"
         },
         "metal": {
@@ -88,7 +88,7 @@
       "files": ["Kokoro-82M-GGUF/kokoro-82m-bf16.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-bf16.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -112,7 +112,7 @@
       "files": ["Kokoro-82M-GGUF/kokoro-82m-f16.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-f16.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -136,7 +136,7 @@
       "files": ["Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -160,7 +160,7 @@
       "files": ["Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
