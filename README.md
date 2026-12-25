@@ -129,7 +129,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 |---|---|---|---|
 | Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU |
+| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU; Metal (iPhone) |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-gguf`](docs/models/kittentts.md) | q8_0, ternary | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | f32, int8, int4 | CPU, CUDA (Linux) |
@@ -158,7 +158,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux), ROCm (f32), Metal |
+| Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux), ROCm, Metal |
 | Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64) |
 | Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux), ROCm (Linux) |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
@@ -168,7 +168,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (x86-64 Linux) |
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
-| Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CUDA |
+| Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 
 † Requires [local model setup](docs/build.md#model-builds).

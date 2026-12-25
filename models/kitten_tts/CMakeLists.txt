@@ -2,8 +2,9 @@
 #   kitten         The Lite engine (lite/) end to end from a GGUF pack, on the CPU or an NVIDIA GPU
 #                  (MM_KITTEN_NATIVE_ROOT). This is the release runner (packaging/runners.json).
 #   kitten_native  The same code registered as kitten_native.
-#   kitten2        KittenTTS 2 on the kt2n engine (kt2n/) with MM_GPU=CUDA or HIP, or on the TQ2_1 CPU SDK
-#                  (MM_KT2CPU_ROOT, built from tq2/ in the publisher's llama.cpp project).
+#   kitten2        KittenTTS 2 on the kt2n engine (kt2n/): CUDA or HIP kernels with MM_GPU=CUDA or HIP, the shared ggml
+#                  with MM_GPU=OFF. MM_KT2CPU_ROOT selects the TQ2_1 CPU SDK instead (built from tq2/ in the publisher's
+#                  llama.cpp project).
 # The Lite SDK is lite/ built as its own project with KITTEN_BUILD_C_LIBRARY=ON (docs/build.md#kittentts).
 set(MM_KITTEN_TTS_PLUGINS "kitten" CACHE STRING "KittenTTS plugins to build: kitten, kitten_native and/or kitten2")
 foreach(_plugin IN LISTS MM_KITTEN_TTS_PLUGINS)
@@ -47,8 +48,9 @@ if("kitten_native" IN_LIST MM_KITTEN_TTS_PLUGINS)
 endif()
 
 if("kitten2" IN_LIST MM_KITTEN_TTS_PLUGINS)
-  if(MM_GPU MATCHES "^(CUDA|HIP)$" AND NOT ANDROID)
-    set(MM_KT2N_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kt2n" CACHE PATH "Path to the KittenTTS 2 GPU engine")
+  set(MM_KT2CPU_ROOT "" CACHE PATH "Prefix containing the KittenTTS 2 TQ2_1 CPU SDK")
+  if(NOT MM_KT2CPU_ROOT)
+    set(MM_KT2N_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kt2n" CACHE PATH "Path to the KittenTTS 2 engine")
     if(MM_KT2N_SOURCE_DIR STREQUAL "")
       set(MM_KT2N_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kt2n")
     endif()
@@ -60,10 +62,15 @@ if("kitten2" IN_LIST MM_KITTEN_TTS_PLUGINS)
       set(KT2N_HIP ON)
       set(KT2N_CUDA OFF)
       set(KT2N_HIP_ARCHS "${CMAKE_HIP_ARCHITECTURES}")
-    else()
+    elseif(MM_GPU STREQUAL "CUDA")
       set(KT2N_HIP OFF)
       set(KT2N_CUDA ON)
       set(KT2N_CUDA_ARCHS "${CMAKE_CUDA_ARCHITECTURES}")
+    else()
+      set(KT2N_HIP OFF)
+      set(KT2N_CUDA OFF)
+      set(KT2N_GGML ON)
+      target_compile_definitions(mm_model_kitten_tts PRIVATE MM_KITTEN2_GGML=1)
     endif()
     add_subdirectory("${MM_KT2N_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/kt2n" EXCLUDE_FROM_ALL)
     set(_kitten2_source kt2n_plugin.cc)
@@ -74,10 +81,6 @@ if("kitten2" IN_LIST MM_KITTEN_TTS_PLUGINS)
         RUNTIME DESTINATION "${MM_EXE_INSTALL_DIR}")
     endif()
   elseif(MM_GPU STREQUAL "OFF" AND UNIX)
-    set(MM_KT2CPU_ROOT "" CACHE PATH "Prefix containing the KittenTTS 2 TQ2_1 CPU SDK")
-    if(NOT MM_KT2CPU_ROOT)
-      message(FATAL_ERROR "Set MM_KT2CPU_ROOT to the KittenTTS 2 TQ2_1 CPU SDK prefix")
-    endif()
     find_path(MM_KT2CPU_INCLUDE kitten_tq2_cpu.h PATHS "${MM_KT2CPU_ROOT}/include"
       NO_CACHE NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     find_library(MM_KT2CPU_LIBRARY kitten_tq2_cpu PATHS "${MM_KT2CPU_ROOT}/lib"
@@ -92,7 +95,7 @@ if("kitten2" IN_LIST MM_KITTEN_TTS_PLUGINS)
     target_include_directories(mm_model_kitten_tts SYSTEM PRIVATE "${MM_KT2CPU_INCLUDE}")
     target_link_libraries(mm_model_kitten_tts PUBLIC "${MM_KT2CPU_LIBRARY}")
   else()
-    message(FATAL_ERROR "The kitten2 plugin requires the Linux CUDA or HIP build, or a CPU SDK")
+    message(FATAL_ERROR "MM_KT2CPU_ROOT needs MM_GPU=OFF on Linux, macOS or Android")
   endif()
   target_sources(mm_model_kitten_tts PRIVATE ${_kitten2_source})
   set_source_files_properties(${_kitten2_source} PROPERTIES
