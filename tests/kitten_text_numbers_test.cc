@@ -26,6 +26,9 @@ int main() {
       {"(415) 555-0132 or 555-0132",
        "four one five, five five five, oh one three two or five five five, oh one three two",
        "four one five, five five five, oh one three two or five five five, oh one three two"},
+      {"(555-0132) or Tel:+44 20 7946 0958",
+       "(five five five, oh one three two) or tel:plus four four, two oh, seven nine four six, oh nine five eight",
+       "(five five five, oh one three two) or Tel, plus four four, two oh, seven nine four six, oh nine five eight"},
       {"07700 900123", "oh seven seven oh oh, nine oh oh one two three",
        "oh seven seven oh oh, nine oh oh one two three"},
       {"Born in 1984, not 2005.", "born in nineteen eighty-four, not two thousand and five.",
@@ -53,6 +56,8 @@ int main() {
       // What is not a time, a telephone number or a house letter stays as it was.
       {"COVID-19, a 24/7 line, chapter 3:16.", "covid nineteen, a twenty-four sevenths line, chapter three sixteen.",
        "COVID-nineteen, a twenty-four sevenths line, chapter three sixteen."},
+      {"2.5x faster", "two point five x faster", "two point five x faster"},
+      {"1e-5", "one times ten to the negative five", "1e-five"},
       {"Raise $2B.", "raise two billion dollars.", "Raise two billion dollars."},
       {"Use 1.5B or 5M.", "use one point five billion or five million.", "Use one point five billion or five million."},
   };

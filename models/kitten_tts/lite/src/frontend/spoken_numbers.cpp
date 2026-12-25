@@ -50,6 +50,14 @@ string one_by_one(const string& digits) {
     return out;
 }
 
+// A bracket is part of a telephone number only around an area code: "(415) 555-0132", not "(555-0132)".
+bool area_code(const string& s, size_t i) {
+    if (at(s, i) != '(') return false;
+    size_t j = i + 1;
+    while (digit(at(s, j))) ++j;
+    return j > i + 1 && at(s, j) == ')';
+}
+
 // Telephone numbers are said digit by digit with a pause between the groups. Recognised: "+44 20 7946 0958",
 // "(415) 555-0132", "415-555-0132", "1-800-555-0199", "555-0132" and numbers with a leading zero.
 string phones(const string& s) {
@@ -57,7 +65,8 @@ string phones(const string& s) {
     size_t i = 0;
     while (i < s.size()) {
         const bool plus = s[i] == '+' && (digit(at(s, i + 1)) || at(s, i + 1) == '(');
-        if (!(plus || digit(s[i]) || (s[i] == '(' && digit(at(s, i + 1)))) || joined(s, i, ".,-:/$+_")) {
+        const bool label = i >= 2 && s[i - 1] == ':' && alpha(s[i - 2]);  // "Tel:+44 ..."
+        if (!(plus || digit(s[i]) || area_code(s, i)) || (!label && joined(s, i, ".,-:/$+_"))) {
             out += s[i++];
             continue;
         }
@@ -180,6 +189,8 @@ string letter_suffixes(const string& s, const Letters& letters) {
         for (const char* money : {" dollar", " pound", " euro"})
             if (s.compare(to, std::string(money).size(), money) == 0) return m.str(0);
         const char letter = m.str(2)[0];
+        if ((letter | 0x20) == 'e' && (at(s, to) == '+' || at(s, to) == '-') && digit(at(s, to + 1)))
+            return m.str(0);  // 1e-5
         return num_cardinal(m.str(1)) + " " +
                ((letter | 0x20) == 'a' ? string(letters.a) : string(1, static_cast<char>(letter & ~0x20)));
     });

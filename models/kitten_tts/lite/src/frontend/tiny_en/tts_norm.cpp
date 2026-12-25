@@ -1,11 +1,13 @@
 // Part of kitten-inference (Apache-2.0).
 // C++ port of src/kitten_inference/tts2_tiny/frontend/tts_norm.py (text normalisation before the English G2P).
-// Same rules, same order, except that ../spoken_numbers.cpp runs first. The regular expressions run on UTF-8 bytes
-// with std::regex (ASCII \b, \w, \s: the same as Python's for ASCII text). Rules that need a digit (or '$', '@', a
-// URL ...) are skipped when the text has none, so a plain sentence costs a few scans. URLs, e-mail addresses, the
-// abbreviation table and the leading minus are scanned by hand (no regex recursion on long tokens).
+// Same rules, same order, except that ../spoken_numbers.cpp runs first and a decimal before a letter is read whole.
+// The regular expressions run on UTF-8 bytes with std::regex (ASCII \b, \w, \s: the same as Python's for ASCII text).
+// Rules that need a digit (or '$', '@', a URL ...) are skipped when the text has none, so a plain sentence costs a few
+// scans. URLs, e-mail addresses, the abbreviation table and the leading minus are scanned by hand (no regex recursion
+// on long tokens).
 #include "tts_norm.hpp"
 
+#include <cctype>
 #include <cstring>
 #include <regex>
 #include <string>
@@ -124,7 +126,7 @@ struct Rules {
     rx romans{R"(\b(chapter|section|part|volume|book|act|phase|appendix|world war|type|class|figure|table|step|stage)\s+([IVX]{1,4})\b)", ECMAI};
     rx ordinals{R"(\b(\d+)(?:st|nd|rd|th)\b)", ECMAI};
     rx ranges{"\\b(\\d+)\\s?(?:-|\xE2\x80\x93|\xE2\x80\x94)\\s?(\\d+)\\b", ECMA};
-    rx numbers{R"(\b\d[\d,]*(?:\.\d+)?\b)", ECMA};
+    rx numbers{R"(\b\d[\d,]*(?:\.\d+|\b))", ECMA};  // a decimal may carry a letter: "2.5x"
     rx punct_space{R"(([.,!?;])(?=[^\s"',.!?;]))", ECMA};
 };
 
@@ -468,7 +470,8 @@ string numbers(string s) {
             long long v = to_int(tok);
             if (1100 <= v && v <= 2099) return year_words(v, tok);
         }
-        return decimal_words(tok);
+        const bool glued = tok.find('.') != string::npos && m.suffix().length() && std::isalpha((unsigned char)*m.suffix().first);
+        return decimal_words(tok) + (glued ? " " : "");
     });
 }
 
