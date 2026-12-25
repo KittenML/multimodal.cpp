@@ -192,7 +192,9 @@ int main(int argc, char** argv) {
     if (clip(0, want)) return 2;
     whole = 0;
     // One pass must give what two passes with equal contexts give. Not to the bit: cuBLASLt can pick another algorithm
-    // for another number of rows.
+    // for another number of rows. For BF16 weights some of its algorithms apply GELU to the BF16-rounded product (as
+    // PyTorch does) and others to the F32 sum, which moves the result by more (3.6e-3 of its size on an A100).
+    const double apart = ltx25_dit_weights(e) == GGML_TYPE_BF16 ? 1e-2 : 1e-3;
     const std::vector<float> uncond = u;
     u = c;
     if (clip(0, got)) return 2;
@@ -202,7 +204,7 @@ int main(int argc, char** argv) {
     double off = 0, size = 0;
     for (size_t i = 0; i < n; ++i) off += std::pow(one[i] - got[i], 2), size += std::pow(got[i], 2);
     printf("one pass against two equal ones: %.1e of the size\n", std::sqrt(off / size));
-    expect(size > 0 && off <= 1e-6 * size, "one pass is different");
+    expect(size > 0 && off <= apart * apart * size, "one pass is different");
     u = uncond;
     unsigned long long graph_memory = 0;
     cudaDeviceGetGraphMemAttribute(0, cudaGraphMemAttrReservedMemHigh, &graph_memory);
