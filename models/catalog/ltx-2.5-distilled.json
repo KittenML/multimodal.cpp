@@ -47,7 +47,9 @@
   "route": "/v1/clips",
   "precisions": {
     "bf16": {
-      "backends": ["cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "LTX-2.5-GGUF/ltx-2.5-22b-distilled-bf16.gguf",
@@ -62,7 +64,7 @@
         "cuda": {
           "memory_gb": 38.9697265625,
           "memory_gb_source": "measured"
-        }
+        }, "cpu": {"memory_gb": 48.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 23.3, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
@@ -83,6 +85,10 @@
           "vae_offload": true,
           "mapped_weights": true,
           "distilled": true
+        },
+        "$backend": {
+          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "rocm": {"options": {"max_vram_gb": 22.0}}
         }
       },
       "runner_env": {
@@ -95,13 +101,16 @@
             "ED_LTX_COMPACT_MODULATION": "1",
             "ED_LTX_FUSED_DIT": "auto",
             "ED_LTX_KEEP_LOADED": "1"
-          }
+          },
+          "rocm": {"ED_LTX_PREPARE_CONTEXT": "1", "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1", "ED_LTX_RESIDENT_DENOISE_ONLY": "1", "ED_LTX_COMPACT_MODULATION": "1", "ED_HIP_FA_MMA": "1"}
         }
       }
     },
     "q8_0": {
-      "backends": ["cuda"],
-      "default_on": ["cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"rocm": ["linux-x86_64"]},
+      "default_on": ["cpu", "cuda", "rocm"],
       "files": [
         "LTX-2.5-GGUF/ltx-2.5-22b-distilled-q8_0.gguf",
         "LTX-2.5-GGUF/ltx-2.5-latent-spatial-upscaler-x2-bf16.gguf",
@@ -115,7 +124,7 @@
         "cuda": {
           "memory_gb": 22.7763671875,
           "memory_gb_source": "measured"
-        }
+        }, "cpu": {"memory_gb": 26.7, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 22.7, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
@@ -136,6 +145,10 @@
           "vae_offload": true,
           "mapped_weights": true,
           "distilled": true
+        },
+        "$backend": {
+          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "rocm": {"options": {"max_vram_gb": 22.0}}
         }
       },
       "runner_env": {
@@ -148,7 +161,8 @@
             "ED_LTX_COMPACT_MODULATION": "1",
             "ED_LTX_FUSED_DIT": "auto",
             "ED_LTX_KEEP_LOADED": "1"
-          }
+          },
+          "rocm": {"ED_LTX_PREPARE_CONTEXT": "1", "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1", "ED_LTX_RESIDENT_DENOISE_ONLY": "1", "ED_LTX_COMPACT_MODULATION": "1", "ED_HIP_FA_MMA": "1"}
         }
       }
     }
