@@ -42,7 +42,6 @@ GAPS = {
 
     ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
-    ("linux-x64-rocm", "ast-audioset", "q8_0"),
 
     ("linux-x64-rocm", "flux-2-klein-4b", "f32"),
     ("linux-x64-rocm", "flux-2-klein-4b", "fp8"),
