@@ -445,9 +445,21 @@ def bundle_duplicate_windows_dlls(runtime, runners):
 
 
 def check_arm_baseline(library):
-    """A Raspberry Pi 5 has no SVE, i8mm or BF16: a library that needs one stops there."""
-    with subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", library], stdout=subprocess.PIPE, text=True) as objdump:
-        found = next((line for line in objdump.stdout if re.search(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot|bfdot|bfmmla|bfmlal[bt]|bfcvt(n2?)?)\b", line)), None)
+    """A Raspberry Pi 5 has no SVE, i8mm or BF16: a library that needs one stops there.
+
+    BFDOT passes only inside the BF16 kernels of tools/ggml_arm_bf16_runtime.patch, which ask the CPU before they
+    run it. A library without symbol names fails this check instead of slipping through."""
+    forbidden = re.compile(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot|bfdot|bfmmla|bfmlal[bt]|bfcvt(n2?)?)\b")
+    symbol, found = "", None
+    with subprocess.Popen(["objdump", "-d", "-C", "--no-show-raw-insn", library], stdout=subprocess.PIPE, text=True) as objdump:
+        for line in objdump.stdout:
+            if line.endswith(">:\n"):
+                symbol = line
+                continue
+            match = forbidden.search(line)
+            if match and not (match.group(1) == "bfdot" and re.search(r"ggml_vec_dot_bf16|ggml_arm_bf16x8", symbol)):
+                found = line
+                break
     if found:
         raise ValueError(f"{library.name} holds SVE, i8mm or BF16 instructions: {' '.join(found.split())}\n"
                          "hint: set MM_GGML_TTS_ARM_ARCH in the runner's recipe")

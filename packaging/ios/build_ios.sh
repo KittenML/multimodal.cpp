@@ -129,6 +129,8 @@ ggml-tts)
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
+  # BF16 matmuls on the CPU (this ggml copy has CRLF line endings).
+  git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml "$repo/tools/ggml_arm_bf16_runtime.patch"
   report_failures "$S/audio" external/ggml
   espeak_data=
   mecab_library=

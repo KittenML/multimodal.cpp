@@ -78,6 +78,11 @@ git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update --init --recursive --depth=1
 if [[ $variant == patched ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
+  if [[ $backend == cpu || $backend == android || $backend == metal ]]; then
+    # BF16 matmuls on 64-bit Arm; no effect on other CPUs. --ignore-whitespace: this ggml copy has CRLF line endings.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
+      "$tool_dir/ggml_arm_bf16_runtime.patch"
+  fi
   if [[ $backend == metal ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
