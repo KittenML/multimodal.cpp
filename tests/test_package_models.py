@@ -14,10 +14,6 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 GAPS = {
     ("linux-x64-cpu", "ast-audioset", "q8_0"),
 
-    ("linux-x64-cpu", "chatterbox-turbo", "f32"),
-    ("linux-x64-cpu", "chatterbox-turbo", "bf16"),
-    ("linux-x64-cpu", "chatterbox-turbo", "f16"),
-    ("linux-x64-cpu", "chatterbox-turbo", "q4_k"),
 
     ("linux-x64-cpu", "flux-2-klein-4b", "f32"),
     ("linux-x64-cpu", "flux-2-klein-4b", "f16"),
