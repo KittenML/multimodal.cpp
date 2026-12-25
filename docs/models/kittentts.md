@@ -132,7 +132,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-The `ternary` pack streams raw 24 kHz PCM on Linux, Windows and macOS, on the CPU and on supported GPUs (CUDA, ROCm on Linux, and Metal). Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
+The `ternary` pack streams raw 24 kHz PCM on Linux, Windows, macOS, Android and iPhone, on the CPU and on supported GPUs (CUDA, ROCm on Linux, and Metal). Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
 
 ```sh
 multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --device cuda:0 --stream -o kitten.pcm

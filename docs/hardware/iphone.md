@@ -175,4 +175,4 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | | iPhone 17 Pro | iPhone 15 |
 |---|---|---|
 | Time to first audio | 0.3 s | 0.6 to 0.7 s |
-| Time to finish | 3.6 s | 9 to 10 s |
+| Time to finish | 3.6 s, 4.7 s once warm | 9 to 10 s |
