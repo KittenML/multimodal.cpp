@@ -13,6 +13,7 @@ import tempfile
 
 PACK_ERROR = "kokoro pack revision  != requested f3ff3571791"
 GPU_ERROR = "vieneu-cuda needs compute capability 8.0+ (bf16 tensor cores); device is 7.5"
+DRIVER_ERROR = "the NVIDIA driver supports CUDA 12.4; this needs CUDA 12.8, which NVIDIA driver R570 or newer has"
 COPY_ERROR = "ggml_cuda_cpy: unsupported type combination (q4_K to f32)"
 VOICE_ERROR = "unsupported OmniVoice instruct items: 'a warm' (unsupported)"
 REFERENCE_ERROR = "reference must be a PCM WAV longer than 5 seconds and at most 60 seconds"
@@ -21,9 +22,9 @@ REFERENCE_HINT = "use a reference between 5 and 60 seconds"
 
 def fake_runner():
     mode = os.environ["MM_TEST_RUNNER_MODE"]
-    if mode in ("pack", "gpu"):
+    if mode in ("pack", "gpu", "driver"):
         description = f"model kokoro: mm_model_load(kokoro) failed (10 internal_error): {PACK_ERROR}"
-        print(json.dumps({"event": "start_failed", "error": description if mode == "pack" else GPU_ERROR}),
+        print(json.dumps({"event": "start_failed", "error": {"pack": description, "gpu": GPU_ERROR, "driver": DRIVER_ERROR}[mode]}),
               file=sys.stderr, flush=True)
         return 1
     if mode == "library":
@@ -108,6 +109,7 @@ def test(executable, backend="cpu"):
             ("library", 4, "kokoro could not load: multimodal-server: error while loading shared libraries: libsoxr.so.0",
              "missing runtime library libsoxr.so.0"),
             ("gpu", 4, "kokoro could not load: " + GPU_ERROR, "GPU architecture supported by this model"),
+            ("driver", 4, "kokoro could not load: " + DRIVER_ERROR, "Run on: Processor in Settings, or add --device cpu"),
             ("crash", 5, "kokoro generation failed: /ggml/cpy.cu:653: " + COPY_ERROR, "crashed while converting weight tensors"),
             ("signal", 5, "kokoro generation failed: runner exited before completing inference (signal 15)",
              "the runner crashed (signal 15)"),

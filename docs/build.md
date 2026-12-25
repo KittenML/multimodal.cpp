@@ -30,6 +30,8 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 ## Smaller builds
 
+Build a package with just the engine you need.
+
 One line builds and installs just what you need, on Linux and Mac:
 
 ```sh
@@ -46,12 +48,21 @@ multimodal run kokoro "Hello" -o hello.wav
 | Linux ARM64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 |
 | Raspberry Pi | Raspberry Pi OS 12 or 13 | the OS 12 userland in a container, not a Pi |
 | NVIDIA (Linux x86-64) | The driver, a Turing (compute capability 7.5) or newer GPU, and Docker (needs glibc 2.38: Ubuntu 24.04, Debian 13 or newer) or CUDA toolkit 12.8 or a later 12.x | the toolkit, on an RTX A6000; Docker not tried on a GPU |
-| AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker (glibc 2.38 too) or the ROCm 7.2 toolkit | not tried |
+| AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker (glibc 2.38 too) or the ROCm 7.2 toolkit | the toolkit, on an Instinct MI350X; Docker not tried on a GPU |
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew | an M6 Mac |
 
 It lists the missing build tools, then installs them with `sudo apt-get` or `brew`. Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
 
-To build the archive yourself instead, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't), then start with:
+On Windows, one line in PowerShell builds and installs just what you need:
+
+```powershell
+$env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1 | iex
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`kitten2`, `qwen-tts` and `video` have none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
+
+To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
@@ -101,7 +112,7 @@ export PATH="$PWD/multimodal-local/bin:$PATH"
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-On Windows, after the tools listed under [Windows](#windows) (PowerShell):
+On Windows, after the tools listed under [Windows](#windows), in PowerShell 7 and a folder whose path has no spaces:
 
 ```powershell
 ./tools/release_windows_deps.ps1 -RuntimeFiles
@@ -122,7 +133,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs WeSpeaker runs on the CPU) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
-| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only) |
 | `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`): CUDA on Linux x86-64 and Windows, ROCm on Linux x86-64 |
 | `kyutai` | Kyutai TTS 1.6B |
@@ -163,12 +174,12 @@ For a single architecture, pass it to the container as `-e HIPARCHS=gfx1100` for
 
 ## Metal
 
-On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal package includes CPU runners.
+On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal package includes CPU runners. Homebrew's libraries are built for your Mac's macOS, so a package you build targets that major version or newer.
 
 ```sh
 brew install bash cmake ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm rust
 export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
-export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET=15.0
+export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
 
@@ -181,7 +192,7 @@ Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ni
 python tools/package_release.py local windows-x64 cpu dist
 ```
 
-For Windows CUDA, install CUDA Toolkit 13.0 with Visual Studio integration and a compatible driver. Set `$env:CUDA_PATH` to the toolkit directory and use `cuda` in the package command. The CUDA package defaults to compute capability 8.9.
+For Windows CUDA, install CUDA Toolkit 13.0 with Visual Studio integration and a compatible driver. Set `$env:CUDA_PATH` to the toolkit directory and use `cuda` in the package command. The CUDA package defaults to compute capability 8.9. For another GPU, set `$env:CUDAARCHS`, such as `86` for an RTX 3090.
 
 ## Android
 

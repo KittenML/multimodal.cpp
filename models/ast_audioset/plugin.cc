@@ -324,7 +324,8 @@ class Plugin final : public vc::ModelPlugin {
     if (!backend) {
       return Status::Error(MM_ERR_NO_BACKEND,
                            std::string("AST cannot use ") + (wanted ? wanted : "CPU") + " device " +
-                               std::to_string(ctx.device) + ". Check the driver or use --device-kind cpu.",
+                               std::to_string(ctx.device) + ". Check the driver or "
+                               "run on the CPU (multimodal: --device cpu).",
                            "backend");
     }
     try {
