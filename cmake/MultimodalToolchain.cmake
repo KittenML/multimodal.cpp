@@ -60,7 +60,10 @@ endif()
 
 # mm_target(<target>): Multimodal.cpp code defaults: warnings, no FP contraction on the host, ISA flags.
 function(mm_target target)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
+    # clang-cl ignores -ffp-contract=off and reads -Wall as every warning. Its floating-point model is precise by default.
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/W4;/utf-8;/clang:-ffp-contract=off>")
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE
       $<$<COMPILE_LANGUAGE:C,CXX>:-Wall -Wextra -Wno-unused-parameter -ffp-contract=off>)
     if(MM_WERROR)

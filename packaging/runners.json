@@ -1056,6 +1056,13 @@
         "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;kokoro", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"]
       },
+      "cohere-asr": {
+        "models": ["ast-audioset", "nemotron-3.5-asr-streaming", "wespeaker-resnet34-lm", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "nemotron-3-diarization"],
+        "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;ast_audioset;nemotron_asr;wespeaker;moonshine_asr;nemotron_diar", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
+      },
       "whisper": {
         "models": ["whisper-turbo"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=CUDA", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],

@@ -32,10 +32,11 @@ These models run on an NVIDIA GPU.
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice |
-| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Audio analysis | AST AudioSet, Nemotron 3 Diarization, WeSpeaker ResNet34-LM |
 | Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 
-These models run on the CPU: AST AudioSet, Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Moonshine Streaming, Nemotron 3 Diarization, Nemotron 3.5 ASR, Sano, VieNeu V3 Turbo and WeSpeaker ResNet34-LM.
+These models run on the CPU: Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Sano and VieNeu V3 Turbo.
 
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
 

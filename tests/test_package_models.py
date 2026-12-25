@@ -384,7 +384,6 @@ GAPS = {
     ("windows-x64-cpu", "z-image-turbo", "q8_0"),
     ("windows-x64-cpu", "z-image-turbo", "q4_k"),
 
-    ("windows-x64-cuda", "ast-audioset", "q8_0"),
 
     ("windows-x64-cuda", "chatterbox-turbo-clone", "f32"),
     ("windows-x64-cuda", "chatterbox-turbo-clone", "bf16"),
