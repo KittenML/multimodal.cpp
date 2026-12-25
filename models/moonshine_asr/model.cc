@@ -726,6 +726,19 @@ std::string Model::piece(int token) const {
 
 void Model::encode(std::span<const Audio> audio) {
   Impl& p = *p_;
+  // On a CPU ggml's attention runs other code, which rounds differently, below 64 states than from 64 on, and below 64
+  // the result also depends on the padded length. So a recording under 0.965 s is encoded only beside recordings that
+  // are padded as it is alone (16, 32 or 48 states); padding it to 64 instead doubled the time of a 0.3 s recording.
+  if (!p.gpu && audio.size() > 1) {
+    const auto padding = [](const Audio& a) { return std::min(round_up(static_cast<int>((a.count / kFrame + 3) / 4), 16), 64); };
+    std::vector<Audio> alike, others;
+    for (const Audio& a : audio) (padding(a) == padding(audio.front()) ? alike : others).push_back(a);
+    if (!others.empty()) {
+      encode(alike);
+      encode(others);
+      return;
+    }
+  }
   const int batch = static_cast<int>(audio.size());
   std::vector<int> states(batch);
   int longest = 1, highest = 0;
@@ -736,10 +749,8 @@ void Model::encode(std::span<const Audio> audio) {
     longest = std::max(longest, states[b]);
     highest = std::max(highest, audio[b].slot);
   }
-  // A longer pad costs little and keeps the graph the same for similar lengths. On a CPU it is at least 64 states:
-  // ggml's attention runs other code from 64 queries on than below, and the two round differently, so a recording
-  // under 0.965 s would be encoded one way alone and another way beside a longer one.
-  const int T = std::min(std::max(round_up(longest, 16), p.gpu ? 16 : 64), p.max_positions);
+  // A longer pad costs little and keeps the graph the same for similar lengths.
+  const int T = std::min(round_up(longest, 16), p.max_positions);
   int tokens = 1;
   for (int b = 0; b < batch; ++b) {
     tokens = std::max(tokens, static_cast<int>(audio[b].count * kTokensPerSecondX10 / (10 * kSampleRate)) + 1);
