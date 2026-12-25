@@ -688,6 +688,20 @@ static void model_text_json_test() {
   CHECK(vc::dump_text(fine) == fine.dump());
 }
 
+static void client_json_test() {
+  const auto nested = [](int levels) { return std::string(levels, '[') + std::string(levels, ']'); };
+  CHECK(vc::parse_client_json(nested(64)).is_array());
+  for (const int levels : {65, 1000000}) CHECK(vc::parse_client_json(nested(levels)).is_discarded());
+  std::string wide = "[";
+  for (int i = 0; i < 1000; ++i) wide += "[{}],";
+  CHECK(vc::parse_client_json(wide + "1]").size() == 1001);  // side by side is not deeper
+  // Brackets in a string are text; a quote ends it only after an even number of backslashes.
+  const std::string many(100, '{');
+  CHECK(vc::parse_client_json("[\"\", \"" + many + "\", \"\\\"" + many + "\", \"\\\\\"]").size() == 4);
+  CHECK(vc::parse_client_json("[\"\\\\\"," + nested(64) + "]").is_discarded());
+  for (const char* broken : {"", "[", "\"", "\"\\\"", "]]", "{\"a\"}"}) CHECK(vc::parse_client_json(broken).is_discarded());
+}
+
 static void subtitle_test() {
   const auto lines = [](std::vector<std::tuple<double, double, std::string>> spoken, std::vector<std::pair<double, double>> quiet = {}) {
     nlohmann::json segments = nlohmann::json::array();
@@ -786,6 +800,7 @@ int main() {
   png_text_test();
 #endif
   model_text_json_test();
+  client_json_test();
   joint_test();
   speech_timestamps_test();
   subtitle_test();
