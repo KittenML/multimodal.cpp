@@ -129,6 +129,7 @@
         "rocm"
       ],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -185,6 +186,7 @@
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -237,6 +239,7 @@
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -294,6 +297,7 @@
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -351,6 +355,7 @@
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
