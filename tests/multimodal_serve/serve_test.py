@@ -178,6 +178,11 @@ class Router:
                 manifest = json.loads(path.read_text())
                 manifest["precisions"]["q8_0"].update(change)
                 path.write_text(json.dumps(manifest))
+            path = self.catalog / f"{VOICE}.json"  # and a precision that neither card is new enough for
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
+                                               "default_on": [], "cuda_min_compute_capability": [9, 0]}
+            path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
             for model in (VOICE, "whisper"):
@@ -1624,6 +1629,9 @@ def devices(router):
     assert models("?device=auto") == listing
     assert listing["whisper"]["devices"] == ["cpu"], "a device that has no precision of the model was offered"
     assert listing["flux"]["devices"] == [], "a device without an installed runner was offered"
+    assert [p["available"] for p in listing[VOICE]["precisions"] if p["id"] == "newer"] == [False], listing[VOICE]
+    refused = expect_error(router.request("/v1/models/pull", {"model": VOICE + ":newer"}), 400)
+    assert "requires CUDA compute capability 9.0+" in refused["message"], refused
     for query in ("", "?device=cpu", "?device=cuda:0"):
         assert not any(p["available"] for p in models(query)["flux"]["precisions"]), query
     assert models("?device=cpu")[VOICE]["device"] == "cpu"

@@ -748,9 +748,24 @@ Device chosen_device(const std::string& requested) {
 }
 
 bool runs_on(const Precision& precision, const Device& device) {
-  std::error_code error;
-  return contains(precision.backends, device.backend) && architecture_fits(precision, device) != false &&
-         fs::is_regular_file(runner_binary(precision.runner, device.backend), error);
+  // What check_architecture() accepts: a GPU that cannot be asked does not meet a requirement.
+  return contains(precision.backends, device.backend) &&
+         runner_installed(precision.runner, device.backend, device.phone) &&
+         architecture_fits(precision, device) == true;
+}
+
+bool runs_here(const Model& model, const Precision& precision, const std::string& phone) {
+  // Only the devices that pull and run take: this package's own, and the processor. A runner is found by name, so
+  // asked about another package's GPU, runner_installed() would answer for this package's runner.
+  if (phone.empty())
+    return runs_on(precision, select_device(build_backend())) || runs_on(precision, select_device("cpu"));
+  const auto device = select_device(phone, &model, precision.tag);
+  try {
+    check_phone_precision(model, precision, device, model.id);
+  } catch (const CliError&) {
+    return false;
+  }
+  return runs_on(precision, device);
 }
 
 const Precision& select_precision(const Model& model, std::string_view tag, const Device& device,

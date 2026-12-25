@@ -2911,11 +2911,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           devices.push_back(choice.name);
       }
       for (const auto& [tag, precision] : model->precisions) {
-        const bool available = asked.empty()
-            ? std::find(precision.backends.begin(), precision.backends.end(), device.backend) != precision.backends.end() &&
-                  runner_installed(precision.runner, device.backend, device.phone)
-            : runs_on(precision, device);
-        json entry = {{"id", tag}, {"available", available}};
+        json entry = {{"id", tag}, {"available", runs_on(precision, device)}};
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
         else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files

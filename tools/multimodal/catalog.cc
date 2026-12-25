@@ -788,7 +788,7 @@ std::string validate_request(const Model& model, const json& params, const json&
 }
 
 std::string render_list(const Catalog& catalog, const std::vector<std::string>& pulled, bool show_all,
-                        const std::function<bool(const Precision&)>& runnable) {
+                        const std::function<bool(const Model&, const Precision&)>& runnable) {
   std::map<std::string, std::vector<std::string>> installed;
   for (const auto& entry : pulled) {
     const auto colon = entry.find(':');
@@ -807,7 +807,7 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
       tags.push_back(tag + (precision.source == "convert" && model->source != "convert" ? " (convert)" : ""));
     }
     const auto runs = [&](const auto& entry) {
-      return !entry.second.backends.empty() && (!runnable || runnable(entry.second));
+      return !entry.second.backends.empty() && (!runnable || runnable(*model, entry.second));
     };
     const bool here = std::any_of(model->precisions.begin(), model->precisions.end(), runs);
     std::string status = !here ? "other platforms" : model->source == "convert" ? "convert"
