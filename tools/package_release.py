@@ -715,6 +715,8 @@ def package(args):
     key = args.platform if android else f"{args.platform}-{args.backend}"
     manifest = json.loads((ROOT / "packaging/runners.json").read_text())
     profiles = manifest["platforms"]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
+        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
     if args.platform == "ios-arm64":
         return package_ios(args, profiles)
     if key not in profiles:
@@ -726,8 +728,6 @@ def package(args):
     if systems[args.platform] != platform.system() or platform.machine() not in machine[args.platform]:
         host = "Linux x86-64 cross-compilation" if android else f"native {args.platform} build"
         raise ValueError(f"{key} requires a {host} host")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
-        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
 
     cache_home = ROOT / ".mmhome"
     cache = cache_home / "packaging" / key

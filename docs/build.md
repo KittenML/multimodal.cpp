@@ -174,7 +174,7 @@ brew install bash cmake ninja llvm@19 lld@19 boost nlohmann-json
 bash tools/package_release.sh local ios-arm64 metal dist
 ```
 
-This writes `dist/multimodal-local-ios-arm64.ipa`. Add `--only` for a smaller app with just the runners you name, such as `--only whisper`; its file name ends in `-whisper`. See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
+This writes `dist/multimodal-local-ios-arm64.ipa` and, beside it, `multimodal-local-ios-arm64.json`. Add `--only` for a smaller app with just the runners you name, such as `--only whisper`; its file name ends in `-whisper`. See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
 
 ## Run the build
 
