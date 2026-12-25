@@ -77,6 +77,7 @@ class ZImageBackend final : public Backend {
     return {{"backend", "z-image"}, {"task", "image"}, {"device", device_}, {"reference_image", true}};
   }
   json stats() override { return json::object(); }
+  bool takes_mask() const override { return true; }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     auto settings = defaults_;
