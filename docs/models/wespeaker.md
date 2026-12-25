@@ -1,8 +1,6 @@
 # WeSpeaker ResNet34-LM
 
-WeSpeaker turns a recording of one speaker into a speaker embedding: 256 numbers that are close for the same voice and far apart for different voices.
-
-Feature support is partial: the publisher's speaker diarization is not provided. The server refuses `stream` and live sessions for this model.
+WeSpeaker turns a recording of one speaker into a speaker embedding: 256 numbers that are close for the same voice and far apart for different voices. It can also [say who speaks when](#diarization) in a recording of several people. The server refuses `stream` and live sessions for this model.
 
 ## Run it
 
@@ -33,7 +31,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-A recording needs at least 105 milliseconds of audio and takes at most 10 minutes. Mixed-down mono is used for multi-channel files.
+For an embedding, a recording needs at least 105 milliseconds of audio and takes at most 10 minutes. Mixed-down mono is used for multi-channel files.
 
 ### Leave out silence
 
@@ -65,6 +63,24 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 Without `similarity`, several files return one embedding each, in the order given.
+
+### Diarization
+
+With `diarization`, the answer is who speaks when: one segment for each speaker turn, numbered in the order the speakers are first heard. `multimodal run` prints subtitles with the speaker as the caption.
+
+```sh
+multimodal run wespeaker-resnet34-lm meeting.wav --set diarization=true
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=wespeaker-resnet34-lm -F file=@meeting.wav \
+  -F 'control={"diarization":true}' -F response_format=verbose_json
+```
+
+It follows the steps of the publisher's `wespeaker --task diarization`: Silero VAD finds the speech, an embedding is computed for every 1.5 seconds of it, 0.75 seconds apart, and the embeddings are clustered with UMAP, HDBSCAN and a merge of close clusters. The clustering uses its own random numbers, so a few windows can be labelled differently from the publisher's program. Only one speaker is named at a time.
+
+[Nemotron 3 Diarization](nemotron-diar.md) is the other model for this. It hears overlapping speech and works on live audio.
 
 ## Precisions and memory
 
