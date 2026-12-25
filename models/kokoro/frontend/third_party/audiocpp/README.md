@@ -3,9 +3,10 @@
 Source: audio.cpp @ b913f2e4cfc731eb97712af5545d80f3dbd68cad, the SDK pin used for the `kokoro-ggml` route and the
 audio.cpp baseline, so every engine phonemizes alike. `UPSTREAM.sha256` records
 the hashes of the original files. One pattern in `g2p_multilingual.cpp` differs: eSpeak writes its language marks with
-ties, `(^e^n-^u^s)`, so the pattern that takes them out has a `^` too. A full stop or comma inside a number or a name ("2.5", "1,000,000", "example.com") does not cut
-the text there, so eSpeak reads it whole (`models/ggml_tts/sdk-kokoro-numbers.patch` does the same for the audio.cpp
-route). The errors for Japanese without its dictionary or without MeCab say what to do.
+ties, `(^e^n-^u^s)`, so the pattern that takes them out has a `^` too. A full stop or comma inside a number or a name
+("2.5", "1,000,000", "example.com") does not cut the text there, so eSpeak reads it whole
+(`models/ggml_tts/sdk-kokoro-numbers.patch` does the same for the audio.cpp route). The errors for Japanese without its
+dictionary or without MeCab say what to do.
 
 | file here | upstream path |
 |---|---|
