@@ -68,7 +68,7 @@ Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns 
 when the size or the free memory needs it. The pictures are the same. It costs
 time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
 RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). It also takes system memory: on AMD
-9.6 GiB instead of 1 GiB, and more when more layers take turns.
+about 9.5 GiB instead of 1 GiB, and more when more layers take turns.
 
 The size is not a hard limit: when what stays on the card is more than the size, the server says so in its log. On those
 Radeon cards a smaller size makes more layers take turns, which saves card memory and costs system memory and time; on other
@@ -76,11 +76,11 @@ cards the size decides only whether to offload. On a CPU the option does nothing
 
 | | Card | System memory | 1024x1024 | 512x512 |
 | --- | --- | --- | --- | --- |
-| `f32`, `--offload auto` | 21.2 GiB | 11.0 GiB | 18.8 s | 5.8 s |
-| `f32`, `--offload 20GB` | 17.8 GiB | 14.4 GiB | 18.9 s | 7.9 s |
+| `f32`, `--offload auto` | 21.2 GiB | 11.2 GiB | 18.8 s | 5.8 s |
+| `f32`, `--offload 20GB` | 18.5 GiB | 13.7 GiB | 18.8 s | 7.3 s |
 | `f32`, `--offload 16GB` | 15.1 GiB | 17.1 GiB | 19.3 s | 10.4 s |
-| `bf16`, `--offload 12GB` | 10.5 GiB | 10.3 GiB | 7.9 s | 3.4 s |
-| `bf16`, `--offload 8GB` | 8.5 GiB | 12.2 GiB | 8.3 s | 5.1 s |
+| `bf16`, `--offload 12GB` | 11.1 GiB | 9.6 GiB | 7.9 s | 2.8 s |
+| `bf16`, `--offload 8GB` | 8.5 GiB | 12.3 GiB | 8.3 s | 5.1 s |
 
 ## Limits
 
