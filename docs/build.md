@@ -98,7 +98,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux x86-64 packages only, on the CPU) |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux packages only, on the CPU) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
