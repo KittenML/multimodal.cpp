@@ -12,6 +12,11 @@
 #include "qwen3_vl_text.h"
 #include "qwen_image_tokenizer.h"
 
+#if defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #include <ggml-alloc.h>
 #include <ggml.h>
 
@@ -165,6 +170,19 @@ class Weights {
 
   void upload(const ggml_tensor* declared, ggml_tensor* device) const {
     for (const auto& [data, at, bytes] : kept_.at(declared)) ggml_backend_tensor_set(device, data, at, bytes);
+  }
+
+  // Starts reading the tensor from the file. Without it the copy faults a page at a time, which reads 7x slower.
+  void prefetch(const ggml_tensor* declared) const {
+#if defined(__APPLE__)
+    const auto page = uintptr_t(getpagesize());
+    for (const auto& piece : kept_.at(declared)) {
+      const auto first = uintptr_t(piece.data) / page * page;
+      madvise(reinterpret_cast<void*>(first), uintptr_t(piece.data) + piece.bytes - first, MADV_WILLNEED);
+    }
+#else
+    (void)declared;
+#endif
   }
 
  private:
@@ -775,8 +793,10 @@ struct ZImage::Impl {
     ggml_backend_buffer_set_usage(slot_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   }
 
+  // The next layer is read while this one is copied and computed; after the last comes the next step's first.
   void upload_layer(int index) {
     const auto parts = fields(layers[size_t(index)]), card = fields(slot);
+    for (auto** field : fields(layers[size_t((index + 1) % kLayers)])) tail.prefetch(*field);
     for (size_t i = 0; i < card.size(); ++i) tail.upload(*parts[i], *card[i]);
   }
 
@@ -941,10 +961,12 @@ struct ZImage::Impl {
     std::vector<Denoiser> denoisers;
     for (int i = 0; i < (guided ? 2 : 1); ++i) denoisers.push_back(build(captions[i]));
     auto shared = allocator();  // the graphs run one after another, so they share their memory
-    // Sized for the largest graph before either is placed: growing the buffer later frees the one that the first graph's
+    // Sized for the largest graph before any is placed: growing the buffer later frees the one that the earlier graphs'
     // tensors are in (a guided request whose negative prompt is longer than its prompt).
     for (auto& d : denoisers)
-      if (!ggml_gallocr_reserve(shared.get(), d.graph)) throw std::runtime_error("Z-Image graph does not fit on the device");
+      for (auto* graph : {d.head, d.block, d.graph})
+        if (graph && !ggml_gallocr_reserve(shared.get(), graph))
+          throw std::runtime_error("Z-Image graph does not fit on the device");
 
     std::vector<float> patches(size_t(kPatch * image_tokens)), prediction(latent.size());
     const auto each_value = [&](const auto& visit) {  // patch vector order: (row in patch, column in patch, channel)
