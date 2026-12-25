@@ -736,8 +736,10 @@ void Model::encode(std::span<const Audio> audio) {
     longest = std::max(longest, states[b]);
     highest = std::max(highest, audio[b].slot);
   }
-  // A longer pad costs little and keeps the graph the same for similar lengths.
-  const int T = std::min(round_up(longest, 16), p.max_positions);
+  // A longer pad costs little and keeps the graph the same for similar lengths. On a CPU it is at least 64 states:
+  // ggml's attention runs other code from 64 queries on than below, and the two round differently, so a recording
+  // under 0.965 s would be encoded one way alone and another way beside a longer one.
+  const int T = std::min(std::max(round_up(longest, 16), p.gpu ? 16 : 64), p.max_positions);
   int tokens = 1;
   for (int b = 0; b < batch; ++b) {
     tokens = std::max(tokens, static_cast<int>(audio[b].count * kTokensPerSecondX10 / (10 * kSampleRate)) + 1);
