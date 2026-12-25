@@ -396,6 +396,11 @@ check_machine() {
             die 'building from source needs Debian or Ubuntu (apt)' 'see docs/build.md to build on this system' 2
         memory=$(awk '/^(MemTotal|SwapTotal):/ { kb += $2 } END { printf "%d", kb / 1048576 + 0.5 }' /proc/meminfo)
         cpus=$(nproc)
+        # A container can have less of both than the two above show.
+        limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null) && [ "$limit" != max ] &&
+            [ $((limit / 1073741824)) -lt "$memory" ] && memory=$((limit / 1073741824))
+        read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max && [ "$quota" != max ] &&
+            [ $((quota / period)) -lt "$cpus" ] && cpus=$((quota / period))
     fi
     # A first build needs this much free space; a later one reuses what is there.
     need=10
