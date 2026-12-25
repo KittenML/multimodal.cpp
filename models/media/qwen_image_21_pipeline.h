@@ -14,8 +14,9 @@ namespace vc::media {
 
 // The widest size the publisher recommends is 2752 x 1536; its code sets no limit.
 inline constexpr int kQwenImage21MaxSide = 2752;
-// Latent tokens (16 x 16 pixels each) of the picture and its references together. The attention mask grows with their square.
-inline constexpr size_t kQwenImage21MaxLatentTokens = 40960;
+// Latent tokens (16 x 16 pixels each) of the picture and its references together: the publisher's ten references at
+// 1024 x 1024 and a 2048 x 2048 picture. Memory grows with them, so the largest requests need a 48 GB card.
+inline constexpr size_t kQwenImage21MaxLatentTokens = 57344;
 
 struct QwenImage21Output {
   std::vector<uint8_t> rgba;
