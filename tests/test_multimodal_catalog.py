@@ -107,8 +107,8 @@ def check_manifests(manifests, checksums, runners_path):
             if cpu_platforms is not None and ("cpu" not in precision["backends"] or not cpu_platforms
                                               or not set(cpu_platforms) <= PLATFORMS):
                 raise ValueError(f"{model}:{tag}: invalid cpu_platforms")
-            # More CPU seats hold more requests in memory; measured on x86-64 servers, and for one model on a phone.
-            measured = {"linux-x86_64"} | ({"android-arm64"} if model == "gigaam-v3-e2e-rnnt" else set())
+            # More CPU seats hold more requests in memory; measured on x86-64 servers, and for one model on a phone and a Mac.
+            measured = {"linux-x86_64"} | ({"android-arm64", "darwin-arm64"} if model == "gigaam-v3-e2e-rnnt" else set())
             if "cpu_max_inflight" in precision.get("server_config", {}) and not (
                     cpu_platforms and set(cpu_platforms) <= measured):
                 raise ValueError(f"{model}:{tag}: cpu_max_inflight was not measured on every platform listed; "

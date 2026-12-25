@@ -702,8 +702,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "ast-audioset", "nemotron-3.5-asr-streaming", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "ast-audioset", "nemotron-3.5-asr-streaming", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "gigaam-v3-e2e-rnnt"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;gigaam_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
