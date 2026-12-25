@@ -167,6 +167,7 @@ multimodal serve
 ```
 
 ```sh
+multimodal pull kokoro
 multimodal pull whisper-large-v3-turbo
 ```
 

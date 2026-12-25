@@ -177,7 +177,7 @@ multimodal run qwen3-tts "Hello" --device cpu
 
 ```text
 error: no model named 'qwen3-tts'
-hint: did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list
+hint: did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list --all
 ```
 
 An unsupported precision gets the options for that device.

@@ -1501,8 +1501,11 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     if (asr) {
         if (!request.is_multipart_form_data())
             invalid_proxy_input("transcription requires multipart/form-data", "send model and file as form fields");
-        if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
+        const auto file = request.files.find("file");
+        if (file == request.files.end())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
+        if (file->second.content.empty())
+            invalid_proxy_input("the audio file is empty", "send the audio upload in the file form field");
         httplib::MultipartFormDataItems form;
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
@@ -3299,7 +3302,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 #endif
   if (!server.bind_to_port(args.host, args.port)) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
-                   "check the bind address or try a different --port");
+                   "another program may be using this port: try a different --port, or check --host");
   }
   local_only = saved_voices_on = server.loopback_listener();
   // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.
