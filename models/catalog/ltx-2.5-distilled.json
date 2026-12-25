@@ -169,7 +169,7 @@
       "memory_gb": 0.0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 13.63,
+          "memory_gb": 16.6181640625,
           "memory_gb_source": "measured",
           "minimum_gb": 6.75
         }
