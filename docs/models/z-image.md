@@ -1,7 +1,7 @@
 # Z-Image Turbo
 
 Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
-and on x86-64 CPUs. The release packages include it for x86-64 Linux, and for Windows on the CPU.
+and on x86-64 CPUs. The release packages include it for x86-64 Linux, for Windows on the CPU, and its `q4_k` for Android.
 
 ## Run it
 
@@ -62,6 +62,17 @@ of 0.8 s), on an RX 7900 XTX about 10.9 s instead of 7.8 s (512x512: 5.2 s inste
 
 A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
 than the size, the server says so in its log. On a CPU the option does nothing.
+
+### On an Android phone
+
+A phone with 16 GB of memory runs `q4_k`, the default there. `q8_0`, `bf16`, `f16` and `f32` ran such a phone out of memory.
+On a Pixel 10 Pro XL, a 512x512 picture takes about 9 minutes and 11 GiB. A picture at the default 1024x1024 takes about 41 minutes and
+11.4 GiB, so pass `--size 512x512` on a phone.
+
+```sh
+multimodal pull z-image
+multimodal run z-image 'A red fox in fresh snow at sunrise' --size 512x512 -o fox.png
+```
 
 ## Limits
 
