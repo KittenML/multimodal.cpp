@@ -34,7 +34,7 @@ struct Inputs {
 // The packs ask for F16 activations on AMD GPUs only.
 bool reads_float16_activations(ggml_backend_t backend) { return std::string_view(ggml_backend_name(backend)).starts_with("ROCm"); }
 
-std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type, bool float16_sums = false) {
+std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type, bool float16_sums = false, bool dense = false) {
   ggml_context* ctx = ggml_init({size_t(8) << 20, nullptr, true});
   vc::media::FluxImage3BlockWeights weights{};
   std::array<ggml_tensor*, 3> matrices;
@@ -60,6 +60,7 @@ std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type,
   vc::media::flux_image_3_bfloat16_matmuls(ctx, output);
   if (reads_float16_activations(backend)) vc::media::flux_image_3_float16_activations(ctx, output);
   if (float16_sums) vc::media::flux_image_3_float16_sums(ctx, output);
+  if (dense) vc::media::flux_image_3_dense_matmuls(ctx, output, backend);
   auto* graph = ggml_new_graph(ctx);
   // As in every block but the first, the modulation is ready before the block: GGML only joins operations that follow each other.
   for (const auto& segment : segments) ggml_build_forward_expand(graph, segment.shift), ggml_build_forward_expand(graph, segment.gain);
@@ -144,6 +145,20 @@ int main() {
         const bool pass = !got.empty() && want.size() == got.size() && relative <= limit;
         std::printf("%s %s%s, %d tokens: error %.2e of the block's update\n", pass ? "PASS" : "FAIL", ggml_type_name(type),
                     float16_sums ? " with F16 sums" : "", int(tokens), relative);
+        ok &= pass;
+      }
+      // Quantized weights rebuilt as BF16 (data center GPUs): at least as exact as the quantized matmul.
+      if (ggml_is_quantized(type)) {
+        const auto got = run(gpu, in, type, false, true);
+        double error = 0, change = 0;
+        for (size_t i = 0; i < std::min(want.size(), got.size()); ++i) {
+          error += std::pow(double(got[i]) - want[i], 2);
+          change += std::pow(double(want[i]) - in.hidden[i], 2);
+        }
+        const double relative = std::sqrt(error / change);
+        const bool pass = !got.empty() && want.size() == got.size() && relative <= std::min(1.0e-2, plain);
+        std::printf("%s %s dense BF16, %d tokens: error %.2e of the block's update\n", pass ? "PASS" : "FAIL", ggml_type_name(type),
+                    int(tokens), relative);
         ok &= pass;
       }
     }
