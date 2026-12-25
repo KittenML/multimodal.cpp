@@ -51,6 +51,8 @@ struct Precision {
   // CPU builds that ship this precision's runner support (cpu_platform() names); empty means every platform.
   std::vector<std::string> cpu_platforms;
   bool cpu_elsewhere = false;  // listed for CPU, but not on this platform
+  // The CPU default on this platform, in place of the general one (the catalog's cpu_default_platforms).
+  bool cpu_default = false;
   // GPU backends that ship only on these platforms (cpu_platform() names). Elsewhere they leave backends.
   std::map<std::string, std::vector<std::string>, std::less<>> backend_platforms;
 };
