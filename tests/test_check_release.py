@@ -64,6 +64,22 @@ def drawn_apple(width, height, table=False, shift=0):
     return picture(width, height, pixel)
 
 
+def apple_before_shelves(width, height, shift=0):
+    """The drawn apple on its white table, with shelves of books behind: only the bottom side is plain."""
+    books = [(40, 60, 90), (150, 120, 70), (60, 100, 70), (200, 190, 160), (90, 70, 110)]
+    _, _, apple_rows = drawn_apple(width, height, shift=shift)
+
+    def pixel(x, y):
+        own = tuple(apple_rows[y][3 * x:3 * x + 3])
+        if own[0] > 60 and own[0] > 1.3 * own[1]:  # the apple and its stem
+            return own
+        if y < height * 0.6:
+            return books[(x // 12 + 2 * (y // 24)) % 5]
+        return 228, 226, 222
+
+    return picture(width, height, pixel)
+
+
 def colour_blocks(width, height, seed, block=32):
     colours = random.Random(seed)
     rows = []
@@ -190,17 +206,26 @@ class PictureChecks(unittest.TestCase):
             for table in False, True:
                 check.check_picture(*drawn_apple(width, height, table))
 
+    def test_shelves_behind_the_table_pass_in_a_clip_and_not_in_a_picture(self):
+        # The image prompt asks for a plain background, the video prompt only for a white table.
+        for width, height in (480, 288), (768, 448):
+            frame = apple_before_shelves(width, height)
+            check.check_picture(*frame, plain_sides=1)
+            with self.assertRaisesRegex(check.CheckFailed, "plain background"):
+                check.check_picture(*frame)
+
     def assertRejected(self, image, name):
-        with self.subTest(name):
-            with self.assertRaises(check.CheckFailed):
-                check.check_picture(*image)
+        for plain_sides in 1, 2:  # a frame of a clip, a picture
+            with self.subTest(name, plain_sides=plain_sides):
+                with self.assertRaises(check.CheckFailed):
+                    check.check_picture(*image, plain_sides=plain_sides)
 
     def test_random_colour_blocks_fail(self):
         for width, height, seeds in (128, 128, 100), (256, 256, 100), (480, 288, 40), (512, 512, 40):
             passed = []
             for seed in range(seeds):
                 try:
-                    check.check_picture(*colour_blocks(width, height, seed))
+                    check.check_picture(*colour_blocks(width, height, seed), plain_sides=1)  # the laxer of the two
                     passed.append(seed)
                 except check.CheckFailed:
                     pass
@@ -241,6 +266,8 @@ class ClipChecks(unittest.TestCase):
 
     def test_a_moving_clip_passes(self):
         self.assertIn("9 frames", self.check_clip(self.moving))
+        shelves = [b"".join(apple_before_shelves(128, 96, shift=i)[2]) for i in range(9)]
+        self.assertIn("9 frames", self.check_clip(shelves))
 
     def test_a_broken_frame_that_is_not_the_middle_one_fails(self):
         for broken in 0, 8:
@@ -267,10 +294,12 @@ class ClipChecks(unittest.TestCase):
             for features, sound in ({"audio_output": "now"}, True), ({}, False):
                 checker = made_checker(folder, {"m": {"kind": "video", "manifest": {"features": features}}})
                 checker.options.image_args = checker.options.video_args = None
-                checker.request = lambda *args: (Path("a.mp4"), {"wall_s": 1.0})
+                checker.request = mock.Mock(return_value=(Path("a.mp4"), {"wall_s": 1.0}))
                 checker.check_clip = mock.Mock(return_value="ok")
                 checker.other_case("request", "m", "q8", "cuda:0")
                 self.assertEqual(checker.check_clip.call_args[0][2:], (sound,))
+                # A silent sound track is a correct answer to a prompt with nothing to hear.
+                self.assertEqual("music" in checker.request.call_args[0][3][0], sound)
 
 
 class RowChecks(unittest.TestCase):
@@ -415,12 +444,13 @@ class WholeRuns(unittest.TestCase):
         self.work = Path(folder.name).resolve()
         self.home = self.work / "home"
 
-    def run_check(self, models, *options, pull_code=0):
+    def run_check(self, models, *options, pull_code=0, meanwhile=lambda model: None):
         def fixtures(checker, device):
             checker.fixtures.mkdir(parents=True, exist_ok=True)
             (checker.fixtures / "done").write_text("kokoro")
 
         def run_case(checker, case, model, precision, device):
+            meanwhile(model)
             checker.record(case, model, precision, device, "PASS", wall_s=1.0)
 
         argv = ["check_release.py", "multimodal", "--work", str(self.work), *options]
@@ -452,6 +482,17 @@ class WholeRuns(unittest.TestCase):
         shutil.rmtree(self.home)
         self.run_check(models, "--delete-weights")
         self.assertEqual(self.cache(), judge)
+
+    def test_delete_weights_keeps_what_the_user_pulled_during_the_run(self):
+        models = {"a": listed_model(q8=["G/a.gguf"]), "b": listed_model(q8=["G/b.gguf"])}
+        user = Program(self.home, self.work, models, 0)
+
+        def meanwhile(model):
+            if model == "a":
+                user.run(["pull", "b:q8"])  # into the shared --home, while the run is at another model
+
+        self.run_check(models, "--delete-weights", "--default-precision-only", meanwhile=meanwhile)
+        self.assertEqual(self.cache(), {"G/b.gguf", ".verified/G/b.gguf", ".refs/b--q8.json"})
 
     def test_a_broken_download_fails_the_run(self):
         code, rows = self.run_check({"m": listed_model(q8=["G/m.gguf"])}, pull_code=3)

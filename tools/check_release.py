@@ -90,7 +90,11 @@ LONG = SENTENCES + [LAST_SENTENCE]
 HINDI = "आज मौसम बहुत अच्छा है। हम नदी के किनारे घूमने जाएंगे। कृपया कुर्सियां बगीचे में ले आइए।"
 VIETNAMESE = ["Xin chào, hôm nay trời rất đẹp.", "Chúng ta sẽ đi dạo dọc theo bờ sông."]
 IMAGE_PROMPT = "A large red apple on a plain white background, studio photo"
+# Every word changes what Wan 2.2 draws: with "plain white background" added its apple did not turn, and with music
+# added it ran off the bottom of the frame.
 VIDEO_PROMPT = "A large red apple on a white table, slowly turning, studio light"
+# Added for a model that makes sound: with nothing to be heard, LTX-2.5 dev rightly returned a silent sound track.
+SOUND_PROMPT = ", cheerful background music"
 
 # The speech model that makes the test recordings: the first that the package offers. (voice A, voice B)
 FIXTURE_VOICES = {"kokoro": ("af_heart", "am_michael"), "kitten-tts-mini-0.8": ("Bella", "Jasper"),
@@ -323,9 +327,11 @@ def is_plain(pixels):
     return near >= 0.8 * len(pixels)
 
 
-def check_picture(width, height, rows):
-    """Not blank, not noise, and one red object in the middle, clear of the edges, on a plain background, as both
-    prompts ask for a red apple. A sanity check against broken output, not a quality score."""
+def check_picture(width, height, rows, plain_sides=2):
+    """Not blank, not noise, and one red object in the middle, clear of the edges, with plain sides around it, as both
+    prompts ask for a red apple. A picture needs two plain sides, its prompt asking for a plain background; a frame of
+    a clip needs one, the white table, as what stands behind it is the model's choice. A sanity check against broken
+    output, not a quality score."""
     grey = [[(row[3 * x] * 3 + row[3 * x + 1] * 6 + row[3 * x + 2]) / 10 for x in range(width)] for row in rows[::4]]
     values = [v for row in grey for v in row]
     mean = sum(values) / len(values)
@@ -355,7 +361,7 @@ def check_picture(width, height, rows):
     edge = sum(is_red(*pixel) for pixel in border) / len(border)
     check(edge <= LIMITS["red_edge"] and not any(min(v) == 0 and max(v) == size - 1 for v, size in spans),
           f"no red apple: the red runs into the edges ({edge:.0%} of the border)")
-    check(sum(map(is_plain, sides)) >= 2, "no red apple on a plain background")
+    check(sum(map(is_plain, sides)) >= plain_sides, "no red apple on a plain background")
     return f"{width}x{height}, {red / total:.0%} red"
 
 
@@ -687,8 +693,8 @@ def store_files(home):
 
 
 def remove_downloaded(home, before, model, precision, files, keep):
-    """Removes what is in the cache of one precision now and was not there before the run. Not `multimodal rm`, which
-    also removes weights that the run found there, such as those of a precision it never pulled."""
+    """Removes what is in the cache of one precision now and was not there before the run pulled it. Not `multimodal
+    rm`, which also removes weights that the run found there, such as those of a precision it never pulled."""
     records = (f"/.refs/{model}--{precision}.json", f"/.refs/{model}--{precision}.unfinished")
     wanted = [f for f in files if f not in keep]
     ends = tuple(f"/{f}{tail}" for f in wanted for tail in ("", ".part", ".sha256", ".d.lock"))
@@ -913,7 +919,9 @@ class Checker:
         extra = shlex.split(options) if options is not None else \
             ([] if device != "cpu" else ["--size", "512x512"] if kind == "image" else
              ["--size", "480x288", "--set", "frames=9"])  # at 384x224 with 9 frames Wan 2.2 draws nonsense
-        prompt = IMAGE_PROMPT if kind == "image" else VIDEO_PROMPT
+        features = self.models[model]["manifest"].get("features", {}) if kind == "video" else {}
+        sound = features.get("audio_output") == "now" and "audio=false" not in extra
+        prompt = IMAGE_PROMPT if kind == "image" else VIDEO_PROMPT + (SOUND_PROMPT if sound else "")
         output, measured = self.request(model, precision, device, [prompt, "--seed", "42", *extra],
                                         self.output_name("png" if kind == "image" else "mp4"))
         measured["settings"] = " ".join([*extra, measured.get("settings", "")]).strip() or "model defaults"
@@ -924,8 +932,6 @@ class Checker:
                 detail = check_picture(width, height, rows)
                 check(not size or (width, height) == (int(size[1]), int(size[2])), f"asked for another size: {detail}")
                 return detail, measured
-            features = self.models[model]["manifest"].get("features", {})
-            sound = features.get("audio_output") == "now" and "audio=false" not in extra
             return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra)), sound), measured
 
     def check_clip(self, path, frames, sound=False):
@@ -945,7 +951,7 @@ class Checker:
         for i in picked:
             rows = [raw[i * length + y * width * 3:i * length + (y + 1) * width * 3] for y in range(height)]
             try:
-                detail = check_picture(width, height, rows)
+                detail = check_picture(width, height, rows, plain_sides=1)
             except CheckFailed as error:
                 raise CheckFailed(f"frame {i + 1} of {count}: {error}") from None
         # A codec changes a still picture a little from frame to frame, so equal bytes are not the test.
@@ -1203,7 +1209,6 @@ def main():
     work = options.work.resolve()
     (work / "out").mkdir(parents=True, exist_ok=True)
     home = (options.home or work / "home").resolve()
-    before = store_files(home) if options.delete_weights else set()  # never removed
     package = Package(options.binary, home, work)
     code, version, err, _ = package.run(["--version"])
     if code != 0:
@@ -1264,6 +1269,7 @@ def main():
             reason = "skipped with --skip" if name in skip else \
                 "gated: its licence has to be accepted by the user" if info["gated"] else \
                 "needs a conversion step before it can run" if precision in info["convert"] else None
+            before = None  # the cache just before this run pulls the precision: none of it is removed
             for device in here:
                 is_default = info["default"].get(device) == precision
                 if options.default_precision_only and not is_default:
@@ -1275,6 +1281,8 @@ def main():
                 if reason:
                     checker.record(todo[0], name, precision, device, "NOT RUN", reason)
                     continue
+                if options.delete_weights and before is None:  # not at startup: a shared --home changes during a run
+                    before = store_files(home)
                 code, err = pull(name, precision, device)
                 if code != 0:
                     checker.record(todo[0], name, precision, device, "FAIL",  # a broken download is a fault
@@ -1282,7 +1290,7 @@ def main():
                     continue
                 for case in todo:
                     checker.run_case(case, name, precision, device)
-            if options.delete_weights and name not in kept:
+            if before is not None and name not in kept:
                 files = info["manifest"].get("precisions", {}).get(precision, {}).get("files", [])
                 remove_downloaded(home, before, name, precision, files, kept_files)
 
