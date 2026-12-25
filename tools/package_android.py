@@ -249,18 +249,19 @@ def build_ffmpeg(cache, toolchain, run, env, log):
 
 def build_espeak(cache, run, env, log):
     prefix = cache / "espeak-install"
-    if not (prefix / ".ready-v1").is_file():
+    if not (prefix / ".ready-v2").is_file():
         if prefix.exists():
             shutil.rmtree(prefix)
         host_env = {k: v for k, v in env.items() if k != "CMAKE_TOOLCHAIN_FILE"}
         run(["bash", ROOT / "tools" / "build_espeak_android.sh", prefix], host_env, log)
         notices = prefix / "share" / "licenses" / "espeak-ng"
         notices.mkdir(parents=True)
-        shutil.copy2(prefix / "COPYING", notices / "COPYING")
+        for notice in prefix.glob("COPYING*"):
+            shutil.copy2(notice, notices / notice.name)
         (notices / "source.txt").write_text(
             "Corresponding source: https://github.com/espeak-ng/espeak-ng/tree/4870adfa25b1a32b4361592f1be8a40337c58d6c\n",
             encoding="utf-8")
-        (prefix / ".ready-v1").touch()
+        (prefix / ".ready-v2").touch()
     return prefix
 
 
@@ -288,7 +289,8 @@ def prepare_runtimes(cache, stage, run, env, log, toolchain, with_espeak=True):
         raise ValueError(f"the NDK at {ndk} has no arm64 libomp.so")
     shutil.copy2(openmp[-1], common)
     licenses = stage / "share" / "licenses"
-    for component in (ffmpeg, espeak) if with_espeak else (ffmpeg,):
+    # The dependencies are OpenSSL, libpng and ICU, linked statically into the binaries: their notices ship too.
+    for component in (cache / "deps", ffmpeg, espeak) if with_espeak else (cache / "deps", ffmpeg):
         shutil.copytree(component / "share" / "licenses", licenses, dirs_exist_ok=True)
     llvm_notice = licenses / "llvm"
     llvm_notice.mkdir(parents=True, exist_ok=True)
