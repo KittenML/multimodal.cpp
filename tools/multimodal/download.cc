@@ -1328,6 +1328,35 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
   }
 }
 
+std::uintmax_t unfinished_bytes(const fs::path& files_dir, const std::vector<std::string>& files,
+                                const std::string& cache_key) {
+  std::map<std::string, std::uintmax_t> here;  // by file name, the whole file and its part
+  for (const auto& file : files) {
+    for (const auto& name : {file, packed_in(file)}) {
+      if (name.empty()) continue;
+      std::uintmax_t bytes = 0;
+      for (const auto& path : {files_dir / name, partial_path(files_dir / name)}) {
+        std::error_code gone;
+        if (const auto size = fs::file_size(path, gone); !gone) bytes += size;
+      }
+      if (bytes) here[name] = bytes;
+    }
+  }
+  if (here.empty()) return 0;
+  try {
+    CacheLock lock(refs_lock_path(files_dir));
+    const auto kept = other_references(files_dir, marker_path(files_dir, cache_key));
+    std::uintmax_t left = 0;
+    for (const auto& [name, bytes] : here) {
+      if (!kept.contains(name) && std::ranges::none_of(kept, [&](const auto& other) { return packed_in(other) == name; }))
+        left += bytes;
+    }
+    return left;
+  } catch (const std::exception&) {
+    return 0;  // another model's record cannot be read, so nothing is offered
+  }
+}
+
 std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, const Model& model,
                            const Precision& precision, const DownloadOptions& options) {
   if (!needs_conversion(model, precision)) {

@@ -56,6 +56,9 @@ void download_url(const std::string& address, const std::filesystem::path& dest,
 std::size_t remove_files(const std::filesystem::path& files_dir, const std::vector<std::string>& files,
                          const std::vector<std::string>& retain = {}, const std::string& cache_key = {},
                          const DownloadOptions& options = {});
+// The bytes of these files that an unfinished download left, parts included: what remove_files would free. 0 for none.
+std::uintmax_t unfinished_bytes(const std::filesystem::path& files_dir, const std::vector<std::string>& files,
+                                const std::string& cache_key);
 // Removes what `multimodal rm` removes on this computer: files no other pulled model uses, or the converted folder.
 // Of the options, `progress` and `interrupted` count: how to wait for another process that is downloading the same model.
 std::size_t remove_weights(const std::filesystem::path& home, const std::filesystem::path& files_dir, const Model& model,
