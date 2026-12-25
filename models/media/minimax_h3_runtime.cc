@@ -837,13 +837,14 @@ size_t layers_that_fit(ggml_backend_t backend, size_t layer_bytes, size_t kept_b
   return room > other ? std::min(kLayerCount, (room - other) / layer_bytes) : 0;
 }
 
+const std::array<std::string, 2> kRefiners{"token_refiner.refiner_blocks.0.", "token_refiner.refiner_blocks.1."};
+
 // The prompt for the denoising blocks. Its weights, as large as two blocks, leave the device again: they are needed only here.
 std::vector<float> refine_text(const Device& backend, const MiniMaxH3Weights& model, std::span<const float> text, size_t rows, bool fused_attention) {
   Graph graph(backend);
   auto* input = graph.input(GGML_TYPE_F32, kTextWidth, rows);
-  const std::string refiner = "token_refiner.refiner_blocks.";
-  const std::array refiners{image_block(load_layout(graph, model, kImageKeys, refiner + "0.")),
-                            image_block(load_layout(graph, model, kImageKeys, refiner + "1."))};
+  const std::array refiners{image_block(load_layout(graph, model, kImageKeys, kRefiners[0])),
+                            image_block(load_layout(graph, model, kImageKeys, kRefiners[1]))};
   auto* output = minimax_h3_image_text(graph.operations(), input,
       {linear(graph, model, "context_embedder"), refiners, graph.weight(model, "token_refiner.final_norm.weight")}, fused_attention);
   graph.prepare({output});
@@ -935,8 +936,11 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
   block.require_scratch();  // the memory of the third graph has come since it was checked
   if (layers) {
     const bool automatic = offload_budget_mib >= 0;
-    if (automatic)
-      resident_denoising_layers = layers_that_fit(backend, layers->counted_bytes(offload_budget_mib), layers->kept_bytes(), offload_budget_mib);
+    if (automatic) {
+      // Without a budget the memory of the refiner's weights stays free. Packed layers leave more than that free anyway.
+      const size_t refiner = offload_budget_mib > 0 || layers->packed() ? 0 : layer_bytes(model, kImageKeys, kRefiners[0]) + layer_bytes(model, kImageKeys, kRefiners[1]);
+      resident_denoising_layers = layers_that_fit(backend, layers->counted_bytes(offload_budget_mib), layers->kept_bytes(), offload_budget_mib, refiner);
+    }
     layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
