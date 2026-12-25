@@ -26,7 +26,7 @@
       "flag": "--size",
       "server": "size"
     },
-    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames", "$backend": {"cpu": {"default": 9}}},
+    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames"},
     "fps": {"type": "int", "min": 1, "max": 120, "default": 24, "server": "fps"},
     "seed": {
       "type": "int",
@@ -64,7 +64,7 @@
         "cuda": {
           "memory_gb": 38.9697265625,
           "memory_gb_source": "measured"
-        }, "cpu": {"memory_gb": 47.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 23.3, "memory_gb_source": "measured"}
+        }, "cpu": {"memory_gb": 48.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 23.3, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
@@ -87,7 +87,7 @@
           "distilled": true
         },
         "$backend": {
-          "cpu": {"defaults": {"num_frames": 9}, "options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
           "rocm": {"options": {"max_vram_gb": 22.0}}
         }
       },
@@ -124,7 +124,7 @@
         "cuda": {
           "memory_gb": 22.7763671875,
           "memory_gb_source": "measured"
-        }, "cpu": {"memory_gb": 25.8, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 22.7, "memory_gb_source": "measured"}
+        }, "cpu": {"memory_gb": 26.7, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 22.7, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
@@ -147,7 +147,7 @@
           "distilled": true
         },
         "$backend": {
-          "cpu": {"defaults": {"num_frames": 9}, "options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
           "rocm": {"options": {"max_vram_gb": 22.0}}
         }
       },
@@ -162,7 +162,7 @@
             "ED_LTX_FUSED_DIT": "auto",
             "ED_LTX_KEEP_LOADED": "1"
           },
-          "rocm": {"ED_LTX_PREPARE_CONTEXT": "1", "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1", "ED_LTX_RESIDENT_DENOISE_ONLY": "1", "ED_LTX_COMPACT_MODULATION": "1", "ED_HIP_FA_MMA": "1", "ED_LTX_FUSED_DIT": "1"}
+          "rocm": {"ED_LTX_PREPARE_CONTEXT": "1", "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1", "ED_LTX_RESIDENT_DENOISE_ONLY": "1", "ED_LTX_COMPACT_MODULATION": "1", "ED_HIP_FA_MMA": "1"}
         }
       }
     }

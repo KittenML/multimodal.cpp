@@ -449,7 +449,8 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
     git -C "$source_dir/third_party/ggml" apply "$tools/$patch"
 done
 # The distilled LTX-2.5 recipe (8 ancestral steps, then 3 at full size). The CUDA build applies it above, on top of its own
-# patches; here the same patch applies with less context. CUDA's two-pass patch only keeps weights loaded between passes.
+# patches; here the same patch applies with less context. CUDA's two-pass patch is left out, so the fused denoiser refuses
+# these requests on ROCm and edge-dit.cpp's runs them.
 if [[ $gpu == cpu || $gpu == rocm ]]; then
     git -C "$source_dir" apply -C1 "$tools/edge_ltx_distilled.patch"
 fi
