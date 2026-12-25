@@ -56,8 +56,8 @@ By default the whole model stays on the card. At 1024x1024 `bf16` and `f16` peak
 `--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free memory; a
 size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in system
 memory and passes through the card one layer at a time, and the last layers of the transformer are copied in for each picture.
-The pictures are the same. At 1024x1024 `bf16` and `f16` then peak at about 12.7 GiB and `q8_0` at 7.6 GiB on NVIDIA (12.9 and
-8.7 GiB on AMD). It costs time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead
+The pictures are the same. At 1024x1024 `bf16` and `f16` then peak at about 12.7 GiB, `q8_0` at 7.6 GiB and `q4_k` at
+4.9 GiB on NVIDIA (on AMD: `bf16` and `f16` 12.9 GiB, `q8_0` 8.7 GiB). It costs time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead
 of 0.8 s), on an RX 7900 XTX about 10.8 s instead of 7.8 s (512x512: 5.0 s instead of 2.0 s).
 
 A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
