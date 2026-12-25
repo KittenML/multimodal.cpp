@@ -1,4 +1,4 @@
-// The CPU kernels (x86-64, and NEON on Android arm64): convolutions written straight from a blocked layout, with bias, shortcut and ReLU done on the
+// The CPU kernels (x86-64, and NEON on Android and Linux arm64): convolutions written straight from a blocked layout, with bias, shortcut and ReLU done on the
 // accumulators before they reach memory, and the mean and deviation over time. Stride-1 3x3 convolutions use
 // Winograd's F(2x2, 3x3): four outputs from 16 multiplications per pair of channels instead of 36.
 #pragma once

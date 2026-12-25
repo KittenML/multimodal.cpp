@@ -12,7 +12,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   endif()
 endif()
 target_link_libraries(mm_model_wespeaker PUBLIC mm_core_iface mm_platform ggml::ggml multimodal::cpu_kernels)
-# The NEON kernels, on in Android builds. Apple and Linux arm64 keep ggml until they are measured there.
+# The NEON kernels, on in Android builds and in the Linux ARM64 package. Apple keeps ggml until they are measured there.
 option(MM_WESPEAKER_NEON "WeSpeaker's NEON CPU kernels on AArch64" ${ANDROID})
 if(MM_WESPEAKER_NEON AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   target_sources(mm_model_wespeaker PRIVATE cpu_neon.cc)
