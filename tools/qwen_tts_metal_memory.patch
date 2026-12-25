@@ -39,23 +39,48 @@ index 1bb9469..d5fbdcf 100644
  }
  
 diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
-index 0857ce4..0c7df67 100644
+index 0857ce4..9f48fe4 100644
 --- a/src/pipeline-codec.cpp
 +++ b/src/pipeline-codec.cpp
-@@ -752,6 +752,14 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+@@ -20,6 +20,14 @@
+ #include <utility>
+ #include <vector>
+ 
++// On Metal a read of private memory is a GPU copy, which can fail (out of memory) without a word from ggml_backend_tensor_get.
++// False if one failed since the last question.
++static bool gpu_reads_worked(ggml_backend_t backend) {
++    auto * reg  = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
++    auto * take = ggml_backend_reg_get_proc_address(reg, "ggml_backend_take_failure");
++    return !take || ((enum ggml_status (*)(ggml_backend_t)) take)(backend) == GGML_STATUS_SUCCESS;
++}
++
+ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair bp) {
+     pc->bp              = bp;
+     pc->backend         = bp.backend;
+@@ -752,6 +760,11 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
                                 pc->qenc.hidden_size);
          quant_encode_host_load(&pc->qenc_aco_host, pc->qenc.acoustic, pc->qenc.codebook_size, pc->qenc.codebook_dim,
                                 pc->qenc.hidden_size);
-+        // On Metal these are GPU copies from private memory, which can fail (out of memory). This copy serves every later
-+        // request: do not keep one that was not read.
-+        auto * reg  = ggml_backend_dev_backend_reg(ggml_backend_get_device(pc->backend));
-+        auto * take = ggml_backend_reg_get_proc_address(reg, "ggml_backend_take_failure");
-+        if (take && ((enum ggml_status (*)(ggml_backend_t)) take)(pc->backend) != GGML_STATUS_SUCCESS) {
++        // This copy serves every later request: do not keep one that was not read.
++        if (!gpu_reads_worked(pc->backend)) {
 +            qt_log(QT_LOG_ERROR, "[Pipeline] the GPU could not copy the codec encoder's codebooks");
 +            return {};
 +        }
          pc->qenc_host_ready = true;
      }
+ 
+@@ -951,6 +964,12 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+     ggml_backend_sched_reset(pc->sched);
+     ggml_free(gctx);
+ 
++    // The caller keeps the codes of a reference voice.
++    if (!gpu_reads_worked(pc->backend)) {
++        qt_log(QT_LOG_ERROR, "[Pipeline] the GPU could not copy the codec encoder's output");
++        return {};
++    }
++
+     return quant_encode_cpu(&pc->qenc_sem_host, &pc->qenc_aco_host, hidden_host.data(), T);
+ }
  
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
 index ff919ea..93662cd 100644
