@@ -3232,6 +3232,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
         throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
       }
+      if (!device.empty()) device = device_for(device, model, tag).name;  // as a request that runs the model reads it
       json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag), device));
     });
   });

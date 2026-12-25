@@ -1674,8 +1674,15 @@ def devices(router):
     # A request that names a device unloads only the copy there.
     one = router.request("/v1/models/unload", {"model": key, "device": "cuda:1"})
     assert expect_ok(one) == {"unloaded": [key], "busy": []}, one
-    left = expect_ok(router.request("/v1/models/loaded"))["data"]
-    assert sorted(m["device"] for m in left if m["id"] == key) == ["cpu", "cuda:0"], left
+    places = lambda: sorted(m["device"] for m in expect_ok(router.request("/v1/models/loaded"))["data"] if m["id"] == key)
+    assert places() == ["cpu", "cuda:0"], places()
+    # A device is named as in a request that runs the model: "cuda" is the first card, and no other word passes.
+    for unknown in ("cuda:7", "rocm:0", "gpu", 1):
+        refused = expect_error(router.request("/v1/models/unload", {"model": key, "device": unknown}), 400)
+        assert refused["code"] == "invalid_request", (unknown, refused)
+    assert places() == ["cpu", "cuda:0"], places()
+    assert expect_ok(router.request("/v1/models/unload", {"model": key, "device": "cuda"})) == {"unloaded": [key], "busy": []}
+    assert places() == ["cpu"], places()
     assert expect_ok(router.request("/v1/models/unload", {"model": VOICE})) == {"unloaded": [key], "busy": []}
     assert [m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["whisper:q8_0"]
     assert router.send("DELETE", "/v1/models/" + key)[0] == 200
