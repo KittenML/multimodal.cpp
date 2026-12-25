@@ -77,7 +77,8 @@ def remove_sdk_cache(directory):
 def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
-    patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch", ROOT / "tools" / "ggml_arm_f16_f32.patch"]
+    patches = [ROOT / "tools" / name for name in (
+        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_tiled_float.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
