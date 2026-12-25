@@ -907,8 +907,8 @@ struct ZImage::Impl {
     // decode's would otherwise sit on the card through the next request's denoising.
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> decoder{
         offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
-    // Its queue is made now, while there is room: ggml ends the process when a full card has no memory for it.
-    if (offloaded && (!decoder || !media::create_queue(decoder.get())))
+    // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
+    if (offloaded && (!decoder || !media::create_compute_queue(decoder.get())))
       throw std::runtime_error("Z-Image decode does not fit on the device");
     GpuScratch fresh(decoder ? decoder.get() : backend);
     if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(decoder ? fresh.fits(graph) : scratch.fits(graph)))
