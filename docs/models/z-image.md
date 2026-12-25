@@ -62,8 +62,9 @@ of 0.8 s), on an RX 7900 XTX about 10.9 s instead of 7.8 s (512x512: 5.2 s inste
 
 On a Mac with 16 GB, Metal runs `q8_0`, the default there, and `q4_k`: a 1024x1024 picture takes about 1.5 minutes on an
 Apple M6, with the text encoder streamed from the model file (`--offload` is on by itself there). On the CPU
-(`--device cpu`) `q8_0` is also the default, about 3.5 minutes for a 512x512 picture. `bf16`, `f16` and `f32` need more
-memory than Metal allows on that Mac, and on its CPU they swap: a 512x512 `bf16` picture did not finish in an hour.
+(`--device cpu`) `q8_0` is also the default, about 3.5 minutes for a 512x512 picture. `bf16` runs out of
+memory on Metal there, and a 512x512 `bf16` picture on its CPU did not finish in an hour; `f16` and `f32` are not offered
+on the Mac.
 
 A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
 than the size, the server says so in its log. On a CPU the option does nothing.
