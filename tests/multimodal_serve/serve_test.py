@@ -1178,21 +1178,26 @@ def long_replies(router):
     # The router's own downloads: neither reply ends it, and the next pull works.
     pull, mirror, whisper = "/v1/models/pull", router.mirror, "whisper:q8_0"
     mirror.flow.set()
+
+    def download():
+        (router.files / Mirror.asset).unlink(missing_ok=True)  # a file that is there is not asked for
+        asked = len(mirror.ranges)
+        assert router.send("POST", pull, {"model": whisper})[0] == 202
+        deadline = time.monotonic() + 5
+        while len(mirror.ranges) == asked and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(mirror.ranges) > asked, "the download did not ask the host"
+
     with events(router) as wait:
         for mirror.status, mirror.reason, mirror.location in ((200, "a" * 64000, None), (302, None, f"https://{'a' * 8000}/x")):
-            asked = len(mirror.ranges)
-            assert router.send("POST", pull, {"model": whisper})[0] == 202
-            deadline = time.monotonic() + 5
-            while len(mirror.ranges) == asked and time.monotonic() < deadline:
-                time.sleep(0.02)
+            download()
             time.sleep(0.5)
             assert router.process.poll() is None, "a reply ended the router"
             # Without OpenSSL, curl downloads: it takes the first reply and gives up on the second.
             if router.send("POST", pull + "/cancel", {"model": whisper})[0] == 202:
                 wait(whisper, "cancelled")
         mirror.status, mirror.reason, mirror.location = 200, None, None
-        (router.files / Mirror.asset).unlink(missing_ok=True)
-        router.send("POST", pull, {"model": whisper})
+        download()
         wait(whisper, "done")
     print("A long status line or host name in another program's reply is an ordinary failure")
 
