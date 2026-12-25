@@ -1,5 +1,5 @@
 diff --git a/src/whisper.cpp b/src/whisper.cpp
-index 8b6e140..92580da 100644
+index 8b6e140..7cbed23 100644
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
 @@ -3118,22 +3118,33 @@ struct whisper_global_cache {
@@ -275,7 +275,7 @@ index 8b6e140..92580da 100644
 +    for (int j = 0; j < mel.n_mel; j++) {
 +        const float * row = mel.data.data() + j * mel.n_len;
 +        for (int i = 0; i < n_frames; i++) {
-+            if (row[i] > mmax) {
++            if (row[i] > mmax && row[i] < INFINITY) { // a sample too loud for a float spoils its own frames only
 +                mmax = row[i];
 +            }
          }
