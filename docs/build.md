@@ -97,7 +97,7 @@ bash tools/package_release.sh local macos-arm64 metal dist
 
 ## Windows
 
-Install Visual Studio 2022 Build Tools with **Desktop development with C++** and **C++ Clang tools for Windows** (the CPU ggml libraries are built with ClangCL), Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For the Cohere CPU runner, install LLVM 22.1.8 and 7-Zip. Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, and check `clang --version`. The release recipe builds LLVM OpenMP for Cohere.
+Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU builds of Cohere, Whisper, the image models and IndicConformer, also install LLVM 22.1.8 and 7-Zip. Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, and check `clang --version`. The release recipe builds LLVM OpenMP for these.
 
 ```powershell
 ./tools/release_windows_deps.ps1 -RuntimeFiles

@@ -125,6 +125,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         license_dir = staged / "share" / "licenses" / "ggml"
         license_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / "LICENSE", license_dir)
+        openmp = staged / "bin" / "LICENSE-LLVM-OpenMP"  # installed beside libomp.dll
+        if openmp.is_file():
+            shutil.copy2(openmp, license_dir)
         (staged / stamp.name).write_text(version)
         try:
             staged.rename(prefix)

@@ -12,7 +12,7 @@
     "linux-arm64-cpu": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DCMAKE_C_COMPILER=gcc-14", "-DCMAKE_CXX_COMPILER=g++-14"],
     "macos-arm64-metal": ["-G", "Ninja", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=Apple", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_BACKEND_DL=ON", "-DGGML_OPENMP=OFF"],
     "macos-arm64-cpu": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_METAL=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_BACKEND_DL=ON", "-DGGML_OPENMP=OFF"],
-    "windows-x64-cpu": ["-G", "Visual Studio 17 2022", "-A", "x64", "-T", "ClangCL"],
+    "windows-x64-cpu": ["-G", "Ninja", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DGGML_OPENMP_FETCH=ON"],
     "windows-x64-cuda": ["-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
     "android-arm64": ["-G", "Ninja", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16", "-DGGML_OPENMP=ON", "-DGGML_LLAMAFILE=ON"]
   },
