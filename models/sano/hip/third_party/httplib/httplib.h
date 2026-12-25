@@ -4823,10 +4823,14 @@ public:
     while (buf_size() > 0) {
       switch (state_) {
       case 0: { // Initial boundary
-        buf_erase(buf_find(dash_boundary_crlf_));
-        if (dash_boundary_crlf_.size() > buf_size()) { return true; }
-        if (!buf_start_with(dash_boundary_crlf_)) { return false; }
-        buf_erase(dash_boundary_crlf_.size());
+        // Changed from upstream: when a read ends inside the first boundary line, its start is kept for the next one.
+        // Upstream dropped it, and a valid upload sent in small pieces got HTTP 400.
+        const auto pos = buf_find(dash_boundary_crlf_);
+        if (pos == buf_size()) {
+          if (pos >= dash_boundary_crlf_.size()) { buf_erase(pos - (dash_boundary_crlf_.size() - 1)); }
+          return true;
+        }
+        buf_erase(pos + dash_boundary_crlf_.size());
         state_ = 1;
         break;
       }
@@ -5000,8 +5004,8 @@ private:
     return start_with(buf_, buf_spos_, buf_epos_, s);
   }
 
-  // Changed from upstream, here and in buf_append: a byte-at-a-time search and copy cost `multimodal serve` 2.4 ms on a
-  // 1 MB upload (30 seconds of audio). memchr and memcpy cost 0.7 ms.
+  // Changed from upstream, here and in buf_append: memchr and memcpy instead of a byte-at-a-time search and copy. On a
+  // 960 KB upload `multimodal serve` reads and parses in 1.10 ms instead of 1.94, too little to show behind a model.
   size_t buf_find(const std::string &s) const {
     const char *begin = buf_.data() + buf_spos_;
     const char *end = buf_.data() + buf_epos_;
