@@ -7,6 +7,8 @@
   - [Termux](https://termux.dev) on the phone.
   - `adb` from Android Platform Tools on a computer, with USB debugging turned on.
 
+An Android emulator on an x86-64 computer can't run the models: its ARM translation has no dot-product instructions.
+
 The Android package runs every model on the phone's CPU, so no driver is needed. It includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
 
 ## Install with Termux
@@ -28,6 +30,8 @@ gh release download --repo KittenML/multimodal.cpp --pattern '*-android-arm64.ta
 adb push multimodal-*-android-arm64.tar.gz /data/local/tmp/multimodal.tar.gz
 adb shell 'mkdir -p /data/local/tmp/multimodal && tar xzf /data/local/tmp/multimodal.tar.gz -C /data/local/tmp/multimodal'
 ```
+
+A [smaller build](../build.md#smaller-builds) of your own has the engine name in its file name. Push that file instead of the download, for example `adb push dist/multimodal-local-android-arm64-kokoro.tar.gz /data/local/tmp/multimodal.tar.gz`.
 
 Run the CLI from `adb shell`. Models are cached in `/data/local/tmp/multimodal/cache`.
 
