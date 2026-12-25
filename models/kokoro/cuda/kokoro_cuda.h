@@ -32,8 +32,6 @@ void kk_free(float* p);
 void kk_destroy(kk_engine* h);
 // A second execution context (own stream, arena, cuBLAS handle) sharing base's device weights; base outlives it.
 kk_engine* kk_clone(kk_engine* base, int arena_mb);
-// Grow the time-major activation arena to mb MiB (between kk_synth calls; never shrinks). 0 or -1.
-int kk_grow_arena(kk_engine* h, int mb);
 // Peak activation-arena bytes used by kk_synth on this context.
 size_t kk_arena_peak(kk_engine* h);
 // Stage timings of the last kk_synth when KK_PROFILE=1 ("name=ms ..."), else "".

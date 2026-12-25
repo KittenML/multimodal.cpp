@@ -69,7 +69,7 @@ new file mode 100644
 index 0000000..9a2a79d
 --- /dev/null
 +++ b/src/ggml-cuda/wmma-image.cu
-@@ -0,0 +1,1250 @@
+@@ -0,0 +1,1253 @@
 +#include "wmma-image.cuh"
 +#include "convert.cuh"
 +
@@ -813,11 +813,14 @@ index 0000000..9a2a79d
 +bool ggml_cuda_should_use_linear_wmma(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, const int cc) {
 +    // For inputs that are in BF16 already, rocBLAS is as fast on RDNA4 (RX 9070 XT). On RDNA3 it is slower and rounds the results to BF16.
 +    const bool ready = src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_BF16 && GGML_CUDA_CC_IS_RDNA3(cc) && ggml_is_contiguous(src1);
-+    const bool bf16  = src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_F32 && ggml_prec_get_acc(dst) == GGML_PREC_BF16;
-+    const bool f16   = (src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && src1->type == GGML_TYPE_F32 && ggml_prec_get_src(dst, 1) == GGML_PREC_F16;
++    // the diarization model flags its matmuls in the unused weights' precision slot: these kernels then take them at
++    // any width, for F32 sums and outputs
++    const bool asked = dst->op_params[2] != 0;
++    const bool bf16  = src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_F32 && (asked || ggml_prec_get_acc(dst) == GGML_PREC_BF16);
++    const bool f16   = (src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && src1->type == GGML_TYPE_F32 && (asked || ggml_prec_get_src(dst, 1) == GGML_PREC_F16);
 +    return has_wmma(cc) && (ready || bf16 || f16) && dst->type == GGML_TYPE_F32 &&
 +        ggml_is_contiguous(src0) && src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
-+        src0->ne[0] % 32 == 0 && src0->ne[1] >= 1024 && src1->ne[1] >= 16 && aligned_rows(src1) && dst->nb[0] == sizeof(float) &&
++        src0->ne[0] % 32 == 0 && src0->ne[1] >= (asked ? 128 : 1024) && src1->ne[1] >= 16 && aligned_rows(src1) && dst->nb[0] == sizeof(float) &&
 +        (!ggml_is_quantized(src0->type) || src0->type == GGML_TYPE_Q8_0 || ggml_get_to_fp16_cuda(src0->type) != nullptr);
 +}
 +

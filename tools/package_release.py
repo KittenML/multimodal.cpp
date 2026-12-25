@@ -86,6 +86,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
             "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch")]
+        if sys.platform.startswith("linux"):
+            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
+            # Linux ships that model.
+            patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
     flags = [expand(flag, variables) for flag in profile]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (

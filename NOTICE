@@ -15,7 +15,7 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   turbo runners and Sano's text frontend.
 - gguf-asr includes speech.cpp (MIT). The Linux x64 CPU runner also includes
   sherpa-onnx (Apache-2.0) and ONNX Runtime (MIT).
-- AST AudioSet's CPU GELU (models/ast_audioset/gelu.h) uses the erf polynomial
+- The CPU GELU of AST AudioSet and Moonshine Streaming (models/ast_audioset/gelu.h) uses the erf polynomial
   from Eigen (https://gitlab.com/libeigen/eigen), Mozilla Public License 2.0
   (https://mozilla.org/MPL/2.0/). That file is under MPL-2.0; its source is at
   https://github.com/KittenML/multimodal.cpp.
@@ -39,6 +39,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 
 - The LTX-2.5 CUDA and HIP denoiser (models/media/ltx25_cuda) is KittenML code written from Lightricks' reference
   implementation (https://github.com/Lightricks/LTX-2), whose code is licensed under Apache-2.0.
+- Nemotron diarization's CPU GELU (models/nemotron_diar/gelu.h) uses the erf polynomial
+  from Eigen (https://gitlab.com/libeigen/eigen), Mozilla Public License 2.0.
+  That file is under MPL-2.0.
 - Qwen3-TTS includes qwentts.cpp (https://github.com/ServeurpersoCom/qwentts.cpp),
   Copyright (c) 2023-2026 The omnivoice.cpp authors, MIT.
 - Whisper includes whisper.cpp (https://github.com/ggml-org/whisper.cpp), and

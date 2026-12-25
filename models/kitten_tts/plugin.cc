@@ -23,6 +23,7 @@
 #include <kitten_tts08.h>
 #include "lite/src/utils/gguf.hpp"
 #include "cuda_graph.h"
+#include "token_windows.h"
 
 #include "../../core/src/registry/json_lite.h"
 #include "vc/data_archive.h"
@@ -44,6 +45,7 @@ using vc::json::Value;
 constexpr int kRate = 24000;
 constexpr size_t kStyleSize = 256;
 constexpr size_t kMaxTokens = 512;
+constexpr const char* kNothingToSay = "KittenTTS has no text to speak";
 constexpr size_t kMaxTextBytes = 8192;
 
 Value object(const std::string& input) {
@@ -211,11 +213,13 @@ class TextFrontend {
         const auto phonemes = read_string([&](char* out, size_t capacity, size_t* size) {
           return kt08_chunk_to_phonemes(legacy_.get(), line.c_str(), out, capacity, size);
         });
-        std::array<int32_t, kMaxTokens> ids{};
         size_t count = 0;
+        require(kt08_phonemes_to_ids(phonemes.c_str(), nullptr, 0, &count));
+        if (count <= 3) throw std::invalid_argument("KittenTTS text has no supported tokens");
+        std::vector<int32_t> ids(count);
         require(kt08_phonemes_to_ids(phonemes.c_str(), ids.data(), ids.size(), &count));
-        if (count <= 3 || count > ids.size()) throw std::invalid_argument("KittenTTS text has no supported tokens");
-        result.push_back({{ids.begin(), ids.begin() + count}, kt08_style_row_for_text(line.c_str(), style_rows)});
+        const auto style = kt08_style_row_for_text(line.c_str(), style_rows);
+        for (auto& piece : token_windows(ids, kMaxTokens)) result.push_back({std::move(piece), style});
       }
     }
     return result;
@@ -485,7 +489,9 @@ class Instance final : public vc::ModelInstance {
     };
     if (job.chunks.size() == 1) {
       if (stopped()) return std::nullopt;
-      return synth_chunk(job, job.chunks.front(), true, worker);
+      auto event = synth_chunk(job, job.chunks.front(), true, worker);
+      if (!event.samples) throw std::invalid_argument(kNothingToSay);
+      return event;
     }
     vc::EventRecord result{};
     result.kind = MM_EVENT_AUDIO;
@@ -496,6 +502,7 @@ class Instance final : public vc::ModelInstance {
     const size_t frame_bytes = job.format == MM_FORMAT_F32 ? 4 : 2;
     const size_t header_bytes = job.format == MM_FORMAT_WAV ? 44 : 0;
     if (header_bytes) result.data.resize(header_bytes);
+    int32_t silent = 0;  // streamed chunks held back before the first sound
     for (size_t i = 0; i < job.chunks.size(); ++i) {
       if (stopped()) return std::nullopt;
       auto chunk = synth_chunk(job, job.chunks[i], i == 0, worker);
@@ -507,17 +514,19 @@ class Instance final : public vc::ModelInstance {
       if (job.stream) {
         chunk.sample_begin = result.samples;
         chunk.samples = chunk_samples;
-        chunk.chunk_index = static_cast<int32_t>(i);
+        chunk.chunk_index = static_cast<int32_t>(i) - silent;  // the first one sent is 0
         chunk.is_final = i + 1 == job.chunks.size();
         if (pause) chunk.data.insert(chunk.data.begin(), size_t(pause) * frame_bytes, uint8_t{0});
         if (stopped()) return std::nullopt;
-        sink_->publish(job.id, std::move(chunk));
+        if (result.samples + chunk_samples) sink_->publish(job.id, std::move(chunk));  // nothing before the first sound
+        else ++silent;
       } else {
         result.data.insert(result.data.end(), size_t(pause) * frame_bytes, uint8_t{0});
         result.data.insert(result.data.end(), chunk.data.begin() + header_bytes, chunk.data.end());
       }
       result.samples += chunk_samples;
     }
+    if (!result.samples) throw std::invalid_argument(kNothingToSay);
     if (job.stream) return std::nullopt;
     if (header_bytes) {
       std::vector<uint8_t> header;
@@ -528,7 +537,8 @@ class Instance final : public vc::ModelInstance {
   }
 
   vc::EventRecord audio_event(const Job& job, const float* wave, size_t count) const {
-    if (!wave || count == 0 || count > size_t(kRate) * 250)
+    // No samples is what text with nothing to say gives, such as "."; synth() refuses a request that has none at all.
+    if ((!wave && count) || count > size_t(kRate) * 250)
       throw std::runtime_error("invalid KittenTTS waveform length");
     vc::EventRecord event;
     event.kind = MM_EVENT_AUDIO;
@@ -590,6 +600,7 @@ class Instance final : public vc::ModelInstance {
         if (status.ok() && !expired()) {
           try { event = synth(job, worker_index); }
           catch (const std::length_error& error) { status = Status::Error(MM_ERR_REQUEST_TOO_LARGE, error.what(), "input"); }
+          catch (const std::invalid_argument& error) { status = Status::Error(MM_ERR_INVALID_REQUEST, error.what(), "input"); }
           catch (const std::exception& error) { status = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
         }
       }

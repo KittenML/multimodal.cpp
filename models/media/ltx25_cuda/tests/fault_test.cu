@@ -16,6 +16,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 static const char* fail = "";                // which call fails
 static std::atomic<int> left{-1}, calls{0};  // after how many of them; how many there were
@@ -31,7 +32,8 @@ static bool capturing(cudaStream_t s) {
     return c != cudaStreamCaptureStatusNone;
 }
 __global__ void nothing() {}
-// Slow uploads: the card waits 20 ms before some of the copies of the upload threads and of the loader's kernels.
+// Slow uploads: the card waits 20 ms before some of the copies of the upload threads, of the loader's kernels and of the
+// BF16 multiplications.
 static bool slow = false;
 static std::atomic<int> turn{0};
 static void hold(cudaStream_t s, int every) {
@@ -67,7 +69,7 @@ static cudaError_t test_malloc(T** p, size_t n) {
 }
 static cudaError_t test_copy(void* d, const void* s, size_t n, cudaMemcpyKind k, cudaStream_t st = nullptr) {
     const bool bad = std::this_thread::get_id() != home && now_fails("copy on an upload thread");
-    if (k == cudaMemcpyHostToDevice && st) hold(st, 64);
+    if (st) hold(st, k == cudaMemcpyHostToDevice ? 64 : 16);
     return cudaMemcpyAsync(bad ? nullptr : d, s, n, k, st);
 }
 static cudaError_t test_launch(cudaGraphExec_t g, cudaStream_t s) {
@@ -92,8 +94,18 @@ static cublasStatus_t test_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpe
 }
 template <class... Args>
 static cublasStatus_t test_matmul(Args... args) {
+    // Late kernels too: with BF16 the sound has its own stream, and its weights must not be replaced under it.
+    const cudaStream_t st = std::get<sizeof...(args) - 1>(std::tie(args...));
+    if (!capturing(st)) hold(st, 7);
     return now_fails("cublasLtMatmul") ? CUBLAS_STATUS_INTERNAL_ERROR : cublasLtMatmul(args...);
 }
+static size_t card_size = 0;  // what the card says it holds, 0 for the truth
+static cudaError_t test_mem_info(size_t* free, size_t* total) {
+    const cudaError_t e = cudaMemGetInfo(free, total);
+    if (!e && card_size) *total = card_size;
+    return e;
+}
+#define cudaMemGetInfo test_mem_info
 #define cudaMalloc test_malloc
 #define cudaMemcpyAsync test_copy
 #define cudaMemsetAsync test_memset
@@ -143,11 +155,33 @@ int main(int argc, char** argv) {
     const size_t at_start = free_bytes();
     ltx25_dit* e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
     if (!e) return printf("open: %s\n", error), 2;
+    if (ltx25_dit_weights(e) == GGML_TYPE_BF16) {
+        printf("BF16 is read again in every step on 30 GiB or more, or under a limit below the card\n");
+        using Case = std::tuple<int, int, int>;  // card GiB, limit GiB, streams
+        for (auto [card, limit, streams] : std::vector<Case>{{24, 0, 0}, {24, 1000, 0}, {24, 20, 1}, {32, 0, 1}, {32, 1000, 1}}) {
+            card_size = size_t(card) << 30;
+            ltx25_dit* d = ltx25_dit_open(argv[1], 0, size_t(limit) << 30, error, sizeof error);
+            printf("    %d GiB card, %d GiB limit: %d\n", card, limit, d ? ltx25_dit_for_small_cards(d) : -1);
+            expect(d && ltx25_dit_for_small_cards(d) == streams, "wrong");
+            ltx25_dit_close(d);
+        }
+        card_size = 0;
+    }
+    int whole = 1;  // the first clip fails on a card that cannot hold every block: most checks need that
+    size_t spike = 0;  // how far ltx25_dit_begin went below the free memory it left
     auto clip = [&](float shift, std::vector<float>& out) {
         std::vector<float> s = sigmas;
         s[1] += shift;  // another schedule
-        ltx25_request q{W, H, F, A, T, S, 25.f, s.data(), c.data(), u.data(), nullptr};
+        ltx25_request q{W, H, F, A, T, S, 25.f, s.data(), c.data(), u.data(), nullptr, whole};
+        std::atomic<bool> done{false};
+        size_t low = free_bytes();
+        std::thread watch([&] {
+            while (!done) low = std::min(low, free_bytes()), std::this_thread::sleep_for(std::chrono::microseconds(200));
+        });
         int r = ltx25_dit_begin(e, &q);
+        done = true;
+        watch.join();
+        spike = free_bytes() - std::min(low, free_bytes());
         out.assign(n * S, 0.f);
         for (int i = 0; i < S && !r; ++i) r = ltx25_dit_velocity(e, i, x.data(), 3.f, &out[n * i]);
         if (r) printf("    returned %d: %s\n", r, ltx25_dit_message(e));
@@ -155,6 +189,7 @@ int main(int argc, char** argv) {
     };
     std::vector<float> want, got;
     if (clip(0, want)) return 2;
+    whole = 0;
     // One pass must give what two passes with equal contexts give. Not to the bit: cuBLASLt can pick another algorithm
     // for another number of rows.
     const std::vector<float> uncond = u;
@@ -257,7 +292,7 @@ int main(int argc, char** argv) {
     slow = true;
     expect(clip(0, got) == 0 && got == want, "a clip with slow uploads is different");
     slow = false;
-    printf("%d copies and fills, one in 64 and one in 16 held back\n", (int)turn);
+    printf("%d copies, fills and BF16 multiplications, some held back\n", (int)turn);
     printf("another model uses the default stream while the step is recorded\n");
     ltx25_dit_release(e);
     neighbour = true;
@@ -309,11 +344,38 @@ int main(int argc, char** argv) {
     expect(free_bytes() < before - weights / 2, "the weights are not kept under the limit");
     ltx25_dit_make_room(e, size_t(9) << 30);
     clean(before);
-    if (ltx25_dit_for_small_cards(e)) {
+    for (int part : {3, 1}) {
         ltx25_dit_close(e);
-        e = ltx25_dit_open(argv[1], 0, weights * 3 / 4, error, sizeof error);
-        printf("blocks that are read again in every pass\n");
-        expect(e && clip(0, got) == 0 && got == want, "a clip with streamed blocks is different");
+        e = ltx25_dit_open(argv[1], 0, weights * part / 4, error, sizeof error);
+        if (!e || !ltx25_dit_for_small_cards(e)) continue;
+        printf("%d/4 of the weights' memory: the other blocks are read again in every pass\n", part);
+        whole = 1;
+        expect(e && clip(0, got) == 2, "a clip that needs every block was not refused");
+        whole = 0;
+        expect(clip(0, got) == 0 && got == want, "a clip with streamed blocks is different");
+        expect(ltx25_dit_weights(e) != GGML_TYPE_BF16 || spike < (size_t(256) << 20),
+               "loading streamed blocks takes a buffer beside them");
+        slow = true;
+        expect(clip(0, got) == 0 && got == want, "a clip with streamed blocks and slow uploads is different");
+        slow = false;
+        ltx25_dit_release(e);
+        clean(before);
+    }
+    ltx25_dit_close(e);
+    e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
+    if (e && ltx25_dit_weights(e) == GGML_TYPE_BF16 && ltx25_dit_for_small_cards(e)) {
+        printf("another program holds memory, then leaves: blocks read again are not kept\n");
+        void* theirs = nullptr;
+        expect(cudaMalloc(&theirs, free_bytes() - weights * 3 / 4) == cudaSuccess, "cannot take the memory");
+        const size_t left_free = free_bytes();
+        expect(clip(0, got) == 0 && got == want, "a clip with the default share is different");
+        expect(left_free - free_bytes() < weights / 3, "more than the default share is used");
+        ltx25_dit_make_room(e, 0);
+        expect(left_free - free_bytes() < weights / 32, "blocks read again are kept");
+        cudaFree(theirs);
+        expect(clip(0, got) == 0 && got == want, "a clip planned again is different");
+        ltx25_dit_make_room(e, 0);
+        expect(before - free_bytes() > weights * 3 / 4, "all blocks fit now and they are not kept on the card");
         ltx25_dit_release(e);
         clean(before);
     }

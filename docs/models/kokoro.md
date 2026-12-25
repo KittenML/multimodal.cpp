@@ -85,7 +85,7 @@ Kokoro returns only sound. It does not say when each word is spoken.
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and each answer is the same as when it is spoken alone.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. Each answer is the same as when it is spoken alone.
 
 ### Languages
 
@@ -104,6 +104,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-`f32` is the default. CPU, CUDA and ROCm also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. The default uses about 1.7 GB of host memory on CPU, up to 4.4 GB of device memory on CUDA and about 9.6 GB on ROCm, or 0.95 GB of process memory on Metal.
+`f32` is the default. CPU, CUDA and ROCm also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. The default uses about 1.7 GB of host memory on CPU, device memory on CUDA as requests need it (we measured up to 3.5 GB, and 5.5 GB for long texts at speed 0.5; these are measurements, not limits) and about 9.6 GB on ROCm, or 0.95 GB of process memory on Metal.
 
 For Japanese, use the multilingual pack (`f32-multilingual`) with MeCab (`sudo apt install libmecab2` on Ubuntu or Debian). See the [Android](../hardware/android.md) and [iPhone](../hardware/iphone.md) guides and [build from source](../build.md#model-builds).

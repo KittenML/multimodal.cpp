@@ -55,10 +55,11 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
-| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR streaming, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR streaming, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Sound classification | AST AudioSet |
 | Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Diarization | Nemotron 3 Diarization |
 
 † Requires [local model setup](../build.md#model-builds). On the GPU, VieNeu V3 Turbo needs gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 or gfx1201. KittenTTS 2 GGUF defaults to the `ternary` precision on gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201. Run `multimodal show <model>` for the precisions available on ROCm.
 
@@ -84,7 +85,27 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | IndicConformer 600M | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **57.7 ms**<br>125 ms<br>443 ms |
 | Cohere Transcribe 2.0 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **216 ms**<br>355 ms<br>669 ms |
 | Cohere Transcribe 2.0 Nano | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>213 ms<br>413 ms |
+| Moonshine Streaming Tiny | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **84.4 ms**<br>107 ms<br>244 ms |
+| Moonshine Streaming Tiny | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **73.6 ms**<br>103 ms<br>230 ms |
+| Moonshine Streaming Tiny | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **75.9 ms**<br>231 ms |
+| Moonshine Streaming Tiny | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **90.5 ms**<br>113 ms |
+| Moonshine Streaming Small | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>169 ms<br>476 ms |
+| Moonshine Streaming Small | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **117 ms**<br>161 ms<br>341 ms |
+| Moonshine Streaming Small | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **119 ms**<br>361 ms |
+| Moonshine Streaming Small | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **133 ms**<br>186 ms |
+| Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **180 ms**<br>237 ms<br>545 ms |
+| Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **162 ms**<br>215 ms<br>460 ms |
+| Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **160 ms**<br>454 ms |
+| Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **175 ms**<br>250 ms |
 | AST AudioSet | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.7 ms**<br>37.7 ms<br>43.6 ms |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **89.5 ms**<br>231 ms<br>173 ms |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.31 s**<br>3.82 s<br>2.42 s |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **65.8 ms**<br>133 ms<br>83.1 ms |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **747 ms**<br>1.57 s<br>1.07 s |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **64.8 ms**<br>127 ms<br>81.7 ms |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **740 ms**<br>1.55 s<br>1.05 s |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, 8-bit | Multimodal.cpp<br>audio.cpp | **66.0 ms**<br>129 ms |
+| Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 8-bit | Multimodal.cpp<br>audio.cpp | **743 ms**<br>1.40 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.23 s**<br>9.29 s<br>5.44 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **13.2 s**<br>33.3 s<br>17.5 s |
 | Qwen Image 2.1 | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.21 s**<br>9.22 s |
@@ -93,6 +114,15 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.3 Klein | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.3 s**<br>14.4 s |
 | FLUX.3 Klein | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 2.15 s<br>3.62 s<br>2.13 s |
 | FLUX.3 Klein | AMD Radeon RX 9070 XT | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **8.03 s**<br>10.3 s |
+| Z-Image Turbo | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.99 s<br>4.28 s<br>2.02 s |
+| Z-Image Turbo | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.79 s**<br>14.5 s<br>26.8 s |
+| Z-Image Turbo | AMD Radeon RX 7900 XTX | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.11 s**<br>2.40 s<br>2.19 s |
+| Z-Image Turbo | AMD Radeon RX 7900 XTX | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 8.29 s<br>9.75 s<br>**8.10 s** |
+| Z-Image Turbo | AMD Radeon RX 7900 XTX | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.14 s**<br>2.48 s<br>2.30 s |
+| Z-Image Turbo | AMD Radeon RX 7900 XTX | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.96 s**<br>10.1 s<br>8.21 s |
+| FLUX.2 Klein | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **849 ms**<br>1.18 s<br>900 ms |
+| FLUX.2 Klein | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.68 s**<br>3.74 s<br>3.37 s |
+| FLUX.2 Klein | AMD Radeon RX 7900 XTX | 1024x1024 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **5.26 s**<br>7.18 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **41.9 s**<br>57.6 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **29.1 s**<br>69.2 s |
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |

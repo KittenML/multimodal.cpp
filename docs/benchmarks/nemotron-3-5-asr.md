@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/nemotron-asr.md)
 
-![Results of Nemotron 3.5 ASR on each device, for every engine](nemotron-3-5-asr.png)
+![Results of Nemotron 3.5 ASR on each device](nemotron-3-5-asr.png)
 
 ## All results
 
@@ -18,11 +18,11 @@
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **277 ms**<br>501 ms<br>591 ms | **2.76 GiB**<br>3.07 GiB<br>3.39 GiB | **250**<br>29<br>132 | **4.6 s**<br>6.4 s<br>53.7 s |
 | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 181 ms<br>362 ms<br>178 ms | **1.63 GiB**<br>2.07 GiB<br>2.68 GiB | 87<br>40<br>**296** | **2.1 s**<br>2.8 s<br>57.9 s |
 | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 211 ms<br>411 ms<br>**191 ms** | **1.64 GiB**<br>2.00 GiB<br>2.68 GiB | 72<br>35<br>**274** | **2.5 s**<br>5.4 s<br>64.9 s |
-| AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **211 ms**<br>413 ms | **1.17 GiB**<br>1.56 GiB | – | **1.8 s**<br>2.8 s |
+| AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **211 ms**<br>413 ms | **1.17 GiB**<br>1.56 GiB | **68**<br>34 | **1.8 s**<br>2.8 s |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.22 s**<br>2.99 s<br>4.36 s | **2.49 GiB**<br>2.63 GiB<br>3.07 GiB | **7**<br>3<br>1 | **3.4 s**<br>5.9 s<br>6.0 s |
-| Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.13 s**<br>1.55 s<br>3.96 s | **1.29 GiB**<br>1.49 GiB<br>1.87 GiB | 7<br>7<br>1 | **1.6 s**<br>3.0 s<br>4.5 s |
+| Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.13 s**<br>1.55 s<br>3.96 s | **1.29 GiB**<br>1.49 GiB<br>1.87 GiB | **8**<br>7<br>1 | **1.6 s**<br>3.0 s<br>4.5 s |
 | Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 14.5 s<br>**12.8 s**<br>21.9 s | **1.29 GiB**<br>1.59 GiB<br>1.87 GiB | 0<br>0<br>0 | **10.2 s**<br>14.9 s<br>23.4 s |
-| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **907 ms**<br>1.52 s<br>2.43 s | **828 MiB**<br>1.13 GiB<br>1.26 GiB | **11**<br>7<br>2 | **1.0 s**<br>2.4 s<br>2.5 s |
+| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **907 ms**<br>1.52 s<br>2.43 s | **828 MiB**<br>1.13 GiB<br>1.26 GiB | **11**<br>6<br>2 | **1.0 s**<br>2.4 s<br>2.5 s |
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **378 ms**<br>436 ms | **2.52 GiB**<br>2.87 GiB | 32<br>**33** | **3.4 s**<br>4.6 s |
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | 321 ms<br>**305 ms** | **1.32 GiB**<br>1.68 GiB | 36<br>**51** | **2.2 s**<br>2.4 s |
 | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | 340 ms<br>**316 ms** | **1.32 GiB**<br>1.78 GiB | 35<br>**41** | **2.5 s**<br>2.6 s |

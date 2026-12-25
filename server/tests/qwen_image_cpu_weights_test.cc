@@ -15,6 +15,7 @@
 #include <memory>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -81,6 +82,52 @@ Run project(ggml_backend_t cpu, const vc::media::MiniMaxH3Weights& weights, cons
   return run;
 }
 
+#ifndef _WIN32
+// An all-F32 transformer on a CPU without the GEMM: every weight is read from the file's mapping, so ggml has nothing to
+// allocate, and the loader must not take that for a full device. The file is its header followed by a hole.
+void load_all_f32(const std::string& path, ggml_backend_t cpu) {
+  Context context(ggml_init({1 << 20, nullptr, true}), &ggml_free);
+  std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(gguf_init_empty(), &gguf_free);
+  size_t data = 0;
+  const auto add = [&](const std::string& name, int64_t width, int64_t rows) {
+    auto* tensor = rows == 1 ? ggml_new_tensor_1d(context.get(), GGML_TYPE_F32, width)
+                             : ggml_new_tensor_2d(context.get(), GGML_TYPE_F32, width, rows);
+    ggml_set_name(tensor, name.c_str());
+    gguf_add_tensor(gguf.get(), tensor);
+    data += GGML_PAD(ggml_nbytes(tensor), GGUF_DEFAULT_ALIGNMENT);
+  };
+  constexpr int64_t channels = 4096, intermediate = 3 * channels;
+  add("txt_in.text_norm.weight", channels, 1);
+  add("txt_in.in_layer.weight", channels, channels);
+  add("txt_in.out_layer.weight", channels, channels);
+  add("img_in.weight", 64, channels);
+  add("time_text_embed.timestep_embedder.linear_1.weight", 256, channels);
+  add("time_text_embed.timestep_embedder.linear_2.weight", channels, channels);
+  add("modulation.1.weight", channels, 4 * channels);
+  add("norm_out.linear.weight", channels, channels);
+  add("proj_out.weight", channels, 64);
+  for (int block = 0; block < vc::media::QwenImage21Checkpoint::kBlocks; ++block) {
+    const auto prefix = "transformer_blocks." + std::to_string(block) + '.';
+    for (const char* name : {"attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0"}) add(prefix + name + ".weight", channels, channels);
+    add(prefix + "attn.norm_q.weight", 128, 1);
+    add(prefix + "attn.norm_k.weight", 128, 1);
+    add(prefix + "img_mlp.proj.weight", channels, intermediate);
+    add(prefix + "img_mlp.gate_layer.weight", channels, intermediate);
+    add(prefix + "img_mlp.out.weight", intermediate, channels);
+  }
+  if (!gguf_write_to_file(gguf.get(), path.c_str(), true)) throw std::runtime_error("could not write the synthetic GGUF");
+  std::filesystem::resize_file(path, gguf_get_meta_size(gguf.get()) + data);
+  {
+    const vc::media::QwenImage21Checkpoint checkpoint(path, cpu, true);
+    if (checkpoint.blocks().size() != vc::media::QwenImage21Checkpoint::kBlocks)
+      throw std::runtime_error("the all-F32 checkpoint did not load");
+  }
+  std::filesystem::remove(path);
+  std::puts("PASS all-F32 checkpoint loads from the file's mapping");
+  std::fflush(stdout);
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -97,6 +144,9 @@ int main(int argc, char** argv) {
 
   std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu(ggml_backend_cpu_init(), &ggml_backend_free);
   ggml_backend_cpu_set_n_threads(cpu.get(), 1);
+#ifndef _WIN32
+  load_all_f32(std::string(argv[1]) + ".f32.gguf", cpu.get());
+#endif
   int failures = 0;
   {
     const vc::media::MiniMaxH3Weights weights(argv[1], true);

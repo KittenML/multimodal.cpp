@@ -15,6 +15,8 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Cohere Transcribe 2.0 | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201) | Open download |
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
 | Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
+| Moonshine Streaming | [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/tree/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a) | Open download |
+| Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |
 | KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download |
@@ -26,6 +28,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Drama3 | [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3) | Check the release terms for the selected pack |
 | MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/LICENSE) | Publisher download subject to territorial restrictions |
 | Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE) | Non-commercial research and evaluation under the published terms |
+| Qwen Image 2.1 Turbo | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE) | Non-commercial research and evaluation under the published terms |
 | FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Open download. The publisher's licence applies. |
 | Z-Image Turbo | [Apache-2.0](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md) | Open download |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |

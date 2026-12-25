@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/chatterbox-turbo.md)
 
-![Results of Chatterbox Turbo on each device, for every engine](chatterbox-turbo.png)
+![Results of Chatterbox Turbo on each device](chatterbox-turbo.png)
 
 ## All results
 

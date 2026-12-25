@@ -415,6 +415,10 @@ int t3_set_prefix(void* hnd, const float* emb_host, int P) {
   e->P = P;
   MM_CHECK(cudaMalloc(&e->kp, (size_t)NL * P * D * 4));
   MM_CHECK(cudaMalloc(&e->vp, (size_t)NL * P * D * 4));
+  // The shared-prefix attention also loads chunks that this loop has not computed yet, and drops those results. Zeroed,
+  // they are not uninitialized reads, which drown out real ones in compute-sanitizer initcheck.
+  MM_CHECK(cudaMemsetAsync(e->kp, 0, (size_t)NL * P * D * 4, e->st));
+  MM_CHECK(cudaMemsetAsync(e->vp, 0, (size_t)NL * P * D * 4, e->st));
   MM_CHECK(cudaMalloc(&e->ext, (size_t)P * D * 4));
   MM_CHECK(cudaMemcpyAsync(e->ext, emb_host, (size_t)P * D * 4, cudaMemcpyHostToDevice, e->st));
   for (int r0 = 0; r0 < P; r0 += e->maxR) {

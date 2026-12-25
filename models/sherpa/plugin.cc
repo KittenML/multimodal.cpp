@@ -525,6 +525,7 @@ class Instance final : public vc::ModelInstance {
         if (live->closed || live->cancellation != MM_OK)
           return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already closed", "audio");
         if (live->received == 0) return Status::Error(MM_ERR_INVALID_AUDIO, "the stream carried no audio", "audio");
+        if (Status status = long_enough(live->received, stream->second.rate); !status.ok()) return status;
         live->closed = true;
         queue_parakeet(stream->second);
         return Status::Ok();
@@ -532,6 +533,7 @@ class Instance final : public vc::ModelInstance {
 #endif
       if (stream->second.pcm.empty())
         return Status::Error(MM_ERR_INVALID_AUDIO, "the stream carried no audio", "audio");
+      if (Status status = long_enough(stream->second.pcm.size(), stream->second.rate); !status.ok()) return status;
       queue_.push_back(std::move(stream->second));
       streams_.erase(stream);
       ready_.notify_one();
@@ -549,6 +551,12 @@ class Instance final : public vc::ModelInstance {
 #endif
 
  private:
+  // Parakeet's library refuses under 20 ms, and its error reads as a server failure.
+  Status long_enough(size_t samples, int rate) const {
+    if (qwen_ || samples * 50 >= static_cast<size_t>(rate)) return Status::Ok();
+    return Status::Error(MM_ERR_INVALID_AUDIO, "Parakeet needs at least 20 milliseconds of audio", "audio");
+  }
+
   bool streams_input() const {
 #if defined(MM_SHERPA_SPEECH_CPP)
     if (speech_) return true;
@@ -609,6 +617,8 @@ class Instance final : public vc::ModelInstance {
     const size_t samples = stream ? 0 : request.audio_len / sizeof(float);
     if (samples > kMaxSamples * request.sample_rate / kSampleRate)
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "maximum duration is 60 seconds", "audio");
+    if (!stream)
+      if (Status status = long_enough(samples, request.sample_rate); !status.ok()) return status;
 #if defined(MM_QWEN_ROCM)
     if (native_qwen_ && request.sample_rate != kSampleRate)
       return Status::Error(MM_ERR_UNSUPPORTED_AUDIO_FORMAT, "native Qwen3-ASR expects 16 kHz PCM", "audio");
@@ -677,6 +687,14 @@ class Instance final : public vc::ModelInstance {
       cancel_active(status);
       return Status::Ok();
     }
+#if defined(SPEECH_HAS_TRANSCRIBE_QUEUE)
+    for (auto& [request, running] : running_) {
+      if (running.job.id != id) continue;
+      running.job.cancellation = status;
+      speech_request_cancel(request);
+      return Status::Ok();
+    }
+#endif
 #if defined(MM_SHERPA_SPEECH_CPP)
 #if defined(MM_PARAKEET_STREAM)
     if (auto stream = streams_.find(id); stream != streams_.end() && stream->second.parakeet) {
@@ -711,6 +729,12 @@ class Instance final : public vc::ModelInstance {
       std::lock_guard lock(mutex_);
       stopping_ = true;
       if (active_) cancel_active(MM_ERR_CANCELLED);
+#if defined(SPEECH_HAS_TRANSCRIBE_QUEUE)
+      for (auto& [request, running] : running_) {
+        running.job.cancellation = MM_ERR_CANCELLED;
+        speech_request_cancel(request);
+      }
+#endif
       for (auto& job : queue_) job.cancellation = MM_ERR_CANCELLED;
 #if defined(MM_SHERPA_SPEECH_CPP)
       for (auto& stream : streams_) {
@@ -892,19 +916,116 @@ class Instance final : public vc::ModelInstance {
 #endif
   }
 
+#if defined(MM_SHERPA_SPEECH_CPP)
+  SpeechRequest speech_request_of(const Job& job) const {
+    speech_request* raw_request = nullptr;
+    check_speech(speech_request_new(speech_.get(), &raw_request));
+    SpeechRequest request(raw_request, speech_request_free);
+    check_speech(speech_request_set_audio(request.get(), job.pcm.data(), job.pcm.size(), job.rate));
+    if (!decode_on_cpu_) check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_DECODE_ON_CPU, 0));
+    if (!qwen_) check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_TIMESTAMPS, 1));
+    if (!job.language.empty())
+      check_speech(speech_request_set_string(request.get(), SPEECH_OPT_LANGUAGE, job.language.c_str()));
+    if (!job.prompt.empty())
+      check_speech(speech_request_set_string(request.get(), SPEECH_OPT_PROMPT, job.prompt.c_str()));
+    return request;
+  }
+
+  static std::string language_fields(const speech_result* result) {
+    std::string languages;
+    std::string first_language;
+    for (size_t i = 0; i < speech_result_language_count(result); ++i) {
+      const char* language = speech_result_language(result, i);
+      if (!language || !*language) continue;
+      std::string quoted_language = vc::json::quote(language);
+      if (first_language.empty()) first_language = quoted_language;
+      if (!languages.empty()) languages += ',';
+      languages += quoted_language;
+    }
+    if (first_language.empty()) return {};
+    return "{\"language\":" + first_language + ",\"languages\":[" + languages + "]}";
+  }
+#endif
+
+#if defined(SPEECH_HAS_TRANSCRIBE_QUEUE)
+  struct Running {
+    Job job;
+    SpeechRequest request;
+  };
+
+  // Qwen3-ASR decodes the recordings that wait together, and those that arrive meanwhile join them.
+  void run_queue() {
+    const speech_status status = speech_transcribe_queue(
+        speech_.get(), [](void* self, int) { return static_cast<Instance*>(self)->next_request(); },
+        [](void* self, speech_request* request, speech_status done) { static_cast<Instance*>(self)->request_done(request, done); },
+        this);
+    if (status == SPEECH_OK) return;
+    // It took nothing: the recordings stay queued and run one at a time from here on.
+    batches_ = false;
+    std::fprintf(stderr, "{\"event\":\"batch_off\",\"model\":\"qwen3-asr\",\"detail\":%s}\n",
+                 vc::json::quote(speech_last_error()).c_str());
+  }
+
+  speech_request* next_request() {
+    while (true) {
+      Job job{};
+      {
+        std::lock_guard lock(mutex_);
+        if (stopping_ || queue_.empty()) return nullptr;
+        job = std::move(queue_.front());
+        queue_.pop_front();
+        active_ = &job;  // cancel() and shutdown() reach it here until it joins running_
+      }
+      const uint64_t id = job.id;
+      try {
+        SpeechRequest request = speech_request_of(job);
+        std::unique_lock lock(mutex_);
+        active_ = nullptr;
+        if (job.cancellation == MM_OK && !(job.deadline > 0 && vc::monotonic_ns() >= job.deadline)) {
+          speech_request* raw = request.get();
+          running_.emplace(raw, Running{std::move(job), std::move(request)});
+          return raw;
+        }
+        lock.unlock();
+        finish(job, job.cancellation, Status::Ok(), {}, {});
+      } catch (const std::exception& error) {
+        {
+          std::lock_guard lock(mutex_);
+          active_ = nullptr;
+        }
+        publish_done(id, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()));
+      }
+    }
+  }
+
+  void request_done(speech_request* request, speech_status done) {
+    std::unique_lock lock(mutex_);
+    auto node = running_.extract(request);
+    lock.unlock();
+    if (!node) return;
+    const Job& job = node.mapped().job;
+    Status status;
+    vc::EventRecord transcript;
+    if (done == SPEECH_OK) {
+      const speech_result* result = speech_request_result(request);
+      const char* text = result ? speech_result_text(result) : nullptr;
+      if (text) {
+        transcript.text = text;
+        transcript.fields_json = language_fields(result);
+      } else {
+        status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "speech.cpp returned no transcript");
+      }
+    } else if (done != SPEECH_CANCELLED) {
+      status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, speech_last_error());
+    }
+    finish(job, job.cancellation, status, std::move(transcript), {});
+  }
+#endif
+
   std::string transcribe(const Job& job, std::vector<vc::EventRecord>& segments, std::string& fields, Moments& words) {
 #if defined(MM_SHERPA_SPEECH_CPP)
     if (speech_) {
-      speech_request* raw_request = nullptr;
-      check_speech(speech_request_new(speech_.get(), &raw_request));
-      SpeechRequest request(raw_request, speech_request_free);
-      check_speech(speech_request_set_audio(request.get(), job.pcm.data(), job.pcm.size(), job.rate));
-      if (!decode_on_cpu_) check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_DECODE_ON_CPU, 0));
-      if (!qwen_) check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_TIMESTAMPS, 1));
-      if (!job.language.empty())
-        check_speech(speech_request_set_string(request.get(), SPEECH_OPT_LANGUAGE, job.language.c_str()));
-      if (!job.prompt.empty())
-        check_speech(speech_request_set_string(request.get(), SPEECH_OPT_PROMPT, job.prompt.c_str()));
+      SpeechRequest request = speech_request_of(job);
       {
         std::lock_guard lock(mutex_);
         active_speech_ = request.get();
@@ -927,20 +1048,7 @@ class Instance final : public vc::ModelInstance {
         check_speech(speech_result_token(result, i, &start, &end, &piece));
         words.emplace_back(job.recording.at(start), job.recording.at(end));
       }
-      if (qwen_) {
-        std::string languages;
-        std::string first_language;
-        for (size_t i = 0; i < speech_result_language_count(result); ++i) {
-          const char* language = speech_result_language(result, i);
-          if (!language || !*language) continue;
-          std::string quoted_language = vc::json::quote(language);
-          if (first_language.empty()) first_language = quoted_language;
-          if (!languages.empty()) languages += ',';
-          languages += quoted_language;
-        }
-        if (!first_language.empty())
-          fields = "{\"language\":" + first_language + ",\"languages\":[" + languages + "]}";
-      }
+      if (qwen_) fields = language_fields(result);
       return text;
     }
 #else
@@ -1058,6 +1166,14 @@ class Instance final : public vc::ModelInstance {
 #endif
         job = std::move(*next);
         queue_.erase(next);
+#if defined(SPEECH_HAS_TRANSCRIBE_QUEUE)
+        if (batches_ && speech_ && !queue_.empty() && !stopping_) {
+          queue_.push_front(std::move(job));
+          lock.unlock();
+          run_queue();
+          continue;
+        }
+#endif
 #if defined(MM_PARAKEET_STREAM)
         if (job.parakeet) {
           lock.unlock();
@@ -1087,18 +1203,24 @@ class Instance final : public vc::ModelInstance {
         cancelled = job.cancellation;
         active_ = nullptr;
       }
-      if (cancelled) status = Status::Error(cancelled, "transcription cancelled");
-      else if (expired()) status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
-      if (status.ok()) {
-        if (segments.empty()) segments.push_back(std::move(transcript));
-        for (auto& segment : segments) {
-          segment.kind = MM_EVENT_TRANSCRIPT;
-          segment.is_final = 1;
-          sink_->publish(job.id, std::move(segment));
-        }
-      }
-      publish_done(job.id, status);
+      finish(job, cancelled, std::move(status), std::move(transcript), std::move(segments));
     }
+  }
+
+  void finish(const Job& job, int cancelled, Status status, vc::EventRecord transcript,
+              std::vector<vc::EventRecord> segments) {
+    if (cancelled) status = Status::Error(cancelled, "transcription cancelled");
+    else if (job.deadline > 0 && vc::monotonic_ns() >= job.deadline)
+      status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
+    if (status.ok()) {
+      if (segments.empty()) segments.push_back(std::move(transcript));
+      for (auto& segment : segments) {
+        segment.kind = MM_EVENT_TRANSCRIPT;
+        segment.is_final = 1;
+        sink_->publish(job.id, std::move(segment));
+      }
+    }
+    publish_done(job.id, status);
   }
 
   void publish_done(uint64_t id, const Status& status) {
@@ -1125,6 +1247,10 @@ class Instance final : public vc::ModelInstance {
   bool speech_supports_prompt_ = false;
   SpeechModel speech_;
   speech_request* active_speech_ = nullptr;
+#if defined(SPEECH_HAS_TRANSCRIBE_QUEUE)
+  std::unordered_map<speech_request*, Running> running_;
+  bool batches_ = qwen_;  // the worker's own; false once the library refuses
+#endif
 #endif
 #if defined(MM_QWEN_ROCM)
   NativeQwen native_qwen_;

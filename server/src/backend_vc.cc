@@ -432,6 +432,10 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
     const bool speech_only = p.vad.value_or(false);
+    // A diarizer finds speech itself and must hear a recording whole: cut into parts, it loses who is who.
+    if (speech_only && plugin_ == "nemotron-3-diarization")
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "this model finds speech itself: leave vad off",
+                         "vad");
     // Parts of a recording (speech only, or a live session's) would each give an embedding, joined as if they were text.
     if ((speech_only || stream) && plugin_.starts_with("wespeaker-"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
@@ -468,9 +472,10 @@ class VcBackend final : public Backend {
       route(*req, silent);
       return {};
     }
-    // Cohere, KittenASR and Nemotron copy PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere, KittenASR, Nemotron and Moonshine copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
-    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-");
+    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-") ||
+                            plugin_.starts_with("moonshine-");
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
@@ -605,6 +610,7 @@ class VcBackend final : public Backend {
     AsrParams asr;
     std::string text;
     json segments = json::array(), words = json::array();
+    json frame_probabilities;  // null unless the model reports them
     std::string language;
     // A recording longer than the model takes at once is cut at quiet moments, and its pieces run in turn as one
     // request. shortcut: one at a time, run them together when a model that batches needs the speed.
@@ -1066,8 +1072,16 @@ class VcBackend final : public Backend {
       case MM_EVENT_TRANSCRIPT: {
         if (!ev.is_final) {
           r.early = true;
+          auto fields = parse_or_null(ev.fields_json);
+          if (r.asr_stream && fields.is_object() && fields.contains("speaker")) {
+            // A speaker who is still talking: where the turn stands so far, not a segment to keep.
+            r.sink->on_event(json{{"type", "transcript.text.segment.partial"},
+                                  {"start", double(ev.t0_ms) / 1000.0},
+                                  {"end", double(ev.t1_ms) / 1000.0},
+                                  {"speaker", fields["speaker"]}});
+            break;
+          }
           if (r.asr_stream || r.asr.partial_text) {
-            auto fields = parse_or_null(ev.fields_json);
             if (fields.is_object()) {
               const auto snapshot = fields.find("partial_snapshot");
               if (snapshot != fields.end() && snapshot->is_object() &&
@@ -1090,6 +1104,11 @@ class VcBackend final : public Backend {
           }
           break;
         }
+        json f = parse_or_null(ev.fields_json);
+        if (f.is_object() && f.contains("frame_probabilities")) {
+          r.frame_probabilities = std::move(f["frame_probabilities"]);
+          break;
+        }
         const std::string t = ev.text ? ev.text : "";
         if ((!r.pieces.empty() || r.cut || r.offset_s > 0) &&
             t.find_first_not_of(' ') == std::string::npos) break;  // a silent piece is no subtitle
@@ -1097,7 +1116,6 @@ class VcBackend final : public Backend {
                     {"start", ev.t0_ms >= 0 ? double(ev.t0_ms) / 1000.0 : 0.0},
                     {"end", ev.t1_ms >= 0 ? double(ev.t1_ms) / 1000.0 : 0.0},
                     {"text", t}};
-        json f = parse_or_null(ev.fields_json);
         if (r.offset_s > 0) {
           shift_times(seg, r.offset_s);
           shift_times(f, r.offset_s);
@@ -1116,7 +1134,14 @@ class VcBackend final : public Backend {
         const std::string text = joint(r.text, t) + t;
         r.text += text;
         r.segments.push_back(seg);
-        if (!r.asr_stream) r.sink->on_event(json{{"type", "segment"}, {"segment", seg}, {"delta", text}});
+        if (!r.asr_stream) {
+          r.sink->on_event(json{{"type", "segment"}, {"segment", seg}, {"delta", text}});
+        } else if (seg.contains("speaker")) {
+          // A live stream has no deltas to carry who spoke when: send the segment as OpenAI names it.
+          seg["type"] = "transcript.text.segment";
+          seg["id"] = std::to_string(r.segments.size() - 1);
+          r.sink->on_event(seg);
+        }
         break;
       }
       case MM_EVENT_METRICS: {
@@ -1157,6 +1182,7 @@ class VcBackend final : public Backend {
             if (!r.language.empty()) effective["detected_language"] = r.language;
             out["effective"] = std::move(effective);
             if (r.want_words) out["words"] = r.words;
+            if (!r.frame_probabilities.is_null()) out["frame_probabilities"] = std::move(r.frame_probabilities);
             r.sink->on_done(MM_OK, out);
           }
         } else if (ev.status == MM_ERR_CANCELLED) {

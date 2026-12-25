@@ -93,17 +93,27 @@ index 8e431e2..af7b974 100644
  bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
                                     const sd::Tensor<float>& denoise_mask,
                                     const sd::Tensor<float>& video_positions,
-@@ -1063,6 +1087,9 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+@@ -1057,6 +1081,8 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         request.cond = cond.data();
+         request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
+         request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
++        // Before BF16 weights are read again in every step, the parts that were to stay leave the card (below).
++        request.whole = parts_kept_ && ltx25_dit_weights(fused_dit_.get()) == GGML_TYPE_BF16;
+         // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
+         int status = !request.whole && ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
+         if (status == 2) {
+@@ -1063,6 +1089,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
              conditioner_->llm->free_cache_ctx_and_buffer();
              status = ltx25_dit_begin(fused_dit_.get(), &request);
          }
++        request.whole = 0;
 +        if (status == 2 && release_kept_parts()) {
 +            status = ltx25_dit_begin(fused_dit_.get(), &request);
 +        }
          reason = ltx25_dit_message(fused_dit_.get());
          if (status == 0) {
              LOG_INFO("LTX fused denoiser: %s", reason);
-@@ -1216,6 +1243,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1216,6 +1246,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
              // The text encoder also keeps its graph-cut chunks (per-layer hidden states, about 600 MiB) for the next
              // prompt. compute() has already copied its result to the host, so nothing in this request reads them.
              conditioner_->llm->free_cache_ctx_and_buffer();
@@ -111,7 +121,7 @@ index 8e431e2..af7b974 100644
              budget = runtime_->phase_staging_budget_bytes();
          }
          // The segments were planned for the memory that was free when the model was opened, and another program can have
-@@ -1745,7 +1773,18 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1745,7 +1776,18 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
      }
      // A clip that fails or is cancelled takes the fused denoiser's weights off the card.
      std::unique_ptr<ltx25_dit, decltype(&ltx25_dit_release)> drop_on_failure(fused_dit_.get(), ltx25_dit_release);

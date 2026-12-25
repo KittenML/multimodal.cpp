@@ -32,12 +32,18 @@ class PackFile {
   // there. On a cold start the first transcription then finds the weights read by several large reads at once,
   // instead of faulting them in by small reads one at a time.
   void prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges);
+  // For a tensor that has been copied elsewhere: takes the mapped pages that lie wholly inside it out of this
+  // process's memory. A later read gets them from the page cache again. From the first call on, prefetch only warms the
+  // page cache, because mapping would bring released pages back. Memory outside the mapping is left alone. Linux only.
+  void release(const void* data, size_t bytes);
 
  private:
   intptr_t file_ = -1;
   uint64_t size_ = 0;
   const uint8_t* mapped_ = nullptr;
   std::atomic<bool> stop_{false};
+  std::atomic<bool> released_{false};
+  std::atomic<int> populating_{0};  // prefetch calls that are mapping pages right now
   std::vector<std::thread> prefetchers_;
 };
 

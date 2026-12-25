@@ -49,8 +49,9 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
-| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
-| Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
+| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Diarization | Nemotron 3 Diarization |
+| Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo (Linux) |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
@@ -82,10 +83,34 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Cohere Transcribe 2.0 | NVIDIA RTX 4090 | word times, 205 to 208 s recordings, 16-bit | Multimodal.cpp<br>PyTorch | **567 ms**<br>969 ms |
 | Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.5 ms**<br>113 ms<br>289 ms |
 | Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | word times, 205 to 208 s recordings, 16-bit | Multimodal.cpp<br>PyTorch | **371 ms**<br>939 ms |
+| Moonshine Streaming Tiny | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **42.2 ms**<br>74.5 ms<br>454 ms |
+| Moonshine Streaming Tiny | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **39.1 ms**<br>68.5 ms<br>453 ms |
+| Moonshine Streaming Tiny | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **38.4 ms**<br>444 ms |
+| Moonshine Streaming Tiny | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **39.2 ms**<br>64.8 ms |
+| Moonshine Streaming Small | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **71.5 ms**<br>128 ms<br>660 ms |
+| Moonshine Streaming Small | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **62.9 ms**<br>103 ms<br>671 ms |
+| Moonshine Streaming Small | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **63.0 ms**<br>672 ms |
+| Moonshine Streaming Small | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **63.1 ms**<br>115 ms |
+| Moonshine Streaming Medium | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **105 ms**<br>163 ms<br>879 ms |
+| Moonshine Streaming Medium | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **88.5 ms**<br>144 ms<br>921 ms |
+| Moonshine Streaming Medium | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **89.2 ms**<br>899 ms |
+| Moonshine Streaming Medium | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **87.1 ms**<br>143 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.0 ms<br>18.6 ms<br>**15.2 ms** |
 | AST AudioSet | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **10.8 ms**<br>17.5 ms<br>21.1 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **10.9 ms**<br>17.6 ms<br>23.1 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **11.0 ms**<br>18.1 ms<br>46.7 ms |
+| WeSpeaker ResNet34-LM | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **14.8 ms**<br>62.2 ms<br>29.1 ms<br>17.6 ms |
+| WeSpeaker ResNet34-LM | NVIDIA RTX 4090 | 30 s clip, 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **23.1 ms**<br>107 ms<br>45.4 ms<br>28.6 ms |
+| WeSpeaker ResNet34-LM | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>PyTorch | **12.3 ms**<br>21.8 ms |
+| WeSpeaker ResNet34-LM | NVIDIA RTX 4090 | 30 s clip, 16-bit | Multimodal.cpp<br>PyTorch | **22.1 ms**<br>57.9 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **40.2 ms**<br>105 ms<br>66.9 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, low latency, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **345 ms**<br>604 ms<br>635 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **33.2 ms**<br>105 ms<br>67.5 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, low latency, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **341 ms**<br>507 ms<br>688 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **32.6 ms**<br>112 ms<br>69.2 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **317 ms**<br>517 ms<br>692 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, 8-bit | Multimodal.cpp<br>audio.cpp | **43.6 ms**<br>103 ms |
+| Nemotron 3 Diarization | NVIDIA RTX 4090 | 60 s, low latency, 8-bit | Multimodal.cpp<br>audio.cpp | **398 ms**<br>606 ms |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.59 s**<br>6.43 s |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.78 s**<br>7.02 s<br>49.0 s |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 2048x2048, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.87 s**<br>10.9 s<br>51.0 s |
@@ -106,6 +131,40 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.3 Klein | NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.29 s**<br>4.44 s<br>3.66 s |
 | FLUX.3 Klein | NVIDIA RTX 4090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.42 s<br>1.95 s<br>**1.26 s** |
 | FLUX.3 Klein | NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.80 s**<br>6.35 s<br>4.91 s |
+| Z-Image Turbo | NVIDIA RTX 4090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **830 ms**<br>1.51 s<br>987 ms |
+| Z-Image Turbo | NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.20 s**<br>4.77 s<br>3.89 s |
+| Z-Image Turbo | NVIDIA RTX 4090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **847 ms**<br>1.21 s<br>1.12 s |
+| Z-Image Turbo | NVIDIA RTX 4090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.55 s**<br>3.87 s<br>4.05 s |
+| Z-Image Turbo | NVIDIA RTX 4090 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **883 ms**<br>1.26 s<br>1.16 s |
+| Z-Image Turbo | NVIDIA RTX 4090 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.68 s**<br>4.05 s<br>4.06 s |
+| FLUX.2 Klein | NVIDIA L4 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **893 ms**<br>1.58 s<br>1.00 s |
+| FLUX.2 Klein | NVIDIA L4 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.01 s**<br>4.82 s<br>3.23 s |
+| FLUX.2 Klein | NVIDIA L4 | 1024x1024 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **6.25 s**<br>9.20 s<br>6.55 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 256x256, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.00 s**<br>11.9 s<br>25.0 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.50 s**<br>10.6 s<br>22.4 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.63 s**<br>10.9 s<br>20.6 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.9 s**<br>17.9 s<br>39.0 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.0 s**<br>18.6 s<br>24.0 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.01 s<br>1.51 s<br>995 ms |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 256x256, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 997 ms<br>1.52 s<br>1.00 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **1.57 s**<br>2.43 s<br>1.67 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.75 s<br>2.28 s<br>1.75 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **1.75 s**<br>2.84 s<br>1.90 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 2.22 s<br>2.81 s<br>2.18 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.12 s**<br>6.55 s<br>5.04 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.51 s**<br>5.97 s<br>5.44 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **6.03 s**<br>9.03 s<br>36.9 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.80 s**<br>7.94 s<br>34.2 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.17 s<br>**590 ms**<br>1.39 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.56 s<br>**1.33 s**<br>1.89 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **1.75 s**<br>1.86 s<br>2.14 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.09 s**<br>4.54 s<br>4.98 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.51 s**<br>6.92 s<br>26.3 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 786 ms<br>**610 ms**<br>1.14 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.58 s<br>**1.21 s**<br>1.82 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.72 s<br>**1.61 s**<br>2.10 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 4.69 s<br>**4.59 s**<br>5.44 s |
+| Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.17 s**<br>6.45 s<br>18.0 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **18.6 s**<br>26.1 s<br>26.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **13.7 s**<br>22.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.2 s**<br>20.3 s |

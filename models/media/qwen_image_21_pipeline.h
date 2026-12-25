@@ -56,16 +56,17 @@ class QwenImage21Pipeline {
                                bool stream_denoise_blocks = false, bool cache_edit_prefix = false,
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
                                bool bf16_denoise_gemm = false, bool flash_attention = false,
-                               bool accelerator_text = false, bool float16_sums = false);
+                               bool accelerator_text = false, bool float16_sums = false, int spare_denoise_blocks = 0);
   ~QwenImage21Pipeline();
 
   static constexpr int kDenoiseBlocks = 32;
+  bool shift_sigmas = true;  // false for a checkpoint whose scheduler has a fixed schedule (Turbo)
   // How many of the streamed denoising blocks the next requests stream; the others stay on the device until another call.
   // Streams all of them when the device has no room for that. Frees the memory kept from the last request. Returns the number.
   int stream_denoise_blocks(int count);
 
-  // sigmas, before the resolution shift, replace the even schedule of `steps` steps; empty keeps it. No setting has a
-  // default, so that a call that forgets a setting does not compile.
+  // sigmas, before the resolution shift (if shift_sigmas), replace the even schedule of `steps` steps; empty keeps it.
+  // No setting has a default, so that a call that forgets a setting does not compile.
   QwenImage21Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                              const std::function<void()>& check_cancel, std::span<const float> noise,
                              std::span<const QwenImage21Reference> references, int output_resolution,

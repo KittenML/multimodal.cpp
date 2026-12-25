@@ -8,6 +8,7 @@
 #include "voices.h"
 #include "android.h"
 #include "../../server/src/util.h"
+#include "vc/words.h"
 
 #ifdef MM_HAVE_SERVE
 #include "serve.h"
@@ -752,8 +753,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (sentences.empty()) sentences = next_sentences(waiting);
       if (sentences.empty() || interrupted()) break;
       // A line such as "---" has nothing to say, and some models refuse it.
-      if (std::none_of(sentences.begin(), sentences.end(),
-                       [](unsigned char c) { return c >= 0x80 || std::isalnum(c); })) {
+      if (!vc::has_words(sentences)) {
         sentences.clear();
         continue;
       }

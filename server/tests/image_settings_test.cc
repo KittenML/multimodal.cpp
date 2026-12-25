@@ -33,6 +33,12 @@ int main() {
   }
   check(refused, "rising sigmas are refused");
 
+  // Turbo's scheduler neither shifts nor stretches: its sigmas and the even steps come out as given.
+  const std::vector<float> fixed{1.0f, 0.978453f, 0.414568f};
+  check(qwen_image_21_sigmas(kTokens, 3, fixed, false) == std::vector<float>{1.0f, 0.978453f, 0.414568f, 0.0f} &&
+            qwen_image_21_sigmas(kTokens, 4, {}, false) == std::vector<float>{1.0f, 0.75f, 0.5f, 0.25f, 0.0f},
+        "without the shift, sigmas and even steps stay as they are");
+
   const auto output = [](QwenImage21Extent reference, int width, int height) {
     const auto size = qwen_image_21_output_extent(reference);
     return size.width == width && size.height == height;

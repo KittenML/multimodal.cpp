@@ -8,6 +8,9 @@
 
 namespace sano {
 
+/** Most token ids one utterance may have. */
+inline constexpr int64_t kMaxPassTokens = 4096;
+
 /** Arithmetic contract for the convolutions (all fp32 storage and fp32 math).
  *  kExact reproduces the numpy reference's per-output order: bias, then for
  *  each tap an inner-product over input channels (separate mul and add, as

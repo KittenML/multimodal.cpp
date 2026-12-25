@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/whisper.md)
 
-![Results of Whisper large-v3-turbo on each device, for every engine](whisper-large-v3-turbo.png)
+![Results of Whisper large-v3-turbo on each device](whisper-large-v3-turbo.png)
 
 ## All results
 

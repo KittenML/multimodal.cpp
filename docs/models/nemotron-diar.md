@@ -1,0 +1,117 @@
+# Nemotron 3 Diarization
+
+Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words.
+
+## Run it
+
+Save a recording of a conversation as `meeting.wav`.
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull nemotron-3-diarization
+multimodal serve
+```
+
+### Who spoke when
+
+Each speaker turn comes back as one segment, and turns can overlap. `multimodal run` prints subtitles with the speaker as the caption.
+
+```sh
+multimodal run nemotron-3-diarization meeting.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@meeting.wav \
+  -F response_format=verbose_json
+```
+
+In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large, or 25 MiB when the server listens on a network address. Audio that is still being recorded goes over the [WebSocket route](#live-audio).
+
+### Turns as they are found
+
+With `stream=true`, each turn arrives as a `transcript.text.segment` event when it ends, then `transcript.text.done`.
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@meeting.wav \
+  -F stream=true
+```
+
+### Live audio
+
+Use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
+
+```json
+{"type":"session.config","session":{"model":"nemotron-3-diarization"}}
+```
+
+A turn that has ended arrives as `transcript.text.segment`. While someone is talking, `transcript.text.segment.partial` gives their turn so far. A stream that falls more than 30 minutes behind is stopped, and the server's request timeout, 10 minutes by default, also limits how long a stream lasts.
+
+## Latency
+
+The model reads audio in chunks. `latency` sets how much audio each step waits for:
+
+| `latency` | Audio per step | Default for |
+|---|---|---|
+| `very_high` | 30.4 s | uploads |
+| `low` | 1.04 s | live audio |
+| `very_low` | 0.64 s | |
+| `ultra_low` | 0.32 s | |
+
+On a live stream, set it in the first message: `"control":{"latency":"very_low"}`. On an upload, pass it in `control`.
+
+## Settings
+
+By default a speaker is talking wherever their probability, measured every 10 ms, is above 0.5. These settings change how turns are made from the probabilities:
+
+| Setting | What it does | Default |
+|---|---|---|
+| `onset`, `offset` | Probability that starts a turn, and below which it ends | 0.5 |
+| `pad_onset`, `pad_offset` | Seconds added before and after a turn | 0 |
+| `min_duration_on` | Turns shorter than this many seconds are dropped | 0 |
+| `min_duration_off` | A speaker's turns closer together than this are joined | 0 |
+| `frame_ms` | Probabilities are averaged over this many milliseconds, a multiple of 10 | 10 |
+| `frame_probabilities` | Also returns the probabilities, eight per frame, in `frame_probabilities` | false |
+
+```sh
+multimodal run nemotron-3-diarization meeting.wav --set min_duration_off=0.3
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@meeting.wav \
+  -F 'control={"min_duration_off":0.3,"frame_ms":80,"frame_probabilities":true}' \
+  -F response_format=verbose_json
+```
+
+`attention` chooses how precise the model's attention is: `flash` keeps its keys and values in 16 bits on a GPU, `exact` in 32. The default is `exact` for `bf16` on CUDA and `flash` elsewhere. Pass `--set attention=exact`, or `"attention":"exact"` in `control`; the model option `attention` in the server's `options` changes the default.
+
+## Precisions and memory
+
+`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU, with CUDA or with ROCm.
+
+| Precision | Download | CPU memory, low latency |
+|---|---|---|
+| `f32` (default) | 0.4 GB | 0.45 GB |
+| `bf16`, `f16` | 0.2 GB | 0.27 GB |
+| `q8_0` | 0.1 GB | 0.18 GB |
+
+The smaller precisions store only the matrix weights that way. On a CPU, `f32` matrix weights are repacked for faster matrix maths and the file's own pages are given back, so they are held once. On a GPU, `flash` attention keeps keys and values in 16 bits, and CUDA also uses the card's TF32 mode for matrix maths, so a turn can start or end slightly differently than on a CPU. On ROCm under WSL2, `q8_0` with `exact` attention can hang on a new server's first request, and setting `AMD_SERIALIZE_COPY=3` avoids that. On a GPU, `multimodal serve` takes up to 512 requests at once, and requests running at the same time share each pass, up to four at once. A request that shares a pass can differ slightly from the same request run alone: on whole meetings, in up to 3% of 10 ms frames with `f32`, `bf16` and `f16` and up to 7% with `q8_0`, while the diarization error rate moves by less than 0.2 points. The model option `"batch": 1` gives identical results and handles fewer requests in a given time. On a CPU, `multimodal serve` takes up to 8 requests at once, and up to four short uploads of about the same length (20 s or less) share a pass, with the same results as alone; live streams take their passes one at a time. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+
+## Benchmarks
+
+The [benchmarks](../benchmarks/nemotron-3-diarization.md) run against `multimodal serve` with its default settings, with the model name giving the precision:
+
+```sh
+multimodal serve                       # on a CPU: taskset -c 0-7 multimodal serve --device cpu
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization:bf16 -F file=@meeting.wav -F response_format=verbose_json
+```
+
+- Time is the 95th percentile with one request at a time, on 60 s of a meeting (100 s on a CPU). Low latency adds `-F stream=true -F 'control={"latency":"low"}'`.
+- The CPU server has 8 cores; `0-7` stands for eight physical cores of the machine.
+- Real-time users is the most that two five-minute runs both keep up with. An upload user sends a 10 s clip every 10 s, and 99% are answered within 10 s with the same turns as alone. A live user sends meeting audio over the WebSocket route as it happens, and 99% of turns arrive within 2 s.
+
+[Build from source](../build.md)

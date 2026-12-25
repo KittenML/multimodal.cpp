@@ -28,8 +28,8 @@ case "$backend" in
     patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-shared-weights.patch")
     # BreezeTTS: opt-in BF16 KV cache on CUDA (MM_BREEZE_CUDA_BF16_KV=1), as in the publisher reference.
     patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-bf16-kv.patch")
-    # MM_BREEZE_CUDA_HOST_OVERLAP=1 slices the depth graph and prefetches sampling noise.
-    if [[ ${MM_BREEZE_CUDA_HOST_OVERLAP:-0} == 1 && ";$models;" == *";breeze_tts;"* ]]; then
+    # BreezeTTS: slice the depth graph and prefetch sampling noise, so the GPU waits less for the host.
+    if [[ ";$models;" == *";breeze_tts;"* ]]; then
       patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-host-stalls.patch")
     fi
     if [[ -n "$arch" ]]; then flags+=("-DCMAKE_CUDA_ARCHITECTURES=$arch"); fi
@@ -42,6 +42,10 @@ case "$backend" in
   metal)
     flags+=(-DENGINE_ENABLE_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DENGINE_ENABLE_OPENMP=OFF
             -DGGML_ACCELERATE=ON -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=Apple)
+    # Kokoro: one Metal kernel per AdaIN+activation and per LSTM direction, instead of a chain of ggml ops.
+    if [[ ";$models;" == *";kokoro_tts;"* ]]; then
+      patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-metal-fusion.patch")
+    fi
     ;;
   android)
     ndk=${ANDROID_NDK:?set ANDROID_NDK}
