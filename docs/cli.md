@@ -35,7 +35,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
+| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |

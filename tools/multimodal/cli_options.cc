@@ -1,4 +1,5 @@
 #include "cli_options.h"
+#include "download.h"
 #include "iphone.h"
 #include "runner.h"
 
@@ -589,6 +590,14 @@ bool gpu_too_old(const Model& model, const std::string& backend) {
   });
 }
 
+// Whether the model fits this computer's main memory on the CPU. Without an estimate, the size of its files counts.
+bool fits_main_memory(const Precision& precision) {
+  static const double ram = static_cast<double>(total_ram()) / (1 << 30);
+  double need = memory_gb(precision, "cpu");
+  if (need <= 0) need = static_cast<double>(download_size(precision.files)) / (1 << 30);
+  return need > 0 && need <= ram;
+}
+
 }  // namespace
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
@@ -617,12 +626,16 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
-    // The CPU takes what this GPU cannot run: a precision that has no version for it, or a model that it is too old for.
+    // The CPU takes what this GPU cannot run, a precision that has no version for it or a model that it is too old for, if
+    // main memory holds it. The download checks the disk space.
     if (model && result.backend != "cpu") {
       const auto asked = model->precisions.find(tag.empty() ? default_precision(*model, "cpu") : std::string(tag));
-      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu") &&
-          ((!tag.empty() && !contains(asked->second.backends, build)) || gpu_too_old(*model, build))) {
-        result.backend = "cpu";
+      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu")) {
+        const bool missing = !tag.empty() && !contains(asked->second.backends, build);
+        if ((missing || gpu_too_old(*model, build)) && fits_main_memory(asked->second)) {
+          result.backend = "cpu";
+          result.cpu_reason = missing ? "it has no " + device_name(build) + " version" : "this GPU cannot run it";
+        }
       }
     }
   } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
