@@ -537,11 +537,11 @@ struct Block {
 };
 
 // What every block reads besides its weights. Modulation tables are [rows][params*D]. idx_v: the row of each video
-// token; idx_0: all zeros, for tables with one row.
+// token; idx_a: of each audio token; idx_0: all zeros, for tables with one row.
 struct Cond {
     const float *v_ctx, *a_ctx, *v_mod, *a_mod, *v_pmod, *a_pmod, *v_cmod, *a_cmod, *v_cgate, *a_cgate, *v_cos, *v_sin,
         *a_cos, *a_sin, *vc_cos, *vc_sin, *ac_cos, *ac_sin;
-    const int *idx_v, *idx_0;
+    const int *idx_v, *idx_a, *idx_0;
 };
 
 // Elements of a GEMM input of N tokens with K values each: XStage tiles, or plain rows of 16-bit values
@@ -891,15 +891,15 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         update(p.out, Y, B * Tq, EpiResid{(State*)x, DX, p.b_out, gate}, o, o2);
     };
     auto V = [&](int p) { return Ada{b.sv + p * DV, c.v_mod + p * DV, 9 * DV, c.idx_v}; };
-    auto A = [&](int p) { return Ada{b.sa + p * DA, c.a_mod + p * DA, 9 * DA, c.idx_0}; };
+    auto A = [&](int p) { return Ada{b.sa + p * DA, c.a_mod + p * DA, 9 * DA, c.idx_a}; };
     auto CV = [&](int p) { return Ada{b.cv + p * DV, c.v_cmod + p * DV, 4 * DV, c.idx_v}; };
-    auto CA = [&](int p) { return Ada{b.ca + p * DA, c.a_cmod + p * DA, 4 * DA, c.idx_0}; };
+    auto CA = [&](int p) { return Ada{b.ca + p * DA, c.a_cmod + p * DA, 4 * DA, c.idx_a}; };
 
     auto first_v = [&](const Block& n) {
         return NormOut{{n.sv + DV, c.v_mod + DV, 9 * DV, c.idx_v}, {n.sv, c.v_mod, 9 * DV, c.idx_v}, w.X1};
     };
     auto first_a = [&](const Block& n) {
-        return NormOut{{n.sa + DA, c.a_mod + DA, 9 * DA, c.idx_0}, {n.sa, c.a_mod, 9 * DA, c.idx_0}, w.XA1};
+        return NormOut{{n.sa + DA, c.a_mod + DA, 9 * DA, c.idx_a}, {n.sa, c.a_mod, 9 * DA, c.idx_a}, w.XA1};
     };
     if (i == 0) {
         norm(w.vx, B * TV, DV, first_v(b));
@@ -988,9 +988,11 @@ struct Clip {
     int passes = 2;  // conditional, or conditional and unconditional in one batch
     std::vector<float> v_pos, a_pos;
     std::vector<float> sigmas;  // sigma of every step
-    std::vector<float> v_scale{1.f};
-    std::vector<int> v_row;
+    std::vector<float> v_scale{1.f}, a_scale{1.f};
+    std::vector<int> v_row, a_row;
     std::vector<uint8_t> v_mark;  // per-token timestep = sigma * v_scale[v_row[token]]; keyframe marker
+    // The sigma of each part as the other part sees it, as a factor of sigma: 0 for a part that is kept as it is.
+    float v_sigma = 1.f, a_sigma = 1.f;
 };
 
 class Dit {
@@ -1316,7 +1318,7 @@ class Dit {
     // Everything that does not depend on the latents: rotary tables, and the modulation of every step (the timestep
     // networks are 1.8 GB, so they run once per schedule and leave).
     void prepare(const Clip& r, const float* v_ctx, const float* a_ctx) {
-        const int B = r.passes, S = (int)r.sigmas.size(), K = (int)r.v_scale.size();
+        const int B = r.passes, S = (int)r.sigmas.size(), K = (int)r.v_scale.size(), KA = (int)r.a_scale.size();
         Uploader& U = up_;
         Pool& P = clip;
         auto up = [&](const void* s, size_t n) {
@@ -1324,8 +1326,8 @@ class Dit {
             U.copy(d, s, n);
             return d;
         };
-        // timestep networks: [S][K] video timesteps, [S] shared sigma
-        std::vector<float> ev((size_t)S * K * 256), es((size_t)S * 256);
+        // timestep networks: [S][K] video token timesteps, [S][KA] audio token timesteps, [S] video and audio sigma
+        std::vector<float> ev((size_t)S * K * 256), ea((size_t)S * KA * 256), esv((size_t)S * 256), esa((size_t)S * 256);
         auto wave = [](float* e, float t) {
             for (int i = 0; i < 128; ++i) {
                 const float a = t * std::exp(-std::log(10000.f) * i / 128.f);
@@ -1334,27 +1336,33 @@ class Dit {
             }
         };
         for (int s = 0; s < S; ++s) {
-            wave(&es[(size_t)s * 256], r.sigmas[s] * 1000.f);
+            wave(&esv[(size_t)s * 256], r.sigmas[s] * r.v_sigma * 1000.f);
+            wave(&esa[(size_t)s * 256], r.sigmas[s] * r.a_sigma * 1000.f);
             for (int k = 0; k < K; ++k) wave(&ev[((size_t)s * K + k) * 256], r.sigmas[s] * r.v_scale[k] * 1000.f);
+            for (int k = 0; k < KA; ++k) wave(&ea[((size_t)s * KA + k) * 256], r.sigmas[s] * r.a_scale[k] * 1000.f);
         }
+        // What a network takes: each video token's timestep, each audio token's, the video's sigma or the audio's. The
+        // gate of each cross attention takes the other part's sigma.
+        enum From { video_tokens, audio_tokens, video_sigma, audio_sigma };
         struct Net {
             const char* n;
             int D, P;
-            bool own;
+            From from;
             size_t off, eoff;
         };
-        const int DV = kDV, DA = kDA;  // own: uses the video tokens' timesteps
-        Net nets[] = {{"adaln_single", DV, 9, true},
-                      {"audio_adaln_single", DA, 9, false},
-                      {"prompt_adaln_single", DV, 2, false},
-                      {"audio_prompt_adaln_single", DA, 2, false},
-                      {"av_ca_video_scale_shift_adaln_single", DV, 4, true},
-                      {"av_ca_audio_scale_shift_adaln_single", DA, 4, false},
-                      {"av_ca_a2v_gate_adaln_single", DV, 1, false},
-                      {"av_ca_v2a_gate_adaln_single", DA, 1, false}};
+        const int DV = kDV, DA = kDA;
+        const int rows[] = {K, KA, 1, 1};
+        Net nets[] = {{"adaln_single", DV, 9, video_tokens},
+                      {"audio_adaln_single", DA, 9, audio_tokens},
+                      {"prompt_adaln_single", DV, 2, video_sigma},
+                      {"audio_prompt_adaln_single", DA, 2, audio_sigma},
+                      {"av_ca_video_scale_shift_adaln_single", DV, 4, video_tokens},
+                      {"av_ca_audio_scale_shift_adaln_single", DA, 4, audio_tokens},
+                      {"av_ca_a2v_gate_adaln_single", DV, 1, audio_sigma},
+                      {"av_ca_v2a_gate_adaln_single", DA, 1, video_sigma}};
         slot_n_ = 0;
         for (Net& n : nets) {
-            const int k = n.own ? K : 1;
+            const int k = rows[n.from];
             n.off = slot_n_;
             slot_n_ += (size_t)k * n.P * n.D;
             if (&n - nets < 2) {
@@ -1367,19 +1375,26 @@ class Dit {
         std::vector<float> key = r.sigmas;
         key.push_back(-1.f);
         key.insert(key.end(), r.v_scale.begin(), r.v_scale.end());
+        key.push_back(-1.f);
+        key.insert(key.end(), r.a_scale.begin(), r.a_scale.end());
+        key.push_back(r.v_sigma);
+        key.push_back(r.a_sigma);
         const auto known = tables_.find(key);
         if (known != tables_.end())
             U.copy(table_, known->second.data(), known->second.size() * 4);
         else {
             Pool T;
-            float *dv = (float*)T.raw(ev.size() * 4), *ds = (float*)T.raw(es.size() * 4);
-            U.copy(dv, ev.data(), ev.size() * 4);
-            U.copy(ds, es.data(), es.size() * 4);
+            const std::vector<float>* waves[] = {&ev, &ea, &esv, &esa};
+            float* in[4];
+            for (int f = 0; f < 4; ++f) {
+                in[f] = (float*)T.raw(waves[f]->size() * 4);
+                U.copy(in[f], waves[f]->data(), waves[f]->size() * 4);
+            }
             LTX_CK(finish(st));
             for (Net& n : nets) {
                 Pool Q;
                 Q.st = P.st;
-                const int k = n.own ? K : 1, N = S * k;
+                const int k = rows[n.from], N = S * k;
                 const std::string p = n.n;
                 auto f = [&](const char* s) { return load_f32(Q, U, {find(p + s)}); };
                 float *w1 = f(".emb.timestep_embedder.linear_1.weight"),
@@ -1390,7 +1405,7 @@ class Dit {
                 float *h = Q.get<float>((size_t)N * n.D), *e = Q.get<float>((size_t)N * n.D),
                       *a = Q.get<float>((size_t)N * n.D), *o = Q.get<float>((size_t)N * n.P * n.D);
                 LTX_CK(finish(st));
-                linear(w1, n.own ? dv : ds, h, n.D, 256, N);
+                linear(w1, in[n.from], h, n.D, 256, N);
                 ltx_bias_silu<<<N, 128, 0, st>>>(h, b1, n.D, 1);
                 linear(w2, h, e, n.D, n.D, N);
                 ltx_bias_silu<<<N, 128, 0, st>>>(e, b2, n.D, 0);
@@ -1425,6 +1440,9 @@ class Dit {
         std::vector<int> iv((size_t)B * r.tv), z((size_t)B * std::max({r.tv, r.ta, r.tc}), 0);
         for (size_t i = 0; i < iv.size(); ++i) iv[i] = r.v_row.empty() ? 0 : r.v_row[i % r.tv];
         c.idx_v = (int*)up(iv.data(), iv.size() * 4);
+        std::vector<int> ia((size_t)B * r.ta);
+        for (size_t i = 0; i < ia.size(); ++i) ia[i] = r.a_row.empty() ? 0 : r.a_row[i % r.ta];
+        c.idx_a = (int*)up(ia.data(), ia.size() * 4);
         c.idx_0 = (int*)up(z.data(), z.size() * 4);
         mark_ = r.v_mark.empty() ? nullptr : (uint8_t*)up(r.v_mark.data(), r.v_mark.size());
         // rotary tables, [head][token][DH/2]
@@ -1518,7 +1536,7 @@ class Dit {
         ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(vx, v, vtab_, v_emb_, c.idx_v, kDV);
         linear(vout_, v, v_vel, 128, kDV, w.B * w.TV);
         ltx_bias_silu<<<w.B * w.TV, 128, 0, st>>>(v_vel, voutb_, 128, 0);
-        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(ax, a, atab_, a_emb_, c.idx_0, kDA);
+        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(ax, a, atab_, a_emb_, c.idx_a, kDA);
         linear(aout_, a, a_vel, 128, kDA, w.B * w.TA);
         ltx_bias_silu<<<w.B * w.TA, 128, 0, st>>>(a_vel, aoutb_, 128, 0);
     }

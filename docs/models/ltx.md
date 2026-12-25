@@ -93,6 +93,27 @@ jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > audio-guided.mp4
 ```
 
+### Redo part of a video
+
+Make a time range of a video again from a prompt, picture and sound, and keep the rest. This needs an NVIDIA card on Linux. Describe the whole clip as it should look after the change.
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field, then dives toward the grass' --in video=kite.mp4 --set retake_start_time=1.0 --set retake_end_time=2.0 -o edited.mp4
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < kite.mp4 | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field, then dives toward the grass","video_reference":$ref1,"retake_start_time":1.0,"retake_end_time":2.0}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > edited.mp4
+```
+
+- The video is MP4, MOV, MKV or WebM with H.264, H.265, VP8, VP9 or MPEG-4, up to 625 frames and 25 MiB. A request to `multimodal serve` holds about 18 MiB of video.
+- The result has the source's size, cropped to multiples of 32, its length and its frame rate. With `size` the video is first scaled and cropped to that size. With `num_frames` (`frames` on the command line) only that many frames from the start are kept and edited.
+- The model works in steps of 8 frames, so the redone range is rounded out to them. The reply's `effective.retake.frames` gives the frames that were redone. Frames and sound outside it are copied from the source and encoded again. `retake_keep_source=false` returns the whole clip as the model reconstructs it, as the publisher's pipeline does.
+- `retake_audio=false` keeps the source's sound and `retake_video=false` keeps its picture.
+
 ### Generation settings
 
 Set size, frame count, frame rate, sampling steps, seed, guidance and a negative prompt. The frame count must be one plus a multiple of eight. Without settings you get 49 frames (2 seconds) at 768x448 with 20 steps on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get a short test clip of 9 frames with 6 steps. Fewer steps are faster but look worse.

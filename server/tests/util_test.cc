@@ -32,7 +32,9 @@ static int fails = 0;
 
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
+#include <cmath>
 #include <future>
+#include "video_input.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -112,6 +114,65 @@ static void edge_mp4_test() {
   ed_video_t clip{&noisy, 1, nullptr, 0, 0, 0};
   CHECK(!vc::encode_edge_mp4(clip, noise_side, noise_side, fps, false).empty());
 }
+
+// A clip from the engine's encoder comes back with its size, frame rate, frames and sound; other input is refused.
+static void video_input_test() {
+  constexpr int width = 128, height = 96, fps = 25, count = 21;
+  std::vector<std::vector<uint8_t>> pictures(count, std::vector<uint8_t>(width * height * 3));
+  std::vector<ed_image_t> frames;
+  for (int i = 0; i < count; ++i) {
+    for (size_t p = 0; p < pictures[i].size(); p += 3) pictures[i][p] = uint8_t(60 + 8 * i), pictures[i][p + 1] = 120, pictures[i][p + 2] = 40;
+    frames.push_back({width, height, 3, pictures[i].data()});
+  }
+  std::vector<float> stereo(48000 * count / fps * 2);
+  for (size_t s = 0; s < stereo.size(); ++s) stereo[s] = 0.25f * std::sin(float(s / 2) * 0.0576f);
+  const ed_video_t video{frames.data(), count, stereo.data(), int(stereo.size() / 2), 2, 48000};
+  const auto encoded = vc::encode_edge_mp4(video, width, height, fps, true);
+  std::vector<uint8_t> bytes(encoded.size());
+  const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
+  CHECK(size > 12);
+  if (size <= 12) return;
+  const std::string mp4(reinterpret_cast<const char*>(bytes.data()), size);
+  const auto near = [](const uint8_t* rgb, int red) {
+    return std::abs(rgb[0] - red) <= 6 && std::abs(rgb[1] - 120) <= 6 && std::abs(rgb[2] - 40) <= 6;
+  };
+
+  vc::SourceVideo source;
+  CHECK(vc::decode_source_video(mp4, {}, source).empty());
+  CHECK(source.width == width && source.height == height && source.fps == fps);
+  CHECK(source.frames == count && source.padded_frames() == 25);
+  CHECK(source.rate == 48000 && source.channels == 2 && source.pcm.size() == size_t(48000) * 25 / fps * 2);
+  const size_t frame = size_t(width) * height * 3;
+  if (source.padded_frames() == 25) {
+    CHECK(near(&source.rgb[0], 60) && near(&source.rgb[20 * frame], 220));
+    CHECK(std::memcmp(&source.rgb[20 * frame], &source.rgb[24 * frame], frame) == 0);  // padded with the last frame
+  }
+  vc::VideoRequest request;
+  request.frames = 9;
+  CHECK(vc::decode_source_video(mp4, request, source).empty() && source.frames == 9 && source.padded_frames() == 9);
+  request.frames = 33;
+  CHECK(!vc::decode_source_video(mp4, request, source).empty());
+  request = {};
+  request.width = request.height = 64;
+  CHECK(vc::decode_source_video(mp4, request, source).empty() && source.width == 64 && source.height == 64);
+  request = {};
+  request.max_pixels = int64_t{width} * height * 9;
+  CHECK(!vc::decode_source_video(mp4, request, source).empty());
+
+  CHECK(!vc::decode_source_video(mp4.substr(0, mp4.size() / 2), {}, source).empty());
+  CHECK(!vc::decode_source_video("", {}, source).empty());
+  CHECK(!vc::decode_source_video("not a video at all", {}, source).empty());
+  CHECK(!vc::decode_source_video("#EXTM3U\n#EXTINF:1,\nfile:///etc/hostname\n", {}, source).empty());
+  CHECK(!vc::decode_source_video(mp4.substr(0, 32) + std::string(4000, '\x5a'), {}, source).empty());
+  // Damaged bytes anywhere: an error or a clip, never a crash.
+  std::mt19937 random(7);
+  for (int trial = 0; trial < 200; ++trial) {
+    auto broken = mp4;
+    for (int i = 0; i < 16; ++i) broken[random() % broken.size()] = char(random());
+    vc::decode_source_video(broken, {}, source);
+  }
+}
+
 #endif
 
 #ifdef MM_TEST_CPU_GEMM
@@ -773,6 +834,7 @@ int main() {
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
   edge_mp4_colour_test();
+  video_input_test();
 #endif
   // shared "offload" model option
   {

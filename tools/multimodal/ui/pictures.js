@@ -14,7 +14,8 @@ addEventListener("beforeunload", event => { if (now || queue.length) event.preve
 
 // Size and length
 const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
-const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
+// A video to edit (an input of type mp4) has no slot here: video editing is a terminal and HTTP feature.
+const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main && !input.types.includes("mp4")).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
 const isSound = input => input.types.includes("wav");
 function sizeFor(m, ratio, area = value(m, "width") * value(m, "height")) {
   const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);

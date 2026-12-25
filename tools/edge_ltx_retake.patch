@@ -1,0 +1,425 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index 22fca4e..a401b7d 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -321,6 +321,14 @@ typedef struct ed_video_generation_params_t {
+ #define ED_VIDEO_FRAMES_READY 1
+     void (*frames_ready)(const ed_video_t * video, void * user_data);
+     void * frames_ready_user_data;
++
++// LTX only: retake. Regenerates [retake_start, retake_end) seconds of ref_videos[0] and keeps the rest: its frames have
++// this request's size and count, and its sound, if it has any, covers the clip. Off when retake_end <= retake_start.
++#define ED_VIDEO_RETAKE 1
++    float retake_start;
++    float retake_end;
++    bool retake_keep_video;  // only the sound is redone
++    bool retake_keep_audio;  // only the picture is redone
+ } ed_video_generation_params_t;
+ 
+ ED_API void ed_context_params_init(ed_context_params_t * params);
+diff --git a/src/dit_models/components/autoencoders/ltx_vae.hpp b/src/dit_models/components/autoencoders/ltx_vae.hpp
+index 6fdaacd..29ef180 100644
+--- a/src/dit_models/components/autoencoders/ltx_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_vae.hpp
+@@ -1496,6 +1496,10 @@ struct LTXVideoVAE : public VAE {
+         return gf;
+     }
+ 
++    size_t measure_encode_compute_buffer(const sd::Tensor<float>& pixels) {
++        return measure_compute_buffer([&]() -> ggml_cgraph* { return build_graph(pixels, false); });
++    }
++
+     ggml_cgraph* build_temporal_tile_graph(const sd::Tensor<float>& z_chunk_tensor,
+                                            int chunk_idx,
+                                            int chunk_overlap) {
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index b571c7a..e3f15f3 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1682,14 +1682,23 @@ namespace LTXV {
+             auto v_timestep_mod    = v_pair.first;
+             auto v_embedded_time   = v_pair.second;
+ 
+-            // Frozen audio passes {0, video sigma}: its own timestep, then the sigma of the video being denoised.
++            // Frozen audio passes {0, video sigma}: its own timestep, then the sigma of the video being denoised. A retake
++            // that redoes part of the sound passes one timestep per audio latent, then the audio and the video sigma.
+             ggml_tensor* video_sigma = nullptr;
+-            if (audio_timestep != nullptr && audio_timestep->ne[0] == 2) {
++            ggml_tensor* audio_sigma = nullptr;
++            if (audio_timestep != nullptr && audio_time > 0 && audio_timestep->ne[0] == audio_time + 2) {
++                audio_sigma    = ggml_view_1d(ctx->ggml_ctx, audio_timestep, 1, audio_timestep->nb[0] * audio_time);
++                video_sigma    = ggml_view_1d(ctx->ggml_ctx, audio_timestep, 1, audio_timestep->nb[0] * (audio_time + 1));
++                audio_timestep = ggml_view_1d(ctx->ggml_ctx, audio_timestep, audio_time, 0);
++            } else if (audio_timestep != nullptr && audio_timestep->ne[0] == 2) {
+                 video_sigma    = ggml_view_1d(ctx->ggml_ctx, audio_timestep, 1, audio_timestep->nb[0]);
+                 audio_timestep = ggml_view_1d(ctx->ggml_ctx, audio_timestep, 1, 0);
+             }
+             ggml_tensor* effective_audio_timestep = audio_timestep != nullptr ? audio_timestep : timestep;
+             auto a_timestep_scaled                = ggml_ext_scale(ctx->ggml_ctx, effective_audio_timestep, config.timestep_scale_multiplier);
++            auto a_sigma_scaled                   = audio_sigma != nullptr
++                                                        ? ggml_ext_scale(ctx->ggml_ctx, audio_sigma, config.timestep_scale_multiplier)
++                                                        : a_timestep_scaled;
+             auto v_sigma_scaled                   = video_sigma != nullptr
+                                                         ? ggml_ext_scale(ctx->ggml_ctx, video_sigma, config.timestep_scale_multiplier)
+                                                         : a_timestep_scaled;
+@@ -1703,12 +1712,12 @@ namespace LTXV {
+                 auto prompt_adaln_single       = std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["prompt_adaln_single"]);
+                 auto audio_prompt_adaln_single = std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["audio_prompt_adaln_single"]);
+                 v_prompt_timestep_mod          = prompt_adaln_single->forward(ctx, v_sigma_scaled).first;
+-                a_prompt_timestep_mod          = audio_prompt_adaln_single->forward(ctx, a_timestep_scaled).first;
++                a_prompt_timestep_mod          = audio_prompt_adaln_single->forward(ctx, a_sigma_scaled).first;
+             }
+ 
+             // As in the reference model, each stream's scale/shift takes its own (per-token) timestep and its gate takes the
+             // other stream's sigma (these two), all scaled like the main AdaLN inputs.
+-            auto av_ca_video_timestep = repeat_scalar_timestep_like(ctx, a_timestep_scaled, timestep);
++            auto av_ca_video_timestep = repeat_scalar_timestep_like(ctx, a_sigma_scaled, timestep);
+             auto av_ca_audio_timestep = v_sigma_scaled;
+             auto av_ca_factor         = config.av_ca_timestep_scale_multiplier / config.timestep_scale_multiplier;
+             auto av_ca_video_scale_shift_timestep =
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 37f19f9..e77ccbd 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -334,6 +334,57 @@ sd::Tensor<float> make_video_timesteps(const sd::Tensor<float>& init_latent,
+     return timesteps;
+ }
+ 
++// The publisher's TemporalRegionMask (retake): a latent is redone when the time it covers overlaps [start, end). Video
++// latent k covers video frames [max(0, 8k - 7), 8k + 1), audio latent i covers [max(0, 4i - 3), 4i + 1) x 10 ms.
++bool retake_overlaps(double from, double to, const ed_video_generation_params_t& params) {
++    return to > params.retake_start && from < params.retake_end;
++}
++
++// The publisher's retake encodes its source in tiles (ltx_core tiled_encode): 80 frames that overlap by 24, and 768
++// pixels a side that overlap by 64. Here each axis is split in latents. A tile after the first starts one latent frame
++// early, and that frame, the causal first frame of the tile's own encode, gets weight 0.
++struct RetakeTile {
++    int start, end, ramp_in, ramp_out;
++};
++
++std::vector<RetakeTile> retake_tiles(int length, int size, int overlap, bool causal) {
++    if (length <= size) {
++        return {{0, length, 0, 0}};
++    }
++    const int count = (length + size - 2 * overlap - 1) / (size - overlap);
++    std::vector<RetakeTile> tiles;
++    for (int i = 0; i < count; ++i) {
++        const int start = i * (size - overlap);
++        const bool first = i == 0, last = i + 1 == count;
++        const int early = causal && !first ? 1 : 0;
++        tiles.push_back({start - early, last ? length : start + size, first ? 0 : overlap + early, last ? 0 : overlap});
++    }
++    return tiles;
++}
++
++// The publisher's blend ramps: a temporal fade-in starts at 0, a spatial one at its first step.
++float retake_tile_weight(const RetakeTile& tile, int at, bool temporal) {
++    const int length = tile.end - tile.start;
++    float weight = 1.f;
++    if (at < tile.ramp_in) {
++        weight *= temporal ? static_cast<float>(at) / tile.ramp_in : static_cast<float>(at + 1) / (tile.ramp_in + 1);
++    }
++    if (at >= length - tile.ramp_out) {
++        weight *= static_cast<float>(length - at) / (tile.ramp_out + 1);
++    }
++    return weight;
++}
++
++// The audio part of a packed denoise mask {16 bins, frames, 8 channels}: one value per audio latent frame.
++std::vector<float> audio_mask_frames(const sd::Tensor<float>& denoise_mask, int audio_length) {
++    const int64_t video = int64_t{kVideoChannels} * denoise_mask.shape()[0] * denoise_mask.shape()[1] * denoise_mask.shape()[2];
++    std::vector<float> values(static_cast<size_t>(audio_length));
++    for (int t = 0; t < audio_length; ++t) {
++        values[static_cast<size_t>(t)] = denoise_mask.data()[video + int64_t{kAudioFrequencyBins} * t];
++    }
++    return values;
++}
++
+ uint8_t to_u8(float value) {
+     return static_cast<uint8_t>(std::clamp(value, 0.f, 1.f) * 255.f + 0.5f);
+ }
+@@ -696,6 +747,9 @@ bool LTX2Pipeline::prepare_latents(const ed_video_generation_params_t& params,
+     if (latents == nullptr) {
+         return set_error(error, "LTX-2.3 latent output is null");
+     }
++    if (retake_) {
++        return prepare_retake_latents(params, latents, error);
++    }
+     const int latent_width = params.width / 32;
+     const int latent_height = params.height / 32;
+     const int latent_frames = 1 + (params.frames - 1) / 8;
+@@ -834,6 +888,140 @@ bool LTX2Pipeline::prepare_latents(const ed_video_generation_params_t& params,
+     return !latents->init.empty();
+ }
+ 
++bool LTX2Pipeline::prepare_retake_latents(const ed_video_generation_params_t& params,
++                                          Latents* latents,
++                                          std::string* error) {
++    const ed_ref_video_t& source = params.ref_videos[0];
++    const int fps = params.fps > 0 ? params.fps : 24;
++    const size_t plane = static_cast<size_t>(params.width) * params.height;
++    sd::Tensor<float> pixels({params.width, params.height, params.frames, 3, 1});
++    for (int frame = 0; frame < params.frames; ++frame) {
++        const ed_image_t& image = source.frames[frame];
++        if (image.data == nullptr || static_cast<int>(image.width) != params.width ||
++            static_cast<int>(image.height) != params.height || image.channels != 3) {
++            return set_error(error, "LTX retake needs RGB source frames of the clip's size");
++        }
++        for (int channel = 0; channel < 3; ++channel) {
++            float* out = pixels.data() + (static_cast<size_t>(channel) * params.frames + frame) * plane;
++            for (size_t pixel = 0; pixel < plane; ++pixel) {
++                out[pixel] = image.data[pixel * 3 + channel] / 255.f;
++            }
++        }
++    }
++    // The source is encoded in the publisher's tiles, not the engine's: they bound what a long or large clip needs on
++    // the card. With VAE tiling turned off, frames of any size go in one piece.
++    ed_tiling_params_t tiling = runtime_->vae_tiling();
++    const bool whole_frames = tiling.force_disable;
++    tiling.enabled = false;
++    const int latent_frames = 1 + (params.frames - 1) / 8;
++    const int columns = params.width / 32, rows = params.height / 32;
++    const std::vector<RetakeTile> times = retake_tiles(latent_frames, 10, 3, true);
++    const std::vector<RetakeTile> highs = retake_tiles(rows, whole_frames ? rows : 24, 2, false);
++    const std::vector<RetakeTile> wides = retake_tiles(columns, whole_frames ? columns : 24, 2, false);
++    const auto cut = [&](const RetakeTile& t, const RetakeTile& h, const RetakeTile& w) {
++        return sd::ops::slice(sd::ops::slice(sd::ops::slice(pixels, 2, 8 * t.start, 1 + 8 * (t.end - 1)), 1,
++                                             32 * h.start, 32 * h.end),
++                              0, 32 * w.start, 32 * w.end);
++    };
++    // The encoder needs more than the start image's one frame: give up what earlier clips left on the card.
++    if (fused_dit_ != nullptr || parts_kept_) {
++        const size_t need = video_vae_->get_params_buffer_size() +
++                            video_vae_->measure_encode_compute_buffer(cut(times[0], highs[0], wides[0])) + (size_t{1} << 30);
++        if (fused_dit_ != nullptr) {
++            ltx25_dit_make_room(fused_dit_.get(), need);
++        }
++        if (runtime_->live_free_bytes() < need) {
++            release_kept_parts();
++        }
++    }
++    const int64_t encode_started = ggml_time_ms();
++    sd::Tensor<float> video = sd::zeros<float>({columns, rows, latent_frames, kVideoChannels, 1});
++    std::vector<float> weights(static_cast<size_t>(columns) * rows * latent_frames, 0.f);
++    for (const RetakeTile& t : times) {
++        for (const RetakeTile& h : highs) {
++            for (const RetakeTile& w : wides) {
++                const sd::Tensor<float> encoded = video_vae_->encode(runtime_->n_threads(), cut(t, h, w), tiling,
++                                                                     runtime_->circular_x(), runtime_->circular_y());
++                const int width = w.end - w.start, height = h.end - h.start, length = t.end - t.start;
++                if (encoded.empty() || encoded.shape()[0] != width || encoded.shape()[1] != height ||
++                    encoded.shape()[2] != length || encoded.shape()[3] != kVideoChannels) {
++                    return set_error(error, "LTX retake could not encode the source video (not enough GPU memory for a clip this large?)");
++                }
++                for (int frame = 0; frame < length; ++frame) {
++                    for (int y = 0; y < height; ++y) {
++                        const float across = retake_tile_weight(t, frame, true) * retake_tile_weight(h, y, false);
++                        for (int x = 0; x < width; ++x) {
++                            const float weight = across * retake_tile_weight(w, x, false);
++                            const size_t to = (w.start + x) +
++                                              static_cast<size_t>(columns) * ((h.start + y) + static_cast<size_t>(rows) * (t.start + frame));
++                            weights[to] += weight;
++                            const size_t from = x + static_cast<size_t>(width) * (y + static_cast<size_t>(height) * frame);
++                            for (int channel = 0; channel < kVideoChannels; ++channel) {
++                                video.data()[to + weights.size() * channel] +=
++                                    weight * encoded.data()[from + static_cast<size_t>(width) * height * length * channel];
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    for (size_t cell = 0; cell < weights.size(); ++cell) {
++        for (int channel = 0; channel < kVideoChannels; ++channel) {
++            video.data()[cell + weights.size() * channel] /= weights[cell];
++        }
++    }
++    LOG_INFO("LTX retake: source video encoded in %.2fs", (ggml_time_ms() - encode_started) / 1000.0);
++
++    sd::Tensor<float> video_mask = sd::zeros<float>({video.shape()[0], video.shape()[1], latent_frames, 1, 1});
++    int first = latent_frames, last = -1;
++    for (int k = 0; k < latent_frames; ++k) {
++        if (!params.retake_keep_video &&
++            retake_overlaps(static_cast<double>(std::max(0, 8 * k - 7)) / fps, static_cast<double>(8 * k + 1) / fps, params)) {
++            sd::ops::fill_slice(&video_mask, 2, k, k + 1, 1.f);
++            first = std::min(first, k);
++            last = k;
++        }
++    }
++
++    const int audio_length = static_cast<int>(std::max<long long>(1, std::llround(static_cast<double>(params.frames) / fps * 25.0)));
++    sd::Tensor<float> audio = sd::zeros<float>({kAudioFrequencyBins, audio_length, kAudioChannels, 1});
++    // A source without sound gets sound for the whole clip, as the publisher does it.
++    sd::Tensor<float> audio_mask = sd::Tensor<float>::ones({kAudioFrequencyBins, audio_length, kAudioChannels, 1});
++    int redone_audio = audio_length;
++    if (source.audio.sample_count > 0) {
++        const sd::Tensor<float> encoded = encode_reference_audio(source.audio, fps, params.frames, error);
++        if (encoded.empty()) {
++            return false;
++        }
++        const int64_t have = encoded.shape()[1];
++        redone_audio = 0;
++        for (int i = 0; i < audio_length; ++i) {
++            const bool redo = !params.retake_keep_audio &&
++                              retake_overlaps(std::max(0, 4 * i - 3) * 0.01, (4 * i + 1) * 0.01, params);
++            redone_audio += redo;
++            for (int c = 0; c < kAudioChannels; ++c) {
++                const int64_t out = int64_t{kAudioFrequencyBins} * (i + int64_t{audio_length} * c);
++                if (i < have) {
++                    std::copy_n(encoded.data() + int64_t{kAudioFrequencyBins} * (i + have * c), kAudioFrequencyBins,
++                                audio.data() + out);
++                }
++                std::fill_n(audio_mask.data() + out, kAudioFrequencyBins, redo ? 1.f : 0.f);
++            }
++        }
++    }
++    LOG_INFO("LTX retake %.3f-%.3fs: video latent frames %d..%d of %d, %d of %d audio latents%s", params.retake_start,
++             params.retake_end, last < 0 ? 0 : first, last, latent_frames, redone_audio, audio_length,
++             source.audio.sample_count == 0 ? " (the source has no sound)" : "");
++
++    latents->video_target_frame_count = latent_frames;
++    latents->video_conditioning_frame_count = 0;
++    latents->audio_length = audio_length;
++    latents->denoise_mask = pack_audio_video(video_mask * sd::Tensor<float>::ones(video.shape()), audio_mask);
++    latents->init = pack_audio_video(video, audio);
++    return !latents->init.empty();
++}
++
+ sd::Tensor<float> LTX2Pipeline::encode_reference_audio(const ed_audio_t& source,
+                                                        int fps,
+                                                        int frames,
+@@ -1073,7 +1261,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         reason = "this clip got stuck on it";
+     } else if (audio_length <= 0) {
+         reason = "no audio";
+-    } else if (frozen_audio_) {
++    } else if (frozen_audio_ && !retake_) {
+         reason = "audio conditioning";
+     } else if (!video_positions.empty()) {
+         reason = "keyframe conditioning";
+@@ -1088,6 +1276,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+             const sd::Tensor<float> scale = make_video_timesteps(init_latent, denoise_mask, 1.f);
+             token_scale.assign(scale.data(), scale.data() + scale.numel());
+         }
++        std::vector<float> audio_scale;
++        if (retake_) {
++            audio_scale = audio_mask_frames(denoise_mask, audio_length);
++        }
+         ltx25_request request{};
+         // Where this clip loaded the text encoder in one piece (not on a cache hit), the denoiser may use as much.
+         request.other_phase = text_loaded_;
+@@ -1102,6 +1294,9 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         request.cond = cond.data();
+         request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
+         request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
++        request.audio_scale = audio_scale.empty() ? nullptr : audio_scale.data();
++        request.video_kept = retake_ && request_->retake_keep_video;
++        request.audio_kept = retake_ && frozen_audio_;
+         // Before BF16 weights are read again in every step, the parts that were to stay leave the card (below).
+         request.whole = parts_kept_ && ltx25_dit_weights(fused_dit_.get()) == GGML_TYPE_BF16;
+         // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
+@@ -1377,9 +1572,27 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                                          : make_video_timesteps(init_latent,
+                                                                 denoise_mask,
+                                                                 base_timestep);
+-        sd::Tensor<float> audio_timestep = denoise_mask.empty()
+-                                               ? sd::Tensor<float>()
+-                                               : sd::Tensor<float>::from_vector(frozen_audio_ ? std::vector<float>{0.f, base_timestep} : std::vector<float>{base_timestep});
++        // The audio's timesteps, then what the other parts of the model need: {t} shared with the video; {0, video
++        // sigma} when the sound is kept; in a retake that redoes part of the sound, one timestep per audio latent, the
++        // audio sigma and the video sigma.
++        sd::Tensor<float> audio_timestep;
++        if (!denoise_mask.empty()) {
++            const float video_timestep = retake_ && request_->retake_keep_video ? 0.f : base_timestep;
++            std::vector<float> values;
++            if (frozen_audio_) {
++                values = {0.f, video_timestep};
++            } else if (retake_) {
++                values = audio_mask_frames(denoise_mask, audio_length);
++                for (float& value : values) {
++                    value *= base_timestep;
++                }
++                values.push_back(base_timestep);
++                values.push_back(video_timestep);
++            } else {
++                values = {base_timestep};
++            }
++            audio_timestep = sd::Tensor<float>::from_vector(std::move(values));
++        }
+         sd::Tensor<float> model_input = denoise_mask.empty()
+                                             ? x
+                                             : x * denoise_mask + init_latent * (1.f - denoise_mask);
+@@ -1463,7 +1676,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 prediction = uncond + (prediction - uncond) * cfg;
+             }
+         }
+-        if (params.sample.sampler == ED_SAMPLER_EULER_A) {
++        if (params.sample.sampler == ED_SAMPLER_EULER_A && !retake_) {  // the publisher's retake is plain Euler
+             // Ancestral Euler as the publisher runs it: down to sigma_down, then fresh noise back up to sigma_next. With a
+             // start image it blends the clean latent into the prediction, and model_input above blends it into the noised state.
+             const auto blend = [&](const sd::Tensor<float>& t) {
+@@ -1771,8 +1984,20 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+         set_error(error, "LTX-2.3 frame count must satisfy 8k + 1");
+         return ED_STATUS_INVALID_ARGUMENT;
+     }
++    retake_ = params->retake_end > params->retake_start;
++    if (retake_) {
++        const bool conditioned = params->init_image != nullptr || params->end_image != nullptr || params->ref_audio_count > 0;
++        if (conditioned || params->hires_enabled || params->ref_video_count != 1 || params->ref_videos == nullptr ||
++            params->ref_videos[0].frames == nullptr || params->ref_videos[0].frame_count != params->frames ||
++            (params->retake_keep_video && params->retake_keep_audio) || !has_video_vae_encoder_ || !audio_vae_ ||
++            !audio_vae_->config.has_encoder) {
++            set_error(error, "LTX retake takes one source video of the clip's length and both VAE encoders, in one pass, "
++                             "without images or reference audio");
++            return ED_STATUS_INVALID_ARGUMENT;
++        }
++    }
+     if (params->control_frame_count > 0 || params->ref_image_count > 0 ||
+-        params->ref_video_count > 0 || params->ref_audio_count > 1) {
++        params->ref_video_count > (retake_ ? 1 : 0) || params->ref_audio_count > 1) {
+         set_error(error, "LTX-2.3 control, reference image/video and multiple reference audio inputs are not supported");
+         return ED_STATUS_UNSUPPORTED;
+     }
+@@ -1781,7 +2006,8 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+         set_error(error, "LTX-2.3 audio conditioning requires the audio VAE encoder weights");
+         return ED_STATUS_UNSUPPORTED;
+     }
+-    frozen_audio_ = params->ref_audio_count == 1;
++    frozen_audio_ = params->ref_audio_count == 1 ||
++                    (retake_ && params->retake_keep_audio && params->ref_videos[0].audio.sample_count > 0);
+     request_ = params;
+     const ed_sampler_t sampler = params->sample.sampler == ED_SAMPLER_AUTO
+                                      ? default_sample_method()
+@@ -1850,7 +2076,7 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+ 
+     const bool has_init = params->init_image != nullptr && params->init_image->data != nullptr;
+     const bool has_end = params->end_image != nullptr && params->end_image->data != nullptr;
+-    const char* mode = has_init && has_end ? "FLF2V" : has_init ? "I2V" : has_end ? "E2V" : "T2V";
++    const char* mode = retake_ ? "retake" : has_init && has_end ? "FLF2V" : has_init ? "I2V" : has_end ? "E2V" : "T2V";
+     LOG_INFO("LTX-2.3 %s %dx%d frames=%d fps=%d latent=%dx%dx%d audio=%d seed=%lld",
+              mode,
+              params->width, params->height, params->frames, fps,
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index 8fb0749..c3b873a 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -83,7 +83,8 @@ private:
+ 
+     bool ready_ = false;
+     bool has_audio_vae_ = false;
+-    bool frozen_audio_ = false;  // set per request: the reference audio is frozen A2V conditioning
++    bool frozen_audio_ = false;  // set per request: the sound is clean conditioning (A2V, or a retake that keeps it)
++    bool retake_       = false;  // set per request: ref_videos[0] is redone inside a time window
+     const ed_video_generation_params_t* request_ = nullptr;  // set per request
+     bool has_video_vae_encoder_ = false;
+     bool diffusion_offload_ = false;
+@@ -133,6 +134,7 @@ private:
+                             Conditions* conditions,
+                             std::string* error);
+     sd::Tensor<float> encode_reference_audio(const ed_audio_t& source, int fps, int frames, std::string* error);
++    bool prepare_retake_latents(const ed_video_generation_params_t& params, Latents* latents, std::string* error);
+     bool prepare_latents(const ed_video_generation_params_t& params,
+                          int conditioning_width,
+                          int conditioning_height,

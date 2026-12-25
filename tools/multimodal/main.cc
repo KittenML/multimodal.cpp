@@ -636,6 +636,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (((explicit_size || explicit_area) && (name == "width" || name == "height")) ||
           (explicit_axes && name == "size") || (auto_size && name == "output_resolution") ||
           (name == "steps" && params.contains("sigmas"))) continue;
+      // Video editing takes its size, length, frame rate and sound from the source video.
+      if (task == "retake" && (name == "width" || name == "height" || name == "size" || name == "frames" ||
+                               name == "fps" || name == "strength" || name == "audio")) continue;
       if (params.contains(name)) continue;
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }

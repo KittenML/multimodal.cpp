@@ -2,6 +2,7 @@
 #include "ltx_weights.h"
 #include "offload_option.h"
 #include "util.h"
+#include "video_input.h"
 
 #include <edge-dit.h>
 #include <png.h>
@@ -18,6 +19,7 @@ extern "C" {
 #include <chrono>
 #include <cstdlib>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <stdexcept>
@@ -46,6 +48,59 @@ struct ReferenceImage {
   uint32_t width = 0, height = 0;
   std::vector<uint8_t> rgb;
 };
+
+// Video editing: the source and what to redo of it. Inactive without frames.
+struct Retake {
+  SourceVideo source;
+  float start = 0, end = 0;  // seconds
+  bool video = true, audio = true, keep_source = true;
+  explicit operator bool() const { return source.frames > 0; }
+};
+
+// The frames the engine redoes: whole latents (one frame, then groups of eight) that overlap the window, by the
+// publisher's rule (edge_ltx_retake.patch).
+std::pair<int, int> redone_frames(const Retake& retake) {
+  int from = retake.source.frames, to = 0;
+  if (!retake.video) return {0, 0};
+  for (int k = 0; 8 * k - 7 < retake.source.frames; ++k) {
+    const int first = std::max(0, 8 * k - 7), past = 8 * k + 1;
+    if (static_cast<double>(past) / retake.source.fps > retake.start &&
+        static_cast<double>(first) / retake.source.fps < retake.end) {
+      from = std::min(from, first);
+      to = std::max(to, std::min(past, retake.source.frames));
+    }
+  }
+  return {from, to};
+}
+
+// The sound latents the engine redoes, as seconds: latent i covers [max(0, 4i - 3), 4i + 1) x 10 ms.
+std::pair<double, double> redone_sound(const Retake& retake) {
+  const double total = static_cast<double>(retake.source.frames) / retake.source.fps;
+  double from = total, to = 0;
+  for (int i = 0; 4 * i - 3 < total * 100; ++i) {
+    const double first = std::max(0, 4 * i - 3) * 0.01, past = (4 * i + 1) * 0.01;
+    if (past > retake.start && first < retake.end) {
+      from = std::min(from, first);
+      to = std::max(to, std::min(past, total));
+    }
+  }
+  return {from, to};
+}
+
+// Interleaved sound as 48 kHz stereo, clamped: mono is duplicated.
+std::vector<float> stereo_48k(const std::vector<float>& pcm, int rate, int channels) {
+  const size_t frames = pcm.size() / channels;
+  std::array<std::vector<float>, 2> channel;
+  for (int c = 0; c < 2; ++c) {
+    channel[c].resize(frames);
+    for (size_t f = 0; f < frames; ++f) channel[c][f] = pcm[f * channels + std::min(c, channels - 1)];
+    channel[c] = vc::resample(channel[c], rate, 48000);
+  }
+  std::vector<float> out(channel[0].size() * 2);
+  for (size_t s = 0; s < channel[0].size(); ++s)
+    for (int c = 0; c < 2; ++c) out[s * 2 + c] = std::clamp(channel[c][s], -1.f, 1.f);
+  return out;
+}
 
 bool decode_png(std::string_view input, ReferenceImage& out) {
   png_image image{};
@@ -382,6 +437,9 @@ class EdgeVideoBackend final : public Backend {
   json info() const override {
     auto properties = json{{"backend", ltx_ ? "edge-ltx" : "edge-wan"},
                            {"task", "video"}, {"reference_image", true}};
+#ifdef ED_VIDEO_RETAKE
+    if (ltx_) properties["video_editing"] = true;
+#endif
     if (ltx_) {
       properties["generated_audio"] = true;
       properties["end_reference_image"] = !distilled_;
@@ -392,6 +450,13 @@ class EdgeVideoBackend final : public Backend {
   json stats() override { return json::object(); }
 
   Error start_media(MediaParams&& args, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    const bool editing = !args.video_reference.empty();
+    if (editing) {
+#ifndef ED_VIDEO_RETAKE
+      return invalid_setting("video_reference", "this build of the video engine cannot edit videos: use an NVIDIA card on Linux");
+#endif
+      if (!ltx_) return invalid_setting("video_reference", "video editing needs an LTX-2.5 model");
+    }
     auto settings = defaults_;
     for (const auto& [key, value] : args.settings.items()) {
       if (key == "model_revision" || key == "dtype" || key == "quant") {
@@ -408,7 +473,10 @@ class EdgeVideoBackend final : public Backend {
         return invalid_setting("noise_seed", "noise_seed disagrees with seed");
       settings["seed"] = settings.at("noise_seed");
     }
-    if (const auto error = check_settings(settings)) return error;
+    if (const auto error = check_settings(settings, editing)) return error;
+    Retake retake;
+    if (editing)
+      if (const auto error = read_source(args, settings, retake)) return error;
     ReferenceImage reference, end_reference;
     if (!args.reference.empty() && !decode_png(args.reference, reference))
       return invalid_setting("image", "provide a readable PNG reference image up to 4096 pixels on each side");
@@ -438,8 +506,8 @@ class EdgeVideoBackend final : public Backend {
     return worker_.submit(args.deadline_ns, std::move(sink),
                           [this, prompt = std::move(args.prompt), settings = std::move(settings),
                            reference = std::move(reference), end_reference = std::move(end_reference),
-                           audio = std::move(audio)]() mutable {
-                            return run(prompt, settings, reference, end_reference, audio);
+                           audio = std::move(audio), retake = std::move(retake)]() mutable {
+                            return run(prompt, settings, reference, end_reference, audio, retake);
                           }, handle);
   }
 
@@ -450,6 +518,43 @@ class EdgeVideoBackend final : public Backend {
   Error invalid_setting(std::string name, std::string message) const {
     return Error::make(MM_ERR_INVALID_REQUEST, 400, ltx_ ? "invalid_ltx_request" : "invalid_wan_request",
                        std::move(message), std::move(name));
+  }
+
+  // Decodes the video to edit and makes the request's size, length and frame rate its own.
+  Error read_source(const MediaParams& args, json& settings, Retake& retake) const {
+    if (args.settings.contains("strength"))
+      return invalid_setting("strength", "strength holds reference images; video editing keeps everything outside its time range");
+    if (args.settings.contains("width") != args.settings.contains("height"))
+      return invalid_setting("size", "give both width and height, or neither");
+    VideoRequest request;
+    if (args.settings.contains("width")) {
+      request.width = settings.at("width").get<int>();
+      request.height = settings.at("height").get<int>();
+    }
+    if (args.settings.contains("num_frames")) request.frames = settings.at("num_frames").get<int>();
+    request.max_pixels = max_pixels_;
+    if (const auto why = decode_source_video(args.video_reference, request, retake.source); !why.empty())
+      return invalid_setting("video_reference", why);
+    const auto& source = retake.source;
+    if (args.settings.contains("fps") && settings.at("fps").get<double>() != source.fps)
+      return invalid_setting("fps", "video editing keeps the source's frame rate, " + std::to_string(source.fps));
+    settings["width"] = source.width;
+    settings["height"] = source.height;
+    settings["fps"] = source.fps;
+    settings["num_frames"] = source.padded_frames();
+    if (!args.settings.contains("audio")) settings["audio"] = !source.pcm.empty();
+    if (!args.retake_video && !settings.at("audio").get<bool>())
+      return invalid_setting("retake_video", "nothing to redo: the picture is kept and the output has no sound");
+    if (const auto error = check_settings(settings, true)) return error;
+    const double duration = static_cast<double>(source.frames) / source.fps;
+    if (!(args.retake_start_time < duration))
+      return invalid_setting("retake_start_time", "starts after the video ends, at " + std::to_string(duration) + " seconds");
+    retake.start = static_cast<float>(args.retake_start_time);
+    retake.end = static_cast<float>(std::min(args.retake_end_time, duration));
+    retake.video = args.retake_video;
+    retake.audio = args.retake_audio;
+    retake.keep_source = args.retake_keep_source;
+    return {};
   }
 
   // The dev and distilled files load the same way, and with the other one's steps they only make bad clips.
@@ -466,7 +571,7 @@ class EdgeVideoBackend final : public Backend {
     }
   }
 
-  Error check_settings(const json& settings) const {
+  Error check_settings(const json& settings, bool editing = false) const {
     const int64_t width = settings.at("width").get<int64_t>(), height = settings.at("height").get<int64_t>();
     const int64_t frames = settings.at("num_frames").get<int64_t>();
     const auto fps = settings.at("fps").get<double>();
@@ -484,7 +589,7 @@ class EdgeVideoBackend final : public Backend {
     if (distilled_ && (settings.at("steps") != 8 || settings.at("guidance_scale") != 1.0))
       return invalid_setting(settings.at("steps") != 8 ? "steps" : "guidance_scale",
                              "the distilled LTX model has fixed steps and no guidance: leave steps at 8 and guidance_scale at 1");
-    if (two_stages_ && (width % 64 || height % 64))
+    if (two_stages_ && !editing && (width % 64 || height % 64))
       return invalid_setting("width", "the distilled LTX model starts at half size, so its dimensions must be multiples of 64");
     if (ltx_) {
       const auto strength = settings.at("strength").get<double>();
@@ -498,7 +603,7 @@ class EdgeVideoBackend final : public Backend {
   }
 
   json run(const std::string& prompt, const json& settings, ReferenceImage& reference, ReferenceImage& end_reference,
-           const ReferenceAudio& audio) {
+           const ReferenceAudio& audio, Retake& retake) {
     ed_video_generation_params_t params{};
     ed_video_generation_params_init(&params);
     params.prompt = prompt.c_str();
@@ -518,7 +623,9 @@ class EdgeVideoBackend final : public Backend {
     params.sample.sampler = distilled_                                   ? ED_SAMPLER_EULER_A
                             : !ltx_ && settings.at("sampler") == "unipc" ? ED_SAMPLER_UNIPC
                                                                          : ED_SAMPLER_EULER;
-    if (two_stages_) {
+    // Video editing runs in one pass at the source's size, as the publisher's retake does.
+    const bool two_stages = two_stages_ && !retake;
+    if (two_stages) {
       params.width /= 2;
       params.height /= 2;
       params.hires_enabled = true;
@@ -539,6 +646,29 @@ class EdgeVideoBackend final : public Backend {
       params.ref_audios = &source;
       params.ref_audio_count = 1;
     }
+#ifdef ED_VIDEO_RETAKE
+    std::vector<ed_image_t> source_frames;
+    ed_ref_video_t source_video{};
+    if (retake) {
+      auto& from = retake.source;
+      const size_t frame_bytes = static_cast<size_t>(from.width) * from.height * 3;
+      for (int i = 0; i < from.padded_frames(); ++i)
+        source_frames.push_back({static_cast<uint32_t>(from.width), static_cast<uint32_t>(from.height), 3,
+                                 from.rgb.data() + i * frame_bytes});
+      source_video.frames = source_frames.data();
+      source_video.frame_count = static_cast<int>(source_frames.size());
+      source_video.fps = from.fps;
+      if (!from.pcm.empty())
+        source_video.audio = {static_cast<uint32_t>(from.rate), static_cast<uint32_t>(from.channels),
+                              from.pcm.size() / from.channels, from.pcm.data()};
+      params.ref_videos = &source_video;
+      params.ref_video_count = 1;
+      params.retake_start = retake.start;
+      params.retake_end = retake.end;
+      params.retake_keep_video = !retake.video;
+      params.retake_keep_audio = !retake.audio;
+    }
+#endif
     ed_video_t video{};
     const auto cleanup = std::unique_ptr<ed_video_t, decltype(&ed_free_video)>(&video, &ed_free_video);
     const bool with_audio = settings.at("audio").get<bool>();
@@ -547,8 +677,8 @@ class EdgeVideoBackend final : public Backend {
     std::promise<ed_video_t> complete;
 #ifdef ED_VIDEO_FRAMES_READY
     auto encode = [&](const ed_video_t& frames) {
-      file = std::async(std::launch::async, encode_edge_mp4, frames, width, height, params.fps, with_audio,
-                        complete.get_future().share());
+      file = std::async(std::launch::async, encode_edge_mp4, retake ? edited_frames(frames, retake) : frames, width, height,
+                        params.fps, with_audio, complete.get_future().share());
     };
     params.frames_ready = [](const ed_video_t* frames, void* start) { (*static_cast<decltype(encode)*>(start))(*frames); };
     params.frames_ready_user_data = &encode;
@@ -571,35 +701,79 @@ class EdgeVideoBackend final : public Backend {
     }
     if (!video.frames || video.frame_count != params.frames || (!ltx_ && video.audio_sample_count))
       throw std::runtime_error("Edge-dit returned unexpected video length or audio");
-    if (!audio.pcm.empty()) attach_source_audio(video, audio, double(params.frames) / params.fps);
+    if (!audio.pcm.empty()) attach_source_audio(video, audio.pcm, audio.rate, audio.channels, double(params.frames) / params.fps);
+    ed_video_t output = video;  // shares the engine's buffers, which `cleanup` frees
+    if (retake) {
+      const auto& from = retake.source;
+      const double seconds = static_cast<double>(from.frames) / from.fps;
+      if (with_audio && !retake.audio && !from.pcm.empty()) attach_source_audio(video, from.pcm, from.rate, from.channels, seconds);
+      else if (with_audio && retake.keep_source && !from.pcm.empty()) keep_source_sound(video, retake);
+      if (!file.valid()) edited_frames(video, retake);  // else the encoder already has them
+      output = video;
+      output.frame_count = std::min(video.frame_count, from.frames);
+      output.audio_sample_count = std::min(video.audio_sample_count, static_cast<int>(std::llround(seconds * 48000)));
+    }
     auto effective = identity_;
     effective.update(settings);
     effective["model"] = name_;
-    effective["frames"] = video.frame_count;
-    effective["steps_run"] = params.sample.steps + (two_stages_ ? params.hires_sigmas_count - 1 : 0);
-    complete.set_value(video);
-    return {{"video_b64", file.valid() ? file.get() : encode_edge_mp4(video, width, height, params.fps, with_audio)},
+    effective["frames"] = output.frame_count;
+    effective["steps_run"] = params.sample.steps + (two_stages ? params.hires_sigmas_count - 1 : 0);
+    if (retake) {
+      const auto [first, past] = redone_frames(retake);
+      effective["retake"] = {{"start_time", retake.start}, {"end_time", retake.end}, {"video", retake.video},
+                             {"audio", retake.audio}, {"keep_source", retake.keep_source}, {"frames", {first, past}}};
+      effective.erase("strength");
+    }
+    complete.set_value(output);
+    return {{"video_b64", file.valid() ? file.get() : encode_edge_mp4(output, width, height, params.fps, with_audio)},
             {"format", "mp4"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
   }
 
-  // The publisher's A2Vid pipeline returns the caller's waveform, not a vocoded one. The MP4 track is
-  // 48 kHz stereo, so other rates are resampled and mono is duplicated.
-  static void attach_source_audio(ed_video_t& video, const ReferenceAudio& audio, double seconds) {
+  // The frames of an edited video: the source's own outside the redone latents (all of them when the picture is kept),
+  // and no more than the source had. Writes into the engine's frames.
+  static ed_video_t edited_frames(const ed_video_t& video, const Retake& retake) {
+    const auto& source = retake.source;
+    const size_t frame_bytes = static_cast<size_t>(source.width) * source.height * 3;
+    const auto [first, past] = redone_frames(retake);
+    for (int i = 0; i < std::min(video.frame_count, source.frames); ++i)
+      if (!retake.video || (retake.keep_source && (i < first || i >= past)))
+        std::memcpy(video.frames[i].data, source.rgb.data() + i * frame_bytes, frame_bytes);
+    auto out = video;
+    out.frame_count = std::min(video.frame_count, source.frames);
+    return out;
+  }
+
+  // The source's sound outside the redone latents, with 10 ms from one to the other inside them.
+  static void keep_source_sound(ed_video_t& video, const Retake& retake) {
+    const auto source = stereo_48k(retake.source.pcm, retake.source.rate, retake.source.channels);
+    const auto [from, to] = redone_sound(retake);
+    const int64_t first = std::llround(from * 48000), past = std::llround(to * 48000);
+    const int64_t total = std::llround(static_cast<double>(retake.source.frames) / retake.source.fps * 48000);
+    constexpr int64_t fade = 480;
+    const int64_t samples = std::min<int64_t>(video.audio_sample_count, static_cast<int64_t>(source.size() / 2));
+    for (int64_t s = 0; s < samples; ++s) {
+      float kept = 1;  // the source's share
+      if (s >= first && s < past) {
+        kept = 0;
+        if (first > 0 && s - first < fade) kept = 1.f - static_cast<float>(s - first + 1) / (fade + 1);
+        if (past < total && past - s <= fade) kept = std::max(kept, 1.f - static_cast<float>(past - s) / (fade + 1));
+      }
+      for (int c = 0; c < 2; ++c)
+        video.audio[s * 2 + c] = kept * source[s * 2 + c] + (1 - kept) * video.audio[s * 2 + c];
+    }
+  }
+
+  // The publisher's A2Vid and retake pipelines return the caller's waveform when the sound is kept, not a vocoded one.
+  // The MP4 track is 48 kHz stereo, so other rates are resampled and mono is duplicated.
+  static void attach_source_audio(ed_video_t& video, const std::vector<float>& source, int rate, int channels, double seconds) {
     std::free(video.audio);
     video.audio = nullptr;
-    const size_t frames = audio.pcm.size() / audio.channels;
-    std::array<std::vector<float>, 2> channel;
-    for (int c = 0; c < 2; ++c) {
-      channel[c].resize(frames);
-      for (size_t f = 0; f < frames; ++f) channel[c][f] = audio.pcm[f * audio.channels + std::min(c, audio.channels - 1)];
-      channel[c] = vc::resample(channel[c], audio.rate, 48000);
-    }
-    const auto samples = std::min(channel[0].size(), static_cast<size_t>(std::llround(seconds * 48000)));
+    const auto stereo = stereo_48k(source, rate, channels);
+    const auto samples = std::min(stereo.size() / 2, static_cast<size_t>(std::llround(seconds * 48000)));
     auto* pcm = static_cast<float*>(std::malloc(samples * 2 * sizeof(float)));
     if (!pcm) throw std::bad_alloc();
-    for (size_t s = 0; s < samples; ++s)
-      for (int c = 0; c < 2; ++c) pcm[s * 2 + c] = std::clamp(channel[c][s], -1.f, 1.f);
+    std::copy_n(stereo.data(), samples * 2, pcm);
     video.audio = pcm;
     video.audio_sample_count = static_cast<int>(samples);
     video.audio_channels = 2;

@@ -9,10 +9,11 @@
   "license": "LTX-2.x Community License",
   "license_url": "https://huggingface.co/Lightricks/LTX-2.5",
   "gated": false,
-  "tasks": ["t2v", "i2v"],
+  "tasks": ["t2v", "i2v", "retake"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
-    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v"], "required": true, "server": "image"}
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v"], "required": true, "server": "image"},
+    "video": {"types": ["mp4", "mov", "webm", "mkv"], "tasks": ["retake"], "required_on": ["retake"], "server": "video_reference"}
   },
   "params": {
     "width": {"type": "int", "min": 64, "max": 4096, "step": 64, "default": 768, "server": "width"},
@@ -37,7 +38,12 @@
       "server": "seed"
     },
     "strength": {"type": "float", "min": 0, "max": 1, "default": 0.75, "server": "strength"},
-    "audio": {"type": "bool", "default": true, "server": "audio"}
+    "audio": {"type": "bool", "default": true, "server": "audio"},
+    "retake_start_time": {"type": "float", "min": 0, "max": 3600, "server": "retake_start_time"},
+    "retake_end_time": {"type": "float", "min": 0, "max": 3600, "server": "retake_end_time"},
+    "retake_video": {"type": "bool", "server": "retake_video"},
+    "retake_audio": {"type": "bool", "server": "retake_audio"},
+    "retake_keep_source": {"type": "bool", "server": "retake_keep_source"}
   },
   "outputs": {
     "formats": ["mp4"],
@@ -157,6 +163,7 @@
     "text_to_video": "now",
     "image_to_video": "now",
     "audio_output": "now",
+    "retake": "partial",
     "offload": "now",
     "precisions": "now",
     "stream": "future"
