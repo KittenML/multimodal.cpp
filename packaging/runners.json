@@ -577,6 +577,11 @@
         ],
         "sdk_dirs": ["${sdk}/lite"]
       },
+      "kyutai": {
+        "models": ["kyutai"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DMM_CPU_ISA=NEON"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+      },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;vieneu", "-DMM_CPU_ISA=NEON", "-DMM_VIENEU_SEAG2P_DIR=${sdk}/sea-g2p"],
