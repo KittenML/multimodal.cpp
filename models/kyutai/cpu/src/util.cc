@@ -39,7 +39,11 @@ void pin_this_thread(int cpu) {
   cpu_set_t set;
   CPU_ZERO(&set);
   CPU_SET(cpu, &set);
+#if defined(__ANDROID__)
+  sched_setaffinity(0, sizeof(set), &set);  // bionic has no pthread_setaffinity_np; 0 is the calling thread
+#else
   pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+#endif
 #elif defined(_WIN32)
   if (cpu < static_cast<int>(sizeof(DWORD_PTR) * 8)) {
     SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR{1} << cpu);
