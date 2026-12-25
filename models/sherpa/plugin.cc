@@ -525,6 +525,7 @@ class Instance final : public vc::ModelInstance {
         if (live->closed || live->cancellation != MM_OK)
           return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already closed", "audio");
         if (live->received == 0) return Status::Error(MM_ERR_INVALID_AUDIO, "the stream carried no audio", "audio");
+        if (Status status = long_enough(live->received, stream->second.rate); !status.ok()) return status;
         live->closed = true;
         queue_parakeet(stream->second);
         return Status::Ok();
@@ -532,6 +533,7 @@ class Instance final : public vc::ModelInstance {
 #endif
       if (stream->second.pcm.empty())
         return Status::Error(MM_ERR_INVALID_AUDIO, "the stream carried no audio", "audio");
+      if (Status status = long_enough(stream->second.pcm.size(), stream->second.rate); !status.ok()) return status;
       queue_.push_back(std::move(stream->second));
       streams_.erase(stream);
       ready_.notify_one();
@@ -549,6 +551,12 @@ class Instance final : public vc::ModelInstance {
 #endif
 
  private:
+  // Parakeet's library refuses under 20 ms, and its error reads as a server failure.
+  Status long_enough(size_t samples, int rate) const {
+    if (qwen_ || samples * 50 >= static_cast<size_t>(rate)) return Status::Ok();
+    return Status::Error(MM_ERR_INVALID_AUDIO, "Parakeet needs at least 20 milliseconds of audio", "audio");
+  }
+
   bool streams_input() const {
 #if defined(MM_SHERPA_SPEECH_CPP)
     if (speech_) return true;
@@ -609,6 +617,8 @@ class Instance final : public vc::ModelInstance {
     const size_t samples = stream ? 0 : request.audio_len / sizeof(float);
     if (samples > kMaxSamples * request.sample_rate / kSampleRate)
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "maximum duration is 60 seconds", "audio");
+    if (!stream)
+      if (Status status = long_enough(samples, request.sample_rate); !status.ok()) return status;
 #if defined(MM_QWEN_ROCM)
     if (native_qwen_ && request.sample_rate != kSampleRate)
       return Status::Error(MM_ERR_UNSUPPORTED_AUDIO_FORMAT, "native Qwen3-ASR expects 16 kHz PCM", "audio");
