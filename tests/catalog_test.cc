@@ -506,10 +506,11 @@ int main(int argc, char** argv) {
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
     }
-    // Android's Arm64 backend reads the published VieNeu CPU pack; the other Arm packages do not offer it. The GPU runner
-    // ships only in the Linux packages.
-    require(cpu_here("android-arm64", "vieneu-v3-turbo", "int8"), "VieNeu should run on the Android CPU");
-    for (const auto* arm : {"ios-arm64", "linux-arm64", "darwin-arm64"})
+    // The Arm64 backend reads the published VieNeu CPU pack on Android and the Mac; the other Arm packages do not offer
+    // it. The GPU runner ships only in the Linux packages.
+    require(cpu_here("android-arm64", "vieneu-v3-turbo", "int8") && cpu_here("darwin-arm64", "vieneu-v3-turbo", "int8"),
+            "VieNeu should run on the Android and Mac CPU");
+    for (const auto* arm : {"ios-arm64", "linux-arm64"})
       require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);
     require(cpu_here("linux-x86_64", "vieneu-v3-turbo", "int8") && cpu_here("windows", "vieneu-v3-turbo", "int8"),
             "VieNeu should keep the CPU on x86-64 Linux and Windows");
