@@ -172,8 +172,8 @@
         "rocm"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
-      , "windows"],
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -368,8 +368,8 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
-      , "windows"],
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"

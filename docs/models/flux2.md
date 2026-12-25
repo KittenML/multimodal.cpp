@@ -2,7 +2,7 @@
 
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image and editing with several reference images.
 
-It is offered on x86-64 Linux (NVIDIA, AMD or CPU); Arm, macOS, Windows and Android are not verified.
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU) and on Windows on the CPU; Arm, macOS and Android are not verified.
 
 ## Run it
 
@@ -81,7 +81,7 @@ Every precision changes the image transformer only; the text encoder and VAE sta
 | `q2_k` | Broken: distorted faces and misspelt text. |
 
 ROCm is supported for `bf16`, `f16`, `q8_0` and `q4_k` on gfx1100 cards such as the Radeon RX 7900 XTX.
-x86-64 Linux CPUs run `bf16` and `q8_0`.
+x86-64 Linux and Windows CPUs run `bf16` and `q8_0`.
 
 ## Benchmarks
 
