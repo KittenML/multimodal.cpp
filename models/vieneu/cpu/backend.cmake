@@ -33,7 +33,7 @@ if(MM_VIENEU_CPU AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
       OUTPUT "${_vn_fe_lib}"
       COMMAND ${CMAKE_COMMAND} -E env ${_vn_environment} "${_vn_bash}" "${_vn}/frontend/build_frontend.sh" "${_vn_fe}"
       DEPENDS "${_vn}/frontend/src/lib.rs" "${_vn}/frontend/Cargo.toml" "${_vn}/frontend/prepare_sea_g2p.sh"
-              "${_vn}/frontend/build_frontend.sh"
+              "${_vn}/frontend/build_frontend.sh" "${_vn}/../../../tools/cargo_notices.py"
       COMMENT "cargo: VieNeu text frontend (SEA-G2P 0.9.1 core + tokenizers 0.22.2)"
       VERBATIM)
     add_custom_target(mm_vieneu_frontend DEPENDS "${_vn_fe_lib}")

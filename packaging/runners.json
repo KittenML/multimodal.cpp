@@ -984,7 +984,17 @@
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/audio.cpp"],
           ["cmake", "-E", "copy", "${downloads}/audio.cpp/LICENSE", "${sdk}/share/licenses/audio.cpp"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/ggml"]
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/audio.cpp/cJSON", "${sdk}/share/licenses/audio.cpp/libyaml", "${sdk}/share/licenses/audio.cpp/utf8proc", "${sdk}/share/licenses/audio.cpp/sentencepiece", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/absl", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/darts_clone", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/esaxx", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/protobuf-lite", "${sdk}/share/licenses/audio.cpp/llama_tokenizer"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/cJSON/LICENSE", "${sdk}/share/licenses/audio.cpp/cJSON"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/libyaml/License", "${sdk}/share/licenses/audio.cpp/libyaml"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/utf8proc/LICENSE.md", "${sdk}/share/licenses/audio.cpp/utf8proc"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/absl/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/absl"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/darts_clone/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/darts_clone"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/esaxx/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/esaxx"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/protobuf-lite/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/protobuf-lite"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/audio.cpp/llama_tokenizer"]
         ]
       },
       "turbo": {
@@ -1106,7 +1116,17 @@
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/audio.cpp"],
           ["cmake", "-E", "copy", "${downloads}/audio.cpp/LICENSE", "${sdk}/share/licenses/audio.cpp"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/ggml"]
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/audio.cpp/cJSON", "${sdk}/share/licenses/audio.cpp/libyaml", "${sdk}/share/licenses/audio.cpp/utf8proc", "${sdk}/share/licenses/audio.cpp/sentencepiece", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/absl", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/darts_clone", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/esaxx", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/protobuf-lite", "${sdk}/share/licenses/audio.cpp/llama_tokenizer"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/cJSON/LICENSE", "${sdk}/share/licenses/audio.cpp/cJSON"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/libyaml/License", "${sdk}/share/licenses/audio.cpp/libyaml"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/utf8proc/LICENSE.md", "${sdk}/share/licenses/audio.cpp/utf8proc"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/absl/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/absl"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/darts_clone/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/darts_clone"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/esaxx/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/esaxx"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/protobuf-lite/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/protobuf-lite"],
+          ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/audio.cpp/llama_tokenizer"]
         ]
       },
       "turbo": {

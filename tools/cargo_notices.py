@@ -43,6 +43,7 @@ def main(manifest, destination, *flags):
     metadata = json.loads(subprocess.check_output(
         [cargo, "metadata", "--format-version", "1", "--manifest-path", manifest, "--filter-platform", target, *flags]))
     destination = Path(destination)
+    shutil.rmtree(destination, ignore_errors=True)  # notices of an earlier build's crate versions
     for package in linked_packages(metadata):
         source = Path(package["manifest_path"]).parent
         folder = destination / f"{package['name']}-{package['version']}"
@@ -50,15 +51,13 @@ def main(manifest, destination, *flags):
         # At any depth: a crate that carries C sources or data tables keeps their notices beside them.
         notices = {path for name in NOTICE_NAMES for path in source.rglob(name)
                    if path.is_file() and path.suffix not in SOURCE_SUFFIXES}
+        if not notices:
+            raise SystemExit(f"error: the crate {package['name']} {package['version']} ships no licence file\n"
+                             f"hint: its licence is {package['license']}: ship that text before releasing")
         for notice in notices:
             target = folder / notice.relative_to(source)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, target)
-        if not notices:  # the crate ships no licence file: record what its manifest declares
-            (folder / "LICENSE.txt").write_text(
-                f"{package['name']} {package['version']}\nLicence: {package['license']}\n"
-                f"Source: {package.get('repository') or 'https://crates.io/crates/' + package['name']}\n",
-                encoding="utf-8")
     documents = Path(subprocess.check_output([rustc, "--print", "sysroot"], text=True).strip()) / "share" / "doc" / "rust"
     standard = destination / "rust-std"
     standard.mkdir(parents=True, exist_ok=True)
@@ -67,6 +66,9 @@ def main(manifest, destination, *flags):
             shutil.copyfile(documents / name, standard / name)
     if (documents / "licenses").is_dir():
         shutil.copytree(documents / "licenses", standard / "licenses", dirs_exist_ok=True)
+    debian = Path("/usr/share/doc/rustc/copyright")  # where Debian's and Ubuntu's own rustc keeps them
+    if not any(standard.iterdir()) and debian.is_file():
+        shutil.copyfile(debian, standard / "copyright")
     if not any(standard.iterdir()):
         raise SystemExit(f"error: no Rust standard library notices under {documents}\n"
                          "hint: build with a rustup toolchain")
