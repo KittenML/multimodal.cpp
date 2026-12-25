@@ -817,31 +817,45 @@ size_t layers_that_fit(ggml_backend_t backend, size_t layer_bytes, size_t kept_b
   return room > other ? std::min(kLayerCount, (room - other) / layer_bytes) : 0;
 }
 
+// The prompt for the denoising blocks. Its weights, as large as two blocks, leave the device again: they are needed only here.
+std::vector<float> refine_text(const Device& backend, const MiniMaxH3Weights& model, std::span<const float> text, size_t rows, bool fused_attention) {
+  Graph graph(backend);
+  auto* input = graph.input(GGML_TYPE_F32, kTextWidth, rows);
+  const std::string refiner = "token_refiner.refiner_blocks.";
+  const std::array refiners{image_block(load_layout(graph, model, kImageKeys, refiner + "0.")),
+                            image_block(load_layout(graph, model, kImageKeys, refiner + "1."))};
+  auto* output = minimax_h3_image_text(graph.operations(), input,
+      {linear(graph, model, "context_embedder"), refiners, graph.weight(model, "token_refiner.final_norm.weight")}, fused_attention);
+  graph.prepare({output});
+  set_tensor<float>(input, text);
+  graph.run();
+  return read_tensor(output);
+}
+
 void diffusion(const Device& backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
                std::span<float> patches, std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
                bool fused_attention, DenoisingLayers* layers, size_t resident_denoising_layers, int64_t offload_budget_mib,
                const std::atomic_bool& cancelled, const std::function<void(int, int)>& step_done) {
+  const auto refined = refine_text(backend, model, text, layout.text_rows, fused_attention);
+  check_cancelled(cancelled);
   Graph embed(backend), block(backend), head(backend);
   const size_t tokens = layout.positions.size();
   const size_t image_tokens = tokens - layout.text_rows;
   const size_t times = layout.reference_rows ? 2 : 1;
   auto* images = embed.input(GGML_TYPE_F32, kPatchSize, image_tokens);
-  auto* text_tensor = embed.input(GGML_TYPE_F32, kTextWidth, layout.text_rows);
+  auto* text_tensor = embed.input(GGML_TYPE_F32, kHiddenWidth, layout.text_rows);
   auto* time_tensor = embed.input(GGML_TYPE_F32, times);
-  const std::string refiner = "token_refiner.refiner_blocks.";
-  std::array refiners{image_block(load_layout(embed, model, kImageKeys, refiner + "0.")),
-                      image_block(load_layout(embed, model, kImageKeys, refiner + "1."))};
-  const MiniMaxH3ImageInputWeights initial{linear(embed, model, "proj_in"), linear(embed, model, "context_embedder"),
-      linear(embed, model, "time_embedder.linear_1"), linear(embed, model, "time_embedder.linear_2"), refiners,
-      embed.weight(model, "token_refiner.final_norm.weight")};
-  const auto embedded = minimax_h3_image_embed(embed.operations(), images, text_tensor, time_tensor, initial, fused_attention);
+  const MiniMaxH3ImageInputWeights initial{linear(embed, model, "proj_in"), linear(embed, model, "time_embedder.linear_1"),
+      linear(embed, model, "time_embedder.linear_2")};
+  const auto embedded = minimax_h3_image_embed(embed.operations(), images, text_tensor, time_tensor, initial,
+                                               model.at("context_embedder.weight").type == GGML_TYPE_BF16);
   const auto activations = modulation.type();
   const auto converted = [](Graph& graph, ggml_tensor* tensor, ggml_type type) {
     return tensor->type == type ? tensor : ggml_cast(graph.operations(), tensor, type);
   };
   auto* packed_hidden = converted(embed, embedded.packed_hidden, activations);
   embed.prepare({packed_hidden, embedded.time_embedding});
-  set_tensor<float>(text_tensor, text);
+  set_tensor<float>(text_tensor, refined);
 
   const auto* kernels = layers ? layers->kernels() : nullptr;
   auto* hidden = block.input(activations, kHiddenWidth, tokens);

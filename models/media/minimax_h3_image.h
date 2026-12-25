@@ -59,13 +59,20 @@ ggml_tensor* minimax_h3_image_block(ggml_context* context,
 // Whether the backend has the kernel that fused_attention needs.
 bool minimax_h3_image_fused_supported(ggml_backend* backend);
 
+struct MiniMaxH3ImageTextWeights {
+  MiniMaxH3ImageLinearWeights input;
+  std::span<const MiniMaxH3ImageBlockWeights> refiners;
+  ggml_tensor* norm;
+};
+
+// The prompt as the denoising blocks take it. It does not depend on the step.
+ggml_tensor* minimax_h3_image_text(ggml_context* context, ggml_tensor* text_embeddings, const MiniMaxH3ImageTextWeights& weights,
+                                   bool fused_attention = false);
+
 struct MiniMaxH3ImageInputWeights {
   MiniMaxH3ImageLinearWeights patch;
-  MiniMaxH3ImageLinearWeights text;
   MiniMaxH3ImageLinearWeights time_in;
   MiniMaxH3ImageLinearWeights time_out;
-  std::span<const MiniMaxH3ImageBlockWeights> text_refiners;
-  ggml_tensor* text_norm;
 };
 
 struct MiniMaxH3ImageInputState {
@@ -73,12 +80,13 @@ struct MiniMaxH3ImageInputState {
   ggml_tensor* time_embedding;
 };
 
+// text: from minimax_h3_image_text().
 MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
                                              ggml_tensor* image_patches,
-                                             ggml_tensor* text_embeddings,
+                                             ggml_tensor* text,
                                              ggml_tensor* timesteps,
                                              const MiniMaxH3ImageInputWeights& weights,
-                                             bool fused_attention = false);
+                                             bool bf16_activations);
 
 struct MiniMaxH3ImageOutputWeights {
   ggml_tensor* norm;
