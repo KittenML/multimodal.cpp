@@ -432,7 +432,6 @@ GAPS = {
     ("android-arm64", "nemotron-3-diarization", "f16"),
     ("android-arm64", "nemotron-3-diarization", "q8_0"),
 
-
     ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),
 
