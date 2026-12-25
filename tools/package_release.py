@@ -700,6 +700,19 @@ def package(args):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
         raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
 
+    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
+    fallback = manifest["cpu_fallbacks"].get(key)
+    if fallback:
+        for name, recipe in profiles[fallback].items():
+            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
+    if args.kitten:
+        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
+    if args.only is not None:
+        runners = only_runners(runners, args.only, key)
+    if args.check_only:  # what install.sh asks before it installs anything: nothing is written
+        print(", ".join(dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)))
+        return
+
     cache_home = ROOT / ".mmhome"
     cache = cache_home / "packaging" / key
     cache.mkdir(parents=True, exist_ok=True)
@@ -737,18 +750,6 @@ def package(args):
         raise ValueError("the shared GPU kernel SDK is for Linux CUDA and ROCm release builds")
     if args.vck_only:
         build_vck_sdk(args.backend, variables["arch"], build_dir, out, env, jobs)
-        return
-    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
-    fallback = manifest["cpu_fallbacks"].get(key)
-    if fallback:
-        for name, recipe in profiles[fallback].items():
-            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
-    if args.kitten:
-        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
-    if args.only is not None:
-        runners = only_runners(runners, args.only, key)
-    if args.check_only:
-        print(", ".join(dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)))
         return
     to_build = runners
     if args.assemble:
