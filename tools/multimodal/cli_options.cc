@@ -1026,25 +1026,31 @@ std::string model_hint(const Catalog& catalog, std::string_view query) {
   std::string typed(query);
   std::transform(typed.begin(), typed.end(), typed.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   std::vector<std::string> matches;
+  // A model fits when its name or one of its other names does.
   const auto add = [&](const auto& fits) {
     for (const auto* model : catalog.all()) {
       if (matches.size() == 2) return;
-      if (fits(model->id)) matches.push_back(model->id);
+      if (fits(model->id) || std::any_of(model->aliases.begin(), model->aliases.end(), fits)) matches.push_back(model->id);
     }
   };
   if ((typed == "qwen3-tts" || typed == "qwen-tts") && catalog.find("qwen3-tts-custom")) {
     matches = {"qwen3-tts-custom", "qwen3-tts-base"};
-  } else if (!typed.empty()) {
-    add([&](const std::string& id) { return id.starts_with(typed); });
-    // A typing slip: the closest names, one letter away, or two in a longer name. No model name is long, and a
-    // request to the server may send megabytes, so a long one is not compared.
-    const std::size_t slips = typed.size() < 4 || typed.size() > 64 ? 0 : typed.size() < 6 ? 1 : 2;
-    for (std::size_t far = 0; matches.empty() && slips && far <= slips; ++far)
-      add([&](const std::string& id) { return edits(typed, id) <= far; });
-    // Another name of the same family, such as whisper-large: the longest part before a dash that some model shares.
+  } else if (!typed.empty() && typed.size() <= 64) {
+    // No model name is long, and a request to the server may send megabytes, so a long one is not compared.
+    // The same name in other letters, then names that start with it.
+    add([&](const std::string& name) { return name == typed; });
+    if (matches.empty()) add([&](const std::string& name) { return name.starts_with(typed); });
+    // A typing slip: the closest names, one letter away, or two in a longer name.
+    const std::size_t slips = typed.size() < 4 ? 0 : typed.size() < 6 ? 1 : 2;
+    for (std::size_t far = 1; matches.empty() && far <= slips; ++far)
+      add([&](const std::string& name) { return edits(typed, name) <= far; });
+    // Another name of the same family, such as kokoro-v1.0: the longest part before a dash that some model has.
     for (auto dash = typed.rfind('-'); matches.empty() && dash != std::string::npos && dash >= 4;
-         dash = typed.rfind('-', dash - 1))
-      add([&](const std::string& id) { return id.starts_with(std::string_view(typed).substr(0, dash + 1)); });
+         dash = typed.rfind('-', dash - 1)) {
+      const auto family = typed.substr(0, dash);
+      add([&](const std::string& name) { return name == family; });
+      if (matches.empty()) add([&](const std::string& name) { return name.starts_with(family + "-"); });
+    }
   }
   return matches.empty() ? "see: multimodal list --all"
                          : "did you mean " + joined(matches, " or ") + "? See: multimodal list --all";

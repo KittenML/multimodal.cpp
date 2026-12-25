@@ -71,7 +71,9 @@ def main(executable, published_catalog=None, backend="cpu"):
         *(
             (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'",
              f"did you mean {name}? See: multimodal list --all")
-            for typed, name in (("Qwen3-TTS-Custom", "qwen3-tts-custom"), ("qwen3-tts-cutsom", "qwen3-tts-custom"))
+            for typed, name in (("Qwen3-TTS-Custom", "qwen3-tts-custom"), ("qwen3-tts-cutsom", "qwen3-tts-custom"),
+                                *((("Kokoro-82M", "kokoro"), ("Kitten-TTS", "kitten-tts-nano-0.8"),
+                                   ("wisper", "whisper-turbo"), ("kokoro-v1.0", "kokoro")) if published_catalog else ()))
         ),
         *(
             (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'", "see: multimodal list --all")
