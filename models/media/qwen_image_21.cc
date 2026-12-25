@@ -425,6 +425,9 @@ void qwen_image_21_matmul_precision(ggml_tensor* matmul, bool float_inputs, bool
   ggml_prec_set_acc(matmul, GGML_PREC_F32);
   if (float_inputs) ggml_prec_set_src(matmul, GGML_PREC_F32, 1);
   const auto type = matmul->src[0]->type;
+  // ROCm (half_inputs): an F16 weight takes F16 inputs with FP32 sums, as F16 denoising does elsewhere, on the package's
+  // WMMA kernel. Asked for FP32 inputs it goes to rocBLAS in FP32, 3x slower on RDNA3.
+  if (type == GGML_TYPE_F16 && half_inputs) ggml_prec_set_src(matmul, GGML_PREC_F16, 1);
   if (!ggml_is_quantized(type) || runs(matmul)) return;
   ggml_prec_set_src(matmul, half_inputs ? GGML_PREC_F16 : GGML_PREC_UNDEFINED, 1);
   if (!half_inputs) ggml_prec_set_acc(matmul, GGML_PREC_UNDEFINED);

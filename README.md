@@ -41,7 +41,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - **Pipe text in:** `echo "Hello" | multimodal run kokoro -o hello.wav`
 
 **Transcription**
-- **Live**, from your microphone (`multimodal listen`, Linux and macOS), over WebSocket or as an [OpenAI Realtime session](docs/server.md#openai-realtime-transcription).
+- **Live**, from your microphone (`multimodal listen`, Linux, macOS and Windows), over WebSocket or as an [OpenAI Realtime session](docs/server.md#openai-realtime-transcription).
 - **Audio and video files**, several at once, with SRT or WebVTT subtitles from models that give times.
 - **Skip silence and noise** with `--set vad=true`.
 
@@ -160,13 +160,13 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux), ROCm (f32), Metal |
 | Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64) |
-| Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux) |
+| Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux), ROCm (Linux) |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm |
 | Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (not `f32`) |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA (x86-64 Linux) |
+| Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (x86-64 Linux) |
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

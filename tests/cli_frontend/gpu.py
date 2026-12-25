@@ -50,7 +50,7 @@ def main(binary, catalog, hip, backend="cpu"):
         root = Path(temp)
         command(root / "nvidia-smi", """case "$1" in
     --query-gpu=compute_cap) printf '7.5\\n8.9\\n' ;;
-    --query-gpu=memory.free) printf '15258\\n24576\\n' ;;
+    --query-gpu=memory.free,memory.total) printf '15258, 16380\\n24576, 24576\\n' ;;
     *) exit 1 ;;
 esac
 """)

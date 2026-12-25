@@ -204,6 +204,9 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   }
   if (const auto count = thread_count(options, "threads_batch")) params.n_threads_batch = count;
   params.use_gpu = device_kind != MM_DEVICE_CPU;
+  // The warm-up decode transcribes a second of silence before the model is ready. A GPU compiles its kernels then; on a
+  // CPU it delays the start by more than it saves the first request.
+  params.warmup = options.bool_or("warmup", params.use_gpu != 0);
   if (device_kind == MM_DEVICE_METAL) parallel_chunks_ = 1;  // not measured there yet
   params.audio_window = 0;  // The pinned publisher uses whole-clip SDPA for one clip.
   const auto decoder_utf8 = decoder.u8string();

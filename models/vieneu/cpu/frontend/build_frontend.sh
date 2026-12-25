@@ -13,4 +13,5 @@ export PATH=$HOME/.cargo/bin:$PATH
 cd "$work/crate"
 CARGO_TARGET_DIR="$work/target" "${CARGO:-cargo}" build --release ${VNFE_CARGO_FLAGS:-}
 cp Cargo.lock "$work/Cargo.lock.used"
+"${PYTHON:-python3}" "$here/../../../../tools/cargo_notices.py" Cargo.toml "$work/licenses"
 echo "built the VieNeu frontend in $work/target/release"
