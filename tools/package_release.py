@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 
 from check_glibc_floor import check_glibc_floor
+from check_windows_dlls import check_windows_dlls
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
@@ -905,6 +906,8 @@ def package(args):
         if args.glibc_floor:
             count = check_glibc_floor(stage, args.glibc_floor)
             print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
+        if os.name == "nt":
+            print(f"  windows        {check_windows_dlls(stage)} programs and DLLs need nothing that Windows lacks", flush=True)
         basename = archive_basename(args.version, key, runners, args.kitten, args.only)
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)

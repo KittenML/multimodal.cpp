@@ -4,12 +4,14 @@ from argparse import Namespace
 import json
 from pathlib import Path
 import shutil
+import struct
 import sys
 from tempfile import TemporaryDirectory
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
+import check_windows_dlls
 from package_runtime import prepare_runtimes
 from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, package, package_models,
                              prune_catalog)
@@ -70,6 +72,48 @@ assert floor_problems("GLIBC_2.38", "GLIBCXX_3.4.34", "libc.so.6", "libgomp.so.1
     "runner: needs GLIBC_2.38 from libc.so.6, newer than glibc 2.36",
     "runner: needs GLIBCXX_3.4.34, which the bundled libstdc++.so.6 lacks",
 ]
+
+
+def pe_file(imports, delayed):
+    """A 64-bit PE file with one section: only the headers and tables that the loader reads for DLL names."""
+    start = 0x1000  # the section's address; its data follow the headers
+    tables, names = 20 * (len(imports) + 1) + 32 * (len(delayed) + 1), b""
+    entries = {20: b"", 32: b""}
+    for size, field, dlls in ((20, 12, imports), (32, 4, delayed)):
+        for name in dlls:
+            entry = bytearray(size)
+            struct.pack_into("<I", entry, field, start + tables + len(names))
+            entries[size] += entry
+            names += name.encode() + b"\0"
+        entries[size] += bytes(size)
+    data = entries[20] + entries[32] + names
+    header = bytearray(0x40 + 24 + 240 + 40)
+    header[:2], header[0x40:0x44] = b"MZ", b"PE\0\0"
+    struct.pack_into("<I", header, 0x3C, 0x40)
+    struct.pack_into("<H12xH", header, 0x40 + 6, 1, 240)
+    struct.pack_into("<H", header, 0x40 + 24, 0x20B)
+    struct.pack_into("<I", header, 0x40 + 24 + 112 + 8, start)
+    struct.pack_into("<I", header, 0x40 + 24 + 112 + 8 * 13, start + len(entries[20]))
+    struct.pack_into("<4I", header, 0x40 + 24 + 240 + 8, len(data), start, len(data), len(header))
+    return bytes(header) + data
+
+
+# A Windows package brings every DLL that is not part of Windows.
+with TemporaryDirectory(prefix="mm-dlls-") as tmp:
+    runner = Path(tmp) / "video"
+    runner.mkdir()
+    (runner / "server.exe").write_bytes(pe_file(["KERNEL32.dll", "Engine.dll", "api-ms-win-crt-heap-l1-1-0.dll"], []))
+    (runner / "engine.dll").write_bytes(pe_file(["libomp.dll"], ["WS2_32.dll"]))
+    (runner / "libomp.dll").write_bytes(pe_file([], []))
+    assert check_windows_dlls.check_windows_dlls(Path(tmp)) == 3
+    (runner / "engine.dll").write_bytes(pe_file(["libomp140.x86_64.dll"], ["vulkan-1.dll"]))
+    try:
+        check_windows_dlls.check_windows_dlls(Path(tmp))
+        raise AssertionError("missing DLLs were accepted")
+    except ValueError as error:
+        assert str(error).splitlines()[1:-1] == [
+            "video/engine.dll: needs libomp140.x86_64.dll, which neither the package nor Windows has",
+            "video/engine.dll: needs vulkan-1.dll, which neither the package nor Windows has"], error
 
 manifest = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))
 

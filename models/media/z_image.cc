@@ -840,6 +840,10 @@ struct ZImage::Impl {
     std::vector<Denoiser> denoisers;
     for (int i = 0; i < (guided ? 2 : 1); ++i) denoisers.push_back(build(captions[i]));
     auto shared = allocator();  // the graphs run one after another, so they share their memory
+    // Sized for the largest graph before either is placed: growing the buffer later frees the one that the first graph's
+    // tensors are in (a guided request whose negative prompt is longer than its prompt).
+    for (auto& d : denoisers)
+      if (!ggml_gallocr_reserve(shared.get(), d.graph)) throw std::runtime_error("Z-Image graph does not fit on the device");
 
     std::vector<float> patches(size_t(kPatch * image_tokens)), prediction(latent.size());
     const auto each_value = [&](const auto& visit) {  // patch vector order: (row in patch, column in patch, channel)
