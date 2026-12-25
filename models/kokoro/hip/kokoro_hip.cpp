@@ -499,6 +499,7 @@ struct Engine {
     times.clear();
     arena_top = 0;
     HC(hipStreamSynchronize(st));
+    if (!arena) HC(hipMalloc(&arena, arena_size));  // a failed kk_grow_arena can leave none: take arena_size again
     stage_top = 0;
     tic();
     int n = (int)R.size();
@@ -834,19 +835,19 @@ int kk_grow_arena(kk_engine* h, int mb) {
     const size_t want = (size_t)mb << 20;
     if (want <= e->arena_size) return 0;
     HC(hipStreamSynchronize(e->st));
-    const size_t had = e->arena_size;
     HC(hipFree(e->arena));
     e->arena = nullptr;
-    e->arena_size = 0;
-    if (hipMalloc(&e->arena, want) != hipSuccess) {  // no room on the card: keep the old size, the caller splits the batch
-      (void)hipGetLastError();                       // else this thread's next check reports it
-      HC(hipMalloc(&e->arena, had));
-      e->arena_size = had;
-      g_err = "no room to grow the arena";
-      return -1;
+    if (hipMalloc(&e->arena, want) == hipSuccess) {
+      e->arena_size = want;
+      return 0;
     }
-    e->arena_size = want;
-    return 0;
+    (void)hipGetLastError();  // else this thread's next check reports it
+    e->arena = nullptr;
+    if (hipMalloc(&e->arena, e->arena_size) == hipSuccess) return 1;  // no room on the card: the old size again
+    (void)hipGetLastError();
+    e->arena = nullptr;  // none for now: synth() takes arena_size again
+    g_err = "no room for the arena";
+    return -1;
   } catch (std::exception& ex) {
     g_err = ex.what();
     return -1;

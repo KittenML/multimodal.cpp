@@ -476,7 +476,8 @@ class KokoroHip final : public vc::ModelInstance {
     }
     if (rc != 0 && err.find("arena exhausted") != std::string::npos && arena_mb_ < arena_max_mb_) {
       const int mb = std::min(arena_max_mb_, 2 * arena_mb_);
-      if (kk_grow_arena(eng_, mb) == 0) {
+      const int grown = kk_grow_arena(eng_, mb);
+      if (grown == 0) {
         // The arena was too small for this batch (long segments): grow it and rerun only the undelivered segments.
         arena_mb_ = mb;
         std::vector<Seg> left;
@@ -485,7 +486,7 @@ class KokoroHip final : public vc::ModelInstance {
         run_batch(left);
         return;
       }
-      arena_max_mb_ = arena_mb_;  // no room on the card: split from now on (each failed try costs seconds)
+      if (grown > 0) arena_max_mb_ = arena_mb_;  // no room on the card: split from now on (each failed try costs seconds)
     }
     const auto open = std::count(done.begin(), done.end(), 0);
     if (rc != 0 && err.find("arena exhausted") != std::string::npos && open > 1) {

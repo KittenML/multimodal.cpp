@@ -11,7 +11,8 @@ typedef struct kk_engine kk_engine;
 // weights: path prefix of <prefix>.bin + <prefix>.idx (export_weights.py). arena_mb: device activation arena.
 kk_engine* kk_create(const char* weights, int device, int arena_mb);
 const char* kk_last_error(void);
-// Grows the activation arena to mb MiB (0 = done or already large enough, -1 = error).
+// Grows the activation arena to mb MiB (0 = done or already large enough, 1 = no room on the card: the old size is
+// kept, -1 = error; if no arena is left, the next forward allocates the old size again).
 int kk_grow_arena(kk_engine* h, int mb);
 void kk_set_microbatch(kk_engine* h, int mb);
 // n requests: token ids concatenated (counts in ntok, each with the 0 ... 0 BOS/EOS), ref = n x 256 voice rows,
