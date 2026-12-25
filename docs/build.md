@@ -45,8 +45,8 @@ multimodal run kokoro "Hello" -o hello.wav
 | Linux CPU, x86-64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 and 13 |
 | Linux ARM64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 |
 | Raspberry Pi | Raspberry Pi OS 12 or 13 | the OS 12 userland in a container, not a Pi |
-| NVIDIA (Linux x86-64) | The driver, a Turing (compute capability 7.5) or newer GPU, and Docker or CUDA toolkit 12.8 or a later 12.x | the toolkit, on an RTX A6000; Docker not tried on a GPU |
-| AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker or the ROCm toolkit | not tried |
+| NVIDIA (Linux x86-64) | The driver, a Turing (compute capability 7.5) or newer GPU, and Docker (needs glibc 2.38: Ubuntu 24.04, Debian 13 or newer) or CUDA toolkit 12.8 or a later 12.x | the toolkit, on an RTX A6000; Docker not tried on a GPU |
+| AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker (glibc 2.38 too) or the ROCm 7.2 toolkit | not tried |
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew | an M6 Mac |
 
 It lists the missing build tools, then installs them with `sudo apt-get` or `brew`. Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
@@ -73,6 +73,12 @@ docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cuda nvidia/cuda:12
 # AMD (Linux with Docker)
 docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=rocm rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 bash tools/release_gpu_container.sh local linux-x64 rocm dist --only kokoro
 
+# NVIDIA with the CUDA toolkit, without Docker
+bash tools/release_linux_deps.sh && PATH="/usr/local/cuda/bin:$PATH" bash tools/package_release.sh local linux-x64 cuda dist --only kokoro
+
+# AMD with ROCm 7.2.4 from AMD's apt repository, without Docker
+MULTIMODAL_BACKEND=rocm bash tools/release_linux_deps.sh && PATH="/opt/rocm/bin:$PATH" LD_LIBRARY_PATH=/opt/rocm/lib bash tools/package_release.sh local linux-x64 rocm dist --only kokoro
+
 # Mac, Apple silicon (after the Homebrew setup under "Metal")
 bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
 
@@ -81,6 +87,8 @@ bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
 ```
 
 On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it (the one-line install adds no source).
+
+Without Docker, run `tools/release_linux_deps.sh` first, as above. The `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
 
 Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
 

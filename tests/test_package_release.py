@@ -145,6 +145,25 @@ assert refusal("linux-x64-cpu", "kokoro:int3").startswith("kokoro:int3 cannot ru
 mac = (platforms["macos-arm64-metal"], platforms["macos-arm64-cpu"])
 iphone = [(name, mac[0].get(name, mac[1].get(name)), "metal" if name in mac[0] else "cpu") for name in {**mac[0], **mac[1]}]
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
+# On an AMD GPU that a precision cannot run on, its engine is not built; the model's other precisions still are.
+def on_amd(only, *gfx):
+    return [name for name, _, _ in only_runners(package_runners("linux-x64-rocm"), only, "linux-x64-rocm", gfx)]
+
+
+assert on_amd("kitten-tts-2-gguf:ternary", "gfx1036", "gfx1201") == ["kitten2"]
+assert on_amd("kitten-tts-2-gguf:ternary") == ["kitten2"]  # the GPUs are not known: a release, or no driver to ask
+assert on_amd("kitten-tts-2-gguf", "gfx950") == ["ggml-tts", "ggml-tts-cpu"]
+for only in ("kitten-tts-2-gguf:ternary", "kitten2"):
+    try:
+        on_amd(only, "gfx950")
+    except ValueError as error:
+        assert str(error).startswith(f"{only} needs an AMD GPU of gfx1100, gfx1101, gfx1102, gfx1200, gfx1201, "
+                                     "and this computer has gfx950\nhint: "), error
+    else:
+        raise AssertionError(only)
+# A precision with a CPU to fall back on keeps its engine, whatever the GPU.
+assert on_amd("flux-2-klein-4b:bf16", "gfx950") == on_amd("flux-2-klein-4b:bf16")
+
 # Every model the CLI runs from a package can be asked for by name there (test_package_models.py lists the gaps).
 for key in platforms:
     runners = phone if key == "android-arm64" else package_runners(key)

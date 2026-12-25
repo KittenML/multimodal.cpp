@@ -342,11 +342,46 @@ def package_models(runners, key):
     return models, names
 
 
-def only_runners(runners, only, key):
+def blocked_on_gpu(models, key, gfx):
+    """The precisions of a ROCm package that none of the AMD GPUs in gfx can run and that have no CPU to fall back on:
+    {(model, precision, runner): the architectures it needs}. An empty gfx means the GPUs are not known."""
+    if not key.endswith("-rocm") or not gfx:
+        return {}
+    system = next(name for start, name in CATALOG_PLATFORMS.items() if key.startswith(start))
+    found = {}
+    for path in sorted((ROOT / "models" / "catalog").glob("*.json")):
+        model = json.loads(path.read_text(encoding="utf-8"))
+        for tag, runner in models.get(model["id"], {}).items():
+            entry = model["precisions"][tag]
+            needed = entry.get("rocm_gfx")
+            processor = "cpu" in entry["backends"] and system in entry.get("cpu_platforms", [system])
+            if needed and not processor and not set(gfx) & set(needed):
+                found[model["id"], tag, runner] = needed
+    return found
+
+
+def only_runners(runners, only, key, gfx=()):
     """The runners named by --only, each with its CPU fallback. A name is a runner; otherwise it is a catalog model, an
-    alias or name:precision, and stands for the runners this package uses for it."""
+    alias or name:precision, and stands for the runners this package uses for it. gfx are the architectures of the AMD
+    GPUs the package is for, when it is for this computer: a precision that none of them runs is left out."""
     wanted = {name.strip() for name in only.split(",")} - {""}
     models, names = package_models(runners, key)
+    blocked = blocked_on_gpu(models, key, gfx)
+    for model, tag, _ in blocked:
+        del models[model][tag]
+    models = {model: held for model, held in models.items() if held}
+
+    def meant(name):
+        model, _, precision = name.partition(":")
+        model, implied = names.get(model, (model, ""))
+        return model, precision or implied
+
+    def needs(name):
+        """The GPU architectures a name is missing here, if that is why it cannot run."""
+        model, precision = meant(name)
+        return sorted({one for (held, tag, runner), needed in blocked.items()
+                       if name == runner or held == model and precision in ("", tag) for one in needed})
+
     packaged = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
     # A runner that can run no model here (VieNeu outside x86-64 Linux and Windows) would make a package of no use.
     usable = {runner for held in models.values() for runner in held.values()}
@@ -356,20 +391,26 @@ def only_runners(runners, only, key):
         if name in choices:
             chosen.add(name)
             continue
-        model, _, precision = name.partition(":")
-        model, implied = names.get(model, (model, ""))
-        precision = precision or implied
+        model, precision = meant(name)
         held = models.get(model, {})
         found = {held[tag] for tag in held if tag == precision or not precision}
         if not found:
             unknown.append(name)
             if held:
                 held_there.append(f"\n{model} has these precisions there: {', '.join(held)}")
+        elif not precision and needs(name):
+            left = ", ".join(tag for held_model, tag, _ in blocked if held_model == model)
+            print(f"note: leaving out {model}:{left}, which needs an AMD GPU of {', '.join(needs(name))}; this computer "
+                  f"has {', '.join(gfx)}", file=sys.stderr, flush=True)
         chosen |= found
     if not wanted or unknown:
         known = wanted and all(name in packaged or name.partition(":")[0] in names for name in unknown)
         problem = f"{', '.join(unknown)} cannot run from a {key} package" if known else (
             f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}")
+        missing = sorted({one for name in unknown for one in needs(name)})
+        if missing:
+            problem = (f"{', '.join(name for name in unknown if needs(name))} needs an AMD GPU of {', '.join(missing)}, "
+                       f"and this computer has {', '.join(gfx)}")
         raise ValueError(f"{problem}\n"
                          f"hint: choose from {', '.join(choices)}\nor a model: {', '.join(models)}{''.join(held_there)}")
     return [runner for runner in runners if runner[0].removesuffix("-cpu") in chosen]
@@ -717,7 +758,8 @@ def package(args):
     if args.kitten:
         runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
     if args.only is not None:
-        runners = only_runners(runners, args.only, key)
+        # install.sh builds for this computer and names its AMD GPUs; a release is built for every GPU.
+        runners = only_runners(runners, args.only, key, os.environ.get("MULTIMODAL_ROCM_GFX", "").split())
     if args.check_only:  # what install.sh asks before it installs anything: nothing is written
         print(", ".join(dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)))
         return

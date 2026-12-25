@@ -330,7 +330,11 @@ if [ -z "$only" ]; then
 else
     build_dir=${MULTIMODAL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/multimodal-build}
     case "$build_dir" in /*) ;; *) die 'the build directory must be an absolute path' 'set MULTIMODAL_BUILD_DIR to a writable directory' ;; esac
-    mkdir -p "$build_dir" && tmp=$(mktemp -d "$build_dir/install.XXXXXX") ||
+    mkdir -p "$build_dir" ||
+        die "could not write to $build_dir" 'set MULTIMODAL_BUILD_DIR to a writable directory' 3
+    # The build runs tools it keeps in this folder, so nobody else may have made it.
+    [ -O "$build_dir" ] || die "$build_dir belongs to another user" 'set MULTIMODAL_BUILD_DIR to a folder of your own' 2
+    tmp=$(mktemp -d "$build_dir/install.XXXXXX") ||
         die "could not write to $build_dir" 'set MULTIMODAL_BUILD_DIR to a writable directory' 3
 fi
 installed=
@@ -415,15 +419,19 @@ apt_add() {  # $1 = what they are, then the packages
 # The installed developer kit that can build for this GPU. Docker is preferred: it needs none of this.
 toolkit_ready() {
     if [ "$backend" = cuda ]; then
-        nvcc=$(command -v nvcc || printf '%s\n' "${CUDA_PATH:-/usr/local/cuda}/bin/nvcc")
-        [ -x "$nvcc" ] && "$nvcc" --version | grep -Eq 'release 12\.([89]|[1-9][0-9])' || return 1
-        toolkit=$(dirname "$(dirname "$(readlink -f "$nvcc")")")
-        set -- "$toolkit"/lib64/libcublas.so.*
-        [ -e "$1" ] || return 1
-        export CUDA_PATH="$toolkit" PATH="$toolkit/bin:$PATH"
+        # An older nvcc on PATH (Ubuntu's nvidia-cuda-toolkit) must not hide a newer toolkit somewhere else.
+        for nvcc in "$(command -v nvcc || true)" "${CUDA_PATH:+$CUDA_PATH/bin/nvcc}" "$system_root/usr/local/cuda/bin/nvcc"; do
+            [ -x "$nvcc" ] && "$nvcc" --version | grep -Eq 'release 12\.([89]|[1-9][0-9])' || continue
+            toolkit=$(dirname "$(dirname "$(readlink -f "$nvcc")")")
+            set -- "$toolkit"/lib64/libcublas.so.*
+            [ -e "$1" ] || continue
+            export CUDA_PATH="$toolkit" PATH="$toolkit/bin:$PATH"
+            return 0
+        done
+        return 1
     else
         toolkit=${ROCM_PATH:-/opt/rocm}
-        [ -x "$toolkit/bin/hipcc" ] || return 1
+        [ -x "$toolkit/bin/hipcc" ] && grep -q '^7\.2\.' "$toolkit/.info/version" 2>/dev/null || return 1
         for library in hipblas hipblaslt rocblas rocrand hipcub; do
             [ -d "$toolkit/include/$library" ] || return 1
         done
@@ -440,6 +448,8 @@ choose_gpu_build() {
         wanted='ROCm 7.2 with hipblas-dev hipblaslt-dev rocblas-dev rocrand-dev hipcub-dev (https://rocm.docs.amd.com)'
     fi
     get_docker='install Docker with: curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker "$USER" (then log in again)'
+    ! command -v docker >/dev/null ||
+        get_docker='join the docker group to use the installed Docker: sudo usermod -aG docker "$USER" (then log in again)'
     if command -v docker >/dev/null && docker info >/dev/null 2>&1 </dev/null; then
         # The Docker image is Ubuntu 24.04: what it builds needs glibc 2.38 here.
         if [ -z "${number:-}" ] || [ "$number" -ge 2038 ]; then method=docker; return; fi
@@ -653,15 +663,17 @@ rust_tools() {
 docker_build() {
     image=$cuda_image
     [ "$backend" = cuda ] || image=$rocm_image
-    # The container runs as root: give the files back, or a later run could not update them. A rootless Docker
-    # already maps them to this user.
-    owner="$(id -u):$(id -g)"
-    if docker info -f '{{.SecurityOptions}}' 2>/dev/null </dev/null | grep -q rootless; then owner=0:0; fi
     say building "in Docker image ${image%@*} (several GB on the first run)"
     # Without the images' own entry point, which greets with a warning that the build sees no GPU.
+    # The container runs as root, so it gives the files back to the owner /src has inside it: plain, rootless and
+    # Desktop Docker each map users differently. It removes the last build's output ($4), which is still root's if
+    # that container was killed. The build runs beside the first shell, so that Ctrl-C ends all of it at once:
+    # passing the signal on is not enough, apt-get swallows it while it unpacks and the script would carry on.
     docker run --rm --init -v "$sources:/src" -w /src -e MULTIMODAL_BACKEND="$backend" \
-        -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS -e OWNER="$owner" --entrypoint bash "$image" \
-        -c 'trap "chown -R $OWNER /src" EXIT; bash tools/release_gpu_container.sh "$@"' build "$@" </dev/null
+        -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS -e MULTIMODAL_ROCM_GFX --entrypoint bash "$image" \
+        -c 'o=$(stat -c %u:%g /src); trap "chown -R $o /src" EXIT
+            trap "kill -TERM -1; sleep 2; kill -KILL -1; exit 130" INT TERM
+            rm -rf "$4"; bash tools/release_gpu_container.sh "$@" & wait $!' build "$@" </dev/null
 }
 
 build_release() {
@@ -676,7 +688,9 @@ build_release() {
     check_machine
     say building "$only for $platform $backend from $ref; sources and build files go to $build_dir"
     fetch_sources
-    # A name this computer cannot run stops here, before any build tool is installed.
+    # A name this computer cannot run stops here, before any build tool is installed. Some AMD precisions run on a
+    # few GPU architectures only, so the name check is told which are here.
+    [ "$backend" != rocm ] || export MULTIMODAL_ROCM_GFX="$(amd_targets | tr '\n' ' ')"
     engines=
     if command -v python3 >/dev/null; then check_engines; fi
     if [ "$method" = native ]; then
@@ -692,7 +706,7 @@ build_release() {
         *) tag=$(printf '%s' "$ref" | tr -c 'a-zA-Z0-9._+' '-')-$commit ;;
     esac
     output=build/only-package
-    rm -rf "${sources:?}/$output"
+    [ "$method" = docker ] || rm -rf "${sources:?}/$output"
     set -- "$tag" "$platform" "$backend" "$output" --only "$only" --quick-archive
     if [ "$method" = docker ]; then
         docker_build "$@"
@@ -831,4 +845,4 @@ if [ -n "$only" ]; then
 fi
 }
 
-main "$@"
+{ main "$@"; }

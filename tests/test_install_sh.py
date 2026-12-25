@@ -105,7 +105,8 @@ class InstallTest(unittest.TestCase):
             '[ "$1" = --list ] && printf "build-essential\\nzlib1g-dev\\n" && exit 0\necho ran >> "$RELEASES/deps.log"\n')
         # The name check, which refuses the name "nope".
         (releases / "tools/package_release.py").write_text(
-            'import sys\nnames = sys.argv[sys.argv.index("--only") + 1]\n'
+            'import os, sys\nnames = sys.argv[sys.argv.index("--only") + 1]\n'
+            'open(os.environ["RELEASES"] + "/gfx", "w").write(os.environ.get("MULTIMODAL_ROCM_GFX", ""))\n'
             'sys.exit("error: unknown runner or model nope") if "nope" in names else print(names.replace(",", ", "))\n')
         (root / "stubs").mkdir(exist_ok=True)
         for name, body in {**STUBS, **BUILD_STUBS, **stubs}.items():
@@ -218,7 +219,9 @@ class InstallTest(unittest.TestCase):
                 result = self.build(root, "--only", "kokoro", *options, system=none)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(f"needs Docker or {wanted}", result.stderr)
-                self.assertIn("get.docker.com", result.stderr)
+                # Docker is here already: joining its group is the step, not another install.
+                self.assertIn("join the docker group", result.stderr)
+                self.assertNotIn("get.docker.com", result.stderr)
                 self.assertIn("--backend cpu", result.stderr)
             self.assertFalse((root / "build-inputs/build.log").exists())
 
@@ -375,6 +378,54 @@ tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
 
     @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
                          "the x86-64 branch reads the real CPU flags")
+    def test_only_takes_a_newer_cuda_toolkit_past_an_old_nvcc_on_path(self):
+        for name, system in (("cuda", {"CUDA_PATH": "cuda"}), ("system/usr/local/cuda", {})):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                toolkit = root / name
+                (toolkit / "bin").mkdir(parents=True)
+                (toolkit / "lib64").mkdir()
+                (toolkit / "lib64/libcublas.so.12").touch()
+                (toolkit / "bin/nvcc").write_text("#!/bin/sh\necho 'release 12.8'\n")
+                (toolkit / "bin/nvcc").chmod(0o755)
+                system = {"ARCH": "x86_64", **{key: str(root / value) for key, value in system.items()}}
+                stubs = {"nvcc": "echo 'release 12.0'", "docker": "exit 1"}
+                result = self.build(root, "--only", "kokoro", system=system, stubs=stubs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_only_for_rocm_needs_the_toolkit_version_it_asks_for(self):
+        for version, code in (("6.4.0-100", 2), ("7.2.4-93", 0)):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                node = root / "system/sys/class/kfd/kfd/topology/nodes/1"
+                node.mkdir(parents=True)
+                (node / "properties").write_text("gfx_target_version 110000\n")
+                toolkit = root / "rocm"
+                for folder in ("bin", ".info", *(f"include/{name}" for name in
+                                                 ("hipblas", "hipblaslt", "rocblas", "rocrand", "hipcub"))):
+                    (toolkit / folder).mkdir(parents=True)
+                (toolkit / "bin/hipcc").write_text("#!/bin/sh\n")
+                (toolkit / "bin/hipcc").chmod(0o755)
+                (toolkit / ".info/version").write_text(version + "\n")
+                result = self.build(root, "--only", "kokoro", "--backend", "rocm",
+                                    system={"ARCH": "x86_64", "ROCM_PATH": str(toolkit)}, stubs={"docker": "exit 1"})
+                self.assertEqual(result.returncode, code, (version, result.stderr))
+                if not code:  # the name check is told which AMD GPUs are here
+                    self.assertEqual((root / "build-inputs/gfx").read_text().split(), ["gfx1100"])
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root owns /usr")
+    def test_only_refuses_another_users_build_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.build(root, "--only", "kokoro", system={"MULTIMODAL_BUILD_DIR": "/usr"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("/usr belongs to another user", result.stderr)
+            self.assertFalse((root / "build-inputs/fetch.log").exists())
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
     def test_only_counts_dockers_own_disk(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -394,12 +445,15 @@ esac"""}
     def test_a_download_cut_short_runs_nothing(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            lines = INSTALLER.read_text().splitlines(keepends=True)
-            self.assertEqual(lines[-1], 'main "$@"\n')
+            script = INSTALLER.read_text()
+            lines = script.splitlines(keepends=True)
+            self.assertEqual(lines[-1], '{ main "$@"; }\n')
             cut = root / "cut.sh"
-            cuts = sorted({len(lines) - 1, len(lines) - 2, *range(5, len(lines), 9)})
-            for end in cuts:
-                cut.write_text("".join(lines[:end]))
+            # Every ninth line, and every byte of the last one: a bare `main` there would install the release package.
+            ends = [len("".join(lines[:count])) for count in range(5, len(lines), 9)]
+            ends += range(len(script) - len(lines[-1]), len(script) - 1)
+            for end in ends:
+                cut.write_text(script[:end])
                 self.build(root, "--only", "kokoro", script=cut)
                 self.assertFalse((root / "build-inputs/fetch.log").exists(), end)
                 self.assertFalse((root / "prefix").exists(), end)
