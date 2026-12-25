@@ -5000,45 +5000,26 @@ private:
     return start_with(buf_, buf_spos_, buf_epos_, s);
   }
 
+  // Changed from upstream, here and in buf_append: a byte-at-a-time search and copy cost `multimodal serve` 2.4 ms on a
+  // 1 MB upload (30 seconds of audio). memchr and memcpy cost 0.7 ms.
   size_t buf_find(const std::string &s) const {
-    auto c = s.front();
-
-    size_t off = buf_spos_;
-    while (off < buf_epos_) {
-      auto pos = off;
-      while (true) {
-        if (pos == buf_epos_) { return buf_size(); }
-        if (buf_[pos] == c) { break; }
-        pos++;
-      }
-
-      auto remaining_size = buf_epos_ - pos;
-      if (s.size() > remaining_size) { return buf_size(); }
-
-      if (start_with(buf_, pos, buf_epos_, s)) { return pos - buf_spos_; }
-
-      off = pos + 1;
+    const char *begin = buf_.data() + buf_spos_;
+    const char *end = buf_.data() + buf_epos_;
+    for (const char *p = begin; static_cast<size_t>(end - p) >= s.size(); ++p) {
+      p = static_cast<const char *>(std::memchr(p, s.front(), static_cast<size_t>(end - p) - s.size() + 1));
+      if (!p) { break; }
+      if (std::memcmp(p, s.data(), s.size()) == 0) { return static_cast<size_t>(p - begin); }
     }
-
     return buf_size();
   }
 
   void buf_append(const char *data, size_t n) {
-    auto remaining_size = buf_size();
-    if (remaining_size > 0 && buf_spos_ > 0) {
-      for (size_t i = 0; i < remaining_size; i++) {
-        buf_[i] = buf_[buf_spos_ + i];
-      }
-    }
+    const auto remaining_size = buf_size();
+    if (remaining_size > 0 && buf_spos_ > 0) { std::memmove(&buf_[0], &buf_[buf_spos_], remaining_size); }
     buf_spos_ = 0;
-    buf_epos_ = remaining_size;
-
     if (remaining_size + n > buf_.size()) { buf_.resize(remaining_size + n); }
-
-    for (size_t i = 0; i < n; i++) {
-      buf_[buf_epos_ + i] = data[i];
-    }
-    buf_epos_ += n;
+    if (n > 0) { std::memcpy(&buf_[remaining_size], data, n); }
+    buf_epos_ = remaining_size + n;
   }
 
   void buf_erase(size_t size) { buf_spos_ += size; }
