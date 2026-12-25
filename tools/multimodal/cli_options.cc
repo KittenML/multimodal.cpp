@@ -617,10 +617,13 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
-    // A model that this GPU is too old for runs on the CPU, if the CPU has the precision that was asked for.
-    if (model && result.backend != "cpu" && gpu_too_old(*model, build)) {
+    // The CPU takes what this GPU cannot run: a precision that has no version for it, or a model that it is too old for.
+    if (model && result.backend != "cpu") {
       const auto asked = model->precisions.find(tag.empty() ? default_precision(*model, "cpu") : std::string(tag));
-      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu")) result.backend = "cpu";
+      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu") &&
+          ((!tag.empty() && !contains(asked->second.backends, build)) || gpu_too_old(*model, build))) {
+        result.backend = "cpu";
+      }
     }
   } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
     result.backend = requested.substr(0, colon);

@@ -146,9 +146,12 @@ esac
                 "could not download '",
                 warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)",
             )
-            # With no --device, a model that the first GPU is too old for runs on the CPU, if the CPU has that precision.
-            for model, first_file in (("vieneu", "LICENSE"), ("vieneu:bf16", "")):
-                check(["pull", model], 3, f"could not download 'VieNeu-TTS-v3-Turbo-GGUF/{first_file}")
+            # With no --device, the CPU takes what the first GPU cannot run: a model that it is too old for, and a precision
+            # that only the CPU has (every GPU can run Parakeet, in its other precisions). Naming the GPU still refuses.
+            for model in ("vieneu", "vieneu:bf16", "vieneu:int8", "parakeet:bf16"):
+                check(["pull", model], 3, "could not download '")
+            label = "CUDA" if backend == "cuda" else "ROCm"
+            check(["pull", "parakeet:bf16", "--device", device], 2, f"parakeet:bf16 is not available on {label}")
         if backend == "rocm":
             for device in ("rocm:2", "rocm:3"):
                 check(["pull", "vieneu:bf16", "--device", device], 3, "could not download '")

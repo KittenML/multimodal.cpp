@@ -56,7 +56,7 @@ void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
 // tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
-// no --device on a GPU that is too old for the model, which leaves the model to the CPU.
+// no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked once.
 const std::vector<Choice>& device_choices();
