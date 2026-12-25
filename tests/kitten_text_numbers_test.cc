@@ -109,6 +109,8 @@ int main() {
        "A five million pounds-a-year deal. Between five million pounds-six million pounds. The five million pounds's gone."},
       {"Spend \xc2\xa3""10 M&S, take the \xc2\xa3""5 B-road.", "spend ten pounds m&s, take the five pounds b-road.",
        "Spend ten pounds M and S, take the five pounds B-road."},
+      {"\xc2\xa3""6 B-52 shots on the \xc2\xa3""5 M-25 toll.", "six pounds b fifty-two shots on the five pounds m twenty-five toll.",
+       "six pounds B-fifty-two shots on the five pounds M-twenty-five toll."},
       // The stop of "p.m." and "a.m." still ends a sentence.
       {"We close at 6 p.m. Tickets are \xc2\xa3""5.", "we close at six pm. tickets are five pounds.",
        "We close at six PM. Tickets are five pounds."},

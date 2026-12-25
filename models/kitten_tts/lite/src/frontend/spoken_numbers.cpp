@@ -262,9 +262,9 @@ string money(const string& s) {
     static const std::regex amount(
         "(\\$|\xc2\xa3|\xe2\x82\xac) ?"
         "(\\d{1,2}(?:,\\d{2}){1,6},\\d{3}(?!\\d)|\\d{1,3}(?:,\\d{3}){1,6}(?!\\d)|\\d{1,18})(?:\\.(\\d{1,18}))?"
-        // A lone letter is a scale only when attached: not "5 k-pop", "10 M&S" or "30 m" and a superscript 2.
+        // A lone letter is a scale when attached, or a capital one space off: not "5 k-pop", "6 B-52", "10 M&S" or "30 m2".
         "(?: ?([Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn|mn|tn)(?![A-Za-z0-9])|"
-        "((?: (?=[KMB](?!&|-[A-Za-z])))?[KkMmBb])(?![A-Za-z0-9]|\xc2[\xb2\xb3]))?");
+        "((?: (?=[KMB](?!&|-[A-Za-z0-9]|\x27[A-RT-Za-rt-z])))?[KkMmBb])(?![A-Za-z0-9]|\xc2[\xb2\xb3]))?");
     return rewrite(s, amount, [&](const std::smatch& m, size_t, size_t to) {
         if (alnum(at(s, to))) return m.str(0);
         const bool pound = m.str(1) == "\xc2\xa3", dollar = m.str(1) == "$";
