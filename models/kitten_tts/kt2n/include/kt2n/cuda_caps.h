@@ -12,7 +12,45 @@
 #include <mutex>
 #include <string>
 
+// The build's CUDA targets (KT2N_CUDA_ARCHS, set by cmake/Kt2nCuda.cmake) joined with '+', for every file, kernels
+// included: nvcc splits a -D value at commas. "" = not known.
+#ifndef KT2N_CUDA_ARCH_SET
+#define KT2N_CUDA_ARCH_SET ""
+#endif
+
 namespace kt2n::cuda {
+
+// Whether code built for `arch_list` (CMake CUDA architectures, comma separated, e.g. "61-real,75-real,80,86") runs
+// on SM major.minor: a cubin ("XY", "XY-real") runs on SM X.z for z >= Y; PTX ("XY", "XY-virtual") is compiled by
+// the driver for any SM >= X.Y; an arch-specific cubin ("90a-real") only on that SM. An empty list, or "all",
+// "all-major" or "native", is not checked (true). Items may also be separated by '+' (KT2N_CUDA_ARCH_SET). With
+// `min_sm`, only targets of at least that SM count.
+inline bool build_runs_on(const char* arch_list, int major, int minor, int min_sm = 0) {
+  if (arch_list == nullptr || *arch_list == '\0') return true;
+  const int sm = major * 10 + minor;
+  std::string list(arch_list);
+  size_t pos = 0;
+  while (pos <= list.size()) {
+    const size_t end = std::min(list.find_first_of(",+", pos), list.size());
+    const std::string item = list.substr(pos, end - pos);
+    pos = end + 1;
+    if (item.empty()) continue;
+    if (item == "all" || item == "all-major" || item == "native") return true;
+    size_t digits = 0;
+    while (digits < item.size() && item[digits] >= '0' && item[digits] <= '9') ++digits;
+    if (digits == 0) continue;
+    const int n = std::atoi(item.substr(0, digits).c_str());
+    if (n < min_sm) continue;
+    std::string rest = item.substr(digits);
+    const bool specific = !rest.empty() && (rest[0] == 'a' || rest[0] == 'f');
+    if (specific) rest = rest.substr(1);
+    const bool cubin = rest != "-virtual";
+    const bool ptx = rest != "-real" && !specific;
+    if (cubin && n / 10 == major && (specific ? n % 10 == minor : n % 10 <= minor)) return true;
+    if (ptx && n <= sm) return true;
+  }
+  return false;
+}
 
 #if defined(KT2N_PORTABLE)
 // Portable builds (KT2N_PORTABLE: always for HIP / AMD Radeon; optional on CUDA to run the AMD code paths on an
@@ -60,7 +98,10 @@ struct DeviceCaps {
   int minor = 0;
   int shared_bytes = 0;
   bool clusters = false;
-  bool pdl() const { return major >= 9; }
+  // False when this build has no kernels for SM 9.0 or newer that this GPU runs (a newer GPU then compiles the PTX of
+  // an older target): their cluster code and PDL waits are compiled out, so clusters and PDL stay off.
+  bool sm90_code = true;
+  bool pdl() const { return major >= 9 && sm90_code; }
   // Turing / Pascal (SM 7.5 / 6.1): kernels use the kt2n::compat paths and host dispatch must respect a
   // smaller opt-in shared memory. Gate every such fallback on legacy() so SM 8.0+ choices never change.
   // False when the query failed (major 0), so a failed query keeps the SM 8.0+ behaviour.
@@ -116,7 +157,8 @@ inline DeviceCaps device_caps(int device) {
 #endif
 #else
   DeviceCaps caps{prop.major, prop.minor, int(prop.sharedMemPerBlockOptin), false};
-  if (prop.major >= 9) {
+  caps.sm90_code = build_runs_on(KT2N_CUDA_ARCH_SET, prop.major, prop.minor, 90);
+  if (prop.major >= 9 && caps.sm90_code) {
     int supported = 0;
     if (cudaDeviceGetAttribute(&supported, cudaDevAttrClusterLaunch, device) == cudaSuccess)
       caps.clusters = supported != 0;
@@ -137,36 +179,6 @@ inline DeviceCaps current_caps() {
 }
 
 inline bool pdl_enabled(bool requested) { return requested && current_caps().pdl(); }
-
-// Whether code built for `arch_list` (CMake CUDA architectures, comma separated, e.g. "61-real,75-real,80,86") runs
-// on SM major.minor: a cubin ("XY", "XY-real") runs on SM X.z for z >= Y; PTX ("XY", "XY-virtual") is compiled by
-// the driver for any SM >= X.Y; an arch-specific cubin ("90a-real") only on that SM. An empty list, or "all",
-// "all-major" or "native", is not checked (true).
-inline bool build_runs_on(const char* arch_list, int major, int minor) {
-  if (arch_list == nullptr || *arch_list == '\0') return true;
-  const int sm = major * 10 + minor;
-  std::string list(arch_list);
-  size_t pos = 0;
-  while (pos <= list.size()) {
-    const size_t end = std::min(list.find(',', pos), list.size());
-    const std::string item = list.substr(pos, end - pos);
-    pos = end + 1;
-    if (item.empty()) continue;
-    if (item == "all" || item == "all-major" || item == "native") return true;
-    size_t digits = 0;
-    while (digits < item.size() && item[digits] >= '0' && item[digits] <= '9') ++digits;
-    if (digits == 0) continue;
-    const int n = std::atoi(item.substr(0, digits).c_str());
-    std::string rest = item.substr(digits);
-    const bool specific = !rest.empty() && (rest[0] == 'a' || rest[0] == 'f');
-    if (specific) rest = rest.substr(1);
-    const bool cubin = rest != "-virtual";
-    const bool ptx = rest != "-real" && !specific;
-    if (cubin && n / 10 == major && (specific ? n % 10 == minor : n % 10 <= minor)) return true;
-    if (ptx && n <= sm) return true;
-  }
-  return false;
-}
 
 // Create-time GPU check (host only, no kernel referenced): the native engine runs on SM 6.1, SM 7.5 and SM 8.0 or
 // newer, where the build has code for the GPU (build_runs_on). Returns 0 when supported; -1 with "this GPU (SM x.y)

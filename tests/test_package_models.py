@@ -441,8 +441,6 @@ GAPS = {
 
     ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
 
-    ("windows-x64-cuda", "kitten-tts-2-gguf", "ternary"),
-
     ("windows-x64-cuda", "ltx-2.5-dev", "f32"),
     ("windows-x64-cuda", "ltx-2.5-dev", "bf16"),
     ("windows-x64-cuda", "ltx-2.5-dev", "f16"),

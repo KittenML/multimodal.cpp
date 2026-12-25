@@ -113,6 +113,17 @@ esac
                   "vieneu:bf16 requires CUDA compute capability 8.9+; cuda:0 has 7.5",
                   "try vieneu:int8 --device cpu")
             check(["run", "vieneu", "--device", "cuda:1"], 1, "vieneu-v3-turbo needs text to speak")
+            # A platform default tested up to some GPU gives way to the general default on a newer one.
+            model_path = catalog / "kitten-tts-2-gguf.json"
+            model = json.loads(model_path.read_text())
+            ternary = model["precisions"]["ternary"]
+            for newest, expected in (([8, 9], "KittenTTS-2-GGUF/ternary/"), ([8, 6], "kitten-tts-2-q8_0.gguf")):
+                ternary["cuda_default_max_compute_capability_by_platform"] = {"linux-x86_64": newest}
+                (scoped_catalog / model_path.name).write_text(json.dumps(model))
+                result = subprocess.run([binary, "pull", "kitten-tts-2-gguf", "--device", "cuda:1"],
+                                        env=dict(env, MULTIMODAL_HOME=str(root / "ceiling-cache")),
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+                assert expected in result.stderr, (newest, result)
             env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
         elif backend == "rocm":
             check(

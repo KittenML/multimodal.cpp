@@ -164,6 +164,9 @@ if(KT2N_HAVE_CUDA)
   # define on the host-only engine.cc so no kernel object is linked in for it.
   string(REPLACE ";" "," _kt2n_arch_csv "${KT2N_CUDA_ARCHS}")
   set_property(SOURCE src/engine/engine.cc APPEND PROPERTY COMPILE_DEFINITIONS "KT2N_CUDA_ARCH_LIST=\"${_kt2n_arch_csv}\"")
+  # device_caps (cuda_caps.h) needs it in the kernel files too, where nvcc would split a comma list.
+  string(REPLACE ";" "+" _kt2n_arch_set "${KT2N_CUDA_ARCHS}")
+  add_compile_definitions("KT2N_CUDA_ARCH_SET=\"${_kt2n_arch_set}\"")
 
   foreach(_var IN ITEMS CMAKE_CUDA_FLAGS CMAKE_CUDA_FLAGS_RELEASE CMAKE_CUDA_FLAGS_RELWITHDEBINFO
                         CMAKE_CUDA_FLAGS_DEBUG CMAKE_CUDA_FLAGS_MINSIZEREL)
