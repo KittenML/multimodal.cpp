@@ -217,7 +217,7 @@ For a voice assistant, add `"vad":true` to the session. The server then finds th
 
 ### OpenAI Realtime transcription
 
-`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. To try it with a recording `speech.wav`, start `multimodal serve`, save the script below as `transcribe.py`, and run:
+`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. To try it with a recording `speech.wav`, start `multimodal serve`, save the script below as `transcribe.py`, and run the commands below. They need `ffmpeg`, and on Ubuntu `python3-venv` (`sudo apt install ffmpeg python3-venv`).
 
 ```sh
 multimodal pull whisper-turbo

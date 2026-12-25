@@ -86,6 +86,19 @@
 #define CPPHTTPLIB_HEADER_MAX_LENGTH 8192
 #endif
 
+// Added to upstream: the most that one line, or all header lines of a message
+// together, may hold. `multimodal serve` always gave a request's headers this.
+#ifndef CPPHTTPLIB_HEADERS_MAX_LENGTH
+#define CPPHTTPLIB_HEADERS_MAX_LENGTH 262144
+#endif
+
+// Added to upstream: GCC's std::regex matches by recursion, about 330 bytes of
+// stack a character. Where our programs use it on text from outside, longer
+// text does not match.
+#ifndef CPPHTTPLIB_REGEX_MAX_LENGTH
+#define CPPHTTPLIB_REGEX_MAX_LENGTH 1024
+#endif
+
 #ifndef CPPHTTPLIB_REDIRECT_MAX_COUNT
 #define CPPHTTPLIB_REDIRECT_MAX_COUNT 20
 #endif
@@ -2895,6 +2908,7 @@ inline bool stream_line_reader::getline() {
 #endif
 
   for (size_t i = 0;; i++) {
+    if (i >= CPPHTTPLIB_HEADERS_MAX_LENGTH) { return false; }
     char byte;
     auto n = strm_.read(&byte, 1);
 
@@ -4174,9 +4188,12 @@ inline bool read_headers(Stream &strm, Headers &headers) {
   const auto bufsiz = 2048;
   char buf[bufsiz];
   stream_line_reader line_reader(strm, buf, bufsiz);
+  size_t total = 0;
 
   for (;;) {
     if (!line_reader.getline()) { return false; }
+    total += line_reader.size();
+    if (total > CPPHTTPLIB_HEADERS_MAX_LENGTH) { return false; }
 
     // Check if the line ends with CRLF.
     auto line_terminator_len = 2;
@@ -4206,6 +4223,34 @@ inline bool read_headers(Stream &strm, Headers &headers) {
     }
   }
 
+  return true;
+}
+
+// Added to upstream: reads "HTTP/1.x SP 3DIGIT [SP reason] CRLF", as long as a
+// header line may be, without std::regex.
+inline bool parse_status_line(const char *line, size_t size, Response &res) {
+  if (size > CPPHTTPLIB_HEADER_MAX_LENGTH) { return false; }
+  std::string s(line, size);
+  if (s.empty() || s.back() != '\n') { return false; }
+  s.pop_back();
+  if (!s.empty() && s.back() == '\r') {
+    s.pop_back();
+  } else {
+#ifndef CPPHTTPLIB_ALLOW_LF_AS_LINE_TERMINATOR
+    return false;
+#endif
+  }
+
+  const auto is_digit = [&](size_t i) { return '0' <= s[i] && s[i] <= '9'; };
+  if (s.size() < 12 || s.compare(0, 7, "HTTP/1.") != 0 ||
+      (s[7] != '0' && s[7] != '1') || s[8] != ' ' || !is_digit(9) ||
+      !is_digit(10) || !is_digit(11) || (s.size() > 12 && s[12] != ' ') ||
+      s.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
+    return false;
+  }
+  res.version = s.substr(0, 8);
+  res.status = std::stoi(s.substr(9, 3));
+  res.reason = s.size() > 13 ? s.substr(13) : std::string();
   return true;
 }
 
@@ -4303,10 +4348,16 @@ inline bool read_content_chunked(Stream &strm, T &x,
   //
   // According to the reference code in RFC 9112, cpp-htpplib now allows
   // chuncked transfer coding data without the final CRLF.
-  if (!line_reader.getline()) { return true; }
+  //
+  // Changed from upstream: a line that has begun and cannot be read, such as
+  // one over the size limit, is an error and not a missing CRLF.
+  if (!line_reader.getline()) { return line_reader.size() == 0; }
 
+  size_t total = 0;
   while (strcmp(line_reader.ptr(), "\r\n") != 0) {
     if (line_reader.size() > CPPHTTPLIB_HEADER_MAX_LENGTH) { return false; }
+    total += line_reader.size();
+    if (total > CPPHTTPLIB_HEADERS_MAX_LENGTH) { return false; }
 
     // Exclude line terminator
     constexpr auto line_terminator_len = 2;
@@ -4725,7 +4776,9 @@ inline bool parse_multipart_boundary(const std::string &content_type,
   auto end = content_type.find(';', pos);
   auto beg = pos + strlen(boundary_keyword);
   boundary = trim_double_quotes_copy(content_type.substr(beg, end - beg));
-  return !boundary.empty();
+  // Changed from upstream: RFC 2046 allows a boundary 70 characters. The search
+  // for a very long one is slow.
+  return !boundary.empty() && boundary.size() <= 70;
 }
 
 inline void parse_disposition_params(const std::string &s, Params &params) {
@@ -4862,20 +4915,23 @@ public:
             return false;
           }
 
+          // Changed from upstream, as its 0.37.0 does: these headers are read
+          // without std::regex. GCC's matches by recursion, so a long line could
+          // use up the thread's stack and end the process (CVE-2026-29076).
           static const std::string header_content_type = "Content-Type:";
+          static const std::string header_disposition = "Content-Disposition:";
+          static const std::string form_data = "form-data;";
 
           if (start_with_case_ignore(header, header_content_type)) {
             file_.content_type =
                 trim_copy(header.substr(header_content_type.size()));
-          } else {
-            static const std::regex re_content_disposition(
-                R"~(^Content-Disposition:\s*form-data;\s*(.*)$)~",
-                std::regex_constants::icase);
-
-            std::smatch m;
-            if (std::regex_match(header, m, re_content_disposition)) {
+          } else if (start_with_case_ignore(header, header_disposition)) {
+            const auto disposition =
+                trim_copy(header.substr(header_disposition.size()));
+            if (start_with_case_ignore(disposition, form_data)) {
               Params params;
-              parse_disposition_params(m[1], params);
+              parse_disposition_params(disposition.substr(form_data.size()),
+                                       params);
 
               auto it = params.find("name");
               if (it != params.end()) {
@@ -4891,12 +4947,12 @@ public:
               it = params.find("filename*");
               if (it != params.end()) {
                 // Only allow UTF-8 enconnding...
-                static const std::regex re_rfc5987_encoding(
-                    R"~(^UTF-8''(.+?)$)~", std::regex_constants::icase);
-
-                std::smatch m2;
-                if (std::regex_match(it->second, m2, re_rfc5987_encoding)) {
-                  file_.filename = decode_url(m2[1], false); // override...
+                static const std::string utf8 = "UTF-8''";
+                const auto &value = it->second;
+                if (value.size() > utf8.size() &&
+                    start_with_case_ignore(value, utf8)) {
+                  file_.filename =
+                      decode_url(value.substr(utf8.size()), false); // override...
                 } else {
                   is_valid_ = false;
                   return false;
@@ -4906,6 +4962,8 @@ public:
           }
           buf_erase(pos + crlf_.size());
           pos = buf_find(crlf_);
+          // Changed from upstream, which limits only the first line of a read.
+          if (pos > CPPHTTPLIB_HEADER_MAX_LENGTH) { return false; }
         }
         if (state_ != 3) { return true; }
         break;
@@ -6064,7 +6122,8 @@ inline bool PathParamsMatcher::match(Request &request) const {
 
 inline bool RegexMatcher::match(Request &request) const {
   request.path_params.clear();
-  return std::regex_match(request.path, request.matches, regex_);
+  return request.path.size() <= CPPHTTPLIB_REGEX_MAX_LENGTH &&
+         std::regex_match(request.path, request.matches, regex_);
 }
 
 } // namespace detail
@@ -7372,29 +7431,19 @@ inline bool ClientImpl::read_response_line(Stream &strm, const Request &req,
 
   if (!line_reader.getline()) { return false; }
 
-#ifdef CPPHTTPLIB_ALLOW_LF_AS_LINE_TERMINATOR
-  const static std::regex re("(HTTP/1\\.[01]) (\\d{3})(?: (.*?))?\r?\n");
-#else
-  const static std::regex re("(HTTP/1\\.[01]) (\\d{3})(?: (.*?))?\r\n");
-#endif
-
-  std::cmatch m;
-  if (!std::regex_match(line_reader.ptr(), m, re)) {
+  if (!detail::parse_status_line(line_reader.ptr(), line_reader.size(), res)) {
     return req.method == "CONNECT";
   }
-  res.version = std::string(m[1]);
-  res.status = std::stoi(std::string(m[2]));
-  res.reason = std::string(m[3]);
 
   // Ignore '100 Continue'
   while (res.status == StatusCode::Continue_100) {
     if (!line_reader.getline()) { return false; } // CRLF
     if (!line_reader.getline()) { return false; } // next response line
 
-    if (!std::regex_match(line_reader.ptr(), m, re)) { return false; }
-    res.version = std::string(m[1]);
-    res.status = std::stoi(std::string(m[2]));
-    res.reason = std::string(m[3]);
+    if (!detail::parse_status_line(line_reader.ptr(), line_reader.size(),
+                                   res)) {
+      return false;
+    }
   }
 
   return true;
@@ -9656,7 +9705,8 @@ inline Client::Client(const std::string &scheme_host_port,
       R"((?:([a-z]+):\/\/)?(?:\[([a-fA-F\d:]+)\]|([^:/?#]+))(?::(\d+))?)");
 
   std::smatch m;
-  if (std::regex_match(scheme_host_port, m, re)) {
+  if (scheme_host_port.size() <= CPPHTTPLIB_REGEX_MAX_LENGTH &&
+      std::regex_match(scheme_host_port, m, re)) {
     auto scheme = m[1].str();
 
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
