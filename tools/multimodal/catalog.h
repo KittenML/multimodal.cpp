@@ -122,6 +122,10 @@ void set_threads(json& model_config, int threads);
 std::string validate_request(const Model&, const json& params, const json& inputs,
                              std::string_view task);
 
+// Whether an installation whose GPU backend is `build` can run the precision: a package carries runners for that backend
+// and for the CPU only, though a runner of the same name serves several backends.
+bool runs_on_build(const Precision&, std::string_view build,
+                   const std::function<bool(const std::string& runner, const std::string& backend)>& installed);
 // Pulled entries may be model IDs or model:precision pairs.
 std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {}, bool show_all = false,
                         const std::function<bool(const Precision&)>& runnable = {});

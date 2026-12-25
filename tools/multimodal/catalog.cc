@@ -787,6 +787,13 @@ std::string validate_request(const Model& model, const json& params, const json&
   return {};
 }
 
+bool runs_on_build(const Precision& precision, std::string_view build,
+                   const std::function<bool(const std::string& runner, const std::string& backend)>& installed) {
+  return std::any_of(precision.backends.begin(), precision.backends.end(), [&](const std::string& backend) {
+    return (backend == build || backend == "cpu") && installed(precision.runner, backend);
+  });
+}
+
 std::string render_list(const Catalog& catalog, const std::vector<std::string>& pulled, bool show_all,
                         const std::function<bool(const Precision&)>& runnable) {
   std::map<std::string, std::vector<std::string>> installed;

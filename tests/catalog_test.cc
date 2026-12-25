@@ -6,9 +6,29 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 
 using mm::json;
+
+// The BACKENDS column of `show`.
+static std::set<std::string> shown_backends(const std::string& show) {
+  std::set<std::string> found;
+  std::istringstream lines(show);
+  std::string line;
+  while (std::getline(lines, line) && line != "PRECISIONS") {}
+  std::getline(lines, line);
+  const auto from = line.find("BACKENDS"), to = line.find("DEFAULT ON");
+  while (std::getline(lines, line) && !line.empty()) {
+    std::istringstream names(line.substr(from, to - from));
+    for (std::string name; names >> name;) {
+      if (name.ends_with(',')) name.pop_back();
+      found.insert(name);
+    }
+  }
+  return found;
+}
 
 static void require(bool condition, std::string_view message) {
   if (!condition) throw std::runtime_error(std::string(message));
@@ -535,6 +555,27 @@ int main(int argc, char** argv) {
                 mm::render_list(catalog, {"kokoro:f32"}, false, only_bf16).find("pulled, cannot run here") !=
                     std::string::npos,
             "a pulled precision without a runner should say that it cannot run");
+    // `list --all` and `show` agree: on every platform and package a model is available exactly when `show` names a
+    // precision for that package's GPU backend or the CPU, even where every runner is installed.
+    for (const auto* platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "android-arm64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const std::string build : {"cuda", "rocm", "metal", "cpu"}) {
+        const auto rows = "\n" + mm::render_list(there, {}, true, [&](const mm::Precision& precision) {
+          return mm::runs_on_build(precision, build, [](const std::string&, const std::string&) { return true; });
+        });
+        for (const auto* model : there.all()) {
+          const auto shown = shown_backends(mm::render_show(*model));
+          const auto row = rows.find("\n" + model->id + " ");
+          require(row != std::string::npos, "list --all is missing " + model->id);
+          const auto text = rows.substr(row + 1, rows.find('\n', row + 1) - row - 1);
+          require(text.ends_with("other platforms") != (shown.contains(build) || shown.contains("cpu")),
+                  "list and show disagree on " + model->id + " for the " + build + " package on " + platform);
+        }
+      }
+    }
+
     const auto list = mm::render_list(catalog, {}, true);
     const auto show = mm::render_show(ltx);
     require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");

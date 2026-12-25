@@ -194,13 +194,6 @@ std::string device_name(std::string_view backend) {
   return "CPU";
 }
 
-std::string build_backend() {
-#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for a GPU package
-  if (const char* value = std::getenv("MULTIMODAL_TEST_BACKEND")) return value;
-#endif
-  return MM_BUILD_BACKEND;
-}
-
 std::string command_output(std::string command) {
 #ifdef _WIN32
   command += " 2>NUL";
@@ -497,6 +490,13 @@ std::string hardware_name(const Device& device) {
 }
 
 }  // namespace
+
+std::string build_backend() {
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for a GPU package
+  if (const char* value = std::getenv("MULTIMODAL_TEST_BACKEND")) return value;
+#endif
+  return MM_BUILD_BACKEND;
+}
 
 CliOptions parse_cli(int argc, char** argv) {
   CliOptions options;

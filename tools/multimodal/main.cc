@@ -292,8 +292,9 @@ void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path
     }
   }
   const auto runnable = [&](const Precision& precision) {
-    return phone || std::any_of(precision.backends.begin(), precision.backends.end(),
-                                [&](const auto& backend) { return runner_installed(precision.runner, backend); });
+    return phone || runs_on_build(precision, build_backend(), [](const std::string& runner, const std::string& backend) {
+             return runner_installed(runner, backend);
+           });
   };
   if (options.json) std::cout << json{{"models", std::move(models)}}.dump() << '\n';
   else std::cout << render_list(catalog, pulled, options.all, runnable);

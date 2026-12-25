@@ -56,6 +56,8 @@ void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
 // tag (a requested precision) only matters for --device iphone, which uses the phone's CPU for CPU-only precisions.
+// The GPU backend of this build ("cpu" without one).
+std::string build_backend();
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked once.
 const std::vector<Choice>& device_choices();
