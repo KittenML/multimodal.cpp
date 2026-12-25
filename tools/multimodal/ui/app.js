@@ -421,6 +421,7 @@ const playing = take => live.take === take ? live.ctx.state === "running" : now.
 async function loadSound(take) { // false when the sound is gone
   if (now.take === take) return true;
   const last = now.take, sound = await soundOf(take).catch(() => null);
+  if (now.take === take) return true; // another call put it in meanwhile: loading it again would stop its start
   if (!sound) { note("This sound is no longer in the browser."); return false; }
   audio.pause();
   URL.revokeObjectURL(now.url);
@@ -450,7 +451,8 @@ async function handOver() {
     if (live.take === take) audio.currentTime = 0; // the pieces play on, and the player shows the start when they end
     return;
   }
-  if (live.take === take) endLive(); else audio.pause();
+  // None live: an earlier call for this take has handed over already, and the file is the sound now.
+  if (live.take === take) endLive(); else if (live.take) audio.pause();
 }
 function toggle(take) {
   // Resuming a finished result that is still in pieces: this press can start the file that could not start by itself.
