@@ -4,6 +4,7 @@
 
 #include "../cohere_asr/pack_file.h"
 #include "gelu.h"
+#include "gemm_bf16.h"
 
 #include "vc/cpu/kernels.h"
 
@@ -39,6 +40,7 @@ struct Packed {
 struct Linear {
   ggml_tensor *w, *b;  // b is null for the biasless projections
   const Packed* cpu = nullptr;
+  const mm_diar::Bf16B* cpu16 = nullptr;
 };
 struct Layer {
   Norm attn_norm, ffn_norm;
@@ -63,6 +65,16 @@ void linear_task(ggml_tensor* dst, int ith, int nth, void* data) {
   }
 }
 
+// One thread's share of a BF16 matmul node on the CPU.
+void bf16_task(ggml_tensor* dst, int ith, int nth, void* data) {
+#ifdef MM_BF16_TARGET
+  const ggml_tensor *x = dst->src[0], *residual = dst->src[1];
+  mm_diar::gemm_bf16(static_cast<const float*>(x->data), *static_cast<const mm_diar::Bf16B*>(data),
+                     static_cast<float*>(dst->data), static_cast<int>(x->ne[1]),
+                     residual ? static_cast<const float*>(residual->data) : nullptr, ith, nth);
+#endif
+}
+
 // One thread's share of a CPU GELU node.
 void gelu_task(ggml_tensor* dst, const ggml_tensor* src, int ith, int nth, void*) {
   const int64_t n = ggml_nelements(src), begin = n * ith / nth, end = n * (ith + 1) / nth;
@@ -76,6 +88,7 @@ struct Model::Weights {
   Norm input_norm, norm;
   std::array<Layer, kLayers> layers;
   std::deque<Packed> packed;  // a deque: Linear::cpu points into it
+  std::deque<mm_diar::Bf16B> packed16;
 };
 
 Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t backend)
@@ -158,6 +171,14 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
       // weights. Other precisions, and x86 without AVX2, stay on ggml.
       if (vc::platform::best_isa() != vc::platform::Isa::kScalar) {
         const auto pack = [&](Linear& l, int in, int out) {
+#ifdef MM_BF16_TARGET
+          if (l.w->type == GGML_TYPE_BF16 && mm_diar::bf16_gemm_runs()) {
+            l.cpu16 = &w_->packed16.emplace_back(mm_diar::pack_bf16(
+                static_cast<const uint16_t*>(l.w->data), in, out,
+                l.b ? static_cast<const float*>(l.b->data) : nullptr));
+            pack_->release(l.w->data, ggml_nbytes(l.w));
+          }
+#endif
           if (l.w->type != GGML_TYPE_F32) return;
           l.cpu = &w_->packed.emplace_back(
               Packed{vc::cpu::pack_b_nr(static_cast<const float*>(l.w->data), in, out, in, true, 16),
@@ -228,6 +249,11 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
   const bool cuda = reg == "CUDA", rocm = reg == "ROCm";
 
   const auto linear = [&](const Linear& l, ggml_tensor* x, ggml_tensor* residual = nullptr) {
+    if (l.cpu16) {
+      ggml_tensor* args[] = {x, residual};
+      return ggml_custom_4d(c, GGML_TYPE_F32, l.cpu16->N, x->ne[1], 1, 1, args, residual ? 2 : 1, bf16_task,
+                            GGML_N_TASKS_MAX, const_cast<mm_diar::Bf16B*>(l.cpu16));
+    }
     if (l.cpu) {
       ggml_tensor* args[] = {x, residual};
       return ggml_custom_4d(c, GGML_TYPE_F32, l.cpu->b.N, x->ne[1], 1, 1, args, residual ? 2 : 1, linear_task,
