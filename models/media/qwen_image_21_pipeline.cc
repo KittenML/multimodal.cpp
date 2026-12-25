@@ -367,6 +367,7 @@ class TextEncoder {
   void keep_resident(size_t reserve, size_t most) {
     if (!ring_ || !most) return;
     const auto lock = turn_.own();
+    if (shared_ || !resident_.empty()) return;
     size_t layer_bytes = 0, free = 0, total = 0;
     for (const auto* source : sources_.front()) layer_bytes += source->bytes;
     ggml_backend_dev_memory(ggml_backend_get_device(text_device_), &free, &total);
@@ -411,6 +412,14 @@ class TextEncoder {
     resident_context_.reset();
     return true;
   }
+
+  // Another model is on the device, or has gone. The resident layers go back, and none are kept while it is there.
+  void share_device(bool shared) {
+    if (!ring_) return;
+    shared_ = shared;
+    if (shared) release_resident();  // waits for a prompt that is being encoded
+  }
+  bool shared() const { return shared_; }
 
   ~TextEncoder() {
     stop_ = true;
@@ -860,7 +869,7 @@ class TextEncoder {
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
   mutable std::unique_ptr<VisionWeights> vision_;
-  std::atomic<bool> stop_{false}, mapped_{false};
+  std::atomic<bool> stop_{false}, mapped_{false}, shared_{false};
   std::thread populate_;
 };
 
@@ -924,11 +933,12 @@ struct QwenImage21Pipeline::Model {
 
   // The resident layers are for text-to-image: the first such request keeps them, so a server that only edits never holds
   // them. An edit needs their room, and WSL2 pages rather than refusing it, so an edit frees them first; the next
-  // text-to-image request keeps them again.
+  // text-to-image request keeps them again. None are kept while another model is on the device.
   void place_text(bool edit) {
+    if (!text_layers) return;
     if (edit) {
       if (text.release_resident()) text_dropped = true;
-    } else if (text_layers && std::exchange(text_dropped, false)) {
+    } else if (!text.shared() && text_dropped.exchange(false)) {
       if (memory) memory->release();  // an edit's buffers are larger than this request needs
       text.keep_resident(kTextReserve, text_layers);
     }
@@ -1494,7 +1504,8 @@ struct QwenImage21Pipeline::Model {
   QwenImage21Vae vae;
   // Set for requests up to 256x256: their staged VAE stays on the device after the decode (631 MiB, 50 ms to upload again).
   mutable std::shared_ptr<void> held_vae;
-  bool text_dropped = true;  // the next text-to-image request keeps the resident layers: none yet, or an edit freed them
+  // The next text-to-image request keeps the resident layers: none yet, or an edit or another model freed them.
+  std::atomic<bool> text_dropped{true};
   size_t text_layers = 0;  // the most encoder layers to keep on the device
   mutable bool hold_vae = false;
   bool float_denoise_inputs;
@@ -1539,6 +1550,12 @@ int QwenImage21Pipeline::stream_denoise_blocks(int count) {
     std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"no room to keep more "
                          "transformer blocks on the device\"}\n");
   return transformer.staged_blocks();
+}
+
+void QwenImage21Pipeline::share_device(bool shared) {
+  if (!model_->text_layers) return;  // no lock to wait for
+  model_->text.share_device(shared);
+  model_->text_dropped = true;
 }
 
 QwenImage21Prompt QwenImage21Pipeline::prepare(std::string_view prompt, std::optional<std::string_view> negative_prompt,

@@ -65,6 +65,9 @@ class QwenImage21Pipeline {
   // How many of the streamed denoising blocks the next requests stream; the others stay on the device until another call.
   // Streams all of them when the device has no room for that. Frees the memory kept from the last request. Returns the number.
   int stream_denoise_blocks(int count);
+  // Another model is on the device, or has gone: the text encoder layers kept there go back, or may be kept again. From
+  // another thread, also during generate().
+  void share_device(bool shared);
 
   // sigmas, before the resolution shift (if shift_sigmas), replace the even schedule of `steps` steps; empty keeps it.
   // No setting has a default, so that a call that forgets a setting does not compile.
