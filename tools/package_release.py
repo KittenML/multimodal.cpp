@@ -788,8 +788,9 @@ def package(args):
                                                       with_espeak=needs_espeak(runners))
         elif args.runners is not None:
             # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
+            # On Windows that links vcpkg's FFmpeg.
             ffmpeg = None
-            if any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
+            if os.name != "nt" and any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
                 print("  runtimes       preparing LGPL FFmpeg for the video runner", flush=True)
                 ffmpeg = prepare_runtimes(runtime_sources, stage / ".runtime", run, env, log)
                 shutil.rmtree(stage / ".runtime")

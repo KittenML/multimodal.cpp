@@ -501,16 +501,26 @@ if [[ $windows == 1 ]]; then
     find "$build/bin" -name edgedit.dll -exec cp {} "$prefix/bin/" \;
     find "$build/lib" -name edgedit.lib -exec cp {} "$prefix/lib/" \;
     test -f "$prefix/bin/edgedit.dll" -a -f "$prefix/lib/edgedit.lib"
-    cp "$source_dir/LICENSE" "$prefix/share/licenses/edge-dit/LICENSE"
+    cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$prefix/share/licenses/edge-dit/"
     cp "$source_dir/third_party/ggml/LICENSE" "$prefix/share/licenses/ggml/LICENSE"
     if [[ $gpu == cpu ]]; then
         cp "$source_dir/openblas/bin/libopenblas.dll" "$llvm/bin/libomp.dll" "$prefix/bin/"
         grep -q 'libomp\.dll' "$prefix/bin/edgedit.dll"
-        mkdir -p "$prefix/share/licenses/openblas" "$prefix/share/licenses/llvm-openmp"
-        curl -fsSL --retry 3 -o "$prefix/share/licenses/openblas/LICENSE" \
-          "https://raw.githubusercontent.com/OpenMathLib/OpenBLAS/v$openblas/LICENSE" \
-          -o "$prefix/share/licenses/llvm-openmp/LICENSE" \
-          "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$(clang -dumpversion)/openmp/LICENSE.TXT"
+        # libopenblas.dll holds LAPACK, GCC 9.3's Fortran runtime with libquadmath, and mingw-w64's runtime.
+        notice() {  # notice COMPONENT/FILE REPOSITORY/TAG/PATH
+            curl -fsSL --retry 3 --create-dirs -o "$prefix/share/licenses/$1" "https://raw.githubusercontent.com/$2"
+        }
+        notice openblas/LICENSE "OpenMathLib/OpenBLAS/v$openblas/LICENSE"
+        notice openblas/LICENSE-LAPACK "OpenMathLib/OpenBLAS/v$openblas/lapack-netlib/LICENSE"
+        notice openblas/COPYING3-GCC gcc-mirror/gcc/releases/gcc-9.3.0/COPYING3
+        notice openblas/COPYING.RUNTIME-GCC gcc-mirror/gcc/releases/gcc-9.3.0/COPYING.RUNTIME
+        notice openblas/COPYING.LIB-libquadmath gcc-mirror/gcc/releases/gcc-9.3.0/libquadmath/COPYING.LIB
+        notice openblas/COPYING-mingw-w64 mingw-w64/mingw-w64/v8.0.0/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt
+        notice openblas/COPYING-winpthreads mingw-w64/mingw-w64/v8.0.0/mingw-w64-libraries/winpthreads/COPYING
+        printf '%s\n' "https://github.com/OpenMathLib/OpenBLAS/tree/v$openblas" \
+          https://github.com/gcc-mirror/gcc/tree/releases/gcc-9.3.0 https://github.com/mingw-w64/mingw-w64/tree/v8.0.0 \
+          >"$prefix/share/licenses/openblas/source.txt"
+        notice llvm-openmp/LICENSE "llvm/llvm-project/llvmorg-$(clang -dumpversion)/openmp/LICENSE.TXT"
     fi
     printf 'edge_dit %s\nggml %s\n' "$edge_revision" "$ggml_revision" >"$prefix/share/licenses/edge-dit/revisions.txt"
     exit 0
