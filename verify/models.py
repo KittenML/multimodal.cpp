@@ -276,6 +276,9 @@ def offered(manifest, backend):
 def default_precision(manifest, backend):
     tags = [t for t in offered(manifest, backend) if backend in manifest["precisions"][t].get("default_on", [])]
     limited = [t for t in tags if backend in manifest["precisions"][t].get("backend_platforms", {})]
+    if backend == "cpu":
+        limited = [t for t in offered(manifest, backend)
+                   if PLATFORM in manifest["precisions"][t].get("cpu_default_platforms", [])]
     return next(iter(limited or tags or offered(manifest, backend)), None)
 
 
@@ -368,6 +371,8 @@ def selftest():
     assert cosine([1, 0], [1, 0]) > 0.99 and abs(cosine([1, 0], [0, 1])) < 1e-9
     one = {"precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"]}, "q": {"backends": ["cuda"]}}}
     assert offered(one, "cpu") == ["f32"] and default_precision(one, "cpu") == "f32" and offered(one, "metal") == []
+    one["precisions"]["q"] = {"backends": ["cpu"], "cpu_default_platforms": [PLATFORM]}
+    assert default_precision(one, "cpu") == "q"
     print("selftest ok")
 
 

@@ -36,7 +36,8 @@ for entry in "${sources[@]}"; do
     exit 1
   fi
   source="$cache/$name"
-  [[ -d $source ]] || tar -xzf "$archive" -C "$cache"
+  # As root, tar keeps the archive's owner, which fails where that user ID does not exist (rootless containers).
+  [[ -d $source ]] || tar --no-same-owner -xzf "$archive" -C "$cache"
   if [[ $name == openfst-* ]]; then
     library="$prefix/lib/libfst.a"
     # OpenFst 1.8.3 copy assignment is diagnosed by GCC 15 before instantiation.

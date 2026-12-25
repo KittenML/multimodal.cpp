@@ -70,6 +70,6 @@ foreach ($dir in 'include', 'bin', 'lib', 'share/licenses/edge-dit', 'share/lice
 Copy-Item "$source/include/edge-dit.h" "$prefixPath/include/"
 Copy-Item (Get-ChildItem $build -Recurse -Filter edgedit.dll | Select-Object -First 1).FullName "$prefixPath/bin/"
 Copy-Item (Get-ChildItem $build -Recurse -Filter edgedit.lib | Select-Object -First 1).FullName "$prefixPath/lib/"
-Copy-Item "$source/LICENSE" "$prefixPath/share/licenses/edge-dit/"
+Copy-Item "$source/LICENSE", "$source/THIRD_PARTY_NOTICES.md" "$prefixPath/share/licenses/edge-dit/"
 if (Test-Path "$source/NOTICE") { Copy-Item "$source/NOTICE" "$prefixPath/share/licenses/edge-dit/" }
 Copy-Item "$source/third_party/ggml/LICENSE" "$prefixPath/share/licenses/ggml/"
