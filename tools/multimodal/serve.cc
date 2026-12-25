@@ -411,10 +411,13 @@ class RunnerPool {
     return listing;
   }
 
-  // Unloads the idle runners of `model` or `model:precision`. A busy runner is left alone and reported.
-  json stop(const std::string& selector) {
+  // Unloads the idle runners of `model` or `model:precision`, or only the one on `device`. A busy runner is left alone
+  // and reported.
+  json stop(const std::string& selector, const std::string& device = {}) {
     std::unique_lock lock(mutex_);
-    const auto wanted = [&](const Slot& slot) { return slot.id == selector || slot.id.starts_with(selector + ':'); };
+    const auto wanted = [&](const Slot& slot) {
+      return (slot.id == selector || slot.id.starts_with(selector + ':')) && (device.empty() || slot.device == device);
+    };
     // A runner on its way out (expiry, eviction, --keep-alive 0) is not answering anything: let it finish first.
     changed_.wait(lock, [&] {
       return std::none_of(slots_.begin(), slots_.end(),
@@ -3230,12 +3233,14 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           (req.has_header("Origin") && !loopback_origin(req.get_header_value("Origin"))))
         throw ServeError{403, "a page from another address cannot unload models", "run multimodal stop on the server",
                          "forbidden_origin_or_host"};
-      const auto selector = request_model(req);
+      std::string device;
+      const auto selector = request_model(req, &device);
       const auto [model, tag] = named(selector);
       if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
         throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
       }
-      json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag)));
+      if (!device.empty()) device = device_for(device, model, tag).name;  // as a request that runs the model reads it
+      json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag), device));
     });
   });
   // Routes that change what is installed are for this server's own page, whose requests carry its own Origin, and for
