@@ -56,7 +56,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
-† Requires [local model setup](../build.md#model-builds). On Linux, KittenTTS 2 GGUF defaults to the `ternary` precision on compute capability 7.5 or newer. Run `multimodal show <model>` for the precisions available on CUDA.
+† Requires [local model setup](../build.md#model-builds). KittenTTS 2 GGUF defaults to the `ternary` precision on Linux from compute capability 7.5, and on Windows on 8.9 (GeForce RTX 40; newer GPUs default to `q8_0` there). Run `multimodal show <model>` for the precisions available on CUDA.
 
 ## Benchmarks
 

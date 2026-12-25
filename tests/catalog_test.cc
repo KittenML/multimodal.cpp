@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
     require(mm::render_show(kitten).find("linux-x86_64 only") != std::string::npos,
             "KittenTTS 2 Mini show should name the CUDA platform limit");
 
-    // KittenTTS 2 runs on the kt2n engine on Linux GPUs and on the GGUF runner everywhere else.
+    // KittenTTS 2 runs on the kt2n engine on Linux GPUs and Windows NVIDIA, and on the GGUF runner everywhere else.
     const auto& kitten2 = find(catalog, "kitten-tts-2-gguf");
     require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
             "KittenTTS 2 precisions should name their runners");
@@ -434,8 +434,17 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && defined(__x86_64__)
     require(mm::default_precision(kitten2, "cuda") == "ternary" && mm::default_precision(kitten2, "rocm") == "ternary",
             "KittenTTS 2 should default to kt2n on Linux GPUs");
+#elif defined(_WIN32)
+    // The Windows package has kernels for compute capability 8.9: an older card cannot run them, and a newer one is
+    // not tested, so only 8.9 takes kt2n by default.
+    const auto& ternary = kitten2.precisions.at("ternary");
+    require(mm::default_precision(kitten2, "cuda") == "ternary" &&
+                ternary.cuda_min_compute_capability == std::pair{8, 9} &&
+                ternary.cuda_default_max_compute_capability == std::pair{8, 9},
+            "KittenTTS 2 should default to kt2n on Windows only for compute capability 8.9");
+    require(mm::default_precision(kitten2, "rocm") == "q8_0", "KittenTTS 2 should default to q8_0 on Windows ROCm");
 #else
-    require(mm::default_precision(kitten2, "cuda") == "q8_0", "KittenTTS 2 should default to q8_0 off Linux");
+    require(mm::default_precision(kitten2, "cuda") == "q8_0", "KittenTTS 2 should default to q8_0 elsewhere");
 #endif
     require(kitten2.precisions.at("ternary").stream && !kitten2.precisions.at("q8_0").stream,
             "KittenTTS 2 should stream only on kt2n");
