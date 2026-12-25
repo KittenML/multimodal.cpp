@@ -378,6 +378,11 @@ class Instance final : public vc::ModelInstance {
     if (std::string_view(family_.runtime_id) == "breeze_tts" && ctx.device_kind == MM_DEVICE_METAL &&
         std::getenv("GGML_METAL_SHARED_BUFFERS_ENABLE") == nullptr)
       setenv("GGML_METAL_SHARED_BUFFERS_DISABLE", "1", 0);
+    // Kokoro: encoding its Metal dispatches concurrently raises the app's peak memory on long text and does not make it
+    // faster. Process-wide and read when Metal starts; GGML_METAL_CONCURRENCY_ENABLE=1 keeps concurrent dispatch.
+    if (std::string_view(family_.runtime_id) == "kokoro_tts" && ctx.device_kind == MM_DEVICE_METAL &&
+        std::getenv("GGML_METAL_CONCURRENCY_ENABLE") == nullptr)
+      setenv("GGML_METAL_CONCURRENCY_DISABLE", "1", 0);
 #endif
     audiocpp_registry* registry = nullptr;
     check(audiocpp_registry_create(nullptr, &registry));
