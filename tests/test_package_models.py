@@ -161,7 +161,6 @@ GAPS = {
 
     ("macos-arm64-metal", "indic-conformer-nemo-hi", "f32"),
 
-    ("macos-arm64-metal", "kitten-tts-2-gguf", "ternary"),
 
     ("macos-arm64-metal", "kyutai", "bf16"),
 
@@ -248,8 +247,6 @@ GAPS = {
     ("macos-arm64-cpu", "flux-2-klein-4b", "q2_k"),
 
     ("macos-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
-
-    ("macos-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
     ("macos-arm64-cpu", "kyutai", "bf16"),
 

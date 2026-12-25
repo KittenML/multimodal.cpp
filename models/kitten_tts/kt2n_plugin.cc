@@ -429,6 +429,9 @@ class Kitten2Plugin final : public vc::ModelPlugin {
   const char* name() const override { return "kitten2"; }
   int32_t task() const override { return MM_TASK_TTS; }
   uint32_t caps() const override { return MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_TEXT_SESSIONS; }
+#if defined(MM_KITTEN2_GGML)
+  bool supports_metal() const override { return true; }
+#endif
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
 #if defined(MM_KITTEN2_GGML)
