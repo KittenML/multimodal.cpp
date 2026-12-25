@@ -36,7 +36,8 @@ import urllib.request
 import wave
 import zlib
 
-# Fixed before a run. A row fails when its output is outside them.
+# Fixed before a run. A row fails when its output is outside them. The picture, clip and sound-track limits are sanity
+# checks that catch broken output; they are not quality scores.
 LIMITS = {
     "asr_wer": 0.20,          # words of a clean synthetic recording that may be wrong
     "asr_hour_wer": 0.25,
@@ -51,6 +52,11 @@ LIMITS = {
     "pixel_std": 12.0,        # below: a blank picture
     "noise_ratio": 0.50,      # neighbouring pixel difference over spread; white noise is about 1.1
     "red_fraction": 0.20,     # of the middle of a picture of a red apple
+    "red_object": 0.05,       # of the whole picture, at least, in one connected red area
+    "red_in_object": 0.60,    # of all the red, at least, in that area
+    "red_edge": 0.15,         # of the border of the picture that may be red
+    "moved": 0.0005,          # of a clip's colour values that must change by more than 24 between two frames
+    "clip_dbfs": -60.0,       # a clip's sound track may be quiet, not silent
     "speaker_margin": 0.15,
     "busy_factor": 10.0,      # a busy processor may slow a request this much, plus 5 s
 }
@@ -78,7 +84,8 @@ SENTENCES = [
     "The mountain road is narrow, so please drive carefully.",
 ]
 LAST_SENTENCE = "Finally, a purple elephant waved goodbye from the lighthouse."
-SHORT = SENTENCES[:2]
+SHORT = SENTENCES[:2]  # also the words of the voice-clone reference
+CLONE_TARGET = SENTENCES[4:6]  # what a cloned voice says: never the reference's words, or playing it back would pass
 LONG = SENTENCES + [LAST_SENTENCE]
 HINDI = "आज मौसम बहुत अच्छा है। हम नदी के किनारे घूमने जाएंगे। कृपया कुर्सियां बगीचे में ले आइए।"
 VIETNAMESE = ["Xin chào, hôm nay trời rất đẹp.", "Chúng ta sẽ đi dạo dọc theo bờ sông."]
@@ -290,8 +297,35 @@ def read_png(path):
     return width, height, rows
 
 
+def is_red(r, g, b):
+    return r > 60 and r > 1.3 * g and r > 1.3 * b
+
+
+def largest_area(cells):
+    """The largest 4-connected area of a set of (x, y)."""
+    left, best = set(cells), []
+    while left:
+        area = [left.pop()]
+        for x, y in area:  # grows while it is read
+            for near in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if near in left:
+                    left.remove(near)
+                    area.append(near)
+        if len(area) > len(best):
+            best = area
+    return best
+
+
+def is_plain(pixels):
+    """Most of these pixels are about one colour."""
+    middle = [sorted(channel)[len(pixels) // 2] for channel in zip(*pixels)]
+    near = sum(all(abs(v - m) <= 48 for v, m in zip(pixel, middle)) for pixel in pixels)
+    return near >= 0.8 * len(pixels)
+
+
 def check_picture(width, height, rows):
-    """Not blank, not noise, and a red thing in the middle, as both prompts ask for a red apple."""
+    """Not blank, not noise, and one red object in the middle, clear of the edges, on a plain background, as both
+    prompts ask for a red apple. A sanity check against broken output, not a quality score."""
     grey = [[(row[3 * x] * 3 + row[3 * x + 1] * 6 + row[3 * x + 2]) / 10 for x in range(width)] for row in rows[::4]]
     values = [v for row in grey for v in row]
     mean = sum(values) / len(values)
@@ -302,10 +336,26 @@ def check_picture(width, height, rows):
     red = total = 0
     for row in rows[height // 4:3 * height // 4:4]:
         for x in range(width // 4, 3 * width // 4, 4):
-            r, g, b = row[3 * x:3 * x + 3]
-            red += r > 60 and r > 1.3 * g and r > 1.3 * b
+            red += is_red(*row[3 * x:3 * x + 3])
             total += 1
     check(red / total >= LIMITS["red_fraction"], f"no red apple in the middle ({red / total:.0%} red)")
+    # The shape, from about 64 samples across the shorter side.
+    gap = max(1, min(width, height) // 64)
+    grid = [[row[3 * x:3 * x + 3] for x in range(0, width, gap)] for row in rows[::gap]]
+    across, down = len(grid[0]), len(grid)
+    reds = {(x, y) for y, line in enumerate(grid) for x, pixel in enumerate(line) if is_red(*pixel)}
+    found = largest_area(reds)
+    check(len(found) >= LIMITS["red_object"] * across * down and len(found) >= LIMITS["red_in_object"] * len(reds),
+          "no red apple: the red is scattered, not one object")
+    spans = list(zip(zip(*found), (across, down)))  # (the object's x or y positions, the grid's size that way)
+    check(all(0.25 <= (sum(v) / len(v) + 0.5) / size <= 0.75 for v, size in spans),
+          "no red apple: the red object is not in the middle")
+    sides = [grid[0], grid[-1], [line[0] for line in grid], [line[-1] for line in grid]]
+    border = [pixel for side in sides for pixel in side]
+    edge = sum(is_red(*pixel) for pixel in border) / len(border)
+    check(edge <= LIMITS["red_edge"] and not any(min(v) == 0 and max(v) == size - 1 for v, size in spans),
+          f"no red apple: the red runs into the edges ({edge:.0%} of the border)")
+    check(sum(map(is_plain, sides)) >= 2, "no red apple on a plain background")
     return f"{width}x{height}, {red / total:.0%} red"
 
 
@@ -488,18 +538,21 @@ class Server:
 class WebSocket:
     """The little of RFC 6455 that a live session needs. Text messages are collected with their arrival times."""
 
+    send_timeout = 60  # seconds for one message: a server that stops reading must not hang the run
+
     def __init__(self, port, path):
         self.socket = socket.create_connection(("127.0.0.1", port), timeout=30)
         key = base64.b64encode(os.urandom(16)).decode()
         self.socket.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
                              f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
                              "Sec-WebSocket-Version: 13\r\n\r\n").encode())
-        self.stream = self.socket.makefile("rb")
-        status = self.stream.readline()
+        reply = b""
+        while b"\r\n\r\n" not in reply and (data := self.socket.recv(4096)):
+            reply += data
+        head, _, self.buffer = reply.partition(b"\r\n\r\n")
+        status = head.split(b"\r\n")[0]
         check(b" 101 " in status, f"no live session: {status!r}")
-        while self.stream.readline() not in (b"\r\n", b""):
-            pass
-        self.socket.settimeout(None)
+        self.socket.settimeout(self.send_timeout)  # for sending: receive() waits as long as the server is silent
         self.messages, self.closed, self.lock = [], threading.Event(), threading.Lock()
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -511,17 +564,32 @@ class WebSocket:
         keys = (mask * (n // 4 + 1))[:n]
         hidden = (int.from_bytes(payload, "big") ^ int.from_bytes(keys, "big")).to_bytes(n, "big")
         with self.lock:
-            self.socket.sendall(head + mask + hidden)
+            try:
+                self.socket.sendall(head + mask + hidden)
+            except socket.timeout:
+                raise CheckFailed(f"the server stopped reading: a message was not sent in {self.send_timeout} s") from None
+
+    def receive(self, size):
+        while len(self.buffer) < size:
+            try:
+                data = self.socket.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                raise OSError("closed")
+            self.buffer += data
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
 
     def read(self):
         message = b""
         try:
             while True:
-                first, second = self.stream.read(2)
+                first, second = self.receive(2)
                 size = second & 127
                 if size > 125:
-                    size = int.from_bytes(self.stream.read(2 if size == 126 else 8), "big")
-                payload = self.stream.read(size)
+                    size = int.from_bytes(self.receive(2 if size == 126 else 8), "big")
+                payload = self.receive(size)
                 opcode = first & 15
                 if opcode == 8:
                     break
@@ -532,7 +600,7 @@ class WebSocket:
                     if first & 0x80:
                         self.messages.append((time.monotonic(), json.loads(message)))
                         message = b""
-        except (OSError, ValueError):
+        except (OSError, ValueError, CheckFailed):
             pass
         self.closed.set()
 
@@ -602,6 +670,32 @@ def discover(package, wanted_devices):
         model["status"] = status.get(name, "missing")
         model["cards"] = cards
     return found, devices, models
+
+
+# --- the model cache -------------------------------------------------------------------------------------------
+
+def store_files(home):
+    """Every file in the model cache, also through linked folders."""
+    def unreadable(error):
+        raise error  # a file missed here would later count as downloaded by this run
+
+    root = Path(home) / "models"
+    if not root.is_dir():
+        return set()
+    return {Path(folder, name) for folder, _, names in os.walk(root, onerror=unreadable, followlinks=True)
+            for name in names}
+
+
+def remove_downloaded(home, before, model, precision, files, keep):
+    """Removes what is in the cache of one precision now and was not there before the run. Not `multimodal rm`, which
+    also removes weights that the run found there, such as those of a precision it never pulled."""
+    records = (f"/.refs/{model}--{precision}.json", f"/.refs/{model}--{precision}.unfinished")
+    wanted = [f for f in files if f not in keep]
+    ends = tuple(f"/{f}{tail}" for f in wanted for tail in ("", ".part", ".sha256", ".d.lock"))
+    for path in store_files(home) - before:
+        name = "/" + path.relative_to(Path(home) / "models").as_posix()
+        if name.endswith(records + ends) or any(f"/{f}.d/" in name for f in wanted):  # .d: an unpacked .tar
+            path.unlink(missing_ok=True)
 
 
 # --- the checks ------------------------------------------------------------------------------------------------
@@ -765,12 +859,14 @@ class Checker:
     def speech_case(self, case, model, precision, device):
         manifest = self.models[model]["manifest"]
         sentences, language = (VIETNAMESE, "vi") if model.startswith("vieneu") else (SHORT, "en")
+        cloned = case == "clone" or "tts" not in manifest["tasks"]
+        if cloned and sentences is SHORT:
+            sentences = CLONE_TARGET
         if case == "long-text":
             sentences, language = LONG, "en"
         text = " ".join(sentences)
         args = [text]
-        clones_only = "tts" not in manifest["tasks"]
-        if case == "clone" or clones_only:  # a reference of 5 to 30 seconds, as the models ask
+        if cloned:  # a reference of 5 to 30 seconds, as the models ask
             args += ["--in", f"ref_audio={self.fixtures / 'short.wav'}"]
             if "ref_text" in manifest["inputs"]:
                 args += ["--in", f"ref_text={self.fixtures / 'ref.txt'}"]
@@ -828,9 +924,13 @@ class Checker:
                 detail = check_picture(width, height, rows)
                 check(not size or (width, height) == (int(size[1]), int(size[2])), f"asked for another size: {detail}")
                 return detail, measured
-            return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra))), measured
+            features = self.models[model]["manifest"].get("features", {})
+            sound = features.get("audio_output") == "now" and "audio=false" not in extra
+            return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra)), sound), measured
 
-    def check_clip(self, path, frames):
+    def check_clip(self, path, frames, sound=False):
+        """Five frames from the first to the last pass the picture check and are not one picture repeated, and the
+        sound track is there when the model makes one. A sanity check, not a quality score."""
         probe = subprocess.run([self.package.ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
                                check=False).stderr
         size = re.search(r"Video: .*?, (\d+)x(\d+)", probe)
@@ -838,11 +938,31 @@ class Checker:
         width, height = int(size[1]), int(size[2])
         raw = subprocess.run([self.package.ffmpeg, "-loglevel", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt",
                               "rgb24", "-"], capture_output=True, check=False).stdout
-        count = len(raw) // (width * height * 3)
+        length = width * height * 3
+        count = len(raw) // length
         check(count > 1 and (not frames or count == int(frames[1])), f"{count} frames")
-        start = count // 2 * width * height * 3
-        rows = [raw[start + y * width * 3:start + (y + 1) * width * 3] for y in range(height)]
-        return f"{count} frames, {check_picture(width, height, rows)}"
+        picked = sorted({i * (count - 1) // 4 for i in range(5)})
+        for i in picked:
+            rows = [raw[i * length + y * width * 3:i * length + (y + 1) * width * 3] for y in range(height)]
+            try:
+                detail = check_picture(width, height, rows)
+            except CheckFailed as error:
+                raise CheckFailed(f"frame {i + 1} of {count}: {error}") from None
+        # A codec changes a still picture a little from frame to frame, so equal bytes are not the test.
+        moved = max(sum(abs(a - b) > 24 for a, b in zip(raw[:length], raw[i * length:(i + 1) * length])) / length
+                    for i in picked[1:])
+        check(moved >= LIMITS["moved"], f"the {count} frames are one picture repeated ({moved:.3%} changes)")
+        if sound:
+            pcm = subprocess.run([self.package.ffmpeg, "-loglevel", "error", "-i", str(path), "-map", "0:a:0", "-ac",
+                                  "1", "-ar", "48000", "-f", "s16le", "-"], capture_output=True, check=False).stdout
+            samples = array.array("h", pcm[:len(pcm) // 2 * 2])
+            check(samples, "no sound track in the clip")
+            loud = (sum(s * s for s in samples) / len(samples)) ** 0.5
+            check(loud > 32768 * 10 ** (LIMITS["clip_dbfs"] / 20), "the sound track is silent")
+            rate = re.search(r"([\d.]+) fps", probe)
+            check(not rate or len(samples) / 48000 >= 0.5 * count / float(rate[1]),
+                  f"{len(samples) / 48000:.2f} s of sound for {count} frames")
+        return f"{count} frames{', with sound' if sound else ''}, {detail}"
 
     def live_case(self, model, precision, device):
         samples, rate = read_wav(self.fixtures / "long.wav")
@@ -852,9 +972,11 @@ class Checker:
         watch = Watch(server.process.pid, device)
         measured = {"audio_s": round(len(samples) / 16000, 1)}
         with keeping(measured):
+            started = time.monotonic()
             try:
                 final, early, measured["wall_s"], sent = self.stream(server, model, precision, audio)
             finally:
+                measured.setdefault("wall_s", round(time.monotonic() - started, 2))  # a failed session has a time too
                 measured.update(watch.stop())
                 server.close()
             check(early, "no text while the recording was still arriving")
@@ -933,11 +1055,12 @@ class Checker:
         started = time.monotonic()
         try:
             detail, measured = function(*args)
-            if case == "busy-cpu" and (idle := self.done.get(("request", model, precision, device))):
-                factor = measured["wall_s"] / max(0.01, idle.get("wall_s") or 0)
-                detail += f", {factor:.1f}x the idle time"
+            if case == "busy-cpu":
+                idle = self.done.get(("request", model, precision, device), {}).get("wall_s")
                 with keeping(measured):
-                    check(measured["wall_s"] <= LIMITS["busy_factor"] * idle["wall_s"] + 5, f"stalled: {detail}")
+                    check(idle is not None, "no idle time to compare with")
+                    detail += f", {measured['wall_s'] / max(0.01, idle):.1f}x the idle time"
+                    check(measured["wall_s"] <= LIMITS["busy_factor"] * idle + 5, f"stalled: {detail}")
             self.record(case, model, precision, device, "PASS", detail, **measured)
         except (CheckFailed, RequestFailed) as error:
             measured = getattr(error, "measured", None) or {"wall_s": round(time.monotonic() - started, 2)}
@@ -957,6 +1080,8 @@ class Checker:
         if case == "live":
             return self.attempt(case, model, precision, device, self.live_case, model, precision, device)
         function = self.asr_case if kind == "asr" else self.speech_case if kind == "speech" else self.other_case
+        if case == "busy-cpu":  # its limit is against the idle time: measure that first, also with --cases busy-cpu
+            self.run_case("request", model, precision, device)
         return self.attempt(case, model, precision, device, function, case, model, precision, device)
 
     def hard_cases(self, model, device):
@@ -1065,7 +1190,8 @@ def parse(argv=None):
     parser.add_argument("--image-args", help="options for image requests (default on a CPU: --size 512x512)")
     parser.add_argument("--video-args", help="options for video requests (default on a CPU: a 9-frame 480x288 clip)")
     parser.add_argument("--timeout", type=float, default=3600, help="seconds for one request")
-    parser.add_argument("--delete-weights", action="store_true", help="remove each precision after its checks")
+    parser.add_argument("--delete-weights", action="store_true",
+                        help="after a precision's checks, remove the weights this run downloaded for it")
     parser.add_argument("--baseline", type=Path, help="results.jsonl of the previous release on this computer")
     parser.add_argument("--resume", action="store_true", help="keep the rows already in WORK/results.jsonl")
     parser.add_argument("--plan", action="store_true", help="only list what would run and what it downloads")
@@ -1076,7 +1202,9 @@ def main():
     options = parse()
     work = options.work.resolve()
     (work / "out").mkdir(parents=True, exist_ok=True)
-    package = Package(options.binary, (options.home or work / "home").resolve(), work)
+    home = (options.home or work / "home").resolve()
+    before = store_files(home) if options.delete_weights else set()  # never removed
+    package = Package(options.binary, home, work)
     code, version, err, _ = package.run(["--version"])
     if code != 0:
         raise SystemExit(f"{package.binary} does not start: {failure(code, err)}")
@@ -1085,6 +1213,8 @@ def main():
     skip = set(filter(None, options.skip.split(",")))
     cases = set(options.cases.split(",")) if options.cases else None
     kept = {options.judge, *FIXTURE_VOICES}
+    kept_files = {f for m in kept & set(models) for p in models[m]["manifest"].get("precisions", {}).values()
+                  for f in p.get("files", [])}
     checker = Checker(package, models, options)
     wanted = lambda case: cases is None or case in cases
 
@@ -1147,24 +1277,29 @@ def main():
                     continue
                 code, err = pull(name, precision, device)
                 if code != 0:
-                    result = "NOT RUN" if code == 3 else "FAIL"
-                    checker.record(todo[0], name, precision, device, result,
+                    checker.record(todo[0], name, precision, device, "FAIL",  # a broken download is a fault
                                    "offered, but pull failed: " + failure(code, err))
                     continue
                 for case in todo:
                     checker.run_case(case, name, precision, device)
-            if options.delete_weights and name not in kept and here and not reason:
-                package.run(["rm", f"{name}:{precision}", "--device", here[0]])
+            if options.delete_weights and name not in kept:
+                files = info["manifest"].get("precisions", {}).get(precision, {}).get("files", [])
+                remove_downloaded(home, before, name, precision, files, kept_files)
 
     if fixtures and wanted("two-models") and (only is None or options.judge in only):
         for device in devices:
             speaker = (checker.fixtures / "done").read_text()
             listener = options.judge
-            if all(models.get(m, {}).get("offered", {}).get(device) for m in (speaker, listener)):
-                if pull(speaker, models[speaker]["default"][device], device)[0] == 0 and \
-                        pull(listener, models[listener]["default"][device], device)[0] == 0:
-                    checker.attempt("two-models", f"{speaker}+{listener}", "default", device,
-                                    checker.two_models_case, speaker, listener, device)
+            key = ("two-models", f"{speaker}+{listener}", "default", device)
+            if key not in checker.done and \
+                    all(models.get(m, {}).get("offered", {}).get(device) for m in (speaker, listener)):
+                for name in (speaker, listener):
+                    code, err = pull(name, models[name]["default"][device], device)
+                    if code != 0:
+                        checker.record(*key, "FAIL", f"pull of {name} failed: " + failure(code, err))
+                        break
+                else:
+                    checker.attempt(*key, checker.two_models_case, speaker, listener, device)
 
     previous = {}
     if options.baseline:

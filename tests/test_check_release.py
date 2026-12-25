@@ -6,11 +6,16 @@ import io
 import json
 from pathlib import Path
 import random
+import shutil
+import socket
 import struct
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
+from unittest import mock
 import zlib
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
@@ -28,6 +33,55 @@ def png(path, width, height, pixel):
 
 def apple(x, y):
     return (200, 30, 40) if (x - 64) ** 2 + (y - 64) ** 2 < 40 ** 2 else (245, 245, 245)
+
+
+def picture(width, height, pixel):
+    return width, height, [bytes(v for x in range(width) for v in pixel(x, y)) for y in range(height)]
+
+
+def drawn_apple(width, height, table=False, shift=0):
+    """A shaded apple with a highlight, stem, leaf and shadow, on a light backdrop, or on a table before a dark one."""
+    radius, cx, cy = min(width, height) * 0.3, width / 2 + shift, height / 2
+
+    def pixel(x, y):
+        dx, dy = (x - cx) / radius, (y - cy) / radius
+        if abs(dx - 0.05) < 0.06 and -1.35 < dy < -0.8:
+            return 110, 70, 30
+        if (dx - 0.35) ** 2 / 0.09 + (dy + 1.1) ** 2 / 0.02 < 1:
+            return 60, 140, 50
+        if (dx + 0.28) ** 2 + dy ** 2 < 0.8 or (dx - 0.28) ** 2 + dy ** 2 < 0.8:
+            if (dx + 0.35) ** 2 + (dy + 0.35) ** 2 < 0.03:
+                return 250, 225, 220
+            shade = 1 - 0.3 * max(0, min(1, dx + dy))
+            return int(205 * shade), int(30 * shade), int(35 * shade)
+        if dx ** 2 / 1.3 + (dy - 0.95) ** 2 / 0.03 < 1:
+            return 190, 188, 186
+        if table:
+            return (70, 60, 55) if y < height * 0.45 else (228, 226, 222)
+        v = 246 - int(25 * y / height)
+        return v, v, v
+
+    return picture(width, height, pixel)
+
+
+def colour_blocks(width, height, seed, block=32):
+    colours = random.Random(seed)
+    rows = []
+    for _ in range(0, height, block):
+        row = b"".join(bytes(colours.randrange(256) for _ in range(3)) * block for _ in range(0, width, block))
+        rows += [row[:3 * width]] * block
+    return width, height, rows[:height]
+
+
+def made_checker(folder, models, package=None):
+    (Path(folder) / "out").mkdir(exist_ok=True)
+    package = package or types.SimpleNamespace(work=Path(folder), ffmpeg="ffmpeg")
+    return check.Checker(package, models, types.SimpleNamespace(resume=False, timeout=5))
+
+
+def quiet(function, *args):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return function(*args)
 
 
 class TextChecks(unittest.TestCase):
@@ -130,6 +184,284 @@ class PictureChecks(unittest.TestCase):
                 png(path, 128, 128, pixel)
                 with self.assertRaisesRegex(check.CheckFailed, reason):
                     check.check_picture(*check.read_png(path))
+
+    def test_a_drawn_apple_passes(self):
+        for width, height in (512, 512), (480, 288), (768, 448):
+            for table in False, True:
+                check.check_picture(*drawn_apple(width, height, table))
+
+    def assertRejected(self, image, name):
+        with self.subTest(name):
+            with self.assertRaises(check.CheckFailed):
+                check.check_picture(*image)
+
+    def test_random_colour_blocks_fail(self):
+        for width, height, seeds in (128, 128, 100), (256, 256, 100), (480, 288, 40), (512, 512, 40):
+            passed = []
+            for seed in range(seeds):
+                try:
+                    check.check_picture(*colour_blocks(width, height, seed))
+                    passed.append(seed)
+                except check.CheckFailed:
+                    pass
+            self.assertEqual(passed, [], f"{width}x{height}")
+
+    def test_red_that_is_not_one_object_on_a_background_fails(self):
+        red, black, white = (200, 30, 40), (0, 0, 0), (245, 245, 245)
+        noise = random.Random(5)
+        for name, pixel in {
+            "noise": lambda x, y: [noise.randrange(256) for _ in range(3)],
+            "flat red": lambda x, y: red,
+            "left half red": lambda x, y: red if x < 128 else black,
+            "top half red": lambda x, y: red if y < 128 else black,
+            "right half red": lambda x, y: red if x >= 128 else white,
+            "bottom half red": lambda x, y: red if y >= 128 else white,
+            "a stripe": lambda x, y: red if 96 <= x < 160 else white,
+            "a frame": lambda x, y: white if 40 <= x < 216 and 40 <= y < 216 and not 80 <= x < 176 else red,
+            "dots": lambda x, y: red if x % 32 < 18 and y % 32 < 18 and 32 <= x < 224 and 32 <= y < 224 else white,
+            "off centre": lambda x, y: red if (x - 60) ** 2 + (y - 90) ** 2 < 55 ** 2 else white,
+        }.items():
+            self.assertRejected(picture(256, 256, pixel), name)
+
+
+class ClipChecks(unittest.TestCase):
+    def check_clip(self, frames, sound=None, pcm=b""):
+        def run(args, **_):
+            if "-map" in args:
+                return types.SimpleNamespace(stdout=pcm)
+            if "rawvideo" in args:
+                return types.SimpleNamespace(stdout=b"".join(frames))
+            return types.SimpleNamespace(stderr="  Stream #0:0: Video: h264, yuv420p, 128x96, 24 fps, 24 tbr")
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(check.subprocess, "run", run):
+            return made_checker(folder, {}).check_clip("a.mp4", None, *([] if sound is None else [sound]))
+
+    def setUp(self):
+        self.moving = [b"".join(drawn_apple(128, 96, shift=i)[2]) for i in range(9)]
+
+    def test_a_moving_clip_passes(self):
+        self.assertIn("9 frames", self.check_clip(self.moving))
+
+    def test_a_broken_frame_that_is_not_the_middle_one_fails(self):
+        for broken in 0, 8:
+            frames = list(self.moving)
+            frames[broken] = bytes(len(frames[0]))
+            with self.assertRaisesRegex(check.CheckFailed, f"frame {broken + 1} of 9: a blank picture"):
+                self.check_clip(frames)
+
+    def test_one_picture_repeated_fails_also_after_a_codec(self):
+        noise, still = random.Random(6), self.moving[0]
+        frames = [bytes(max(0, min(255, v + noise.randrange(-6, 7))) for v in still) for _ in range(9)]
+        with self.assertRaisesRegex(check.CheckFailed, "one picture repeated"):
+            self.check_clip(frames)
+
+    def test_the_sound_track_is_checked(self):
+        hum = array.array("h", [400, -400] * 9000).tobytes()  # 0.375 s at 48 kHz, as 9 frames at 24 fps
+        self.assertIn("with sound", self.check_clip(self.moving, True, hum))
+        for pcm, reason in (b"", "no sound track"), (bytes(len(hum)), "silent"), (hum[:1000], "of sound for 9 frames"):
+            with self.assertRaisesRegex(check.CheckFailed, reason):
+                self.check_clip(self.moving, True, pcm)
+
+    def test_a_model_that_makes_sound_is_asked_for_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for features, sound in ({"audio_output": "now"}, True), ({}, False):
+                checker = made_checker(folder, {"m": {"kind": "video", "manifest": {"features": features}}})
+                checker.options.image_args = checker.options.video_args = None
+                checker.request = lambda *args: (Path("a.mp4"), {"wall_s": 1.0})
+                checker.check_clip = mock.Mock(return_value="ok")
+                checker.other_case("request", "m", "q8", "cuda:0")
+                self.assertEqual(checker.check_clip.call_args[0][2:], (sound,))
+
+
+class RowChecks(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "fixtures").mkdir()
+
+    def test_a_cloned_voice_that_plays_its_reference_back_fails(self):
+        noise = random.Random(8)
+        reference = self.folder / "fixtures" / "short.wav"
+        check.write_wav(reference, array.array("h", (int(noise.gauss(0, 3000)) for _ in range(RATE * 6))), RATE)
+        for tasks, case in (["tts", "clone"], "clone"), (["clone"], "request"):
+            checker = made_checker(self.folder, {"m": {"manifest": {"tasks": tasks, "inputs": {}}}})
+            asked = []
+
+            def request(model, precision, device, args, output):
+                asked.append(args[0])
+                shutil.copy(reference, checker.out / output)  # the model returns the reference unchanged
+                return checker.out / output, {"wall_s": 1.0}
+
+            checker.request = request
+            for heard, result in (lambda: " ".join(check.SHORT), "FAIL"), (lambda: asked[-1], "PASS"):
+                checker.done.clear()
+                checker.judge = lambda *args: heard()
+                row = quiet(checker.attempt, case, "m", "q8", "cpu", checker.speech_case, case, "m", "q8", "cpu")
+                self.assertEqual((row["result"], row["wall_s"]), (result, 1.0), row["detail"])
+
+    def test_a_failed_live_session_keeps_its_time(self):
+        check.write_wav(self.folder / "fixtures" / "long.wav", array.array("h", [0]) * 16000, 16000)
+        checker = made_checker(self.folder, {"m": {"kind": "asr"}})
+        server = types.SimpleNamespace(process=types.SimpleNamespace(pid=1), close=lambda: None)
+
+        def stream(*args):
+            time.sleep(0.05)
+            raise check.CheckFailed("no final text")
+
+        with mock.patch.object(check, "Server", lambda *args: server), \
+                mock.patch.object(check, "Watch", lambda *args: types.SimpleNamespace(stop=dict)), \
+                mock.patch.object(check.Checker, "stream", stream):
+            row = quiet(checker.run_case, "live", "m", "q8", "cpu")
+        self.assertEqual(row["result"], "FAIL")
+        self.assertGreaterEqual(row.get("wall_s", 0), 0.04)
+
+    def test_busy_cpu_alone_is_still_compared_with_the_idle_time(self):
+        events = []
+
+        def asr_case(checker, case, model, precision, device):
+            events.append(case)
+            return "WER 0.00", {"wall_s": 100000.0 if case == "busy-cpu" else 1.0}
+
+        checker = made_checker(self.folder, {"m": {"kind": "asr"}})
+        with mock.patch.object(check.Checker, "asr_case", asr_case), \
+                mock.patch.object(check.subprocess, "Popen", lambda *args: events.append("spin") or mock.Mock()):
+            row = quiet(checker.run_case, "busy-cpu", "m", "q8", "cpu")
+        self.assertEqual(row["result"], "FAIL")
+        self.assertIn("stalled", row["detail"])
+        self.assertEqual(events[:2], ["request", "spin"])  # the idle time is measured on an idle processor
+
+
+class LiveSocket(unittest.TestCase):
+    def test_a_server_that_stops_reading_does_not_hang_the_run(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        accepted = []
+        frame = lambda text: bytes([0x81, len(text)]) + text
+
+        def serve():
+            connection, _ = listener.accept()
+            accepted.append(connection)
+            asked = b""
+            while b"\r\n\r\n" not in asked:
+                asked += connection.recv(4096)
+            connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n" + frame(b'{"n": 1}'))
+            time.sleep(1.0)  # silent for longer than the limit on sending: the reader waits
+            connection.sendall(frame(b'{"n": 2}'))  # and then nothing is read any more
+
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        with mock.patch.object(check.WebSocket, "send_timeout", 0.4, create=True):
+            session = check.WebSocket(listener.getsockname()[1], "/")
+            server.join(10)
+            deadline = time.monotonic() + 5
+            while len(session.messages) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual([message for _, message in session.messages], [{"n": 1}, {"n": 2}])
+            stopped = []
+
+            def send():
+                try:
+                    for _ in range(2000):
+                        session.send(bytes(65536), 2)
+                except Exception as error:
+                    stopped.append(error)
+
+            sender = threading.Thread(target=send, daemon=True)
+            sender.start()
+            sender.join(20)
+            hung = sender.is_alive()
+            accepted[0].close()
+            listener.close()
+            session.close()
+        self.assertFalse(hung, "the send never returned")
+        self.assertIsInstance(stopped[0], check.CheckFailed)
+
+
+class Program:
+    """A package whose pull and rm write and remove files in the model cache as the program does."""
+
+    def __init__(self, home, work, models, pull_code):
+        self.files, self.work, self.models, self.pull_code = Path(home) / "models/org/repo/rev", work, models, pull_code
+        self.binary, self.ffmpeg = "multimodal", None
+
+    def run(self, args, device="", timeout=3600):
+        if args == ["--version"]:
+            return 0, "multimodal 0", "", {}
+        name, precision = args[1].split(":")
+        files = self.models[name]["manifest"]["precisions"][precision]["files"]
+        if args[0] == "pull" and self.pull_code:
+            return self.pull_code, "", "error: HTTP 404", {}
+        for file in [f"{prefix}{f}" for f in files for prefix in ("", ".verified/")] + [f".refs/{name}--{precision}.json"]:
+            if args[0] == "rm":
+                (self.files / file).unlink(missing_ok=True)
+            elif not (self.files / file).exists():
+                (self.files / file).parent.mkdir(parents=True, exist_ok=True)
+                (self.files / file).write_text(file)
+        return 0, "", "", {}
+
+
+def listed_model(**precisions):
+    return {"gated": False, "default": {"cpu": "q8"}, "offered": {"cpu": list(precisions)}, "convert": set(),
+            "bytes": {}, "memory": {}, "cards": {}, "status": "available", "kind": "asr",
+            "manifest": {"params": {}, "precisions": {p: {"files": files} for p, files in precisions.items()}}}
+
+
+class WholeRuns(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.work = Path(folder.name).resolve()
+        self.home = self.work / "home"
+
+    def run_check(self, models, *options, pull_code=0):
+        def fixtures(checker, device):
+            checker.fixtures.mkdir(parents=True, exist_ok=True)
+            (checker.fixtures / "done").write_text("kokoro")
+
+        def run_case(checker, case, model, precision, device):
+            checker.record(case, model, precision, device, "PASS", wall_s=1.0)
+
+        argv = ["check_release.py", "multimodal", "--work", str(self.work), *options]
+        with mock.patch.object(check, "Package", lambda binary, home, work: Program(home, work, models, pull_code)), \
+                mock.patch.object(check, "discover", lambda *args: (["cpu"], ["cpu"], models)), \
+                mock.patch.object(check.Checker, "make_fixtures", fixtures), \
+                mock.patch.object(check.Checker, "run_case", run_case), mock.patch.object(sys, "argv", argv):
+            code = quiet(check.main)
+        results = self.work / "results.jsonl"
+        rows = [json.loads(line) for line in results.read_text().splitlines()] if results.exists() else []
+        return code, rows
+
+    def cache(self):
+        root = self.home / "models/org/repo/rev"
+        return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_delete_weights_removes_only_what_the_run_downloaded(self):
+        models = {"mine": listed_model(q8=["G/mine-q8.gguf", "G/tokens.json"], f32=["G/mine-f32.gguf", "G/tokens.json"]),
+                  "whisper-turbo": listed_model(q8=["W/judge.gguf"])}
+        program = Program(self.home, self.work, models, 0)
+        program.run(["pull", "mine:f32"])  # the user's own, before the run
+        before = self.cache()
+        judge = {"W/judge.gguf", ".verified/W/judge.gguf", ".refs/whisper-turbo--q8.json"}
+
+        self.run_check(models, "--delete-weights", "--cases", "no-such-case")
+        self.assertEqual(self.cache(), before)
+        self.run_check(models, "--delete-weights", "--default-precision-only")
+        self.assertEqual(self.cache(), before | judge)  # its own q8 weights are gone, the shared and older files are not
+        shutil.rmtree(self.home)
+        self.run_check(models, "--delete-weights")
+        self.assertEqual(self.cache(), judge)
+
+    def test_a_broken_download_fails_the_run(self):
+        code, rows = self.run_check({"m": listed_model(q8=["G/m.gguf"])}, pull_code=3)
+        self.assertEqual((code, [row["result"] for row in rows]), (1, ["FAIL"]))
+        self.assertIn("HTTP 404", rows[0]["detail"])
+
+    def test_a_broken_download_before_the_two_models_check_is_recorded(self):
+        models = {"kokoro": listed_model(q8=["K/k.gguf"]), "whisper-turbo": listed_model(q8=["W/w.gguf"])}
+        code, rows = self.run_check(models, "--cases", "two-models", pull_code=3)
+        self.assertEqual((code, [(row["case"], row["result"]) for row in rows]), (1, [("two-models", "FAIL")]))
 
 
 class CatalogChecks(unittest.TestCase):
