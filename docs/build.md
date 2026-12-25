@@ -43,15 +43,15 @@ multimodal run kokoro "Hello" -o hello.wav
 | Computer | Needs | Tried on |
 |---|---|---|
 | Linux CPU, x86-64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 and 13 |
-| Linux ARM64 | Ubuntu 24.04 or newer, or Debian 13 or newer | Ubuntu 24.04 |
-| Raspberry Pi | Raspberry Pi OS 13 | not tried on a Pi |
+| Linux ARM64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 |
+| Raspberry Pi | Raspberry Pi OS 12 or 13 | the OS 12 userland in a container, not a Pi |
 | NVIDIA (Linux x86-64) | The driver, a Turing (compute capability 7.5) or newer GPU, and Docker or CUDA toolkit 12.8 or a later 12.x | the toolkit, on an RTX A6000; Docker not tried on a GPU |
 | AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker or the ROCm toolkit | not tried |
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew | an M6 Mac |
 
 It lists the missing build tools, then installs them with `sudo apt-get` or `brew`. Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
 
-To build the archive yourself instead, start with:
+To build the archive yourself instead, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't), then start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
@@ -64,7 +64,7 @@ Then run the command for your hardware.
 # Linux CPU (Ubuntu 24.04 or Debian 13)
 bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-x64 cpu dist --only kokoro
 
-# Linux ARM64 and Raspberry Pi (Ubuntu 24.04 or Raspberry Pi OS 13)
+# Linux ARM64 and Raspberry Pi (Ubuntu 24.04, or Debian or Raspberry Pi OS 12 or 13)
 bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 
 # NVIDIA (Linux with Docker)
@@ -79,6 +79,10 @@ bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
 # Android (on Ubuntu 24.04, after the NDK setup under "Android")
 bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
 ```
+
+On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it (the one-line install adds no source).
+
+Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
 
 On Linux and Mac, unpack and run it:
 
@@ -107,17 +111,17 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
 | `whisper` | Whisper large-v3 turbo |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet (the last two in Linux x86-64, macOS and Android packages and the iPhone framework), WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs WeSpeaker runs on the CPU) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
-| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image |
-| `indic` | IndicConformer 600M and Hindi (NeMo) |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |
+| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`), Linux CUDA and ROCm only |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux x86-64 packages only, on the CPU) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
