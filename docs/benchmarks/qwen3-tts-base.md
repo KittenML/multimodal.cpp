@@ -17,3 +17,12 @@
 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.47 s**<br>7.66 s | **1.42 GiB**<br>2.79 GiB | 0<br>0 |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **1.53 s**<br>2.18 s | – | – |
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.56 s**<br>4.79 s<br>3.50 s | **5.11 GiB**<br>7.60 GiB<br>7.38 GiB | **1+**<br>0<br>0 |
+
+## A paragraph, and a voice without its transcript
+
+A paragraph gives 30 s of speech, a sentence 4 s.
+
+| Device | Setup | Engine | Time to finish | Peak memory |
+|---|---|---|---|---|
+| NVIDIA RTX 4090 | 16-bit, BF16, paragraph | Multimodal.cpp<br>PyTorch | **2.96 s**<br>53.0 s | **2.55 GiB**<br>3.67 GiB |
+| NVIDIA RTX 4090 | 16-bit, BF16, sentence, no reference transcript | Multimodal.cpp<br>PyTorch | **442 ms**<br>7.42 s | **2.44 GiB**<br>3.07 GiB |

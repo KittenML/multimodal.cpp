@@ -16,3 +16,13 @@
 | iPhone 17 Pro Max | 32-bit | Multimodal.cpp<br>audio.cpp | **164 ms**<br>182 ms | **2.43 GiB**<br>2.60 GiB | – |
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **389 ms**<br>1.52 s<br>584 ms | **2.59 GiB**<br>5.46 GiB<br>5.39 GiB | 8+<br>8+<br>4 |
 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp | 131 ms<br>**125 ms** | **2.46 GiB**<br>3.18 GiB | – |
+
+## Word timestamps
+
+40 speech clips of 3 to 30 s.
+
+| Device | Setup | Engine | Time to finish | Peak memory |
+|---|---|---|---|---|
+| NVIDIA RTX 4090 | 32-bit, transcript | Multimodal.cpp<br>PyTorch | **25.3 ms**<br>77.2 ms | **2.94 GiB**<br>3.06 GiB |
+| NVIDIA RTX 4090 | 32-bit, word timestamps | Multimodal.cpp<br>PyTorch | **26.1 ms**<br>83.4 ms | **2.95 GiB**<br>3.14 GiB |
+| NVIDIA RTX 4090 | 8-bit, word timestamps | Multimodal.cpp | 26.3 ms | 1.26 GiB |

@@ -17,3 +17,12 @@
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.29 s<br>**2.22 s** | **3.51 GiB**<br>3.85 GiB | – |
 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **937 ms**<br>1.24 s | **3.50 GiB**<br>5.42 GiB | – |
 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp | 870 ms<br>**785 ms** | 3.46 GiB<br>**3.31 GiB** | – |
+
+## Word timestamps
+
+40 speech clips of 3 to 30 s, beam 5.
+
+| Device | Setup | Engine | Time to finish | Peak memory |
+|---|---|---|---|---|
+| NVIDIA RTX 4090 | 16-bit, transcript | Multimodal.cpp<br>CTranslate2<br>PyTorch | **162 ms**<br>218 ms<br>606 ms | 2.45 GiB<br>**2.18 GiB**<br>5.27 GiB |
+| NVIDIA RTX 4090 | 16-bit, word timestamps | Multimodal.cpp<br>CTranslate2<br>PyTorch | **173 ms**<br>227 ms<br>703 ms | 2.45 GiB<br>**2.18 GiB**<br>5.60 GiB |
