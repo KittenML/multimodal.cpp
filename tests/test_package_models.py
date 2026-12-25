@@ -15,41 +15,13 @@ GAPS = {
     ("linux-x64-cpu", "ast-audioset", "q8_0"),
 
 
-    ("linux-x64-cpu", "flux-2-klein-4b", "f32"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "f16"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "fp8"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "nvfp4"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q6_k"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q5_k"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q5_1"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q5_0"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q4_k"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q4_1"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q4_0"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q3_k"),
-    ("linux-x64-cpu", "flux-2-klein-4b", "q2_k"),
-
-    ("linux-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
     ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
 
-    ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
-    ("linux-x64-rocm", "ast-audioset", "q8_0"),
 
-    ("linux-x64-rocm", "flux-2-klein-4b", "f32"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "fp8"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "nvfp4"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q6_k"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q5_k"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q5_1"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q5_0"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q4_1"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q4_0"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q3_k"),
-    ("linux-x64-rocm", "flux-2-klein-4b", "q2_k"),
 
     ("linux-x64-rocm", "ltx-2.5-distilled", "bf16"),
     ("linux-x64-rocm", "ltx-2.5-distilled", "q8_0"),
@@ -59,11 +31,6 @@ GAPS = {
     ("linux-arm64-cpu", "ast-audioset", "bf16"),
     ("linux-arm64-cpu", "ast-audioset", "q8_0"),
 
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
     ("linux-arm64-cpu", "flux-2-klein-4b", "f32"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "bf16"),
@@ -335,15 +302,7 @@ GAPS = {
     ("windows-x64-cpu", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q2_k"),
 
-    ("windows-x64-cpu", "indic-conformer-nemo-hi", "f32"),
-
     ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
-
-    ("windows-x64-cpu", "ltx-2.5-dev", "f32"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "bf16"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "f16"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "q8_0"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "q4_k"),
 
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
@@ -393,13 +352,6 @@ GAPS = {
 
     ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "mixed"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "bf16"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "f16"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "f32"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "q8_0"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "q4_k"),
-
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "bf16"),
@@ -436,17 +388,6 @@ GAPS = {
     ("windows-x64-cuda", "flux-2-klein-4b", "q4_0"),
     ("windows-x64-cuda", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cuda", "flux-2-klein-4b", "q2_k"),
-
-    ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
-
-    ("windows-x64-cuda", "ltx-2.5-dev", "f32"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "bf16"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "f16"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "q8_0"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "q4_k"),
-
-    ("windows-x64-cuda", "ltx-2.5-distilled", "bf16"),
-    ("windows-x64-cuda", "ltx-2.5-distilled", "q8_0"),
 
     ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
     ("windows-x64-cuda", "moonshine-streaming-medium", "bf16"),
@@ -493,13 +434,6 @@ GAPS = {
 
     ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "mixed"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "bf16"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "f16"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "f32"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "q8_0"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "q4_k"),
-
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "bf16"),
@@ -533,8 +467,6 @@ GAPS = {
     ("android-arm64", "flux-2-klein-4b", "q2_k"),
 
     ("android-arm64", "kitten-tts-2-gguf", "ternary"),
-
-    ("android-arm64", "kyutai", "bf16"),
 
     ("android-arm64", "ltx-2.5-distilled", "bf16"),
     ("android-arm64", "ltx-2.5-distilled", "q8_0"),

@@ -672,7 +672,7 @@ docker_build() {
     # that container was killed. The build runs beside the first shell, so that Ctrl-C ends all of it at once:
     # passing the signal on is not enough, apt-get swallows it while it unpacks and the script would carry on.
     docker run --rm --init -v "$sources:/src" -w /src -e MULTIMODAL_BACKEND="$backend" \
-        -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS -e MULTIMODAL_ROCM_GFX --entrypoint bash "$image" \
+        -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS --entrypoint bash "$image" \
         -c 'o=$(stat -c %u:%g /src); trap "chown -R $o /src" EXIT
             trap "kill -TERM -1 2>/dev/null; sleep 2; kill -KILL -1 2>/dev/null; exit 130" INT TERM
             rm -rf "$4"; bash tools/release_gpu_container.sh "$@" & wait $!' build "$@" </dev/null
@@ -690,9 +690,7 @@ build_release() {
     check_machine
     say building "$only for $platform $backend from $ref; sources and build files go to $build_dir"
     fetch_sources
-    # A name this computer cannot run stops here, before any build tool is installed. Some AMD precisions run on a
-    # few GPU architectures only, so the name check is told which are here.
-    [ "$backend" != rocm ] || export MULTIMODAL_ROCM_GFX="$(amd_targets | tr '\n' ' ')"
+    # A name this computer cannot run stops here, before any build tool is installed.
     engines=
     if command -v python3 >/dev/null; then check_engines; fi
     if [ "$method" = native ]; then

@@ -224,6 +224,13 @@ TEST(a_recording_over_ten_minutes_is_refused) {
   params.input = MM_AUDIO_IN_PCM_S16;
   params.sample_rate = 8000;
   CHECK(model->asr_submit({1, 0}, params).code == MM_ERR_INVALID_AUDIO);
+  // With vad the server sends the speech times: none at all is refused, and one far past the end is clamped.
+  params.audio_len = 16000 * sizeof(int16_t);
+  params.sample_rate = 16000;
+  params.control_json = "{\"speech\":[]}";
+  CHECK(model->asr_submit({2, 0}, params).code == MM_ERR_INVALID_REQUEST);
+  params.control_json = "{\"speech\":[[0.5,1e300]]}";
+  CHECK(model->asr_submit({3, 0}, params).ok());
   model.reset();
   std::filesystem::remove(path);
 }

@@ -106,7 +106,6 @@ class InstallTest(unittest.TestCase):
         # The name check, which refuses the name "nope".
         (releases / "tools/package_release.py").write_text(
             'import os, sys\nnames = sys.argv[sys.argv.index("--only") + 1]\n'
-            'open(os.environ["RELEASES"] + "/gfx", "w").write(os.environ.get("MULTIMODAL_ROCM_GFX", ""))\n'
             'sys.exit("error: unknown runner or model nope") if "nope" in names else print(names.replace(",", ", "))\n')
         (root / "stubs").mkdir(exist_ok=True)
         for name, body in {**STUBS, **BUILD_STUBS, **stubs}.items():
@@ -422,8 +421,6 @@ tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
                 result = self.build(root, "--only", "kokoro", "--backend", "rocm",
                                     system={"ARCH": "x86_64", "ROCM_PATH": str(toolkit)}, stubs={"docker": "exit 1"})
                 self.assertEqual(result.returncode, code, (version, result.stderr))
-                if not code:  # the name check is told which AMD GPUs are here
-                    self.assertEqual((root / "build-inputs/gfx").read_text().split(), ["gfx1100"])
 
     @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root owns /usr")
     def test_only_refuses_another_users_build_folder(self):

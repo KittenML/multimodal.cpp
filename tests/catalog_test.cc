@@ -114,8 +114,8 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
-    for (const auto* model : catalog.all())  // a sound classifier and a speaker embedding have no words to keep clean
-      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" && model->id != "wespeaker-resnet34-lm") ==
+    for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
+      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},
@@ -448,8 +448,8 @@ int main(int argc, char** argv) {
     require(mm::render_show(kitten2).find("ggml-tts, kitten2") != std::string::npos,
             "KittenTTS 2 show should list both runners");
 
-    // Kyutai and Mithi runners ship only in some packages. A phone package refuses them before any download, and
-    // Mithi stays on desktop Arm, where its runner ships.
+    // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
+    // download: the iPhone app has neither, and Mithi stays on desktop Arm, where its runner ships.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -460,7 +460,8 @@ int main(int argc, char** argv) {
       return cpu;
     };
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
-      require(!cpu_here(phone, "kyutai", "bf16"), std::string("Kyutai should be refused on ") + phone);
+      require(cpu_here(phone, "kyutai", "bf16") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should run Kyutai: ") + phone);
       require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
@@ -470,7 +471,7 @@ int main(int argc, char** argv) {
     require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
                 cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
             "Mithi should keep the CPU on the desktop packages that build it");
-    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows only") != std::string::npos,
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows, android-arm64 only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
     // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
     // not carry it.
@@ -480,6 +481,14 @@ int main(int argc, char** argv) {
         require(cpu_here("android-arm64", id, tag), pack + " should run on the Android CPU");
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
       }
+    }
+    // The clone's f32 and f16 need more than a 4 GB Arm board has, so Arm64 Linux defaults to q8_0.
+    for (const auto& [platform, tag] : {std::pair{"linux-arm64", "q8_0"}, std::pair{"linux-x86_64", "f32"}}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
+              std::string("Wrong CPU default for Turbo cloning on ") + platform);
     }
     // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
     // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
@@ -509,8 +518,8 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
-            "VieNeu GPU packs should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
+            "VieNeu BF16 should be offered on Linux x86-64 only");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {
