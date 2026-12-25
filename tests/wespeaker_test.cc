@@ -207,9 +207,16 @@ TEST(cpu_kernels_match_ggml) {
       for (size_t w = 0; w < 3; ++w) {
         const auto first = three.begin() + static_cast<ptrdiff_t>(w * 150 * mm_wespeaker::kMels);
         const auto alone = reference->embed(std::vector<float>(first, first + 150 * mm_wespeaker::kMels));
+        double dot = 0, aa = 0, bb = 0;
         for (size_t i = 0; i < alone.size(); ++i) {
-          CHECK(std::fabs(together[w * mm_wespeaker::kEmbedding + i] - alone[i]) < 1e-3f * (1 + std::fabs(alone[i])));
+          const double one = alone[i], batched = together[w * mm_wespeaker::kEmbedding + i];
+          dot += one * batched;
+          aa += one * one;
+          bb += batched * batched;
         }
+        // A GPU's 16-bit products can round differently in a batch.
+        CHECK(dot / std::sqrt(aa * bb) > (weights == GGML_TYPE_F32 ? 0.999999 : 0.9999));
+        CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < 1e-2 * std::sqrt(aa));
       }
     }
   }
