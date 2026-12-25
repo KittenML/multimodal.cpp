@@ -1,7 +1,8 @@
 // An uploaded video, decoded in memory for video editing. The bytes are untrusted: MP4, MOV, MKV and WebM only, a fixed
-// list of codecs, no other file or protocol is ever opened, and size, length and sound are bounded.
+// list of codecs, no other file or protocol is ever opened, and size, length, sound, memory and time are bounded.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -9,10 +10,26 @@
 
 namespace vc {
 
+constexpr int64_t max_video_pixels = 160'000'000;  // all frames of one clip
+
+// Whether a clip is over the pixel limit. A video to edit brings its own size when the request gives none, so nothing
+// can be said before it is decoded.
+inline bool clip_too_large(int64_t width, int64_t height, int64_t frames, int64_t max_pixels, bool size_known = true) {
+  return size_known && width * height * frames > max_pixels;
+}
+
+// The range to redo as the engine takes it, in float seconds. False when floats leave no time in it.
+inline bool retake_range(double start, double end, double duration, float& from, float& to) {
+  from = static_cast<float>(start);
+  to = static_cast<float>(std::min(end, duration));
+  return from < to;
+}
+
 struct VideoRequest {
   int width = 0, height = 0;  // 0: the video's own size, cropped to multiples of 32
   int frames = 0;             // 0: the whole video
-  int64_t max_pixels = 160'000'000;
+  int64_t max_pixels = max_video_pixels;
+  double max_decode_seconds = 60;
 };
 
 struct SourceVideo {

@@ -109,8 +109,9 @@ jq -n --rawfile ref1 <(base64 < kite.mp4 | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > edited.mp4
 ```
 
-- The video is MP4, MOV, MKV or WebM with H.264, H.265, VP8, VP9 or MPEG-4, up to 625 frames and 25 MiB. A request to `multimodal serve` holds about 18 MiB of video.
-- The result has the source's size, cropped to multiples of 32, its length and its frame rate. With `size` the video is first scaled and cropped to that size. With `num_frames` (`frames` on the command line) only that many frames from the start are kept and edited.
+- The video is MP4, MOV, MKV or WebM with H.264, H.265, VP8, VP9 or MPEG-4, up to 25 MiB. A request to `multimodal serve` holds about 18 MiB of video.
+- A clip is at most 625 frames and 120 seconds, within the model's pixel limit: 465 frames at 768x448, 73 at 1080p. For a video over that, keep only its start with `num_frames`, or give a smaller `size`.
+- The result has the source's size, cropped to multiples of 32, and its length. The frame rate is rounded to a whole number (29.97 plays at 30, with the sound cut to match), a variable frame rate is played at its average, and non-square pixels are stretched to square ones. With `size` the video is first scaled and cropped to that size. With `num_frames` (`frames` on the command line) only that many frames from the start are kept and edited.
 - The model works in steps of 8 frames, so the redone range is rounded out to them. The reply's `effective.retake.frames` gives the frames that were redone. Frames and sound outside it are copied from the source and encoded again. `retake_keep_source=false` returns the whole clip as the model reconstructs it, as the publisher's pipeline does.
 - `retake_audio=false` keeps the source's sound and `retake_video=false` keeps its picture.
 

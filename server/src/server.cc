@@ -71,6 +71,7 @@
 #include "subtitles.h"
 #include "voice_detector.h"
 #include "realtime.h"
+#include "video_input.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -753,7 +754,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       *target = body.at(field).get<bool>();
     }
     if (!p.video_reference.empty()) {
-      if (!(p.retake_start_time < p.retake_end_time))
+      if (float from = 0, to = 0; !vc::retake_range(p.retake_start_time, p.retake_end_time, std::numeric_limits<double>::infinity(), from, to))
         return send_error(invalid("retake_end_time", "expected a time after retake_start_time"));
       if (!p.retake_video && !p.retake_audio)
         return send_error(invalid("retake_video", "retake_video and retake_audio cannot both be false"));

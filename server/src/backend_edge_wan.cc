@@ -341,7 +341,7 @@ class EdgeVideoBackend final : public Backend {
     distilled_ = ltx_ && options.value("distilled", false);
     two_stages_ = distilled_ && assets_.contains("latent_upscaler");
     if (distilled_) defaults_.update({{"steps", 8}, {"guidance_scale", 1.0}});
-    max_pixels_ = options.value("max_output_pixels", int64_t{160'000'000});
+    max_pixels_ = options.value("max_output_pixels", max_video_pixels);
     if (max_pixels_ <= 0) throw std::invalid_argument("Edge-dit max_output_pixels must be positive");
     if (const auto error = check_settings(defaults_)) throw std::invalid_argument(error.message);
 
@@ -473,7 +473,8 @@ class EdgeVideoBackend final : public Backend {
         return invalid_setting("noise_seed", "noise_seed disagrees with seed");
       settings["seed"] = settings.at("noise_seed");
     }
-    if (const auto error = check_settings(settings, editing)) return error;
+    const bool size_known = !editing || args.settings.contains("width");
+    if (const auto error = check_settings(settings, editing, size_known)) return error;
     Retake retake;
     if (editing)
       if (const auto error = read_source(args, settings, retake)) return error;
@@ -533,6 +534,8 @@ class EdgeVideoBackend final : public Backend {
     }
     if (args.settings.contains("num_frames")) request.frames = settings.at("num_frames").get<int>();
     request.max_pixels = max_pixels_;
+    if (args.deadline_ns > 0)  // the server arms its own deadline only once this request is submitted
+      request.max_decode_seconds = std::min(request.max_decode_seconds, static_cast<double>(args.deadline_ns - now_ns()) / 1e9);
     if (const auto why = decode_source_video(args.video_reference, request, retake.source); !why.empty())
       return invalid_setting("video_reference", why);
     const auto& source = retake.source;
@@ -547,10 +550,11 @@ class EdgeVideoBackend final : public Backend {
       return invalid_setting("retake_video", "nothing to redo: the picture is kept and the output has no sound");
     if (const auto error = check_settings(settings, true)) return error;
     const double duration = static_cast<double>(source.frames) / source.fps;
-    if (!(args.retake_start_time < duration))
-      return invalid_setting("retake_start_time", "starts after the video ends, at " + std::to_string(duration) + " seconds");
-    retake.start = static_cast<float>(args.retake_start_time);
-    retake.end = static_cast<float>(std::min(args.retake_end_time, duration));
+    if (!retake_range(args.retake_start_time, args.retake_end_time, duration, retake.start, retake.end)) {
+      if (!(retake.start < static_cast<float>(duration)))
+        return invalid_setting("retake_start_time", "starts after the video ends, at " + std::to_string(duration) + " seconds");
+      return invalid_setting("retake_end_time", "expected a time after retake_start_time");
+    }
     retake.video = args.retake_video;
     retake.audio = args.retake_audio;
     retake.keep_source = args.retake_keep_source;
@@ -571,7 +575,7 @@ class EdgeVideoBackend final : public Backend {
     }
   }
 
-  Error check_settings(const json& settings, bool editing = false) const {
+  Error check_settings(const json& settings, bool editing = false, bool size_known = true) const {
     const int64_t width = settings.at("width").get<int64_t>(), height = settings.at("height").get<int64_t>();
     const int64_t frames = settings.at("num_frames").get<int64_t>();
     const auto fps = settings.at("fps").get<double>();
@@ -581,7 +585,8 @@ class EdgeVideoBackend final : public Backend {
     if (frames < 1 || frames > 625 || (frames - 1) % (ltx_ ? 8 : 4))
       return invalid_setting("num_frames", ltx_ ? "LTX takes one frame plus a multiple of eight"
                                                 : "Wan takes one frame plus a multiple of four");
-    if (width * height * frames > max_pixels_) return invalid_setting("num_frames", "clip exceeds this model's pixel limit");
+    if (clip_too_large(width, height, frames, max_pixels_, size_known))
+      return invalid_setting("num_frames", "clip exceeds this model's pixel limit");
     if (fps < 1 || fps > 120 || fps != std::floor(fps))
       return invalid_setting("fps", ltx_ ? "LTX uses an integer frame rate from 1 to 120"
                                          : "Wan uses an integer frame rate from 1 to 120");

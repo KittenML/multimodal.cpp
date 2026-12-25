@@ -1,5 +1,6 @@
 // Which JSON fields an image or video request accepts (server/src/media_fields.h).
 #include "media_fields.h"
+#include "video_input.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -17,8 +18,30 @@ static void refused(const char* task, const char* field, const json& value, std:
     throw std::runtime_error(std::string(task) + " should refuse " + field + " and say: " + std::string(reason));
 }
 
+static void expect(bool ok, const char* what) {
+  if (!ok) throw std::runtime_error(what);
+}
+
+// The limits of a video to edit (server/src/video_input.h).
+static void video_edit_limits() {
+  constexpr auto most = vc::max_video_pixels;
+  // Without a size in the request the pixel limit waits for the video's own: 473 frames fit at 256x256.
+  expect(!vc::clip_too_large(768, 448, 473, most, false), "an edit without a size is judged before it is decoded");
+  expect(!vc::clip_too_large(256, 256, 473, most), "473 frames at 256x256");
+  // The longest clips docs/models/ltx.md names.
+  expect(!vc::clip_too_large(768, 448, 465, most) && vc::clip_too_large(768, 448, 473, most), "465 frames at 768x448");
+  expect(!vc::clip_too_large(1920, 1056, 73, most) && vc::clip_too_large(1920, 1056, 81, most), "73 frames at 1080p");
+  // The range as the engine gets it: two times that floats cannot tell apart leave nothing to redo.
+  float from = 0, to = 0;
+  expect(vc::retake_range(1.0, 2.0, 1.96, from, to) && from == 1.f && to == 1.96f, "a range past the end");
+  expect(!vc::retake_range(1.0, 1.00000001, 1.96, from, to), "an end a hair after the start");
+  expect(!vc::retake_range(1.9599999999, 5.0, 1.96, from, to), "a start just before the video's end");
+  expect(!vc::retake_range(1.96, 5.0, 1.96, from, to), "a start at the video's end");
+}
+
 int main() {
   try {
+    video_edit_limits();
     accepted("image", {{"model", "m"}, {"prompt", "a kite"}, {"image", {"AA==", "AA=="}}, {"size", "auto"}, {"steps", 4},
                        {"seed", -1}, {"guidance_scale", 2}, {"negative_prompt", "blur"}, {"output_resolution", 512},
                        {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"publisher_precision", true}, {"n", 1},

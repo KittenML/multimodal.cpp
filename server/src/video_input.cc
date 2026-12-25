@@ -9,9 +9,11 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <new>
 
 namespace vc {
 namespace {
@@ -22,6 +24,7 @@ constexpr double max_seconds = 120;  // bounds the sound of a video with very fe
 constexpr const char* decoder_names =
     "h264,hevc,vp8,vp9,mpeg4,aac,opus,vorbis,mp3,mp3float,flac,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le";
 constexpr const char* damaged = "the video is damaged or truncated";
+constexpr const char* too_slow = "the video takes too long to decode: use a shorter or smaller one";
 
 bool video_codec(AVCodecID id) {
   return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP8 || id == AV_CODEC_ID_VP9 ||
@@ -41,8 +44,13 @@ struct Input {
   int64_t size, at = 0;
   AVIOContext* io = nullptr;
   AVFormatContext* format = nullptr;
+  std::chrono::steady_clock::time_point give_up;
 
-  explicit Input(std::string_view bytes) : data(reinterpret_cast<const uint8_t*>(bytes.data())), size(int64_t(bytes.size())) {}
+  Input(std::string_view bytes, double seconds)
+      : data(reinterpret_cast<const uint8_t*>(bytes.data())),
+        size(int64_t(bytes.size())),
+        give_up(std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                       std::chrono::duration<double>(std::clamp(seconds, 0.0, 3600.0)))) {}
   Input(const Input&) = delete;
   ~Input() {
     avformat_close_input(&format);
@@ -52,8 +60,12 @@ struct Input {
     }
   }
 
+  bool late() const { return std::chrono::steady_clock::now() >= give_up; }
+  static int interrupted(void* opaque) { return static_cast<Input*>(opaque)->late(); }
+
   static int read(void* opaque, uint8_t* out, int want) {
     auto& self = *static_cast<Input*>(opaque);
+    if (self.late()) return AVERROR_EXIT;
     const int count = int(std::min<int64_t>(want, self.size - self.at));
     if (count <= 0) return AVERROR_EOF;
     std::memcpy(out, self.data + self.at, size_t(count));
@@ -86,6 +98,7 @@ struct Input {
     format->pb = io;
     format->flags |= AVFMT_FLAG_CUSTOM_IO;
     format->io_open = &Input::refuse_open;
+    format->interrupt_callback = {&Input::interrupted, this};  // avformat_find_stream_info asks between packets
     format->max_streams = 16;
     format->codec_whitelist = av_strdup(decoder_names);
     AVDictionary* options = nullptr;
@@ -103,6 +116,48 @@ struct Input {
     return found >= 0;
   }
 };
+
+// FFmpeg sizes an MP4's sample index from numbers the header only declares, before it reads a sample: a file of a few
+// kilobytes can name 90 million of them and cost 2 GB. The tables are found by their names wherever they are outside
+// the media data, so no nesting hides one. Two minutes of 48 kHz PCM, the longest real table, is 5.8 million.
+bool declares_too_many_samples(std::string_view file) {
+  constexpr uint64_t most = 12'000'000;
+  constexpr uint64_t absurd = 1 << 29;  // FFmpeg refuses such a count itself; text that spells a table's name reads as one
+  const auto number = [&](size_t at, int bytes) -> uint64_t {
+    if (at + bytes > file.size()) return 0;
+    uint64_t value = 0;
+    for (int i = 0; i < bytes; ++i) value = value << 8 | uint8_t(file[at + i]);
+    return value;
+  };
+  uint64_t samples = 0, chunks = 0, per_chunk = 0, runs = 0, edits = 1;
+  for (size_t at = 0, next; at + 8 <= file.size(); at = next) {  // the top-level boxes
+    uint64_t length = number(at, 4);
+    if (length == 1) length = number(at + 8, 8);
+    next = length >= 8 && length <= file.size() - at ? at + size_t(length) : file.size();
+    if (file.substr(at + 4, 4) == "mdat") continue;
+    for (size_t i = at + 4; i + 8 <= next; ++i) {  // i: a table's name, then its version and flags, then its fields
+      const auto name = file.substr(i, 4);
+      const bool sizes = name == "stsz" || name == "stz2";
+      if (name == "cmov" && file.substr(i + 8, 4) == "dcom") return true;  // a compressed header hides its numbers
+      if (!sizes && name != "trun" && name != "stco" && name != "co64" && name != "stsc" && name != "elst") continue;
+      const uint64_t count = number(i + (sizes ? 12 : 8), 4);
+      if (count >= absurd) continue;
+      if (sizes || name == "trun") {
+        samples += count;
+      } else if (name == "stco" || name == "co64") {
+        chunks += count;
+      } else if (name == "elst") {
+        edits = std::max(edits, count);  // each edit can repeat the index
+      } else {
+        if ((runs += count) > 1'000'000) return true;
+        for (uint64_t entry = 0; entry < count && i + 12 + entry * 12 + 8 <= file.size(); ++entry)
+          per_chunk = std::max(per_chunk, number(i + 12 + entry * 12 + 4, 4));  // samples in a chunk
+      }
+    }
+  }
+  // Uncompressed sound is indexed by runs of up to 1024 samples inside each chunk, not by sample.
+  return std::max(double(samples), double(chunks) * double((per_chunk + 1023) / 1024)) * double(edits) > double(most);
+}
 
 using Decoder = std::unique_ptr<AVCodecContext, void (*)(AVCodecContext*)>;
 
@@ -150,11 +205,12 @@ class Picture {
 
   int width = 0, height = 0;  // of the output
 
-  std::string add(const AVFrame* frame, std::vector<uint8_t>& out) {
+  // `shape`: how wide a stored pixel is against its height.
+  std::string add(const AVFrame* frame, AVRational shape, std::vector<uint8_t>& out) {
     if (frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67)
       return "HDR video is not supported: convert it to SDR first";
     if (!scaler_) {
-      if (auto why = start(frame); !why.empty()) return why;
+      if (auto why = start(frame, shape); !why.empty()) return why;
     } else if (frame->width != source_width_ || frame->height != source_height_ || frame->format != format_) {
       return "the video changes its size or pixel format partway";
     }
@@ -211,22 +267,27 @@ class Picture {
     return out;
   }
 
-  std::string start(const AVFrame* frame) {
+  std::string start(const AVFrame* frame, AVRational shape) {
     source_width_ = frame->width;
     source_height_ = frame->height;
     format_ = frame->format;
     if (source_width_ < 16 || source_height_ < 16 || source_width_ > max_side || source_height_ > max_side)
       return "the video must be 16 to 4096 pixels on each side";
     const int w = turns_ & 1 ? source_height_ : source_width_, h = turns_ & 1 ? source_width_ : source_height_;
-    int resized_width = w, resized_height = h;
-    width = w / 32 * 32;
-    height = h / 32 * 32;
+    // Anamorphic video stores narrow or wide pixels. Players stretch them, and so does the clip.
+    const double aspect = shape.num > 0 && shape.den > 0 ? av_q2d(shape) : 1;
+    const double shown_width = turns_ & 1 ? w : w * aspect, shown_height = turns_ & 1 ? h * aspect : h;
+    if (!(shown_width >= 1 && shown_width <= max_side && shown_height >= 1 && shown_height <= max_side))
+      return "the video must be 16 to 4096 pixels on each side";
+    int resized_width = int(std::lround(shown_width)), resized_height = int(std::lround(shown_height));
+    width = resized_width / 32 * 32;
+    height = resized_height / 32 * 32;
     if (request_.width) {
       width = request_.width;
       height = request_.height;
-      const double scale = std::max(double(height) / h, double(width) / w);
-      resized_width = std::max(width, int(std::ceil(w * scale)));
-      resized_height = std::max(height, int(std::ceil(h * scale)));
+      const double scale = std::max(height / shown_height, width / shown_width);
+      resized_width = std::max(width, int(std::ceil(shown_width * scale)));
+      resized_height = std::max(height, int(std::ceil(shown_height * scale)));
     }
     if (width < 32 || height < 32) return "the video must be at least 32 pixels on each side";
     columns_ = taps(w, resized_width, width);
@@ -278,17 +339,16 @@ float audio_sample(const AVFrame* frame, int channel, int index) {
   return std::isfinite(value) ? float(std::clamp(value, -1.0, 1.0)) : 0.f;
 }
 
-}  // namespace
-
-std::string decode_source_video(std::string_view bytes, const VideoRequest& request, SourceVideo& out) {
-  out = {};
+std::string decode(std::string_view bytes, const VideoRequest& request, SourceVideo& out) {
   const bool mp4 = bytes.size() > 12 && bytes.substr(4, 4) == "ftyp";
   const bool matroska = bytes.size() > 4 && bytes.substr(0, 4) == std::string_view("\x1a\x45\xdf\xa3", 4);
   if (!mp4 && !matroska) return "provide an MP4, MOV, MKV or WebM video";
   if (request.frames && request.frames < 9) return "video editing needs at least 9 frames";
 
-  Input input(bytes);
-  if (!input.open(mp4 ? "mov" : "matroska")) return damaged;
+  if (mp4 && declares_too_many_samples(bytes)) return "the video's header declares more samples than video editing reads";
+
+  Input input(bytes, request.max_decode_seconds);
+  if (!input.open(mp4 ? "mov" : "matroska")) return input.late() ? too_slow : damaged;
   AVFormatContext* format = input.format;
   AVStream* video = nullptr;
   AVStream* audio = nullptr;
@@ -322,7 +382,10 @@ std::string decode_source_video(std::string_view bytes, const VideoRequest& requ
   Decoder audio_decoder(nullptr, [](AVCodecContext* c) { avcodec_free_context(&c); });
   if (audio && !(audio_decoder = open_decoder(audio))) return damaged;
 
-  const int limit = request.frames ? request.frames : std::min(max_frames, int(max_seconds * fps));
+  const int longest = std::min(max_frames, int(max_seconds * fps));
+  if (request.frames > longest)
+    return "at " + std::to_string(fps) + " frames a second video editing takes at most " + std::to_string(longest) + " frames";
+  const int limit = request.frames ? request.frames : longest;
   Picture picture(request, quarter_turns(video));
   int count = 0, sound_rate = 0, sound_channels = 0;
   double video_start = 0, sound_start = 0;
@@ -332,10 +395,11 @@ std::string decode_source_video(std::string_view bytes, const VideoRequest& requ
   if (!packet || !frame) return "out of memory";
 
   // Sends one packet (null: the end) and takes every frame it gives.
-  const auto decode = [&](AVCodecContext* decoder, const AVPacket* data, bool is_video) -> std::string {
+  const auto feed = [&](AVCodecContext* decoder, const AVPacket* data, bool is_video) -> std::string {
     const int sent = avcodec_send_packet(decoder, data);
     if (sent < 0 && sent != AVERROR_EOF) return damaged;
     for (;;) {
+      if (input.late()) return too_slow;
       const int status = avcodec_receive_frame(decoder, frame.get());
       if (status == AVERROR(EAGAIN) || status == AVERROR_EOF) return {};
       if (status < 0 || frame->decode_error_flags || (frame->flags & AV_FRAME_FLAG_CORRUPT)) return damaged;
@@ -348,7 +412,8 @@ std::string decode_source_video(std::string_view bytes, const VideoRequest& requ
           continue;
         }
         if (count == 0) video_start = seconds;
-        if (auto why = picture.add(frame.get(), out.rgb); !why.empty()) return why;
+        const AVRational shape = av_guess_sample_aspect_ratio(format, video, frame.get());
+        if (auto why = picture.add(frame.get(), shape, out.rgb); !why.empty()) return why;
         ++count;
         if (int64_t{picture.width} * picture.height * padded(count) > request.max_pixels)
           return "the clip is too large: choose a smaller size or fewer frames";
@@ -373,19 +438,26 @@ std::string decode_source_video(std::string_view bytes, const VideoRequest& requ
     if (!audio) return true;
     return sound_rate && sound_start + double(pcm.size() / sound_channels) / sound_rate >= video_start + double(count) / fps;
   };
+  const auto full = [&] { return request.frames && count == limit; };  // every frame asked for is in
   while (!enough()) {
+    if (input.late()) return too_slow;
+    if (full()) video->discard = AVDISCARD_ALL;  // only the sound is still short: the demuxer passes over the picture
     const int status = av_read_frame(format, packet.get());
     if (status == AVERROR_EOF) break;
-    if (status < 0 || (packet->flags & AV_PKT_FLAG_CORRUPT)) return damaged;
+    if (status < 0 || (packet->flags & AV_PKT_FLAG_CORRUPT)) return input.late() ? too_slow : damaged;
     std::string why;
-    if (packet->stream_index == video->index) why = decode(video_decoder.get(), packet.get(), true);
-    else if (audio && packet->stream_index == audio->index) why = decode(audio_decoder.get(), packet.get(), false);
+    if (packet->stream_index == video->index) {
+      if (!full()) why = feed(video_decoder.get(), packet.get(), true);
+    } else if (audio && packet->stream_index == audio->index) {
+      why = feed(audio_decoder.get(), packet.get(), false);
+    }
     av_packet_unref(packet.get());
     if (!why.empty()) return why;
   }
-  if (auto why = decode(video_decoder.get(), nullptr, true); !why.empty()) return why;
+  if (!full())
+    if (auto why = feed(video_decoder.get(), nullptr, true); !why.empty()) return why;
   if (audio)
-    if (auto why = decode(audio_decoder.get(), nullptr, false); !why.empty()) return why;
+    if (auto why = feed(audio_decoder.get(), nullptr, false); !why.empty()) return why;
 
   if (request.frames && count < request.frames) return "the video has only " + std::to_string(count) + " frames";
   if (count < 9) return "video editing needs at least 9 frames";
@@ -411,6 +483,18 @@ std::string decode_source_video(std::string_view bytes, const VideoRequest& requ
     out.pcm = std::move(pcm);
   }
   return {};
+}
+
+}  // namespace
+
+std::string decode_source_video(std::string_view bytes, const VideoRequest& request, SourceVideo& out) {
+  out = {};
+  try {
+    return decode(bytes, request, out);
+  } catch (const std::bad_alloc&) {  // the frames of a long clip are hundreds of megabytes: refuse, keep the server up
+    out = {};
+    return "not enough memory to decode the video: choose a smaller size or fewer frames";
+  }
 }
 
 }  // namespace vc
