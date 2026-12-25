@@ -56,7 +56,8 @@ class QwenImage21Pipeline {
                                bool stream_denoise_blocks = false, bool cache_edit_prefix = false,
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
                                bool bf16_denoise_gemm = false, bool flash_attention = false,
-                               bool accelerator_text = false, bool float16_sums = false, int spare_denoise_blocks = 0);
+                               bool accelerator_text = false, bool float16_sums = false, int spare_denoise_blocks = 0,
+                               size_t resident_text_layers = 0);
   ~QwenImage21Pipeline();
 
   static constexpr int kDenoiseBlocks = 32;

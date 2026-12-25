@@ -46,9 +46,9 @@
   "route": "/v1/images/generations",
   "precisions": {
     "f32": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -95,6 +95,19 @@
               "float16_sums": true,
               "stream_denoise_blocks": true
             }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "resident_text": true,
+              "discard_text_pages": false,
+              "direct_vae_convolution": true,
+              "flash_attention": true
+            }
           }
         },
         "defaults": {"steps": 8, "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]}
@@ -103,10 +116,10 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "bf16": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
-      "default_on": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "default_on": ["cpu", "cuda", "rocm"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
         "Qwen-Image-2.1-Turbo-GGUF/bf16/transformer.gguf",
@@ -154,15 +167,30 @@
               "bf16_denoise_gemm": true,
               "spare_denoise_blocks": 3
             }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "resident_text": true,
+              "discard_text_pages": false,
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "bf16_denoise_gemm": true,
+              "spare_denoise_blocks": 3
+            }
           }
         },
         "defaults": {"steps": 8, "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]}
       }
     },
     "f16": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -209,6 +237,20 @@
               "float16_sums": true,
               "spare_denoise_blocks": 3
             }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "resident_text": true,
+              "discard_text_pages": false,
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "spare_denoise_blocks": 3
+            }
           }
         },
         "defaults": {"steps": 8, "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]}
@@ -217,9 +259,9 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -266,6 +308,19 @@
               "flash_attention": true,
               "float16_sums": true
             }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "resident_text": true,
+              "discard_text_pages": false,
+              "direct_vae_convolution": true,
+              "flash_attention": true
+            }
           }
         },
         "defaults": {"steps": 8, "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]}
@@ -274,9 +329,9 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -322,6 +377,19 @@
               "direct_vae_convolution": true,
               "flash_attention": true,
               "float16_sums": true
+            }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "resident_text": true,
+              "discard_text_pages": false,
+              "direct_vae_convolution": true,
+              "flash_attention": true
             }
           }
         },

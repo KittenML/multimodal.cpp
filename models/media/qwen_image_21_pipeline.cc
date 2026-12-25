@@ -33,6 +33,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <thread>
 
 namespace vc::media {
@@ -357,6 +358,58 @@ class TextEncoder {
       for (auto& other : others) other.join();
       mapped_ = true;
     });
+  }
+
+  // Keeps the weights of the last layers on the accelerator, so a prompt streams only the others: at most `most`, and as
+  // many as fit beside `reserve` bytes of free memory. When `most` allows every layer, it keeps none under half of them:
+  // the time saved is small beside the memory it takes. The first three layers always stream: an edit adds its reference
+  // features after them.
+  void keep_resident(size_t reserve, size_t most) {
+    if (!ring_ || !most) return;
+    const auto lock = turn_.own();
+    size_t layer_bytes = 0, free = 0, total = 0;
+    for (const auto* source : sources_.front()) layer_bytes += source->bytes;
+    ggml_backend_dev_memory(ggml_backend_get_device(text_device_), &free, &total);
+    const size_t count = free > reserve ? std::min({(free - reserve) / layer_bytes, layers_.size() - 3, most}) : 0;
+    if (!count || (most >= layers_.size() && count < layers_.size() / 2)) return;
+    const size_t first = layers_.size() - count;
+    auto context = tensor_context(1 << 20);
+    std::vector<Qwen3VLTextWeights> layers(count);
+    for (size_t layer = 0; layer < count; ++layer)
+      for (size_t i = 0; i < kTextWeights.size(); ++i) {
+        const auto* like = layers_[first + layer].*kTextWeights[i];
+        layers[layer].*kTextWeights[i] = ggml_new_tensor(context.get(), GGML_TYPE_BF16, ggml_n_dims(like), like->ne);
+      }
+    Buffer buffer(ggml_backend_alloc_ctx_tensors(context.get(), text_device_), &ggml_backend_buffer_free);
+    if (!buffer) return;  // the device has less than it reports: every layer streams
+    ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    std::vector<std::vector<WeightRing::Copy>> groups(count);
+    std::vector<const MiniMaxH3Weight*> sources;
+    for (size_t layer = 0; layer < count; ++layer)
+      for (size_t i = 0; i < kTextWeights.size(); ++i) {
+        sources.push_back(sources_[first + layer][i]);
+        groups[layer].push_back({layers[layer].*kTextWeights[i], sources.back()->data});
+      }
+    const auto nothing = [](size_t) {};  // through the ring, which also reads ahead from a file not yet in memory
+    ring_->run(groups, nothing, nothing, [&](const uint8_t* data, size_t bytes) {
+      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
+    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+    ggml_backend_synchronize(ring_->queue());
+    resident_context_ = std::move(context);
+    resident_buffer_ = std::move(buffer);
+    resident_ = std::move(layers);
+  }
+
+  // Frees the resident layers for a phase that finds too little memory; later prompts stream every layer. False when there
+  // are none, or when this thread is encoding with them.
+  bool release_resident() const {
+    const auto lock = turn_.own();
+    if (resident_.empty() || encoding_) return false;
+    ggml_backend_synchronize(text_device_);
+    resident_.clear();
+    resident_buffer_.reset();
+    resident_context_.reset();
+    return true;
   }
 
   ~TextEncoder() {
@@ -716,6 +769,24 @@ class TextEncoder {
     }
     std::vector<ggml_cgraph*> graphs{halves[0].graph, halves[1].graph};
     graphs.insert(graphs.end(), additions.begin(), additions.end());
+    // The resident layers run after the streamed ones, as one graph on their own weights.
+    struct Encoding {
+      bool& flag;
+      ~Encoding() { flag = false; }
+    } const encoding{encoding_ = true};
+    const size_t streamed = layers_.size() - resident_.size();
+    ggml_cgraph* kept = nullptr;
+    if (!resident_.empty()) {
+      auto* hidden = inputs.hidden;
+      for (const auto& weights : resident_) {
+        auto* attended = qwen3_vl_text_attention(ctx, hidden, inputs.cosine, inputs.sine, inputs.mask, weights);
+        if (attended->type != inputs.hidden->type) attended = ggml_cast(ctx, attended, inputs.hidden->type);
+        hidden = qwen3_vl_text_mlp(ctx, attended, weights);
+        if (hidden->type != inputs.hidden->type) hidden = ggml_cast(ctx, hidden, inputs.hidden->type);
+      }
+      kept = build_graph(text_device_, ctx, ggml_cpy(ctx, hidden, inputs.hidden), true, false, {}, true, 8192);
+      graphs.push_back(kept);
+    }
     memory.prepare(data.get(), graphs);
     fill(inputs, tokens, references);
     std::vector<float> values(deepstack.empty() ? 0 : ggml_nelements(inputs.hidden));
@@ -723,9 +794,9 @@ class TextEncoder {
       fill_features(values, tokens, references, layer);
       set(deepstack[layer], values.data());
     }
-    std::vector<std::vector<WeightRing::Copy>> groups(2 * layers_.size());
+    std::vector<std::vector<WeightRing::Copy>> groups(2 * streamed);
     std::vector<const MiniMaxH3Weight*> sources;
-    for (size_t layer = 0; layer < layers_.size(); ++layer)
+    for (size_t layer = 0; layer < streamed; ++layer)
       for (size_t i = 0; i < kTextWeights.size(); ++i) {
         sources.push_back(sources_[layer][i]);
         groups[2 * layer + (i >= kTextAttentionWeights)].push_back({staged.*kTextWeights[i], sources.back()->data});
@@ -752,6 +823,7 @@ class TextEncoder {
     }, [&](const uint8_t* data, size_t bytes) {
       if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
     }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+    if (kept) submit(kept);
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);
@@ -776,7 +848,12 @@ class TextEncoder {
     RequestMemory memory;
   };
 
-  Turn turn_;  // for the ring and ahead_
+  Turn turn_;  // for the ring, ahead_ and the resident layers
+  // With keep_resident: the weights of the last layers, on the accelerator. Empty otherwise.
+  mutable Context resident_context_{nullptr, &ggml_free};
+  mutable Buffer resident_buffer_{nullptr, &ggml_backend_buffer_free};
+  mutable std::vector<Qwen3VLTextWeights> resident_;
+  mutable bool encoding_ = false;  // under turn_
   std::unique_ptr<WeightRing> ring_;  // with text_device_
   mutable std::unique_ptr<Ahead> ahead_;
   bool direct_ = false;
@@ -801,7 +878,7 @@ struct QwenImage21Pipeline::Model {
         bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
         bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks)
+        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks, size_t resident_text_layers)
       : text_backend(cpu_backend(threads)),
         accelerator(accelerator_backend(device)),
         blas(cpu_blas_backend(cpu_blas, threads, device)),
@@ -823,17 +900,38 @@ struct QwenImage21Pipeline::Model {
             (stream_denoise_blocks && !transformer.uses_mapped_blocks()) || transformer.first_spare() < kDenoiseBlocks),
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
-        bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention) {
+        bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention), text_layers(resident_text_layers) {
     if ((cache_edit_prefix || transpose_attention_values) && device != "CPU")
       throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
     if ((bf16_denoise_gemm || flash_attention) && device == "CPU")
       throw std::invalid_argument("Qwen Image bf16_denoise_gemm and flash_attention require an accelerator device");
-    if (memory) memory->give_back = [this] { return text.release_ahead(); };
+    if (memory)
+      memory->give_back = [this] {
+        const bool ahead = text.release_ahead(), kept = text.release_resident();
+        return ahead || kept;
+      };
     std::ifstream config(shared_checkpoint / "vae/config.json");
     const auto values = nlohmann::json::parse(config);
     latent_mean = values.at("latents_mean").get<std::array<float, 64>>();
     latent_std = values.at("latents_std").get<std::array<float, 64>>();
     text.map_pages();
+  }
+
+  // Free memory left beside the model for a request's own work. A Q8_0 request at 1024x1024 needs about 1.6 GB, but
+  // WSL2 pages before the card is full: at 4.5 GiB, the first 1024x1024 decode after an edit took 10.5 s instead of 1.1 s
+  // on a 24 GB RX 7900 XTX (31 layers kept); at 24 layers or fewer it did not.
+  static constexpr size_t kTextReserve = size_t(7) << 30;
+
+  // The resident layers are for text-to-image: the first such request keeps them, so a server that only edits never holds
+  // them. An edit needs their room, and WSL2 pages rather than refusing it, so an edit frees them first; the next
+  // text-to-image request keeps them again.
+  void place_text(bool edit) {
+    if (edit) {
+      if (text.release_resident()) text_dropped = true;
+    } else if (text_layers && std::exchange(text_dropped, false)) {
+      if (memory) memory->release();  // an edit's buffers are larger than this request needs
+      text.keep_resident(kTextReserve, text_layers);
+    }
   }
 
   // CPU graph workspaces live across requests: a fresh multi-GB workspace per request paid ~0.5-4 s of page faults
@@ -1396,6 +1494,8 @@ struct QwenImage21Pipeline::Model {
   QwenImage21Vae vae;
   // Set for requests up to 256x256: their staged VAE stays on the device after the decode (631 MiB, 50 ms to upload again).
   mutable std::shared_ptr<void> held_vae;
+  bool text_dropped = true;  // the next text-to-image request keeps the resident layers: none yet, or an edit freed them
+  size_t text_layers = 0;  // the most encoder layers to keep on the device
   mutable bool hold_vae = false;
   bool float_denoise_inputs;
   bool cast_denoise_weights;
@@ -1417,13 +1517,14 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                          bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks,
                                          bool cache_edit_prefix, bool transpose_attention_values,
                                          bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-                                         bool accelerator_text, bool float16_sums, int spare_denoise_blocks)
+                                         bool accelerator_text, bool float16_sums, int spare_denoise_blocks,
+                                         size_t resident_text_layers)
     : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
                                     float_denoise_inputs, cast_denoise_weights,
                                     discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
                                     cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
                                     direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text,
-                                    float16_sums, spare_denoise_blocks)) {}
+                                    float16_sums, spare_denoise_blocks, resident_text_layers)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 
@@ -1459,6 +1560,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
   std::lock_guard lock(model_->mutex);
+  model_->place_text(!references.empty());
   const auto cpu = model_->accelerator ? nullptr : model_->text_backend.get();
   CpuGraphCancellation cancel_graph(cpu, check_cancel);
   const int grid_width = width / 16, grid_height = height / 16;
