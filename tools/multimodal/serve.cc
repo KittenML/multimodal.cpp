@@ -2580,7 +2580,7 @@ std::size_t environment_digest() {
   // shortcut: a list of name prefixes; a runner that reads a variable with another prefix has to add it here.
   constexpr std::string_view read[] = {
       "CUDA_VISIBLE_DEVICES=", "CUDA_DEVICE_", "HIP_VISIBLE_DEVICES=", "ROCR_VISIBLE_DEVICES=", "GPU_DEVICE_ORDINAL=",
-      "HSA_OVERRIDE_", "NVIDIA_TF32_OVERRIDE=", "OMP_", "KMP_", "GGML_", "MM_", "MULTIMODAL_", "ED_", "AUDIOCPP_",
+      "HSA_OVERRIDE_", "NVIDIA_TF32_OVERRIDE=", "OMP_", "GOMP_", "KMP_", "GGML_", "MM_", "MULTIMODAL_", "ED_", "AUDIOCPP_",
       "KITTEN_", "KT08_", "KT2N_", "KK_", "KYH_", "SANO_", "MITHI_", "TURBO_", "VCK_", "VCI_", "VCN_", "VCW_", "VCVN_",
       "VN_", "VNC_", "VNH_"};
   // Not a model's: where this file is found, and what `mcp` tells the command that it starts.
