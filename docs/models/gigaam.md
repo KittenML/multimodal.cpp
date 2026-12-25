@@ -127,7 +127,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 `multimodal serve` transcribes requests that arrive together in one batch on a GPU. Send them in parallel; there is nothing to set.
 
-On a CPU the model computes on one thread per physical core, up to 8, unless `--threads` says otherwise.
+On a CPU the model computes on one thread per physical core (on Windows, per logical one), up to 8, unless `--threads` says otherwise.
 
 ## Long recordings
 
@@ -154,6 +154,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-Each model comes as `f32` (the default), `bf16`, `f16` and `q8_0`. On Linux x86-64 v3 and v4 run on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm), Multilingual v2 on a CPU or an AMD card. `gigaam-v3-e2e-rnnt` also runs on a Mac, on the GPU or the CPU, and on the CPU of an Android phone. The weights are MIT: [v4](https://huggingface.co/ai-sage/GigaAM-v4), [Multilingual v2](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2), [v3](https://huggingface.co/ai-sage/GigaAM-v3). [Licences](../licences.md)
+Each model comes as `f32` (the default), `bf16`, `f16` and `q8_0`. On Linux x86-64 v3 and v4 run on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm), Multilingual v2 on a CPU or an AMD card. On Windows v3 runs on a CPU or an NVIDIA card. `gigaam-v3-e2e-rnnt` also runs on a Mac, on the GPU or the CPU, and on the CPU of an Android phone. The weights are MIT: [v4](https://huggingface.co/ai-sage/GigaAM-v4), [Multilingual v2](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2), [v3](https://huggingface.co/ai-sage/GigaAM-v3). [Licences](../licences.md)
 
 [Build from source](../build.md)

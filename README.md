@@ -136,7 +136,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`gigaam-v4-rnnt`, `gigaam-v4-ctc`](docs/models/gigaam.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64) |
 | Transcription | [`gigaam-multilingual-v2-rnnt`](docs/models/gigaam.md) | f32, bf16, f16, q8_0 | CPU, ROCm (Linux x86-64) |
 | Transcription | [`gigaam-v3-e2e-rnnt`](docs/models/gigaam.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
-| Transcription | [`gigaam-v3-e2e-ctc`, `gigaam-v3-rnnt`, `gigaam-v3-ctc`](docs/models/gigaam.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64) |
+| Transcription | [`gigaam-v3-e2e-ctc`, `gigaam-v3-rnnt`, `gigaam-v3-ctc`](docs/models/gigaam.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (x86-64) |
 | Transcription | [`indic-conformer`](docs/models/indicconformer.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`indic-conformer-nemo-hi`](docs/models/indicconformer.md) | f32 | CPU |
 | Transcription | [`kitten-asr-medium-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |

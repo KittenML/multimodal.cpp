@@ -16,7 +16,7 @@ NOT_X86_LINUX = {"ast-audioset", "nemotron-3.5-asr-streaming", "chatterbox-turbo
                  "gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-ctc", "gigaam-v3-rnnt", "gigaam-v3-ctc", "gigaam-v4-rnnt",
                  "gigaam-v4-ctc", "gigaam-multilingual-v2-rnnt"}
 ARM = NOT_X86_LINUX | {"kyutai", "vieneu-v3-turbo"}
-WINDOWS = NOT_X86_LINUX | {"ltx-2.5-dev", "qwen3-tts-base", "qwen3-tts-custom", "wan2.2-ti2v-5b"}
+WINDOWS = NOT_X86_LINUX - {"gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-ctc", "gigaam-v3-rnnt", "gigaam-v3-ctc"} | {"ltx-2.5-dev", "qwen3-tts-base", "qwen3-tts-custom", "wan2.2-ti2v-5b"}
 GAPS = {
     "linux-x64-cpu": set(), "linux-x64-cuda": set(), "linux-x64-rocm": set(),
     "linux-arm64-cpu": ARM | {"parakeet", "qwen3-asr"},
