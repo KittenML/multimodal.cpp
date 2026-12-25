@@ -58,7 +58,7 @@ index 0857ce4..0c7df67 100644
      }
  
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
-index ff919ea..247bdba 100644
+index ff919ea..93662cd 100644
 --- a/src/pipeline-tts.cpp
 +++ b/src/pipeline-tts.cpp
 @@ -164,15 +164,6 @@ bool pipeline_tts_load(PipelineTTS * pt,
@@ -98,6 +98,26 @@ index ff919ea..247bdba 100644
      pt->num_code_groups = (int) gf_get_u32(pt->gguf_talker, "qwen3-tts.num_code_groups");
  
      parse_codec_specials(pt->gguf_talker, pt->codec_specials);
+@@ -880,8 +885,17 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     const char * lang = params->lang ? params->lang : "auto";
+ 
+     Timer t_build;
+-    if (!prompt_builder_build(pt, e->tok, params->text, lang, instruct, speaker, ref_spk_emb_ptr, ref_text,
+-                              s.ref_codes_ptr, s.ref_codes_T, &s.prompt)) {
++    bool  built = false;
++    try {
++        built = prompt_builder_build(pt, e->tok, params->text, lang, instruct, speaker, ref_spk_emb_ptr, ref_text,
++                                     s.ref_codes_ptr, s.ref_codes_T, &s.prompt);
++    } catch (const std::exception & ex) {
++        // it throws when a graph failed, as when the GPU is out of memory. That is this request's failure: on this thread
++        // an exception would end the process
++        qt_set_error("%s", ex.what());
++        qt_log(QT_LOG_ERROR, "%s", ex.what());
++    }
++    if (!built) {
+         e->slots.pop_back();
+         return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+     }
 diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
 index b8ee5d9..ca45f99 100644
 --- a/src/pipeline-tts.h
