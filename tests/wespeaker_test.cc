@@ -167,11 +167,17 @@ TEST(cpu_kernels_match_ggml) {
     // A GPU has its own convolution kernels, so check them too where there is one.
     std::vector<std::unique_ptr<mm_wespeaker::Model>> references;
     if (ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
-      try {
-        references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml_backend_dev_init(gpu, nullptr), 1));
-      } catch (const std::runtime_error& error) {
-        if (weights != GGML_TYPE_BF16) throw;
-        std::printf("skipped: %s\n", error.what());
+      ggml_backend_t backend = ggml_backend_dev_init(gpu, nullptr);
+      if (!mm_wespeaker::supports(backend)) {  // the model would run on the CPU: nothing to compare
+        ggml_backend_free(backend);
+        std::printf("skipped: this GPU has no MEAN\n");
+      } else {
+        try {
+          references.push_back(std::make_unique<mm_wespeaker::Model>(path, backend, 1));
+        } catch (const std::runtime_error& error) {
+          if (weights != GGML_TYPE_BF16) throw;
+          std::printf("skipped: %s\n", error.what());
+        }
       }
     }
     // ggml's CPU has no BF16 convolution: BF16 is checked against the same random weights in F32.
