@@ -121,14 +121,15 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
         "cuda",
         "rocm"
       ],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
@@ -164,6 +165,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -182,10 +184,11 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
@@ -221,6 +224,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -235,10 +239,11 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
@@ -274,6 +279,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -293,10 +299,11 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
@@ -332,6 +339,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -351,10 +359,11 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
@@ -390,6 +399,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {

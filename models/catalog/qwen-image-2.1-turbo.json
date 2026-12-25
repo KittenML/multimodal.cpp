@@ -46,8 +46,8 @@
   "route": "/v1/images/generations",
   "precisions": {
     "f32": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -71,6 +71,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -116,8 +117,8 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "bf16": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [
@@ -142,6 +143,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -188,8 +190,8 @@
       }
     },
     "f16": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -213,6 +215,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -259,8 +262,8 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -284,6 +287,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -329,8 +333,8 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -354,6 +358,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {

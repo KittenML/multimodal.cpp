@@ -93,9 +93,11 @@ Buffer allocate(ggml_context* context, ggml_backend_t backend) {
 // BF16 and runs the tensor-core GEMM with FP32 accumulation (cuBLAS/hipBLAS COMPUTE_32F) instead of widening the
 // weights and running an FP32 GEMM. Activation-by-activation products (attention) keep the FP32 flags.
 // float16_sums: products with an F16 weight and flash attention may add up products in F16 (fast_f16_sums.h).
+// denoiser: on Metal, its matmuls get their activations at the weights' width, as z_image.cc does: with packed weights
+// most of a matmul's time on a Mac is the read of FP32 activations.
 ggml_cgraph* build_graph(ggml_backend_t backend, ggml_context* context, ggml_tensor* output, bool float_inputs,
                          bool cast_weights = false, std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false,
-                         size_t nodes = 8192, bool float16_sums = false) {
+                         size_t nodes = 8192, bool float16_sums = false, bool denoiser = false) {
   const auto expand = [&] {
     auto* graph = ggml_new_graph_custom(context, nodes, false);
     ggml_set_output(output);
@@ -107,6 +109,7 @@ ggml_cgraph* build_graph(ggml_backend_t backend, ggml_context* context, ggml_ten
     return graph;
   };
   const bool rocm = std::string_view(ggml_backend_name(backend)).starts_with("ROCm");
+  const bool narrow = denoiser && std::string_view(ggml_backend_name(backend)).starts_with("MTL");
   auto* graph = expand();
   for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
     auto* node = ggml_graph_node(graph, i);
@@ -116,10 +119,15 @@ ggml_cgraph* build_graph(ggml_backend_t backend, ggml_context* context, ggml_ten
         node->src[0] = ggml_cast(context, node->src[0], GGML_TYPE_F32);
       qwen_image_21_matmul_precision(node, float_inputs, rocm,
                                      [&](const auto* matmul) { return ggml_backend_supports_op(backend, matmul); });
+      const auto* weight = node->src[0]->view_src ? node->src[0]->view_src : node->src[0];
+      auto* input = node->src[1];
+      if (narrow && weight->op == GGML_OP_NONE && weight->type != GGML_TYPE_F32 && input->type == GGML_TYPE_F32 &&
+          input->ne[1] > 1)  // a single vector (the timestep's) keeps FP32
+        node->src[1] = ggml_cast(context, input, weight->type == GGML_TYPE_BF16 ? GGML_TYPE_BF16 : GGML_TYPE_F16);
     }
     if (float16_sums) allow_float16_sums(node), keep_group_input(node);
   }
-  if (cast_weights) graph = expand();
+  if (cast_weights || narrow) graph = expand();
   return graph;
 }
 
@@ -1081,9 +1089,9 @@ struct QwenImage21Pipeline::Model {
         branches.push_back(branch);
       }
       prefix_graph = build_graph(backend, operations.get(), prefix_outputs.front(), float_denoise_inputs,
-                                 cast_denoise_weights, std::span(prefix_outputs).subspan(1), bf16_denoise_gemm);
+                                 cast_denoise_weights, std::span(prefix_outputs).subspan(1), bf16_denoise_gemm, 8192, false, true);
       block_graph = build_graph(backend, operations.get(), block_outputs.front(), float_denoise_inputs,
-                                cast_denoise_weights, std::span(block_outputs).subspan(1), bf16_denoise_gemm);
+                                cast_denoise_weights, std::span(block_outputs).subspan(1), bf16_denoise_gemm, 8192, false, true);
     }
     const auto predict_staged = [&](const Branch& branch) {
       return qwen_image_21_project_output(operations.get(), branch.hidden, branch.staged.embedding,
@@ -1105,7 +1113,7 @@ struct QwenImage21Pipeline::Model {
     };
     auto* next = advance(operations.get(), target, prediction);
     auto* graph = build_graph(backend, operations.get(), next, float_denoise_inputs, cast_denoise_weights, captures,
-                              bf16_denoise_gemm);
+                              bf16_denoise_gemm, 8192, false, true);
     Context cached_operations(nullptr, &ggml_free);
     ggml_cgraph* cached = nullptr;  // the cached-prefix step
     ggml_tensor* cached_next = nullptr;
@@ -1128,7 +1136,7 @@ struct QwenImage21Pipeline::Model {
           : qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps, target_timesteps, target_coordinates,
                 nullptr, target_tokens, transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values);
       cached_next = advance(ctx, target_latents, target_prediction);
-      cached = build_graph(backend, ctx, cached_next, float_denoise_inputs, cast_denoise_weights);
+      cached = build_graph(backend, ctx, cached_next, float_denoise_inputs, cast_denoise_weights, {}, false, 8192, false, true);
     }
     auto storage = allocate(data.get(), backend);
     Workspace workspace(nullptr, &ggml_gallocr_free);
@@ -1268,7 +1276,7 @@ struct QwenImage21Pipeline::Model {
     };
     const auto graph = [&](std::span<ggml_tensor* const> outputs, size_t nodes) {
       return build_graph(backend, ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1),
-                         bf16_denoise_gemm, nodes, float16_sums);
+                         bf16_denoise_gemm, nodes, float16_sums, true);
     };
     std::vector<PrefixInput> prompts{prefix_input(data.get(), positive, blocks)};
     if (negative) prompts.push_back(prefix_input(data.get(), *negative, blocks));

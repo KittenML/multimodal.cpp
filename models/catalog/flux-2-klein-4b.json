@@ -115,7 +115,8 @@
   "precisions": {
     "f32": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -149,6 +150,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cuda": {
             "options": {
               "stream_text": true,
@@ -164,7 +166,8 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
@@ -172,7 +175,8 @@
         "rocm"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -205,6 +209,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -227,7 +232,8 @@
     "f16": {
       "backends": [
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -261,6 +267,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -364,11 +371,13 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -401,6 +410,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -422,7 +432,8 @@
     },
     "q6_k": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -454,6 +465,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -461,7 +475,8 @@
     },
     "q5_k": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -493,6 +508,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -500,7 +518,8 @@
     },
     "q5_1": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -532,6 +551,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -539,7 +561,8 @@
     },
     "q5_0": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -571,6 +594,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -579,7 +605,8 @@
     "q4_k": {
       "backends": [
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -613,6 +640,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -628,7 +656,8 @@
     },
     "q4_1": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -660,6 +689,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -667,7 +699,8 @@
     },
     "q4_0": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -699,6 +732,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -706,7 +742,8 @@
     },
     "q3_k": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -738,6 +775,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
@@ -745,7 +785,8 @@
     },
     "q2_k": {
       "backends": [
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "backend_platforms": {
@@ -777,6 +818,9 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "metal": {"options": {"device": "MTL0"}}
         }
       },
       "memory_gb_source": "measured",
