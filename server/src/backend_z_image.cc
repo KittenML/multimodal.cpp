@@ -36,9 +36,7 @@ class ZImageBackend final : public Backend {
         device_(options_.value("device", "CUDA0")), backend_(open_device(device_, options_.value("threads", 6))),
         runtime_(config.at("assets").at("diffusion").get<std::string>(), config.at("assets").at("text").get<std::string>(),
                  config.at("assets").at("tokenizer").get<std::string>(), config.at("assets").at("vae").get<std::string>(),
-                 backend_.get(), parse_offload(options_).runtime_budget_mib(),
-                 parse_offload(options_).mode != Offload::Mode::none && options_.value("stream_text", false),
-                 parse_offload(options_).mode != Offload::Mode::none ? options_.value("streamed_layers", 0) : 0),
+                 backend_.get(), parse_offload(options_).runtime_budget_mib()),
         queue_([this] { cancelled_.store(true); }) {
     defaults_["publisher_precision"] = options_.value("publisher_precision", false);  // a request may override it
     defaults_.update(config.value("defaults", json::object()));

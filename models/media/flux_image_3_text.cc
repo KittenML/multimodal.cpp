@@ -214,6 +214,7 @@ struct FluxImage3Text::Model {
         read();
       }
       uploader = new_copy_queue(stream_device);
+      join_uploads = is_small_rocm(ggml_backend_get_device(stream_device));
       return;
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
@@ -424,7 +425,7 @@ struct FluxImage3Text::Model {
         if (i > 0) ggml_backend_event_wait(uploader.get(), half.computed.get());
         std::vector<Upload> uploads;
         for (auto member : half.fields) uploads.push_back({(layers[i].*member)->data, staged.*member});
-        upload_async(uploader.get(), uploads);
+        upload_async(uploader.get(), uploads, join_uploads);
         ggml_backend_event_record(half.loaded.get(), uploader.get());
         ggml_backend_event_wait(stream_device, half.loaded.get());
         if (ggml_backend_graph_compute_async(stream_device, half.graph) != GGML_STATUS_SUCCESS)
@@ -453,6 +454,7 @@ struct FluxImage3Text::Model {
   Buffer buffer;
   std::unique_ptr<RegisteredMemory> registered;  // pinned weights, in place of buffer
   Backend uploader;  // copies streamed layers while stream_device computes
+  bool join_uploads = false;
   ggml_backend* backend;
   ggml_backend* stream_device;
   mutable GpuScratch scratch;  // of the backend that runs the layers

@@ -179,9 +179,11 @@ int activation_planes(const json& options) {
   return planes;
 }
 
-// Automatic offload streams text layers while the denoiser stays resident.
+// Automatic offload streams text layers while the denoiser stays resident. On AMD cards with up to 24 GB, six of the
+// denoiser's joint blocks then also take turns in the place of one.
 json flux_options(json options) {
-  if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
+  if (const auto offload = parse_offload(options); offload.streams())
+    options["stream_text"] = true, options.emplace("streamed_layers", 6);
   else if (offload.mode == Offload::Mode::none)
     options.update({{"stream_text", false}, {"pin_text_weights", false}, {"streamed_layers", 0},
                     {"text_device", options.value("device", "CUDA0")}});

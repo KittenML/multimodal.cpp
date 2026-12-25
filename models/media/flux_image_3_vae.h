@@ -10,6 +10,9 @@ struct ggml_cgraph;
 
 namespace vc::media {
 
+// Whether the decoder keeps its feature maps in 16 bits on this Radeon card, which halves its working memory.
+bool vae_has_radeon_maps(ggml_backend* backend);
+
 class FluxImage3Vae {
  public:
   // fused: the kernels of dit_ops.h in the direct convolution paths; the backend must have them.

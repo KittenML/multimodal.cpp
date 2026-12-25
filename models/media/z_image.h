@@ -34,12 +34,10 @@ struct ZImageOutput {
 class ZImage {
  public:
   // offload_budget_mib: -1 keeps every weight on the device; 0 (free memory) or a budget in MiB streams the text
-  // encoder's layers from host memory and copies the last transformer layers in for every request when the weights do not
-  // fit in it. stream_text streams the text encoder in any case. streamed_layers (ROCm, with a streamed text encoder): so
-  // many transformer layers take turns in the place of one (shared_layers.h), instead of the copies of the last ones.
+  // encoder's layers from host memory when the weights do not fit in it.
   ZImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
          const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
-         int64_t offload_budget_mib = -1, bool stream_text = false, int streamed_layers = 0);
+         int64_t offload_budget_mib = -1);
   ~ZImage();
   ZImage(const ZImage&) = delete;
   ZImage& operator=(const ZImage&) = delete;

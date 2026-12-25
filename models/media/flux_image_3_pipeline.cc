@@ -402,6 +402,7 @@ struct FluxImage3Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 2 * width, 2 * height, kLatentChannels);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* image = vae.decode(operations.get(), input, graph);
+    memory.scratch.release();
     Graph execution(operations.get(), data.get(), image, backend, memory, nullptr, graph);
     const auto unpacked = layout(tokens, width, height, false);
     set(input, unpacked.data());

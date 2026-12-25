@@ -1,5 +1,7 @@
 #pragma once
 
+#include "registered_memory.h"
+
 #include <ggml-backend.h>
 
 #include <algorithm>
@@ -54,6 +56,17 @@ class GpuScratch {
             std::max(had_.rest, need.rest)};
     launched(graphs);
   }
+  // Gives the pool's blocks back to the card, before a graph that sets the request's peak memory and needs few of them. AMD
+  // cards with up to 24 GB (tools/image_ggml_hip_wmma.patch). Time the next request: under WSL2 the blocks can take up to
+  // 0.4 s to come back, as they did for Z-Image's text encoder on an RX 9070 XT.
+  void release() {
+    auto* device = ggml_backend_get_device(backend_);
+    if (!is_small_rocm(device)) return;
+    const auto release = reinterpret_cast<void (*)(ggml_backend*)>(
+        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_release_scratch"));
+    if (release) release(backend_), had_ = {};
+  }
+
   // Only the kernels of `graphs` count as loaded, not their scratch: for graphs that take much less than the bound here.
   void launched(std::span<ggml_cgraph* const> graphs) {
     for (auto* graph : graphs) {

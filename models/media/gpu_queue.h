@@ -1,7 +1,5 @@
 #pragma once
 
-#include "registered_memory.h"
-
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -45,11 +43,10 @@ struct Upload {
   ggml_tensor* to;
 };
 
-// Queues copies to the card. On ROCm, tensors that lie in the same order and at the same distances on both sides go as one
-// copy: each copy costs about 0.5 ms there under WSL2, so the 11 tensors of a text layer took 12.9 ms and take 8.5 ms as one.
-inline void upload_async(ggml_backend* queue, std::span<const Upload> uploads) {
+// Queues copies to the card. join: tensors that lie in the same order and at the same distances on both sides go as one copy.
+// Each copy costs about 0.5 ms on ROCm under WSL2, so the 11 tensors of a text layer took 12.9 ms and take 8.5 ms as one.
+inline void upload_async(ggml_backend* queue, std::span<const Upload> uploads, bool join) {
   constexpr ptrdiff_t kGap = 256;  // the most that alignment leaves between two tensors
-  const bool join = is_rocm(ggml_backend_get_device(queue));
   for (size_t first = 0, next; first < uploads.size(); first = next) {
     const auto* from = static_cast<const char*>(uploads[first].from);
     auto* to = static_cast<char*>(uploads[first].to->data);

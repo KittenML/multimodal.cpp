@@ -21,9 +21,9 @@ class GgmlWeightStream {
  public:
   // copy: a second backend instance to reuse. HIP maps streams onto four hardware queues, and an idle extra one can push the
   // uploads onto the compute's queue, where they no longer overlap. Null makes one for the lifetime of this object, or
-  // uploads synchronously when the card has no memory for it.
-  GgmlWeightStream(ggml_backend_t compute, std::vector<ggml_tensor*> slot, ggml_backend_t copy = nullptr)
-      : compute_(compute), slot_(std::move(slot)), copy_(copy) {
+  // uploads synchronously when the card has no memory for it. join: see upload_async().
+  GgmlWeightStream(ggml_backend_t compute, std::vector<ggml_tensor*> slot, ggml_backend_t copy = nullptr, bool join = false)
+      : compute_(compute), slot_(std::move(slot)), copy_(copy), join_(join) {
     auto* device = ggml_backend_get_device(compute);
     if (!device || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) return;
     if (!copy_) {
@@ -66,7 +66,7 @@ class GgmlWeightStream {
     if (taken_) ggml_backend_event_wait(copy_, consumed_.get());  // staging is free once the last take() copied it
     std::vector<media::Upload> uploads;
     for (size_t i = 0; i < staging_.size(); ++i) uploads.push_back({pending_[i], staging_[i]});
-    media::upload_async(copy_, uploads);
+    media::upload_async(copy_, uploads, join_);
     ggml_backend_event_record(uploaded_.get(), copy_);
   }
 
@@ -95,6 +95,7 @@ class GgmlWeightStream {
   ggml_backend_t compute_;
   std::vector<ggml_tensor*> slot_;
   ggml_backend_t copy_;
+  bool join_;
   std::unique_ptr<ggml_backend, BackendFree> own_copy_;
   std::unique_ptr<ggml_backend_event, EventFree> uploaded_, consumed_;
   std::unique_ptr<ggml_context, ContextFree> context_;

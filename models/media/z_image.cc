@@ -38,11 +38,13 @@ constexpr int64_t kTextWidth = 2560, kTime = 256, kMultiple = 32;
 constexpr size_t kStaging = size_t(32) << 20;
 constexpr int kLayers = 30, kRefiners = 2, kTextLayers = 35;  // the pipeline takes hidden_states[-2] of the 36 layers
 constexpr std::array<int, 3> kAxes{32, 48, 48};
-// What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and 1.5 GiB on AMD.
-constexpr size_t kWorkspace = size_t(2) << 30;
+// What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and, with 16-bit maps in the decoder,
+// 1.5 GiB on AMD. AMD cards without those kernels decode with FP32 activations: 3.9 GiB.
+constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
 // With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
-// request. Each is 0.36 GB and takes about 15 ms to copy in. On ROCm that many layers take turns in one place instead.
-constexpr int kOffloadedLayers = 2, kStreamedLayers = 6;
+// request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's FP32 decode needs more room. On AMD cards with up to 24 GB
+// some layers take turns in one place instead (shared_layers.h).
+constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8, kSharedLayers = 6;
 using Axes = std::array<ggml_tensor*, 3>;
 constexpr double kRopeTheta = 256.0, kTextRopeTheta = 1e6;
 constexpr float kNormEpsilon = 1e-5f, kFinalEpsilon = 1e-6f;
@@ -441,18 +443,18 @@ std::vector<float> get(ggml_tensor* tensor) {
 struct ZImage::Impl {
   Impl(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
        const std::filesystem::path& tokenizer_path, const std::filesystem::path& vae_path, ggml_backend* device,
-       int64_t offload_budget_mib, bool stream_text, int streamed_layers)
+       int64_t offload_budget_mib)
       : backend(device), denoiser(transformer, device), text(text_encoder, device), tail(transformer, device),
         tokenizer(tokenizer_path),
         scratch(device), trace(std::getenv("MM_ZIMAGE_TRACE") != nullptr) {
     hip = std::string_view(ggml_backend_name(device)).starts_with("ROCm");
     // Offload: the text encoder's layers stay in host memory and pass over the card one at a time, and
-    // the last transformer layers are copied in for the denoising steps (ROCm: some layers take turns), when the three parts
+    // the last transformer layers are copied in for the denoising steps (or some take turns), when the three parts
     // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
-    auto* host = ggml_backend_dev_type(ggml_backend_get_device(device)) == GGML_BACKEND_DEVICE_TYPE_CPU
-        ? nullptr : ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
-    bool copy_layers = false;
-    if (offload_budget_mib >= 0 && host) {
+    auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
+    const size_t workspace = hip && !vae_has_radeon_maps(device) ? kWorkspaceHip : kWorkspace;
+    if (offload_budget_mib >= 0 && host &&
+        ggml_backend_dev_type(ggml_backend_get_device(device)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
       size_t free = 0, total = 0;
       ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
       const size_t budget = offload_budget_mib ? size_t(offload_budget_mib) << 20 : free;
@@ -460,20 +462,19 @@ struct ZImage::Impl {
       const size_t encoder = (std::filesystem::file_size(text_encoder) - text.source("embed_tokens.weight").bytes) *
                              kTextLayers / (kTextLayers + 1);
       const size_t resident = std::filesystem::file_size(transformer) + encoder + std::filesystem::file_size(vae_path) +
-                              kWorkspace;
-      copy_layers = resident > budget;
-    }
-    if (!copy_layers && !stream_text) host = nullptr;
-    if (host) {
-      uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
-      if (uploads && !create_queue(uploads.get())) uploads.reset();
+                              workspace;
+      if (resident > budget) {
+        uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
+        if (uploads && !create_queue(uploads.get())) uploads.reset();
+      } else {
+        host = nullptr;
+      }
+    } else {
+      host = nullptr;
     }
     streamed_text = host != nullptr;
-    offloaded = copy_layers && !hip ? kOffloadedLayers : 0;
-    if (streamed_text && hip && SharedLayers::supported(device)) {
-      if (copy_layers && streamed_layers < 2) streamed_layers = kStreamedLayers;
-      if (streamed_layers > 1) turns = SharedLayers::positions(std::min(streamed_layers, kLayers / 2), kLayers);
-    }
+    if (streamed_text && SharedLayers::supported(device)) turns = SharedLayers::positions(kSharedLayers, kLayers);
+    offloaded = !streamed_text || !turns.empty() ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
     time_out = denoiser.at("t_embedder.mlp.2.weight");
@@ -517,7 +518,7 @@ struct ZImage::Impl {
             throw std::runtime_error("Z-Image offload needs text encoder layers of one type and size");
       }
     }
-    if (copy_layers && !host_layers.empty() && offload_budget_mib > 0) {
+    if (!host_layers.empty() && offload_budget_mib > 0) {
       // A size only decides whether to offload: say so when what stays on the card is more than it.
       size_t tail_bytes = 0;
       for (auto& layer : host_layers)
@@ -525,7 +526,7 @@ struct ZImage::Impl {
           if (*field) tail_bytes += ggml_nbytes(*field);
       if (!turns.empty()) tail_bytes -= tail_bytes / turns.size();  // one place stays
       const size_t stays = std::filesystem::file_size(transformer) - tail_bytes + std::filesystem::file_size(vae_path) +
-                           kWorkspace;
+                           workspace;
       if (stays > size_t(offload_budget_mib) << 20)
         std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"z-image\",\"detail\":\"offload keeps most of the transformer on "
                              "the card: about %.1f GB stays there, more than the %.1f GB asked for\"}\n",
@@ -717,7 +718,7 @@ struct ZImage::Impl {
       for (auto* tensor : tensors_of(text_layers[layer])) result.push_back(tensor->data);
       return result;
     };
-    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get());
+    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get(), !turns.empty());
     stream.prefetch(sources(0));
     for (size_t layer = 0; layer < text_layers.size(); ++layer) {
       stream.take();
@@ -990,8 +991,8 @@ struct ZImage::Impl {
 
 ZImage::ZImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
                const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
-               int64_t offload_budget_mib, bool stream_text, int streamed_layers)
-    : impl_(std::make_unique<Impl>(transformer, text_encoder, tokenizer, vae, backend, offload_budget_mib, stream_text, streamed_layers)) {}
+               int64_t offload_budget_mib)
+    : impl_(std::make_unique<Impl>(transformer, text_encoder, tokenizer, vae, backend, offload_budget_mib)) {}
 
 ZImage::~ZImage() = default;
 

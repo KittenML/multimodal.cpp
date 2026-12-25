@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu_queue.h"
+#include "registered_memory.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -16,7 +17,7 @@ namespace vc::media {
 
 // Transformer layers that take turns in one place on the card. Their weights wait in page-locked host memory, and while the
 // layers between two of them compute, a second queue copies the next one in. Every layer has tensors of its own for the
-// graph, all at the same address. ROCm only: the graph runs in parts (tools/image_ggml_hip_wmma.patch).
+// graph, all at the same address. ROCm only: the graph runs in parts (tools/image_ggml_hip_wmma.patch); up to 24 GB cards.
 class SharedLayers {
  public:
   // The nodes [first, last) of a graph that belong to a layer.
@@ -24,7 +25,7 @@ class SharedLayers {
     int first, last;
   };
 
-  static bool supported(ggml_backend* backend) { return part_of(backend) != nullptr; }
+  static bool supported(ggml_backend* backend) { return is_small_rocm(ggml_backend_get_device(backend)) && part_of(backend); }
 
   // Evenly spread over `count` layers, away from both ends.
   static std::vector<int> positions(int shared, int count) {
@@ -116,7 +117,7 @@ class SharedLayers {
     return registry ? reinterpret_cast<Part>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_graph_compute_part")) : nullptr;
   }
   void copy(size_t layer) {
-    upload_async(copies_, layers_[layer]);
+    upload_async(copies_, layers_[layer], true);
     ggml_backend_event_record(copied_.get(), copies_);
     present_ = int(layer);
   }
