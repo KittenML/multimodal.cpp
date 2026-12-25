@@ -226,6 +226,8 @@ jobs:
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
       - name: Run the tests that need no model files
+        env:
+          MM_REQUIRE_METAL: 1  # the Metal tests, which only macOS builds, fail instead of being skipped when they find no GPU
         run: |
           config=()
           if [[ $RUNNER_OS == Windows ]]; then

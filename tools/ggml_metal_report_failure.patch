@@ -37,21 +37,22 @@ index 88def15..2a0d906 100644
  }
  
 diff --git a/src/ggml-metal/ggml-metal-context.h b/src/ggml-metal/ggml-metal-context.h
-index b538b1a..b64e561 100644
+index b538b1a..db503fd 100644
 --- a/src/ggml-metal/ggml-metal-context.h
 +++ b/src/ggml-metal/ggml-metal-context.h
-@@ -19,6 +19,9 @@ const char * ggml_metal_get_name(ggml_metal_t ctx);
+@@ -19,6 +19,10 @@ const char * ggml_metal_get_name(ggml_metal_t ctx);
  
  void ggml_metal_synchronize(ggml_metal_t ctx);
  
-+// whether a command buffer failed that no call reported yet. true once per failure, then the context is usable again
++// whether a command buffer of this context, or a copy this thread made to or from a private buffer, failed and no call reported
++// it yet. true once per failure, then the context is usable again. without a context: only the copies
 +bool ggml_metal_take_failure(ggml_metal_t ctx);
 +
  void ggml_metal_set_tensor_async(ggml_metal_t ctx, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);
  void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size);
  bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, const struct ggml_tensor * src, struct ggml_tensor * dst);
 diff --git a/src/ggml-metal/ggml-metal-context.m b/src/ggml-metal/ggml-metal-context.m
-index b350677..381c430 100644
+index b350677..b12964b 100644
 --- a/src/ggml-metal/ggml-metal-context.m
 +++ b/src/ggml-metal/ggml-metal-context.m
 @@ -79,8 +79,7 @@ struct ggml_metal {
@@ -92,12 +93,16 @@ index b350677..381c430 100644
              }
  
              [cmd_buf release];
-@@ -471,9 +465,17 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+@@ -471,9 +465,21 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
      }
  }
  
 +bool ggml_metal_take_failure(ggml_metal_t ctx) {
-+    const bool failed = ctx->has_error;
++    const bool copy_failed = ggml_metal_take_copy_failure();
++    if (!ctx) {
++        return copy_failed;
++    }
++    const bool failed = ctx->has_error || copy_failed;
 +    ctx->has_error = false;
 +    return failed;
 +}
@@ -105,15 +110,15 @@ index b350677..381c430 100644
  enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph * gf) {
 -    if (ctx->has_error) {
 -        GGML_LOG_ERROR("%s: backend is in error state from a previous command buffer failure - recreate the backend to recover\n", __func__);
-+    // the caller did not ask after its synchronize, so it learns here that the results before this graph are missing.
++    // the caller did not ask after its synchronize or copy, so it learns here that something this graph may read is missing.
 +    // the queue, the library and the buffers belong to the device and still work: the graph after this one runs
 +    if (ggml_metal_take_failure(ctx)) {
-+        GGML_LOG_ERROR("%s: not run: a command buffer before this graph failed\n", __func__);
++        GGML_LOG_ERROR("%s: not run: a command buffer or copy before this graph failed\n", __func__);
          return GGML_STATUS_FAILED;
      }
  
 diff --git a/src/ggml-metal/ggml-metal.cpp b/src/ggml-metal/ggml-metal.cpp
-index bcd70c7..b4481ba 100644
+index bcd70c7..a2ddf09 100644
 --- a/src/ggml-metal/ggml-metal.cpp
 +++ b/src/ggml-metal/ggml-metal.cpp
 @@ -1017,7 +1017,14 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
@@ -121,7 +126,7 @@ index bcd70c7..b4481ba 100644
  }
  
 +static enum ggml_status ggml_backend_metal_take_failure(ggml_backend_t backend) {
-+    return ggml_metal_take_failure((ggml_metal_t) backend->context) ? GGML_STATUS_FAILED : GGML_STATUS_SUCCESS;
++    return ggml_metal_take_failure(backend ? (ggml_metal_t) backend->context : nullptr) ? GGML_STATUS_FAILED : GGML_STATUS_SUCCESS;
 +}
 +
  static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
@@ -131,3 +136,96 @@ index bcd70c7..b4481ba 100644
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_metal_get_features;
      }
+diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
+--- a/src/ggml-metal/ggml-metal-device.h
++++ b/src/ggml-metal/ggml-metal-device.h
+@@ -366,4 +366,7 @@
+ void   ggml_metal_buffer_free     (ggml_metal_buffer_t buf);
+ void * ggml_metal_buffer_get_base (ggml_metal_buffer_t buf);
+ bool   ggml_metal_buffer_is_shared(ggml_metal_buffer_t buf);
++
++// whether a copy this thread made to or from a private buffer failed since the last call
++bool   ggml_metal_take_copy_failure(void);
+ 
+diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-device.m
+--- a/src/ggml-metal/ggml-metal-device.m
++++ b/src/ggml-metal/ggml-metal-device.m
+@@ -2375,4 +2375,23 @@
+ 
++// Waits for a copy to or from a private buffer. The functions below return nothing, so a failure (out of memory, for one) is
++// kept for ggml_metal_take_copy_failure: per thread, because the thread that asked for the copy is the one that relies on it.
++// The *_n copies further down are not covered: no engine that uses private buffers calls them.
++static _Thread_local bool ggml_metal_copy_failed = false;
++
++static void ggml_metal_wait_copy(id<MTLCommandBuffer> cmd_buf) {
++    [cmd_buf waitUntilCompleted];
++    if ([cmd_buf status] != MTLCommandBufferStatusCompleted) {
++        GGML_LOG_ERROR("%s: a copy to or from GPU memory failed: %s\n", __func__, [[cmd_buf error].localizedDescription UTF8String]);
++        ggml_metal_copy_failed = true;
++    }
++}
++
++bool ggml_metal_take_copy_failure(void) {
++    const bool failed = ggml_metal_copy_failed;
++    ggml_metal_copy_failed = false;
++    return failed;
++}
++
+ void * ggml_metal_buffer_get_base(ggml_metal_buffer_t buf) {
+     return buf->all_data;
+ }
+@@ -2402,11 +2421,12 @@
+                           value:value];
+ 
+             [encoder endEncoding];
+         }
+ 
+         [cmd_buf commit];
++        ggml_metal_wait_copy(cmd_buf);
+         [cmd_buf waitUntilCompleted];
+     }
+ }
+ 
+ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+@@ -2457,4 +2477,5 @@
+         [cmd_buf commit];
+ 
+         dispatch_semaphore_wait(completion_semaphore, DISPATCH_TIME_FOREVER);
++        ggml_metal_wait_copy(cmd_buf);
+         dispatch_release(completion_semaphore);
+@@ -2493,10 +2514,11 @@
+                        sourceOffset:bid_src.offs
+                            toBuffer:buf_dst
+                   destinationOffset:0
+                                size:size];
+ 
+             [encoder endEncoding];
+         }
+ 
+         [cmd_buf commit];
++        ggml_metal_wait_copy(cmd_buf);
+         [cmd_buf waitUntilCompleted];
+@@ -2676,10 +2698,11 @@
+                        sourceOffset:bid_src.offs
+                            toBuffer:bid_dst.metal
+                   destinationOffset:bid_dst.offs
+                                size:size];
+ 
+             [encoder endEncoding];
+         }
+ 
+         [cmd_buf commit];
++        ggml_metal_wait_copy(cmd_buf);
+         [cmd_buf waitUntilCompleted];
+@@ -2770,10 +2793,11 @@
+ 
+             [encoder fillBuffer:buf->buffers[0].metal
+                           range:NSMakeRange(0, buf->buffers[0].size)
+                           value:value];
+ 
+             [encoder endEncoding];
+         }
+ 
+         [cmd_buf commit];
++        ggml_metal_wait_copy(cmd_buf);
+         [cmd_buf waitUntilCompleted];
