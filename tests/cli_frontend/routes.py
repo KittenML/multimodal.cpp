@@ -579,12 +579,20 @@ def test_installed(executable, root, backend="cpu"):
     (runtime / "espeak-ng-data").mkdir(parents=True)
     (runtime / ESPEAK).touch()
     env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"))
-    for name in ("MULTIMODAL_RUNNER_DIR", "MULTIMODAL_CATALOG_DIR", "MULTIMODAL_FFMPEG"):
+    for name in ("MULTIMODAL_RUNNER_DIR", "MULTIMODAL_CATALOG_DIR", "MULTIMODAL_FFMPEG",
+                 "GOMP_SPINCOUNT", "OMP_WAIT_POLICY"):
         env.pop(name, None)
     result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
                             cwd=root, env=env, capture_output=True, timeout=15)
     assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
     print("PASS installed CPU companion, catalog, FFmpeg and eSpeak paths")
+
+    # A CPU runner gets a short OpenMP spin; a wait setting of the user's is left alone.
+    for setting, spin in (({"GOMP_SPINCOUNT": "7"}, "7"), ({"OMP_WAIT_POLICY": "PASSIVE"}, "")):
+        result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
+                                cwd=root, env=dict(env, TEST_SPINCOUNT=spin, **setting), capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+    print("PASS CPU runner spin setting")
 
     # Without one in the package, the first FFmpeg on PATH that can run is used.
     other = root / "other"
@@ -630,10 +638,13 @@ if __name__ == "__main__":
             assert args.ffmpeg == Path(os.environ.get("TEST_FFMPEG", runner_dir.parents[2] / "bin" / "ffmpeg"))
             assert os.environ["AUDIOCPP_ESPEAK_LIBRARY"] == str(runtime / ESPEAK)
             assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
+            default = "1000" if sys.platform == "linux" and os.uname().machine == "x86_64" else ""
+            assert os.environ.get("GOMP_SPINCOUNT", "") == os.environ.get("TEST_SPINCOUNT", default)
         if runner_dir.name == "fake":
             runtime = runner_dir.with_name("runtime")
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
             assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
+            assert "GOMP_SPINCOUNT" not in os.environ
         HTTPServer((args.host, args.port), Runner).serve_forever()
     else:
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
