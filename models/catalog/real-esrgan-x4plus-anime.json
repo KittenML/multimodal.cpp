@@ -125,8 +125,18 @@
       "files": [
         "Real-ESRGAN-GGUF/real-esrgan-x4plus-anime-f16.gguf"
       ],
-      "memory_gb": 1.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 1.7,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.708,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.871,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esrgan-x4plus-anime",
         "backend": "real-esrgan",
@@ -178,8 +188,18 @@
       "files": [
         "Real-ESRGAN-GGUF/real-esrgan-x4plus-anime-f32.gguf"
       ],
-      "memory_gb": 2.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 1.7,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.708,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 1.539,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esrgan-x4plus-anime",
         "backend": "real-esrgan",

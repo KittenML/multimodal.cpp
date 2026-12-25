@@ -133,8 +133,18 @@
         "Real-ESRGAN-GGUF/real-esr-general-x4v3-f16.gguf",
         "Real-ESRGAN-GGUF/real-esr-general-wdn-x4v3-f16.gguf"
       ],
-      "memory_gb": 1.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 0.8,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.767,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.48,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esr-general-x4v3",
         "backend": "real-esrgan",
@@ -188,8 +198,18 @@
         "Real-ESRGAN-GGUF/real-esr-general-x4v3-f32.gguf",
         "Real-ESRGAN-GGUF/real-esr-general-wdn-x4v3-f32.gguf"
       ],
-      "memory_gb": 2.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 0.8,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.767,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.758,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esr-general-x4v3",
         "backend": "real-esrgan",

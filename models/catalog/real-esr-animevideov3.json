@@ -125,8 +125,18 @@
       "files": [
         "Real-ESRGAN-GGUF/real-esr-animevideov3-f16.gguf"
       ],
-      "memory_gb": 1.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 0.8,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.753,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.479,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esr-animevideov3",
         "backend": "real-esrgan",
@@ -178,8 +188,18 @@
       "files": [
         "Real-ESRGAN-GGUF/real-esr-animevideov3-f32.gguf"
       ],
-      "memory_gb": 2.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 0.8,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.755,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.756,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esr-animevideov3",
         "backend": "real-esrgan",

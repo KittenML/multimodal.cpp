@@ -125,8 +125,18 @@
       "files": [
         "Real-ESRGAN-GGUF/real-esrnet-x4plus-f16.gguf"
       ],
-      "memory_gb": 1.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 1.9,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.935,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.896,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esrnet-x4plus",
         "backend": "real-esrgan",
@@ -178,8 +188,18 @@
       "files": [
         "Real-ESRGAN-GGUF/real-esrnet-x4plus-f32.gguf"
       ],
-      "memory_gb": 2.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 1.9,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.935,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 1.588,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "real-esrnet-x4plus",
         "backend": "real-esrgan",
