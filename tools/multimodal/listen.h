@@ -8,7 +8,7 @@
 
 namespace mm {
 
-// Prints the microphones that FFmpeg finds, as --mic takes them.
+// Prints the microphones of this computer, as --mic takes them.
 void list_microphones();
 // Sends the microphone to the live transcription of the runner on `port` and prints what it hears, until `interrupted`
 // says so or the input ends. `log` takes FFmpeg's complaints. `status` says when to speak, `preview` shows the words

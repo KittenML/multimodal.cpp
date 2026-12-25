@@ -228,11 +228,11 @@ def main(executable, published_catalog=None, backend="cpu"):
             phone_cases.append((["pull", "chatterbox-turbo-clone:f32", "--device", "iphone"], 2,
                                 "chatterbox-turbo-clone:f32 is not available on iPhone Metal",
                                 "available here: q8_0 (default), q4_k"))
-            metal = [f"kokoro:{tag}" for tag, entry in sorted(manifest("kokoro")["precisions"].items())
+            metal = [f"flux-3-image-klein:{tag}" for tag, entry in sorted(manifest("flux-3-image-klein")["precisions"].items())
                      if "metal" in entry["backends"]]
-            phone_cases.append((["pull", "kokoro:bf16", "--device", "iphone"], 2,
-                                "kokoro:bf16 does not run on the iPhone",
-                                "on the iPhone kokoro runs on the GPU: use " + " or ".join(metal)))
+            phone_cases.append((["pull", "flux-3-image-klein:bf16", "--device", "iphone"], 2,
+                                "flux-3-image-klein:bf16 does not run on the iPhone",
+                                "on the iPhone flux-3-image-klein runs on the GPU: use " + " or ".join(metal)))
             converted = next(iter(manifest("minimax-h3-image")["precisions"]))
             phone_cases.append((["pull", f"minimax-h3-image:{converted}", "--device", "iphone"], 2,
                                 f"minimax-h3-image:{converted} does not run on the iPhone",

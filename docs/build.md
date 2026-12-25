@@ -91,7 +91,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs WeSpeaker runs on the CPU) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
-| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only) |
 | `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`): CUDA on Linux x86-64 and Windows, ROCm on Linux x86-64 |
 | `kyutai` | Kyutai TTS 1.6B |
@@ -132,12 +132,12 @@ For a single architecture, pass it to the container as `-e HIPARCHS=gfx1100` for
 
 ## Metal
 
-On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal package includes CPU runners.
+On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal package includes CPU runners. Homebrew's libraries are built for your Mac's macOS, so a package you build targets that major version or newer.
 
 ```sh
 brew install bash cmake ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm rust
 export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
-export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET=15.0
+export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
 
