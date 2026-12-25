@@ -12,6 +12,7 @@
 #include "qwen_image_21_preprocess.h"
 #include "qwen_image_21_vae.h"
 #include "qwen_image_tokenizer.h"
+#include "vc/ggml_finish.h"
 #include "weight_ring.h"
 
 #include <ggml-alloc.h>
@@ -1287,7 +1288,7 @@ struct QwenImage21Pipeline::Model {
         }
       }
       submit(end);
-      ggml_backend_synchronize(backend);
+      if (!vc::ggml_finish(backend)) throw std::runtime_error("Qwen Image graph compute failed");
       if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);
