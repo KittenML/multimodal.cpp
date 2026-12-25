@@ -331,12 +331,6 @@ GAPS = {
 
     ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("windows-x64-cpu", "ltx-2.5-dev", "f32"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "bf16"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "f16"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "q8_0"),
-    ("windows-x64-cpu", "ltx-2.5-dev", "q4_k"),
-
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
@@ -385,13 +379,6 @@ GAPS = {
 
     ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "mixed"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "bf16"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "f16"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "f32"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "q8_0"),
-    ("windows-x64-cpu", "wan2.2-ti2v-5b", "q4_k"),
-
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "bf16"),
@@ -430,15 +417,6 @@ GAPS = {
     ("windows-x64-cuda", "flux-2-klein-4b", "q2_k"),
 
     ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
-
-    ("windows-x64-cuda", "ltx-2.5-dev", "f32"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "bf16"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "f16"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "q8_0"),
-    ("windows-x64-cuda", "ltx-2.5-dev", "q4_k"),
-
-    ("windows-x64-cuda", "ltx-2.5-distilled", "bf16"),
-    ("windows-x64-cuda", "ltx-2.5-distilled", "q8_0"),
 
     ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
     ("windows-x64-cuda", "moonshine-streaming-medium", "bf16"),
@@ -484,13 +462,6 @@ GAPS = {
     ("windows-x64-cuda", "qwen3-tts-custom", "q4_k"),
 
     ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
-
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "mixed"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "bf16"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "f16"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "f32"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "q8_0"),
-    ("windows-x64-cuda", "wan2.2-ti2v-5b", "q4_k"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),
