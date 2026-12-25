@@ -104,18 +104,18 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only) |
 | `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
-| `kitten2` | Kitten TTS 2 GGUF (`ternary`): CUDA on Linux x86-64 and Windows, ROCm on Linux x86-64 |
+| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64, and Windows CUDA |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux x86-64 packages only, on the CPU) |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux packages only, on the CPU) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
 Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
-`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux CUDA and ROCm and Windows CUDA. Its archive name ends in `-kitten`.
+`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows CUDA. Its archive name ends in `-kitten`.
 
 ## CUDA
 
@@ -154,7 +154,7 @@ bash tools/package_release.sh local macos-arm64 metal dist
 
 ## Windows
 
-Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU and CUDA packages that include Cohere, Whisper, the image models or IndicConformer, also install LLVM 22.1.8 and 7-Zip. Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, add the 7-Zip folder to it, and check that `clang --version` and `7z` run. The release recipe downloads LLVM's OpenMP library for these.
+Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU and CUDA packages that include Cohere, Whisper, the image or video models or IndicConformer, also install LLVM 22.1.8 and 7-Zip. The video runner is built with the bash of [Git for Windows](https://gitforwindows.org/). Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, add the 7-Zip folder to it, and check that `clang --version` and `7z` run. The release recipe downloads LLVM's OpenMP library for these.
 
 ```powershell
 ./tools/release_windows_deps.ps1 -RuntimeFiles
