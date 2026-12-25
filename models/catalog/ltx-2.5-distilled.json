@@ -170,7 +170,9 @@
       }
     },
     "q4_k": {
-      "backends": ["cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "LTX-2.5-GGUF/ltx-2.5-22b-distilled-q4_k.gguf",
@@ -186,7 +188,7 @@
           "memory_gb": 16.6181640625,
           "memory_gb_source": "measured",
           "minimum_gb": 6.75
-        }
+        }, "cpu": {"memory_gb": 23.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 16.6, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
@@ -207,6 +209,10 @@
           "vae_offload": true,
           "mapped_weights": true,
           "distilled": true
+        },
+        "$backend": {
+          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "rocm": {"options": {"max_vram_gb": 22.0}}
         }
       },
       "runner_env": {
@@ -218,7 +224,8 @@
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
             "ED_LTX_FUSED_DIT": "auto"
-          }
+          },
+          "rocm": {"ED_LTX_PREPARE_CONTEXT": "1", "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1", "ED_LTX_RESIDENT_DENOISE_ONLY": "1", "ED_LTX_COMPACT_MODULATION": "1", "ED_HIP_FA_MMA": "1"}
         }
       }
     }
