@@ -661,7 +661,7 @@ void HttpSession::route() {
   } else if (path == "/v1/device" && method == http::verb::post) {  // from `multimodal serve`: Backend::share_device
     route_ = "device";
     if (!authorized()) return;
-    const auto body = json::parse(req_.body(), nullptr, false);
+    const auto body = vc::parse_client_json(req_.body());
     const auto shared = body.is_object() ? body.find("shared") : body.end();
     if (shared == body.end() || !shared->is_boolean())
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request", "expected {\"shared\": true or false}", "shared"));
@@ -683,7 +683,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   picture_ = nullptr;
   bool stream = false, embed = true;
   try {
-    const auto body = json::parse(req_.body());
+    const auto body = vc::parse_client_json(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
     if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
@@ -906,12 +906,9 @@ void HttpSession::speech() {
     keep_alive_ = false;
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 413, "request_too_large", "request body too large"));
   }
-  json body;
-  try {
-    body = json::parse(req_.body());
-  } catch (const std::exception&) {
-    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "the body is not valid JSON"));
-  }
+  json body = vc::parse_client_json(req_.body());
+  if (body.is_discarded())
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "the body is not valid JSON, or has more than 64 nested levels"));
   vc::TtsParams p;
   const auto accept = req_.find(http::field::accept);
   if (accept != req_.end() && accept->value() == "application/x-ndjson") {
@@ -1030,7 +1027,7 @@ void HttpSession::transcriptions() {
     }
     else if (part.name == "stream") asr_stream_ = part.data == "true" || part.data == "1";
     else if (part.name == "speaker_turns") {  // {"words": bool, "turns": [{"speaker", "start", "end"}]}, from the router
-      const auto given = json::parse(part.data, nullptr, false);
+      const auto given = vc::parse_client_json(part.data);
       // Each word is matched against each turn, so the count is bounded: far above a turn a second for four hours.
       bool valid = given.is_object() && given.contains("turns") && given["turns"].is_array() &&
                    given["turns"].size() <= 50000 &&
@@ -1054,7 +1051,7 @@ void HttpSession::transcriptions() {
     }
     else if (part.name == "control") {  // KittenML extension: model-specific controls as one JSON object
       // Controls can carry a transcript to align, so they share the server's text input limit.
-      p.control = json::parse(part.data, nullptr, false);
+      p.control = vc::parse_client_json(part.data);
       const size_t limit = std::max<size_t>(4096, srv_.opt.max_input_chars);
       if (!p.control.is_object() || part.data.size() > limit)
         return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -2002,15 +1999,11 @@ void WsSession::on_message() {
     return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message", "send JSON text frames"),
                 websocket::close_code::bad_payload);
   }
-  json m;
-  try {
-    m = json::parse(beast::buffers_to_string(in_.data()));
-  } catch (...) {
-    in_.consume(in_.size());
-    return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "message is not valid JSON"),
-                websocket::close_code::bad_payload);
-  }
+  json m = vc::parse_client_json(beast::buffers_to_string(in_.data()));
   in_.consume(in_.size());
+  if (m.is_discarded())
+    return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "message is not valid JSON, or has more than 64 nested levels"),
+                websocket::close_code::bad_payload);
   if (!m.is_object() || !m.contains("type") || !m["type"].is_string())
     return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message", "message needs a string type"),
                 websocket::close_code::bad_payload);
@@ -2180,7 +2173,7 @@ void WsSession::feed_audio(const std::string& pcm) {
 
 // One message of the Realtime API. An event that cannot be used gets an `error`, and the session goes on.
 void WsSession::on_realtime(const std::string& data, bool text) {
-  const json m = text ? json::parse(data, nullptr, false) : json();
+  const json m = text ? vc::parse_client_json(data) : json();
   const auto field = [&](const char* key) {
     const auto found = m.is_object() ? m.find(key) : m.end();
     return found != m.end() && found->is_string() ? found->get_ref<const std::string&>() : std::string();

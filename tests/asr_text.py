@@ -88,6 +88,10 @@ def main(server):
             # Refused before any file is looked at: the second file would not decode.
             error = json.loads(post(port, wav + [(b"b.mp3", b"not audio")], status=400, control='{"similarity": true}'))["error"]
             assert error["message"] == "similarity needs a speaker embedding model", error
+            # As in the engines, 64 levels of JSON are read. Its library copies and writes a value with one call a level.
+            deep = lambda levels: '{"a":' + "[" * (levels - 1) + "]" * (levels - 1) + "}"
+            assert "stub transcript" in post(port, wav, control=deep(64))
+            assert json.loads(post(port, wav, status=400, control=deep(65)))["error"]["param"] == "control"
             assert "stub transcript" in post(port, wav)
         finally:
             process.terminate()

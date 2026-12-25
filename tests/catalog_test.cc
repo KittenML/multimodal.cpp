@@ -448,8 +448,8 @@ int main(int argc, char** argv) {
     require(mm::render_show(kitten2).find("ggml-tts, kitten2") != std::string::npos,
             "KittenTTS 2 show should list both runners");
 
-    // Kyutai and Mithi runners ship only in some packages. A phone package refuses them before any download, and
-    // Mithi stays on desktop Arm, where its runner ships.
+    // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
+    // download: the iPhone app has neither, and Mithi stays on desktop Arm, where its runner ships.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -460,7 +460,8 @@ int main(int argc, char** argv) {
       return cpu;
     };
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
-      require(!cpu_here(phone, "kyutai", "bf16"), std::string("Kyutai should be refused on ") + phone);
+      require(cpu_here(phone, "kyutai", "bf16") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should run Kyutai: ") + phone);
       require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
@@ -470,7 +471,7 @@ int main(int argc, char** argv) {
     require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
                 cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
             "Mithi should keep the CPU on the desktop packages that build it");
-    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows only") != std::string::npos,
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows, android-arm64 only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
     // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
     // not carry it.
@@ -480,6 +481,14 @@ int main(int argc, char** argv) {
         require(cpu_here("android-arm64", id, tag), pack + " should run on the Android CPU");
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
       }
+    }
+    // The clone's f32 and f16 need more than a 4 GB Arm board has, so Arm64 Linux defaults to q8_0.
+    for (const auto& [platform, tag] : {std::pair{"linux-arm64", "q8_0"}, std::pair{"linux-x86_64", "f32"}}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
+              std::string("Wrong CPU default for Turbo cloning on ") + platform);
     }
     // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
     // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
@@ -509,8 +518,8 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
-            "VieNeu GPU packs should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
+            "VieNeu BF16 should be offered on Linux x86-64 only");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {
@@ -605,6 +614,40 @@ int main(int argc, char** argv) {
       std::filesystem::create_directories(environment / "bin");
       std::ofstream(environment / "bin" / "python").put('\n');
       require(helper() == environment / "bin" / "python", "Mithi should prefer bin/python when it exists");
+      std::filesystem::remove_all(root);
+    }
+    // cpu_default_platforms: a precision that is the CPU default where the general one does not fit, such as a phone.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_cpu_default";
+      const auto load = [&](const json& manifest, const std::string& platform) {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+        std::ofstream(root / "whisper-turbo.json") << manifest.dump();
+        mm::override_cpu_platform(platform);
+        const auto there = mm::Catalog::load(root);
+        mm::override_cpu_platform("");
+        return mm::default_precision(find(there, "whisper-turbo"), "cpu") + " " +
+               mm::default_precision(find(there, "whisper-turbo"), "cuda");
+      };
+      const auto refused = [&](const json& manifest) {
+        try {
+          load(manifest, "linux-x86_64");
+        } catch (const std::runtime_error&) {
+          mm::override_cpu_platform("");
+          return true;
+        }
+        return false;
+      };
+      auto manifest = find(catalog, "whisper-turbo").manifest;
+      manifest["precisions"]["q8_0"]["cpu_default_platforms"] = {"android-arm64"};
+      require(load(manifest, "android-arm64") == "q8_0 f16", "the platform should take its own CPU default only");
+      require(load(manifest, "linux-x86_64") == "f16 f16", "other platforms should keep the general default");
+      auto twice = manifest;
+      twice["precisions"]["q4_k"]["cpu_default_platforms"] = {"android-arm64"};
+      require(refused(twice), "two CPU defaults on one platform should be refused");
+      auto no_cpu = manifest;
+      no_cpu["precisions"]["q8_0"]["backends"] = {"cuda"};
+      require(refused(no_cpu), "a CPU default without the cpu backend should be refused");
       std::filesystem::remove_all(root);
     }
     // Wan's files: transformer and decoder.
