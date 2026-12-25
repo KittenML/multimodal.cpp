@@ -90,7 +90,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU, with CUDA or with ROCm, and on the CPU of Android phones.
+`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU, with CUDA or with ROCm, on the CPU of Android phones, and on Apple silicon Macs, on the CPU or with Metal.
 
 | Precision | Download | CPU memory, low latency |
 |---|---|---|

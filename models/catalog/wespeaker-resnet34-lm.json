@@ -53,15 +53,18 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -70,6 +73,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -83,7 +89,8 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f32",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
@@ -91,11 +98,13 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -104,6 +113,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -117,7 +129,8 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
@@ -125,11 +138,13 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -138,6 +153,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -151,7 +169,8 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "bf16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     }

@@ -63,15 +63,18 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -80,6 +83,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -101,11 +107,13 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -114,6 +122,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -135,11 +146,13 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -148,6 +161,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -169,11 +185,13 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
+        "darwin-arm64",
         "android-arm64"
       ],
       "backend_platforms": {
@@ -182,6 +200,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [

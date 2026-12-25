@@ -556,6 +556,7 @@ class Plugin final : public vc::ModelPlugin {
   const char* name() const override { return "nemotron-3-diarization"; }
   int32_t task() const override { return MM_TASK_ASR; }
   uint32_t caps() const override { return kCaps; }
+  bool supports_metal() const override { return true; }
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
     const char* wanted = nullptr;  // the ggml registry of the GPU asked for
@@ -563,7 +564,9 @@ class Plugin final : public vc::ModelPlugin {
       case MM_DEVICE_CPU: break;
       case MM_DEVICE_CUDA: wanted = "CUDA"; break;
       case MM_DEVICE_HIP: wanted = "ROCm"; break;
-      default: return Status::Error(MM_ERR_NO_BACKEND, "Nemotron diarization runs on the CPU, CUDA or ROCm", "backend");
+      case MM_DEVICE_METAL: wanted = "MTL"; break;
+      default:
+        return Status::Error(MM_ERR_NO_BACKEND, "Nemotron diarization runs on the CPU, CUDA, ROCm or Metal", "backend");
     }
     if (!ctx.desc || !ctx.desc->pack || !*ctx.desc->pack) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "A Nemotron GGUF pack is required", "pack");

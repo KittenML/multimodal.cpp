@@ -224,7 +224,7 @@ jobs:
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
           models='stub;cohere_asr;moonshine_asr'; if [[ $RUNNER_OS != Windows ]]; then models+=';ast_audioset;nemotron_asr'; fi
-          if [[ $RUNNER_OS == Linux ]]; then models+=';wespeaker;nemotron_diar'; fi
+          if [[ $RUNNER_OS != Windows ]]; then models+=';wespeaker;nemotron_diar'; fi
           cmake --preset "$preset" -B build/cohere -DMM_MODELS="$models" -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
