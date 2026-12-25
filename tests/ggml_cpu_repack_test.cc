@@ -66,7 +66,7 @@ int main() {
   // Widths below, at and above what a kernel takes in one pass.
   for (const int64_t columns : {64, 2048, 4096, 6144})
     for (const int64_t count : {1, 3, 4, 11}) shapes.push_back({GGML_TYPE_Q2_0, columns, 96, count, columns});
-  for (const int64_t columns : {1, 100, 512, 1408})
+  for (const int64_t columns : {1, 100, 102, 512, 1408})
     for (const int64_t rows : {32, 80, 307})
       for (const int64_t count : {1, 13, 150}) shapes.push_back({GGML_TYPE_F32, columns, rows, count, columns});
   shapes.push_back({GGML_TYPE_F32, 7 * 64, 64, 200, 64});
