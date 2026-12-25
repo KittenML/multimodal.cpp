@@ -130,9 +130,9 @@ For text-to-image prompt upsampling, configure an upsampler in a [server built f
 git clone https://github.com/KittenML/multimodal.cpp
 cd multimodal.cpp
 multimodal pull flux
-python3 tools/gguf_retype.py "$(find ~/.cache/multimodal -name flux-3-image-klein-text-encoder-bf16.gguf -size +1G)" flux-text-q4_k.gguf --type q4_k
+python3 tools/gguf_retype.py "$(find "${MULTIMODAL_HOME:-$HOME/.cache/multimodal}" -name flux-3-image-klein-text-encoder-bf16.gguf -size +1G | head -n 1)" flux-text-q4_k.gguf --type q4_k
 ```
 
-The last command takes 2 to 6 minutes on 8 CPU threads. Matrices become Q4_K. Norms and the embedding table stay as they are, so the text weights drop from 8.0 GB to 2.8 GB. On x86 and Arm CPUs, time per image and peak memory were the same as with BF16: the gain is the smaller file. Small lettering can come out worse.
+The last command takes 2 to 6 minutes on 8 CPU threads. Matrices become Q4_K. Norms and the embedding table stay as they are, so the text weights drop from 8.0 GB to 2.8 GB. On an x86 CPU, time per image and peak memory at 256 and 512 pixels were the same as with BF16: the gain is the smaller file. Small lettering can come out worse.
 
 In the server config, point `assets.text` at the new file and set `"text_float32": false`. With `"stream_text": true` on a CPU, the 4-bit layers are read in place from the mapped file. Pre-quantized text on CUDA and ROCm is untested. On ARM CPUs such as phones, set `"cpu_repack": true` with a Q4_K or Q4_0 denoiser. It is off by default.
