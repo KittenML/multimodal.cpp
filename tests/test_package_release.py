@@ -17,17 +17,16 @@ from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, needs_espea
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
 kitten = {path.stem for path in (ROOT / "models/catalog").glob("kitten-*.json")}
-# On an ARM64 CPU the full-size Kitten TTS 2 runs only through a runner that serves other models too.
-for platform, absent in (("linux-arm64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-cpu", set()), ("linux-x64-cuda", set())):
+for platform in ("linux-arm64-cpu", "linux-x64-cpu", "linux-x64-cuda"):
     runners = [(name, recipe, "cpu") for name, recipe in platforms[platform].items() if name in KITTEN_RUNNERS]
     with TemporaryDirectory(prefix="mm-kitten-package-") as tmp:
         catalog = Path(tmp) / "share/multimodal/catalog"
         shutil.copytree(ROOT / "models/catalog", catalog)
         prune_catalog(Path(tmp), runners)
         kept = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in catalog.glob("*.json")}
-    assert set(kept) == kitten - absent, (platform, sorted(kept))
-    if "kitten-tts-2-gguf" in kept:  # q8_0 needs the runner that serves other models; only ternary is packaged
-        assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]
+    assert set(kept) == kitten, (platform, sorted(kept))
+    # q8_0 needs the runner that serves other models; only ternary is packaged
+    assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]
 
 # The glibc floor check, on readelf's output for a runner and the libstdc++ beside it.
 NEEDS = """Version symbols section '.gnu.version' contains 2 entries:
@@ -115,7 +114,7 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
     prune_catalog(Path(tmp), kokoro)
     assert [path.stem for path in catalog.glob("*.json")] == ["kokoro"]
 
-for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2"), ("kokoro:int3", "kokoro:int3")):
+for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("gguf-asr", "gguf-asr"), ("kokoro:int3", "kokoro:int3")):
     message = refusal("linux-arm64-cpu", only)
     assert message.startswith(f"unknown runner or model {unknown} for linux-arm64-cpu\nhint: choose from kokoro, "), message
     assert "\nor a model: " in message and "kitten-tts-nano-0.8" in message, message
@@ -133,16 +132,14 @@ assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:ternary") == ["kitten2", "kit
 assert chosen("linux-x64-cuda", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2", "ggml-tts-cpu", "kitten2-cpu"]
 assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:q8_0") == ["ggml-tts", "ggml-tts-cpu"]
 assert chosen("linux-x64-cpu", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2"]
-assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
+assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2"]
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
-# Ternary KittenTTS 2 does not run on ARM64 Linux; a precision limited to other platforms, and a model that a platform's
-# recipe leaves out, are not offered there.
-for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
-                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8")):
+# A precision limited to other platforms, and a model that a platform's recipe leaves out, are not offered there.
+for key, only in (("linux-arm64-cpu", "ast-audioset"), ("linux-arm64-cpu", "vieneu-v3-turbo:int8")):
     assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
-assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
+assert "\nflux-2-klein-4b has these precisions there: " in refusal("linux-x64-rocm", "flux-2-klein-4b:nvfp4")  # NVIDIA only
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
 mac = (platforms["macos-arm64-metal"], platforms["macos-arm64-cpu"])
 iphone = [(name, mac[0].get(name, mac[1].get(name)), "metal" if name in mac[0] else "cpu") for name in {**mac[0], **mac[1]}]

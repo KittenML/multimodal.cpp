@@ -44,7 +44,7 @@
       "runner": "kitten2",
       "stream": true,
       "backends": ["cpu", "cuda", "rocm", "metal"],
-      "cpu_platforms": ["linux-x86_64", "windows", "darwin-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "darwin-arm64"],
       "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": ["cuda", "rocm"],
       "cuda_min_compute_capability": [7, 5],
@@ -79,6 +79,7 @@
         "$backend": {"metal": {"max_inflight": 4, "options": {"max_streams": 4}}},
         "$cpu_platform": {
           "linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}},
+          "linux-arm64": {"options": {"threads": "$cpu_limit:cores:8"}},
           "windows": {"options": {"threads": "$cpu_limit:cores:8"}},
           "darwin-arm64": {"options": {"threads": "$cpu_limit:cores:8"}}
         }
