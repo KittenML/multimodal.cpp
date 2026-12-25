@@ -15,7 +15,7 @@ multimodal serve
 
 The HTTP examples use `jq` to extract PNGs.
 
-On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory; `q8_0` takes less.
+On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory; `q8_0` takes less. On a Windows CPU a 512x512 picture peaked at about 24 GiB with BF16 and 17 GiB with `q8_0` (the server's peak working set, which counts the model files' mapped pages).
 
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB, for about 0.4 s more per image on an NVIDIA L4.
 
