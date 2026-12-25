@@ -160,6 +160,6 @@ The same seed gives the same audio only while no other request is spoken. Reques
 
 ## Precisions and memory
 
-Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
 
 [Build from source](../build.md#development-builds).

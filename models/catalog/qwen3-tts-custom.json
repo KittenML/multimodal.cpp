@@ -99,6 +99,11 @@
           "linux-x86_64": {
             "quant": "code-predictor-q8_0",
             "options": {"cp_quant": "q8_0"}
+          },
+          "windows": {
+            "dtype": "bf16+fp32-codec",
+            "quant": "code-predictor-q8_0",
+            "options": {"cp_quant": "q8_0"}
           }
         }
       }
