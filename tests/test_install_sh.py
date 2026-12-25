@@ -111,11 +111,8 @@ class InstallTest(unittest.TestCase):
             stub = root / "stubs" / name
             stub.write_text(f"#!/bin/sh\n{body}\n")
             stub.chmod(0o755)
-        # What the script reads of the computer: its release, and its GPUs on the PCI bus and at the AMD driver.
+        # What the script reads of the computer: its GPUs on the PCI bus and at the AMD driver.
         fake = root / "system"
-        if not (fake / "etc/os-release").exists():
-            (fake / "etc").mkdir(parents=True, exist_ok=True)
-            (fake / "etc/os-release").write_text("ID=ubuntu\nVERSION_ID=24.04\nUBUNTU_CODENAME=noble\n")
         env = {"HOME": str(root), "MULTIMODAL_PREFIX": str(root / "prefix"), "RELEASES": str(releases),
                "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root),
                "MULTIMODAL_SYSTEM_ROOT": str(fake), **(system or {})}
@@ -266,9 +263,13 @@ tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
     def test_only_installs_just_the_missing_packages_and_leaves_the_rest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            result = self.build(root, "--only", "kokoro", system={"MISSING": "zlib1g-dev"})
+            # A simulated apt: the new package needs a newer libc6 that is installed already.
+            apt = {"apt-get": """echo "$*" >> "$RELEASES/apt.log"
+[ "$1" != -s ] || echo 'Inst libc6 [2.36] (2.37 stable [arm64])'"""}
+            result = self.build(root, "--only", "kokoro", system={"MISSING": "zlib1g-dev"}, stubs=apt)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("apt-get install", result.stderr)
+            self.assertIn("which are upgraded: libc6", result.stderr)
             calls = (root / "build-inputs/apt.log").read_text().splitlines()
             self.assertIn("install -y --no-install-recommends --no-upgrade --no-remove zlib1g-dev", calls)
             self.assertFalse((root / "build-inputs/deps.log").exists())  # the build images' script never ran
@@ -306,19 +307,6 @@ tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
                 result = self.build(root, "--only", "kokoro", "--only", "whisper")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("--only kokoro,whisper ", (root / "build-inputs/build.log").read_text())
-
-    def test_only_keeps_to_releases_that_can_build(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            release = root / "system/etc/os-release"
-            release.parent.mkdir(parents=True)
-            for text in ("ID=ubuntu\nVERSION_ID=22.04\n", "ID=debian\nVERSION_ID=11\n",
-                         "ID=linuxmint\nVERSION_ID=21.3\nUBUNTU_CODENAME=jammy\n"):
-                release.write_text(text)
-                result = self.build(root, "--only", "kokoro")
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("Ubuntu 24.04 or newer, or Debian 12", result.stderr)
-            self.assertFalse((root / "build-inputs/build.log").exists())
 
     @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
     def test_only_leaves_a_folder_it_did_not_make(self):

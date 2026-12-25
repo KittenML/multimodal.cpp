@@ -40,14 +40,16 @@ multimodal run kokoro "Hello" -o hello.wav
 
 `kokoro` can be any runner from the table below or any model name. The script builds from `main`; put a branch, tag or commit after the names to build that instead. It replaces what was installed before, and keeps its sources in `~/.cache/multimodal-build` so a rerun is quicker. Allow 10 GB of free disk, or 30 GB for a GPU.
 
-| Computer | Needs |
-|---|---|
-| Linux CPU, x86-64 | Ubuntu 24.04 or Debian 13 |
-| Linux ARM64 and Raspberry Pi | Ubuntu 24.04 or Raspberry Pi OS 13 |
-| NVIDIA or AMD (Linux x86-64) | The GPU driver, plus Docker or an installed CUDA 12 or ROCm toolkit |
-| Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew |
+| Computer | Needs | Tried on |
+|---|---|---|
+| Linux CPU, x86-64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 and 13 |
+| Linux ARM64 | Ubuntu 24.04 or newer, or Debian 13 or newer | Ubuntu 24.04 |
+| Raspberry Pi | Raspberry Pi OS 13 | not tried on a Pi |
+| NVIDIA (Linux x86-64) | The driver, a Turing (compute capability 7.5) or newer GPU, and Docker or CUDA toolkit 12.8 or a later 12.x | the toolkit, on an RTX A6000; Docker not tried on a GPU |
+| AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker or the ROCm toolkit | not tried |
+| Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew | an M6 Mac |
 
-It lists any missing build tools and installs them with `apt-get` or `brew`; for `vieneu` it also gets Rust, into that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
+It lists the missing build tools, then installs them with `sudo apt-get` or `brew`. Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
 
 To build the archive yourself instead, start with:
 

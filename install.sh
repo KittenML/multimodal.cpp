@@ -399,6 +399,19 @@ need_apt() {
     apt='sudo apt-get'
 }
 
+# Says what apt is going to change, then installs these: nothing is removed, and what is installed already stays as
+# it is unless a new package needs a newer version.
+apt_add() {  # $1 = what they are, then the packages
+    need_apt "$1"
+    shift
+    say installing "with '$apt update' and '$apt install': $*"
+    $apt update -qq </dev/null || return
+    upgrades=$(apt-get -s install --no-install-recommends --no-upgrade "$@" 2>/dev/null </dev/null |
+        awk '$1 == "Inst" && $3 ~ /^\[/ { printf " %s", $2 }')
+    [ -z "$upgrades" ] || say '' "the new packages need newer versions of these, which are upgraded:$upgrades"
+    $apt install -y --no-install-recommends --no-upgrade --no-remove "$@" </dev/null
+}
+
 # The installed developer kit that can build for this GPU. Docker is preferred: it needs none of this.
 toolkit_ready() {
     if [ "$backend" = cuda ]; then
@@ -472,7 +485,6 @@ check_machine() {
         memory=$(($(sysctl -n hw.memsize) / 1073741824))
         cpus=$(sysctl -n hw.ncpu)
     else
-        [ "$method" = docker ] || check_release
         [ "$method" = docker ] || command -v apt-get >/dev/null ||
             die 'building from source needs Debian or Ubuntu (apt)' 'see docs/build.md to build on this system' 2
         memory=$(awk '/^(MemTotal|SwapTotal):/ { kb += $2 } END { printf "%d", kb / 1048576 + 0.5 }' /proc/meminfo)
@@ -492,15 +504,6 @@ check_machine() {
         [ "$jobs" -ge 1 ] || jobs=1
         export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
     fi
-}
-
-# Older releases have a compiler the build cannot use.
-check_release() {
-    case $(. "$system_root/etc/os-release" 2>/dev/null; echo "${ID:-}:${VERSION_ID:-}:${UBUNTU_CODENAME:-}") in
-        ubuntu:1*|ubuntu:2[0-3].*|*:*:focal|*:*:jammy|debian:[0-9]:*|debian:1[01]:*)
-            die 'building from source needs Ubuntu 24.04 or newer, or Debian 12 or newer' \
-                'install a release package instead: run the installer without --only' 2 ;;
-    esac
 }
 
 # The folder, or the nearest one above it that exists.
@@ -548,13 +551,8 @@ check_disk() {
 }
 
 fetch_sources() {
-    if ! command -v git >/dev/null; then
-        need_apt git
-        say installing "git and ca-certificates with '$apt update' and '$apt install'"
-        $apt update -qq </dev/null &&
-            $apt install -y --no-install-recommends --no-upgrade --no-remove git ca-certificates </dev/null ||
-            die 'could not install git' 'install git and rerun the installer' 3
-    fi
+    command -v git >/dev/null || apt_add git git ca-certificates ||
+        die 'could not install git' 'install git and rerun the installer' 3
     if [ -n "$(ls -A "$sources" 2>/dev/null)" ] && [ ! -e "$sources/.git/multimodal-installer" ]; then
         die "$sources has files this installer did not put there" 'set MULTIMODAL_BUILD_DIR to another folder' 2
     fi
@@ -589,18 +587,9 @@ linux_tools() {
     for dependency in $(bash "$sources/tools/release_linux_deps.sh" --list); do
         dpkg-query -W -f='${Status}' "$dependency" 2>/dev/null | grep -q 'ok installed' || missing="$missing $dependency"
     done
-    if [ -n "$missing" ]; then
-        need_apt the build tools
-        say installing "with '$apt update' and '$apt install':$missing"
-        $apt update -qq </dev/null || die 'could not refresh the package lists' 'see the apt messages above' 3
-        # shellcheck disable=SC2086
-        upgrades=$(apt-get -s install --no-install-recommends --no-upgrade $missing 2>/dev/null </dev/null |
-            awk '$1 == "Inst" && $3 ~ /^\[/ { printf " %s", $2 }')
-        [ -z "$upgrades" ] || say '' "the new packages need newer versions of these, which are upgraded:$upgrades"
-        # shellcheck disable=SC2086
-        $apt install -y --no-install-recommends --no-upgrade --no-remove $missing </dev/null ||
-            die 'could not install the build tools' 'see the apt messages above' 3
-    fi
+    # shellcheck disable=SC2086
+    [ -z "$missing" ] || apt_add 'the build tools' $missing ||
+        die 'could not install the build tools' 'see the apt messages above' 3
     new_enough_cmake || kitware_cmake
 }
 
