@@ -197,7 +197,7 @@ class Instance final : public vc::ModelInstance {
       Status status = Status::Ok();
       std::vector<float> embedding;
       try {
-        if (run) embedding = model_.embed(mm_wespeaker::fbank(job.pcm));
+        if (run) embedding = model_.embed(model_.features(job.pcm));
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
@@ -290,9 +290,12 @@ class Plugin final : public vc::ModelPlugin {
     ggml_backend_t backend = nullptr;
     const bool own_kernels = !wanted && mm_wespeaker::cpu_kernels();
     if (!own_kernels) {
-      // A CUDA start needs only ggml's CUDA module: loading the others too cost it 130 ms (OpenBLAS, for one, starts a
-      // thread per core). Where the module is not found beside the executable, load them all.
-      if (ctx.device_kind != MM_DEVICE_CUDA || !load_module("libggml-cuda.so")) mm_cohere_asr::load_backends();
+      // A GPU start needs only ggml's GPU module: loading the others too cost a CUDA start 130 ms (OpenBLAS, for one,
+      // starts a thread per core). Where the module is not found beside the executable, load them all.
+      const char* module = ctx.device_kind == MM_DEVICE_CUDA  ? "libggml-cuda.so"
+                           : ctx.device_kind == MM_DEVICE_HIP ? "libggml-hip.so"
+                                                              : nullptr;
+      if (!module || !load_module(module)) mm_cohere_asr::load_backends();
       if (!wanted) {
         backend = mm_cohere_asr::init_cpu_backend();
         if (backend) {
