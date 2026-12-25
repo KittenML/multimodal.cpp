@@ -461,7 +461,7 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
     run([ffmpeg_bin, "-hide_banner", "-encoders"], clean_env, log)
     if not re.search(r"^\s*V\S+\s+libopenh264\s", log.read_text(errors="replace"), re.MULTILINE):
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
-    if os.name != "nt":  # `multimodal listen` does not run on Windows yet, so that FFmpeg reads no devices
+    if os.name != "nt":  # Windows records the microphone without FFmpeg, so its FFmpeg reads no devices
         run([ffmpeg_bin, "-hide_banner", "-devices"], clean_env, log)
         devices = log.read_text(errors="replace")
         microphones = ["avfoundation"] if platform.system() == "Darwin" else ["pulse", "alsa"]
@@ -724,6 +724,9 @@ def package(args):
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
     if args.backend == "rocm":
         env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
+        # With that option ccache's direct mode records no headers (clang preprocesses into a compressed bundle), and would
+        # serve an object made with an older header.
+        env["CCACHE_NODIRECT"] = "1"
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
     variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs, python=sys.executable)
     args.android = None

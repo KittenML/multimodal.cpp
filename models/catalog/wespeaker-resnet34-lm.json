@@ -52,11 +52,13 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "cpu_platforms": [
         "linux-x86_64",
@@ -65,6 +67,9 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
         ]
       },
       "files": [
@@ -78,14 +83,15 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f32",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
     "f16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -95,6 +101,9 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
         ]
       },
       "files": [
@@ -108,14 +117,15 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -125,6 +135,9 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
         ]
       },
       "files": [
@@ -138,7 +151,7 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "bf16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     }

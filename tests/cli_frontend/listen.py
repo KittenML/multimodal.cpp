@@ -17,6 +17,26 @@ from asr_stream_times import voice
 FFMPEG = """#!{python}
 import os, select, sys, time
 args = sys.argv[1:]
+if "-sources" in args:  # --list-mics on Linux
+    print("Auto-detected sources for " + args[-1] + ":")
+    if os.environ.get("NO_SERVER") and args[-1] == "pulse":
+        sys.exit(print("Cannot list sources: Generic error in an external library"))
+    if args[-1] == "pulse":
+        print("  alsa_output.card.monitor [Monitor of Card] (none)")
+        if not os.environ.get("NO_MIC"):
+            print("* alsa_input.card [Card Microphone] (none)")
+    else:
+        print("* default [Default] (none)")
+        print("  sysdefault:CARD=Card [Default Audio Device] (none)")
+    sys.exit()
+if "-list_devices" in args:  # --list-mics on macOS: FFmpeg ends with an error when all is well
+    say = lambda text: print("[AVFoundation indev @ 0x1] " + text, file=sys.stderr)
+    say("AVFoundation video devices:")
+    say("[0] Capture screen 0")
+    say("AVFoundation audio devices:")
+    if not os.environ.get("NO_MIC"):
+        say("[0] Card Microphone")
+    sys.exit("[in#0 @ 0x2] Error opening input: Input/output error")
 source = args[args.index("-i") + 1]
 if source.endswith("missing") or ("pulse" in args and source == "default"):  # no sound server: ALSA is next
     sys.exit("No such device")
@@ -75,6 +95,19 @@ def main(cli, server):
         assert events[-1]["type"] == "transcript.text.done", events
         assert "No such device" in listen("--mic", "missing", code=5).stderr
         assert "cannot write down a microphone" in listen(code=1, model="whole").stderr
+
+        def mics(code=0, **more):
+            done = subprocess.run([cli, "listen", "--list-mics"], env=dict(env, **more), capture_output=True,
+                                  text=True, timeout=20)
+            assert done.returncode == code, (done.returncode, done.stdout, done.stderr)
+            return done.stdout if code == 0 else done.stderr
+
+        if sys.platform == "darwin":
+            assert mics() == "Microphones, for --mic NUMBER or NAME:\n  0  Card Microphone\n"
+        else:
+            assert mics() == "Microphones, for --mic NAME:\n  alsa_input.card  Card Microphone  (default)\n"
+            assert mics(NO_SERVER="1") == "Microphones, for --mic NAME:\n  alsa:sysdefault:CARD=Card\n"
+        assert "no microphone was found" in mics(code=5, NO_MIC="1")
 
         # Ctrl-C in a terminal signals the whole group. A signal to the CLI alone tells FFmpeg to stop with "q".
         env["ENDLESS"] = "1"
