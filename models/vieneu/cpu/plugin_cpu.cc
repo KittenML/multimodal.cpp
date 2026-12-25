@@ -16,6 +16,7 @@
 // block 8, frame_cap 300, workers 64, solo_codec_threads 4, max_chars 256, min_chunk_chars 20, watermark true,
 // sea_g2p_bin "<pack>/sea_g2p.bin" and perth "<pack>/perth.vcpk" (paths to a shared copy outside the pack; the
 // manifest check hashes the named copy).
+// acoustic_pack "<cuda pack>/vieneu-cuda.gguf": run the acoustic decoder in BF16 with its weights (the bf16 precision).
 #if defined(_WIN32)
 #include "vc/windows_process.h"
 #else
