@@ -1,7 +1,8 @@
 # Z-Image Turbo
 
-Text to image, image to image and inpainting with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
-and on x86-64 CPUs. The release packages include it for x86-64 Linux.
+Text to image, image to image and inpainting with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Text to image is verified
+on NVIDIA and AMD GPUs with 24 GB and on x86-64 CPUs, image to image and inpainting on NVIDIA GPUs and x86-64 CPUs. The
+release packages include it for x86-64 Linux.
 
 ## Run it
 
@@ -33,7 +34,8 @@ multimodal run z-image 'A red fox in fresh snow at night, stars' --in image=fox.
 
 With a mask, only the marked part is repainted, as `ZImageInpaintPipeline` does (`strength` then defaults to 1). The mask
 has the size of the picture. Its transparent pixels are repainted, as in the OpenAI API; a mask without transparency
-repaints its white pixels, as diffusers does.
+repaints its white pixels, as diffusers does. The rest of the picture has been through the model's encoder and decoder,
+so its pixels differ slightly from the ones you sent, as they do with diffusers.
 
 ```sh
 multimodal run z-image 'A red fox in fresh snow wearing a green scarf' --in image=fox.png --in mask=mask.png --size auto -o scarf.png
