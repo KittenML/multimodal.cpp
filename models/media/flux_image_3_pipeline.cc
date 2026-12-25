@@ -198,9 +198,8 @@ struct FluxImage3Pipeline::Model {
                               tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
                               tuning.prompt_upsampler),
         float16_sums(tuning.float16_sums && !tuning.float32_compute && has_fast_f16_sums(device)),
-        dense_quantized(std::string_view(ggml_backend_name(device)).starts_with("CUDA") && !has_fast_f16_sums(device) &&
-                        ggml_backend_dev_type(ggml_backend_get_device(device)) == GGML_BACKEND_DEVICE_TYPE_GPU &&
-                        !tuning.float32_compute && !tuning.float16_activations && tuning.activation_planes <= 1),
+        dense_quantized(flux_image_3_wants_dense_matmuls(device) && !tuning.float32_compute && !tuning.float16_activations &&
+                        tuning.activation_planes <= 1),
         cpu_kernels(tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && is_cpu_backend(device) &&
                     cpu_gemm_kernel() != CpuGemm::none),
         denoiser(diffusion, device, storage, tuning.cpu_repack,

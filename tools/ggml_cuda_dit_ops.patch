@@ -1397,7 +1397,7 @@ index 0000000..438df49
 +void ggml_cuda_dit_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_dit_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index ac317ae..74f8f71 100644
+index ac317ae..3f1f841 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -1924,9 +1924,13 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
@@ -1468,6 +1468,29 @@ index ac317ae..74f8f71 100644
          case GGML_OP_SLEEP:
  #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
              return false;
+@@ -4878,6 +4901,12 @@ static bool ggml_backend_cuda_dev_fast_f16_sums(ggml_backend_dev_t dev) {
+     return ggml_cuda_device_has_fast_f16_sums(ggml_cuda_info().devices[ctx->device].cc);
+ }
+ 
++// compute capability of the GPU, 800 for 8.0 (the program that calls it has the same declaration)
++static int ggml_backend_cuda_dev_compute_capability(ggml_backend_dev_t dev) {
++    const ggml_backend_cuda_device_context * ctx = (const ggml_backend_cuda_device_context *) dev->context;
++    return ggml_cuda_info().devices[ctx->device].cc;
++}
++
+ // kernels for a whole block of a diffusion transformer (mmh.cuh), or nullptr
+ static const ggml_cuda_block_functions * ggml_backend_cuda_dev_block_functions(ggml_backend_dev_t dev) {
+     const ggml_backend_cuda_device_context * ctx = (const ggml_backend_cuda_device_context *) dev->context;
+@@ -4892,6 +4921,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+     if (strcmp(name, "ggml_backend_dev_fast_f16_sums") == 0) {
+         return (void *)ggml_backend_cuda_dev_fast_f16_sums;
+     }
++    if (strcmp(name, "ggml_backend_dev_compute_capability") == 0) {
++        return (void *)ggml_backend_cuda_dev_compute_capability;
++    }
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+         return (void *)ggml_backend_cuda_comm_init;
+     }
 diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
 index 428a4a8..84b2e0c 100644
 --- a/src/ggml-cuda/internal-ops.cu

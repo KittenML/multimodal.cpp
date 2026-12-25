@@ -478,6 +478,11 @@ void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output) {
   }
 }
 
+bool flux_image_3_wants_dense_matmuls(ggml_backend* backend) {
+  const int capability = dit_compute_capability(backend);
+  return capability == 800 || capability == 900;
+}
+
 void flux_image_3_dense_matmuls(ggml_context* context, ggml_tensor* output, ggml_backend* backend) {
   auto* graph = ggml_new_graph_custom(context, 16384, false);
   ggml_build_forward_expand(graph, output);

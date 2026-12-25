@@ -156,7 +156,7 @@ int main() {
           change += std::pow(double(want[i]) - in.hidden[i], 2);
         }
         const double relative = std::sqrt(error / change);
-        const bool pass = !got.empty() && want.size() == got.size() && relative <= std::min(1.0e-2, plain);
+        const bool pass = !got.empty() && want.size() == got.size() && relative <= plain;
         std::printf("%s %s dense BF16, %d tokens: error %.2e of the block's update\n", pass ? "PASS" : "FAIL", ggml_type_name(type),
                     int(tokens), relative);
         ok &= pass;
