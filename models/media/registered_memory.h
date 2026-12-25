@@ -27,14 +27,6 @@ inline bool is_rocm(ggml_backend_dev_t device) {
   return registry && std::strcmp(ggml_backend_reg_name(registry), "ROCm") == 0;
 }
 
-// An AMD card with up to 24 GB: the Radeon paths that were measured on such cards only. Larger ones keep the paths they had.
-inline bool is_small_rocm(ggml_backend_dev_t device) {
-  if (!is_rocm(device)) return false;
-  size_t free = 0, total = 0;
-  ggml_backend_dev_memory(device, &free, &total);
-  return total <= size_t(25) << 30;  // a 24 GB card reports 24516 MiB
-}
-
 // Page-locked host memory for weights that are streamed to a GPU, made in the fast order: ordinary memory first,
 // filled by as many threads as the caller likes, then locked in one call. The driver's own allocator (ggml's host buffer
 // type) took 4 to 8 s for 6.5 GB under WSL2, this under 1 s. The copy speed to the GPU is the same. On an AMD GPU it took
@@ -42,10 +34,10 @@ inline bool is_small_rocm(ggml_backend_dev_t device) {
 class RegisteredMemory {
  public:
   // Gives every tensor of `context` its place. Null when the device or system cannot do this; no tensor is changed then.
-  // rocm: on an AMD card with up to 24 GB too, for loaders that were measured there.
+  // rocm: on an AMD GPU too; only for those of radeon.h, where this was measured.
   static std::unique_ptr<RegisteredMemory> create(ggml_context* context, ggml_backend_dev_t device, bool rocm = false) {
 #if defined(__linux__)
-    if (!is_cuda(device) && !(rocm && is_small_rocm(device))) return nullptr;
+    if (!is_cuda(device) && !(rocm && is_rocm(device))) return nullptr;
     auto* registry = ggml_backend_dev_backend_reg(device);
     setenv("GGML_CUDA_REGISTER_HOST", "1", 0);  // ggml registers host memory only with this set
     std::unique_ptr<RegisteredMemory> result(new RegisteredMemory(context));

@@ -56,13 +56,15 @@ By default the whole model stays on the card. Peak at 1024x1024:
 | --- | --- | --- | --- |
 | NVIDIA | 20.0 GiB | 14.6 GiB | 11.7 GiB |
 | NVIDIA, with offload | 12.7 GiB | 7.6 GiB | 4.9 GiB |
-| Radeon RX 7000 and 9000 | 19.8 GiB | 14.4 GiB | 11.7 GiB |
-| Radeon RX 7000 and 9000, with offload | 11.5 GiB | 7.0 GiB | 4.6 GiB |
+| Radeon RX 7000 and 9000 with up to 24 GB | 19.8 GiB | 14.4 GiB | 11.7 GiB |
+| The same, with offload | 11.5 GiB | 7.0 GiB | 4.6 GiB |
+| Other AMD GPUs | 22.0 GiB | 16.6 GiB | 13.9 GiB |
+| The same, with offload | 12.9 GiB | 8.7 GiB | |
 
 `--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free memory; a
 size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in system
 memory and passes through the card one layer at a time. The last layers of the transformer are copied in for each picture; on
-AMD cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead. The pictures are the same. It costs
+Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead. The pictures are the same. It costs
 time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
 RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). It also takes system memory: up to 9.6 GiB on AMD
 instead of 1 GiB.

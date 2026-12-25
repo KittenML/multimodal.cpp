@@ -202,7 +202,8 @@ struct FluxImage3Text::Model {
           return [&](size_t i) { weights.upload(uploads[i].first, *uploads[i].second, true); };
         });
       };
-      registered = RegisteredMemory::create(parameters.get(), ggml_backend_get_device(stream_device), true);
+      registered = RegisteredMemory::create(parameters.get(), ggml_backend_get_device(stream_device),
+                                            is_recent_radeon(ggml_backend_get_device(stream_device)));
       if (registered) {
         read();
         if (!registered->lock()) registered.reset();
@@ -214,7 +215,7 @@ struct FluxImage3Text::Model {
         read();
       }
       uploader = new_copy_queue(stream_device);
-      join_uploads = is_small_rocm(ggml_backend_get_device(stream_device));
+      join_uploads = is_recent_radeon(ggml_backend_get_device(stream_device));
       return;
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);

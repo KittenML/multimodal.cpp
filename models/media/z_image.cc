@@ -42,7 +42,7 @@ constexpr std::array<int, 3> kAxes{32, 48, 48};
 // 1.5 GiB on AMD. AMD cards without those kernels decode with FP32 activations: 3.9 GiB.
 constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
 // With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
-// request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's FP32 decode needs more room. On AMD cards with up to 24 GB
+// request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's FP32 decode needs more room. On the AMD cards of radeon.h
 // some layers take turns in one place instead (shared_layers.h).
 constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8, kSharedLayers = 6;
 using Axes = std::array<ggml_tensor*, 3>;
@@ -113,7 +113,7 @@ class Weights {
   // host: keep the declared tensors in host memory of this type instead of on the device.
   void load(ggml_backend_buffer_type_t host = nullptr) {
     auto* device = ggml_backend_get_device(backend_);
-    if (host && is_rocm(device)) registered_ = RegisteredMemory::create(tensors_.get(), device, true);
+    if (host && is_recent_radeon(device)) registered_ = RegisteredMemory::create(tensors_.get(), device, true);
     if (!registered_) {
       buffer_.reset(host ? ggml_backend_alloc_ctx_tensors_from_buft(tensors_.get(), host)
                          : ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
@@ -452,7 +452,7 @@ struct ZImage::Impl {
     // the last transformer layers are copied in for the denoising steps (or some take turns), when the three parts
     // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
     auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
-    const size_t workspace = hip && !vae_has_radeon_maps(device) ? kWorkspaceHip : kWorkspace;
+    const size_t workspace = hip && !is_recent_radeon(ggml_backend_get_device(device)) ? kWorkspaceHip : kWorkspace;
     if (offload_budget_mib >= 0 && host &&
         ggml_backend_dev_type(ggml_backend_get_device(device)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
       size_t free = 0, total = 0;

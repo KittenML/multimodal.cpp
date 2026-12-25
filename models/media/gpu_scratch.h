@@ -1,6 +1,6 @@
 #pragma once
 
-#include "registered_memory.h"
+#include "radeon.h"
 
 #include <ggml-backend.h>
 
@@ -8,8 +8,10 @@
 #include <bitset>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 
 namespace vc::media {
 
@@ -22,12 +24,14 @@ class GpuScratch {
     const std::string_view name = ggml_backend_name(backend);
     rocm_ = name.starts_with("ROCm");
     pooled_ = rocm_ || name.starts_with("CUDA");
+    recent_radeon_ = is_recent_radeon(ggml_backend_get_device(backend));
   }
 
   // Whether the card has room for the blocks and kernels still missing to run `graphs` one after another. Call it when the
   // graphs' own memory is allocated, and ran() after the graphs.
   bool fits(ggml_cgraph* graph) { return fits({&graph, 1}); }
   bool fits(std::span<ggml_cgraph* const> graphs) {
+    notice_releases();
     const auto need = needed(graphs);
     // Nothing to do when a graph that asked for as much has run before: the pool has the blocks.
     size_t growth = 0;
@@ -51,20 +55,22 @@ class GpuScratch {
 
   void ran(ggml_cgraph* graph) { ran({&graph, 1}); }
   void ran(std::span<ggml_cgraph* const> graphs) {
+    notice_releases();
     const auto need = needed(graphs);
     had_ = {std::max(had_.convolution, need.convolution), std::max(had_.input, need.input), std::max(had_.other, need.other),
             std::max(had_.rest, need.rest)};
     launched(graphs);
   }
-  // Gives the pool's blocks back to the card, before a graph that sets the request's peak memory and needs few of them. AMD
-  // cards with up to 24 GB (tools/image_ggml_hip_wmma.patch). Time the next request: under WSL2 the blocks can take up to
-  // 0.4 s to come back, as they did for Z-Image's text encoder on an RX 9070 XT.
+  // Gives the pool's blocks back to the card, before a graph that sets the request's peak memory and needs few of them. Other
+  // objects for the same backend share the pool: they check for room again after this. Only on the cards of radeon.h. Time the
+  // next request: under WSL2 the blocks can take up to 0.4 s to come back, as they did for Z-Image's text encoder on an
+  // RX 9070 XT.
   void release() {
     auto* device = ggml_backend_get_device(backend_);
-    if (!is_small_rocm(device)) return;
+    if (!recent_radeon_) return;
     const auto release = reinterpret_cast<void (*)(ggml_backend*)>(
         ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_release_scratch"));
-    if (release) release(backend_), had_ = {};
+    if (release) release(backend_), releases(backend_, true);
   }
 
   // Only the kernels of `graphs` count as loaded, not their scratch: for graphs that take much less than the bound here.
@@ -75,6 +81,18 @@ class GpuScratch {
   }
 
  private:
+  // How often the pool of `backend` was given back.
+  static size_t releases(const ggml_backend* backend, bool another = false) {
+    static std::mutex mutex;
+    static std::unordered_map<const ggml_backend*, size_t> counts;
+    const std::lock_guard lock(mutex);
+    return counts[backend] += another;
+  }
+  void notice_releases() {
+    const auto now = releases(backend_);
+    if (now != released_) had_ = {}, released_ = now;
+  }
+
   static constexpr size_t kKernels = 96 << 20;  // the most that the kernels of a graph take on the card
 
   static size_t kernel(const ggml_tensor* node) {
@@ -102,7 +120,10 @@ class GpuScratch {
     // card: by 1.2 GB for a 1024x1024 decode.
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
-    if (free / 2 >= bytes + kDriver) return true;
+    // A full Radeon card under WSL2 still reports free memory that it cannot give: 0.3 GB on an RX 7900 XTX and 1.8 GB on an
+    // RX 9070 XT. There the last eighth of the card does not count.
+    const size_t doubtful = recent_radeon_ ? total / 8 : 0;
+    if (free > doubtful && (free - doubtful) / 2 >= bytes + kDriver) return true;
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> block(
         ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), bytes + kDriver), &ggml_backend_buffer_free);
     return block != nullptr;
@@ -158,8 +179,9 @@ class GpuScratch {
   }
 
   ggml_backend* backend_;
-  bool rocm_, pooled_;
+  bool rocm_, pooled_, recent_radeon_;
   Need had_;  // of the graphs that have run
+  size_t released_ = releases(backend_);  // when had_ was last right
   std::bitset<size_t(GGML_OP_COUNT) * GGML_TYPE_COUNT> loaded_;  // operations and weight types of the graphs that have run
 };
 

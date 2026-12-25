@@ -1,5 +1,6 @@
 // GpuScratch::release (media/gpu_scratch.h) on a graph that ggml has captured: a captured graph keeps the addresses of its
-// scratch blocks, so after the release a run of the same graph must not touch the memory that was given back.
+// scratch blocks, so after the release a run of the same graph must not touch the memory that was given back. And every
+// GpuScratch of the backend must check for room again, not only the one that released: ggml ends the process otherwise.
 // Exits with 77 (skip) without an AMD GPU whose ggml can give scratch back.
 #include "gpu_scratch.h"
 
@@ -30,9 +31,9 @@ int main() {
   ggml_backend_load_all();
   ggml_backend_t backend = ggml_backend_init_by_name("ROCm0", nullptr);
   auto* device = backend ? ggml_backend_get_device(backend) : nullptr;
-  if (!device || !vc::media::is_small_rocm(device) ||
+  if (!device || !vc::media::is_recent_radeon(device) ||
       !ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_release_scratch"))
-    return std::puts("SKIP no AMD GPU with up to 24 GB, or its ggml keeps its scratch"), 77;
+    return std::puts("SKIP no Radeon RX 7000 or 9000 card with up to 24 GB, or its ggml keeps its scratch"), 77;
 
   // An FP16 matrix that is multiplied in FP32: its FP32 copy is the scratch.
   auto* tensors = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
@@ -64,8 +65,10 @@ int main() {
 
   std::vector<float> expected;
   for (int i = 0; i < 4; ++i) expected = run();  // ggml captures the second run and replays it from the third on
+  vc::media::GpuScratch image(backend), text(backend);  // two parts of a model on one card
+  for (auto* part : {&image, &text}) failures += !part->fits(graph), part->ran(graph);
   const size_t before = free_memory(backend);
-  vc::media::GpuScratch(backend).release();
+  image.release();
   const size_t after = free_memory(backend);
   const bool released = after >= before + (size_t(60) << 20);
   std::printf("release gave back %.0f MiB\n", (double(after) - double(before)) / (1 << 20));
@@ -94,6 +97,24 @@ int main() {
   std::printf("blocks of other owners that the graph wrote to: %d of %d\n", overwritten, kBlocks);
   failures += overwritten;
 
+  // On a full card, a graph may only run while the pool has its block.
+  std::vector<ggml_backend_buffer_t> filling;
+  const auto fill = [&] {
+    for (size_t bytes = size_t(1) << 30; bytes >= size_t(16) << 20;) {
+      if (auto* buffer = ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend), bytes)) filling.push_back(buffer);
+      else bytes /= 2;
+    }
+  };
+  fill();
+  for (auto* part : {&image, &text}) part->ran(graph);  // the run above brought the block back
+  const bool kept = image.fits(graph) && text.fits(graph);
+  image.release();
+  fill();
+  const bool noticed = !image.fits(graph) && !text.fits(graph);
+  std::printf("full card: %s with the block, %s after the release\n", kept ? "runs" : "REFUSED", noticed ? "refused" : "NOT REFUSED");
+  failures += !kept + !noticed;
+
+  for (auto* buffer : filling) ggml_backend_buffer_free(buffer);
   for (auto* owner : owners) ggml_backend_buffer_free(owner);
   for (auto* context : contexts) ggml_free(context);
   ggml_gallocr_free(workspace);

@@ -321,15 +321,6 @@ class VaeGraph {
 
 }  // namespace
 
-// The ggml_internal_map_* kernels of tools/image_ggml_hip_wmma.patch, which only some Radeon GPUs run.
-bool vae_has_radeon_maps(ggml_backend* backend) {
-  if (!is_small_rocm(ggml_backend_get_device(backend))) return false;  // the CPU backend reports any custom op as supported
-  std::unique_ptr<ggml_context, decltype(&ggml_free)> context{ggml_init({4 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
-  auto* map = ggml_new_tensor_3d(context.get(), GGML_TYPE_BF16, 128, 64, 64);
-  auto* statistics = dit_op(context.get(), "ggml_internal_map_stats", GGML_TYPE_F32, {2, 9, 32}, {map}, {dit_bits(1e-6f)});
-  return ggml_backend_supports_op(backend, statistics);
-}
-
 struct FluxImage3Vae::Storage {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> context{
       ggml_init({256 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
@@ -343,7 +334,7 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
                              bool fused, bool decoder_only)
     : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode), fused_(fused) {
   storage_->float16_sums = has_fast_f16_sums(backend);
-  storage_->maps = vae_has_radeon_maps(backend);
+  storage_->maps = is_recent_radeon(ggml_backend_get_device(backend));
   MiniMaxH3Weights checkpoint_weights(checkpoint);
   if (!storage_->context) throw std::runtime_error("FLUX VAE tensor context allocation failed");
   const auto add = [&](const std::string& name) {

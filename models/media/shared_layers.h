@@ -1,7 +1,7 @@
 #pragma once
 
 #include "gpu_queue.h"
-#include "registered_memory.h"
+#include "radeon.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -17,7 +17,7 @@ namespace vc::media {
 
 // Transformer layers that take turns in one place on the card. Their weights wait in page-locked host memory, and while the
 // layers between two of them compute, a second queue copies the next one in. Every layer has tensors of its own for the
-// graph, all at the same address. ROCm only: the graph runs in parts (tools/image_ggml_hip_wmma.patch); up to 24 GB cards.
+// graph, all at the same address. The graph runs in parts (tools/image_ggml_hip_wmma.patch), on the cards of radeon.h only.
 class SharedLayers {
  public:
   // The nodes [first, last) of a graph that belong to a layer.
@@ -25,7 +25,7 @@ class SharedLayers {
     int first, last;
   };
 
-  static bool supported(ggml_backend* backend) { return is_small_rocm(ggml_backend_get_device(backend)) && part_of(backend); }
+  static bool supported(ggml_backend* backend) { return is_recent_radeon(ggml_backend_get_device(backend)) && part_of(backend); }
 
   // Evenly spread over `count` layers, away from both ends.
   static std::vector<int> positions(int shared, int count) {
