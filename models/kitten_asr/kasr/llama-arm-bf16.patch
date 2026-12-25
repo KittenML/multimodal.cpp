@@ -2,7 +2,7 @@ diff --git a/ggml/src/ggml-cpu/kasr-arm-bf16.h b/ggml/src/ggml-cpu/kasr-arm-bf16
 new file mode 100644
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/kasr-arm-bf16.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,90 @@
 +// kitten: BF16 x BF16 products on 64-bit Arm. ggml has no Arm kernel for them: every product was a scalar loop.
 +#pragma once
 +
@@ -12,13 +12,19 @@ new file mode 100644
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
-+// The automatic choice and BFDOT are for Linux only. Android and Apple builds keep what they had.
-+#if defined(__linux__) && !defined(__ANDROID__)
-+#define KASR_ARM_LINUX 1
++// The kernel is chosen from the CPU on Linux, Android and Apple systems.
++#if defined(__linux__) || defined(__APPLE__)
++#define KASR_ARM_AUTO 1
++#if defined(__APPLE__)
++#include <sys/sysctl.h>
++#else
 +#include <asm/hwcap.h>
 +#include <sys/auxv.h>
-+// BFDOT is written as inline assembly, which clang only accepts in a function built for BF16: GCC builds only.
-+#if !defined(__clang__)
++#endif
++// BFDOT is written as inline assembly so that a build for an older Arm level can hold it. GCC accepts that in any
++// function, clang from version 17 (Apple clang 16) on. A build that targets BF16 already uses the intrinsic.
++#if !defined(__clang__) || defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC) || \
++    __clang_major__ >= (defined(__apple_build_version__) ? 16 : 17)
 +#define KASR_ARM_BFDOT 1
 +#endif
 +#endif
@@ -31,27 +37,31 @@ new file mode 100644
 +    bool report; // KITTEN_ASR_ARM_BF16 is set: say what runs
 +};
 +
-+// FEAT_BF16 (BFDOT) is optional in Armv8.2 to 8.5: a Raspberry Pi 4 or 5 does not have it.
++// FEAT_BF16 (BFDOT) is optional in Armv8.2 to 8.5: a Raspberry Pi 4 or 5 and an Apple M1 do not have it.
 +static inline bool kasr_arm_has_bf16() {
-+#if defined(KASR_ARM_BFDOT)
++#if !defined(KASR_ARM_BFDOT)
++    return false;
++#elif defined(__APPLE__)
++    int    value = 0;
++    size_t size  = sizeof(value);
++    return sysctlbyname("hw.optional.arm.FEAT_BF16", &value, &size, nullptr, 0) == 0 && value != 0;
++#else
 +#ifndef HWCAP2_BF16
 +#define HWCAP2_BF16 (1UL << 14)
 +#endif
 +    return (getauxval(AT_HWCAP2) & HWCAP2_BF16) != 0;
-+#else
-+    return false;
 +#endif
 +}
 +
-+// Chosen once from the CPU. On Linux the fastest kernel the CPU has is the default. Android, iOS and macOS keep
-+// the scalar loop unless KITTEN_ASR_ARM_BF16 asks for a NEON one.
++// Chosen once from the CPU: BFDOT where it has FEAT_BF16, else the NEON kernel with F32 sums.
++// KITTEN_ASR_ARM_BF16 names another one.
 +inline const kasr_arm_bf16_kernel & kasr_arm_bf16_select() {
 +    static const kasr_arm_bf16_kernel kernel = [] {
 +        const char * value = std::getenv("KITTEN_ASR_ARM_BF16");
 +        const bool   bf16  = kasr_arm_has_bf16();
 +        kasr_arm_bf16_kernel k = { 0, false, value != nullptr };
 +        if (!value) {
-+#if defined(KASR_ARM_LINUX)
++#if defined(KASR_ARM_AUTO)
 +            k.dot  = bf16 ? 3 : 2;
 +            k.tile = true;
 +#endif
@@ -73,8 +83,12 @@ new file mode 100644
 +// instruction. Inline assembly, so that a build for plain Armv8.0 can hold it: call it only for dot mode 3.
 +#if defined(KASR_ARM_BFDOT)
 +static inline float32x4_t kasr_bfdot(float32x4_t acc, uint16x8_t a, uint16x8_t b) {
++#if defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
++    return vbfdotq_f32(acc, vreinterpretq_bf16_u16(a), vreinterpretq_bf16_u16(b));
++#else
 +    __asm__(".arch_extension bf16\n\tbfdot %0.4s, %1.8h, %2.8h" : "+w"(acc) : "w"(a), "w"(b));
 +    return acc;
++#endif
 +}
 +#endif
 +
