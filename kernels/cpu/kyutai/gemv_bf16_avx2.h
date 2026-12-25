@@ -9,7 +9,11 @@
 //   thread split: two 8-lane partial sums over k (k mod 16 < 8 / >= 8), added, then a fixed
 //   horizontal tree. Threads only partition n.
 #pragma once
+#if defined(__aarch64__)
+#include "avx2_neon.h"
+#else
 #include <immintrin.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
