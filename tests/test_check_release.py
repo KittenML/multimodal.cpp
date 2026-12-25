@@ -1,12 +1,15 @@
 """The checks of tools/check_release.py fail broken outputs and pass good ones. No model or package needed."""
 
 import array
+import contextlib
+import io
 import json
 from pathlib import Path
 import random
 import struct
 import sys
 import tempfile
+import types
 import unittest
 import zlib
 
@@ -149,6 +152,20 @@ class CatalogChecks(unittest.TestCase):
             with check.keeping({"wall_s": 1.5}):
                 check.check(False, "broken")
         self.assertEqual(caught.exception.measured, {"wall_s": 1.5})
+
+    def test_a_precision_larger_than_the_card_is_not_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "out").mkdir()
+            refused = (4, "", "error: weights do not fit: out of memory", {"wall_s": 1.0})
+            package = types.SimpleNamespace(work=Path(folder), run=lambda *args: refused)
+            models = {"m": {"memory": {("cuda:0", "f32"): 38.7, ("cuda:0", "bf16"): 22.2}, "default": {},
+                            "cards": {"cuda:0": 25.8}}}
+            checker = check.Checker(package, models, types.SimpleNamespace(resume=False, timeout=5))
+            for precision, result in (("f32", "NOT RUN"), ("bf16", "FAIL")):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    row = checker.attempt("request", "m", precision, "cuda:0",
+                                          lambda: checker.request("m", precision, "cuda:0", [], "out.txt"))
+                self.assertEqual((row["result"], row["wall_s"]), (result, 1.0))
 
 
 if __name__ == "__main__":

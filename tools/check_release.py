@@ -569,7 +569,9 @@ def discover(package, wanted_devices):
     """Devices, models with their offered precisions per device, and the models `list` calls available."""
     server = Server(package)
     try:
-        found = [d["id"] for d in server.get("/v1/system")["devices"]]
+        system = server.get("/v1/system")["devices"]
+        found = [d["id"] for d in system]
+        cards = {d["id"]: d.get("memory_gb") for d in system}
         devices, kinds = [], set()
         for device in found:  # one card of each kind
             if device.split(":")[0] not in kinds:
@@ -581,12 +583,13 @@ def discover(package, wanted_devices):
         for device in devices:
             for row in server.get(f"/v1/models?device={device}")["data"]:
                 model = models.setdefault(row["id"], {"gated": row.get("gated"), "default": {}, "offered": {},
-                                                      "convert": set(), "bytes": {}})
+                                                      "convert": set(), "bytes": {}, "memory": {}})
                 offered = [p for p in row.get("precisions", []) if p.get("available") and device in row["devices"]]
                 model["offered"][device] = [p["id"] for p in offered]
                 model["default"][device] = row.get("default_precision")
                 model["convert"].update(p["id"] for p in offered if p.get("needs_conversion"))
                 model["bytes"].update({p["id"]: p.get("download_bytes", 0) for p in offered})
+                model["memory"].update({(device, p["id"]): p.get("memory_gb") for p in offered})
     finally:
         server.close()
     status = listed_status(package.run(["list", "--all"])[1])
@@ -597,6 +600,7 @@ def discover(package, wanted_devices):
         model["manifest"] = json.loads(out)
         model["kind"] = kind_of(model["manifest"])
         model["status"] = status.get(name, "missing")
+        model["cards"] = cards
     return found, devices, models
 
 
@@ -635,14 +639,28 @@ class Checker:
         command = ["run", f"{model}:{precision}" if precision else model, *args, "--device", device, "-o", str(output),
                    "--json"]
         code, out, err, measured = self.package.run(command, device, timeout or self.options.timeout)
+        first = measured
+        if code != 0 and "out of memory" in err and self.larger_than_card(model, precision, device):
+            command += ["--offload", "auto"]  # what the documentation says to do on a smaller card
+            code, out, err, measured = self.package.run(command, device, timeout or self.options.timeout)
+            measured.update(settings="--offload auto", without_offload_s=first["wall_s"])
         measured["command"] = shlex.join(["multimodal", *command])
         if code != 0:
+            if "out of memory" in err and self.larger_than_card(model, precision, device):
+                raise NotRun("needs more memory than the card has, with and without --offload auto: " +
+                             failure(code, err), measured)
             raise RequestFailed(failure(code, err), measured)
         with keeping(measured):
             report = json.loads(out.strip().splitlines()[-1])
             measured["load_s"] = round(report["timings"].get("load") or 0, 2)
             check(output.exists() and output.stat().st_size, "no output file")
         return output, measured
+
+    def larger_than_card(self, model, precision, device):
+        info = self.models[model]
+        need = info["memory"].get((device, precision or info["default"].get(device)))
+        card = info["cards"].get(device)
+        return bool(need and card and need > card)
 
     def output_name(self, extension):
         return f"{self.label}.{extension}"
@@ -802,7 +820,7 @@ class Checker:
         prompt = IMAGE_PROMPT if kind == "image" else VIDEO_PROMPT
         output, measured = self.request(model, precision, device, [prompt, "--seed", "42", *extra],
                                         self.output_name("png" if kind == "image" else "mp4"))
-        measured["settings"] = " ".join(extra) or "model defaults"
+        measured["settings"] = " ".join([*extra, measured.get("settings", "")]).strip() or "model defaults"
         with keeping(measured):
             size = re.search(r"--size (\d+)x(\d+)", " ".join(extra))
             if kind == "image":
@@ -923,7 +941,8 @@ class Checker:
             self.record(case, model, precision, device, "PASS", detail, **measured)
         except (CheckFailed, RequestFailed) as error:
             measured = getattr(error, "measured", None) or {"wall_s": round(time.monotonic() - started, 2)}
-            self.record(case, model, precision, device, "FAIL", str(error), **measured)
+            result = "NOT RUN" if isinstance(error, NotRun) else "FAIL"
+            self.record(case, model, precision, device, result, str(error), **measured)
         except Exception as error:  # a broken output must not end the run
             self.record(case, model, precision, device, "FAIL", f"{type(error).__name__}: {error}",
                         wall_s=round(time.monotonic() - started, 2))
@@ -959,6 +978,10 @@ class RequestFailed(Exception):
     def __init__(self, message, measured):
         super().__init__(message)
         self.measured = measured
+
+
+class NotRun(RequestFailed):
+    """The request cannot run on this computer, with the error that says so."""
 
 
 class keeping:
