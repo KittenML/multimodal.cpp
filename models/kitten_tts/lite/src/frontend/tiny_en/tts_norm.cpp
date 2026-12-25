@@ -1,9 +1,9 @@
 // Part of kitten-inference (Apache-2.0).
 // C++ port of src/kitten_inference/tts2_tiny/frontend/tts_norm.py (text normalisation before the English G2P).
-// Same rules, same order. The regular expressions run on UTF-8 bytes with std::regex (ASCII \b, \w, \s: the same as
-// Python's for ASCII text). Rules that need a digit (or '$', '@', a URL ...) are skipped when the text has none, so a
-// plain sentence costs a few scans. URLs, e-mail addresses, the abbreviation table and the leading minus are scanned
-// by hand (no regex recursion on long tokens).
+// Same rules, same order, except that ../spoken_numbers.cpp runs first. The regular expressions run on UTF-8 bytes
+// with std::regex (ASCII \b, \w, \s: the same as Python's for ASCII text). Rules that need a digit (or '$', '@', a
+// URL ...) are skipped when the text has none, so a plain sentence costs a few scans. URLs, e-mail addresses, the
+// abbreviation table and the leading minus are scanned by hand (no regex recursion on long tokens).
 #include "tts_norm.hpp"
 
 #include <cstring>
@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "../spoken_numbers.hpp"
 #include "num_words.hpp"
 #include "uni.hpp"
 
@@ -110,11 +111,11 @@ struct Rules {
     rx times{R"(\b(\d{1,2}):(\d{2})(?:\s*([ap]\.?m\.?))?)", ECMAI};
     rx bare_hour{R"(\b(\d{1,2})\s*([ap])\.?m\.?(?![a-z]))", ECMAI};
     rx phones{R"(\b(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]?\d{0,4}\b)", ECMA};
-    rx money{R"(\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s?([KkMmBbTt])\b)?)", ECMA};
+    rx money{R"(\$\s?(\d+(?:,\d+)*(?:\.\d+)?)(?:\s?([KkMmBbTt])\b)?)", ECMA};
     rx versions{R"(\b(\d+)\.(\d+)\.(\d+)\b)", ECMA};
     rx fractions{R"(\b(\d{1,3})/(\d{1,3})\b)", ECMA};
     rx magnitudes{R"(\b(\d[\d,]*(?:\.\d+)?)\s*([KMBT])\b)", ECMA};
-    rx units{R"(\b(\d[\d,]*(?:\.\d+)?)\s?(mins|secs|lbs|hrs|min|sec|khz|mhz|ghz|mph|kph|km|mi|cm|mm|kg|lb|oz|ml|ft|in|hr|ms|gb|mb|kb|tb|hz|kw|l)\b)", ECMAI};
+    rx units{R"(\b(\d[\d,]*(?:\.\d+)?)(?:\s?(mins|secs|lbs|hrs|min|sec|khz|mhz|ghz|mph|kph|km|mi|cm|mm|kg|lb|oz|ml|ft|hr|ms|gb|mb|kb|tb|hz|kw|l)|(in))\b)", ECMAI};
     rx deg{"((?:-|\xE2\x88\x92)?[\\d.]+)\\s?\xC2\xB0\\s?([CF])\\b", ECMA};
     rx st1{R"(\bSt\.\s+(?=[A-Z]))", ECMA}, st2{R"(\bSt\.(?=\s*$))", ECMA}, st3{R"(\bSt\.(?=\s*["'\)]))", ECMA},
         st4{R"(\bSt\.(?!\s+[A-Z]))", ECMA};
@@ -338,7 +339,7 @@ const char* unit_word(const string& u) {
 string units(string s) {
     const Rules& R = rules();
     s = sub(R.units, s, [](const std::smatch& m, const string&) {
-        string n = m.str(1), unit = m.str(2);
+        string n = m.str(1), unit = m[2].matched ? m.str(2) : m.str(3);  // "in" only as "12in": "5 in the morning"
         for (auto& c : unit) c = (char)std::tolower((unsigned char)c);
         string val = decimal_words(n);
         string word = unit_word(unit);
@@ -524,6 +525,7 @@ std::string tts_normalize(std::string_view text) {
     const Rules& R = rules();
     s = urls(s);
     s = emails(s);
+    s = kt_numbers::spoken_numbers(s, {"eh", "AM"});  // "eh" is the letter A by name
     {
         string low = s;
         for (auto& c : low) c = (char)std::tolower((unsigned char)c);

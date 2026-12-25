@@ -19,6 +19,8 @@
 #include <stdexcept>
 
 #include "cephonemizer/phonemizer.h"
+#include "spoken_numbers.hpp"
+#include "tiny_en/num_words.hpp"
 
 namespace kt08fe {
 
@@ -326,6 +328,7 @@ std::string g(const Regex::Match& m, const U& s, int i) { return u32_to_utf8(m.g
 }  // namespace
 
 Normalizer08::Normalizer08() {
+    kt_numbers::spoken_numbers("1", {"eh", "eh em"});  // compiles its patterns now, not on the first request
     auto add = [this](const char* pat, bool icase, Repl fn, bool strip_after = false) {
         rules_.push_back(Rule{Regex(pat, icase), std::move(fn), strip_after});
     };
@@ -338,6 +341,7 @@ Normalizer08::Normalizer08() {
     add(R"re(<[^>]+>)re", false, lit(" "));
     add(R"re(https?://\S+|www\.\S+)re", false, lit(""), true);
     add(R"re(\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b)re", true, lit(""), true);
+    rules_.back().then_numbers = true;
     // expand_contractions (dict order)
     add(R"re(\bcan't\b)re", true, lit("cannot"));
     add(R"re(\bwon't\b)re", true, lit("will not"));
@@ -357,12 +361,34 @@ Normalizer08::Normalizer08() {
         for (int i = 1; i <= 4; ++i) { if (i > 1) o += " dot "; o += digits_spelled(m.group(s, i)); }
         return o;
     });
+    // Versions and dates (not in the Python package, which reads "2.5.1" and "12/25/2026" as broken numbers).
+    add(R"re(\b(\d+)\.(\d+)\.(\d+)\b)re", false, [](const Regex::Match& m, const U& s) {
+        return number_to_words(py_int(m.group(s, 1))) + " point " + number_to_words(py_int(m.group(s, 2))) + " point " +
+               number_to_words(py_int(m.group(s, 3)));
+    });
+    static const char* const kMonths[] = {"January", "February", "March",     "April",   "May",      "June",
+                                          "July",    "August",   "September", "October", "November", "December"};
+    auto date = [](const Int& month, const Int& day, const std::string& year) {
+        const int mo = std::atoi(month.d.c_str()), d = std::atoi(day.d.c_str());
+        if (mo < 1 || mo > 12 || d < 1 || d > 31) throw PyError{};
+        return std::string(kMonths[mo - 1]) + " " + ordinal_words(day) + ", " + year;
+    };
+    add(R"re(\b(\d{4})-(\d{1,2})-(\d{1,2})\b)re", false, [date](const Regex::Match& m, const U& s) {
+        return date(py_int(m.group(s, 2)), py_int(m.group(s, 3)), g(m, s, 1));
+    });
+    add(R"re(\b(\d{1,2})/(\d{1,2})/(\d{4})\b)re", false, [date](const Regex::Match& m, const U& s) {
+        return date(py_int(m.group(s, 1)), py_int(m.group(s, 2)), g(m, s, 3));
+    });
+    add(R"re(\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})\b)re",
+        false, [](const Regex::Match& m, const U& s) {
+            return g(m, s, 1) + " " + ordinal_words(py_int(m.group(s, 2))) + ", " + g(m, s, 3);
+        });
     // normalize_leading_decimals
     add(R"re((?<!\d)(-)\.([\d]))re", false,
         [](const Regex::Match& m, const U& s) { return g(m, s, 1) + "0." + g(m, s, 2); });
     add(R"re((?<!\d)\.([\d]))re", false, [](const Regex::Match& m, const U& s) { return "0." + g(m, s, 1); });
     // expand_currency
-    add(R"re(([$€£¥₹₩₿])\s*([\d,]+(?:\.\d+)?)\s*([KMBT])?(?![a-zA-Z\d]))re", false,
+    add(R"re(([$€£¥₹₩₿])\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*([KMBT])?(?![a-zA-Z\d]))re", false,
         [](const Regex::Match& m, const U& s) {
             const char32_t sym = s[m.start];
             const char* unit = sym == U'$' ? "dollar" : sym == U'€' ? "euro" : sym == U'£' ? "pound"
@@ -407,7 +433,7 @@ Normalizer08::Normalizer08() {
             return cw + " times ten to the " + (ex.neg ? "negative " : "") + number_to_words(a);
         });
     // expand_time
-    add(R"re(\b(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?\b)re", true, [](const Regex::Match& m, const U& s) {
+    add(R"re(\b(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(am|pm))?\b)re", true, [](const Regex::Match& m, const U& s) {
         Int h = py_int(m.group(s, 1));
         int mins = std::atoi(py_int(m.group(s, 2)).d.c_str());
         std::string suffix;
@@ -486,13 +512,21 @@ Normalizer08::Normalizer08() {
     // expand_model_names
     add(R"re(\b([a-zA-Z][a-zA-Z0-9]*)-(\d[\d.]*)(?=[^\d.]|$))re", false,
         [](const Regex::Match& m, const U& s) { return g(m, s, 1) + " " + g(m, s, 2); });
-    // replace_numbers(replace_floats=True)
-    add(R"re((?<![a-zA-Z])-?[\d,]+(?:\.\d+)?)re", false, [](const Regex::Match& m, const U& s) {
-        U raw = remove_commas(m.group(s, 0));
-        if (contains(raw, U'.')) return float_to_words(raw);
+    // replace_numbers(replace_floats=True). Unlike the Python package: a comma after a number stays, a bare number
+    // from 1100 to 2099 is a year, and letters that follow are not glued to the words ("3x" is not "threex").
+    add(R"re((?<![a-zA-Z])-?\d+(?:,\d+)*(?:\.\d+)?)re", false, [](const Regex::Match& m, const U& s) {
+        const U match = m.group(s, 0);
+        const char32_t next = m.end < s.size() ? s[m.end] : U' ';
+        const std::string gap = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') ? " " : "";
+        U raw = remove_commas(match);
+        if (contains(raw, U'.')) return float_to_words(raw) + gap;
+        if (match.size() == 4 && raw.size() == 4) {
+            const std::string digits = to_ascii(raw);
+            if (digits >= "1100" && digits <= "2099") return kt_tinyen::num_year(digits) + gap;
+        }
         double v = py_float(raw);  // int(float(raw)): ValueError/OverflowError keep the text (as in Python)
         if (std::isinf(v) || std::isnan(v)) throw PyError{};
-        return number_to_words(int_of_double(v));
+        return number_to_words(int_of_double(v)) + gap;
     });
 }
 
@@ -502,6 +536,9 @@ U Normalizer08::normalize(const U& in) const {
     for (const Rule& r : rules_) {
         if (sub(r.re, r.fn, text, tmp)) text.swap(tmp);
         if (r.strip_after) strip_in_place(text);
+        // "eh" is the letter A by name; "am" would be read as the word.
+        if (r.then_numbers && std::any_of(text.begin(), text.end(), [](char32_t c) { return c >= '0' && c <= '9'; }))
+            text = utf8_to_u32(kt_numbers::spoken_numbers(u32_to_utf8(text), {"eh", "eh em"}));
     }
     for (auto& c : text) c = cp_lower(c);  // to_lowercase
     // remove_extra_whitespace: \s+ -> " ", strip

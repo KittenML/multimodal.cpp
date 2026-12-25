@@ -28,6 +28,13 @@ mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LA
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
+set(_kitten_frontend ../models/kitten_tts/lite/src/frontend)
+mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_kitten_frontend}/spoken_numbers.cpp
+  ${_kitten_frontend}/tts08_text.cpp ${_kitten_frontend}/mini_regex.cpp ${_kitten_frontend}/cephonemizer/phonemizer.cpp
+  ${_kitten_frontend}/tiny_en/tts_norm.cpp ${_kitten_frontend}/tiny_en/num_words.cpp LABELS cpu)
+# The vendored 0.8 reader has warnings of its own.
+set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_frontend}/cephonemizer/phonemizer.cpp
+  PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
