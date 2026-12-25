@@ -544,7 +544,7 @@ new file mode 100644
 index 0000000..b2c5ff4
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,1470 @@
+@@ -0,0 +1,1472 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "fattn-h.cuh"
@@ -2007,9 +2007,11 @@ index 0000000..b2c5ff4
 +
 +const ggml_cuda_block_functions * ggml_cuda_get_block_functions(const int cc) {
 +#ifndef GGML_USE_HIP
-+    static const ggml_cuda_block_functions functions = {mmh_block_scratch, mmh_block_weights, mmh_block_run};
++    // Packed weights against BF16, RTX 3090 and 4090: 2 to 6 % faster at every size. RTX 5090 and PRO 4000 Blackwell: up to 13 % slower.
++    static const ggml_cuda_block_functions functions = {mmh_block_scratch, mmh_block_weights, mmh_block_run, false};
++    static const ggml_cuda_block_functions packed_fast = {mmh_block_scratch, mmh_block_weights, mmh_block_run, true};
 +    if (ggml_cuda_device_has_fast_f16_sums(cc)) {
-+        return &functions;
++        return cc < GGML_CUDA_CC_BLACKWELL ? &packed_fast : &functions;
 +    }
 +#endif // GGML_USE_HIP
 +    GGML_UNUSED(cc);
@@ -2020,7 +2022,7 @@ new file mode 100644
 index 0000000..fa0f178
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cuh
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -2054,6 +2056,7 @@ index 0000000..fa0f178
 +    size_t (*scratch)(const ggml_cuda_block * block, size_t tokens);
 +    void   (*weights)(ggml_backend_t backend, const ggml_tensor * matrix, const ggml_tensor * scratch);
 +    void   (*run)(ggml_backend_t backend, const ggml_cuda_block * block);
++    bool   packed_fast; // run() is no slower with packed weights on this GPU
 +};
 +// nullptr for a GPU without fast F16 sums
 +const ggml_cuda_block_functions * ggml_cuda_get_block_functions(int cc);

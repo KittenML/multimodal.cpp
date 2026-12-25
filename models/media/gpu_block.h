@@ -24,6 +24,8 @@ struct GpuBlockFunctions {
   void (*weights)(ggml_backend_t backend, const ggml_tensor* matrix, const ggml_tensor* scratch);
   // Both queue their work and return.
   void (*run)(ggml_backend_t backend, const GpuBlock* block);
+  // Whether run() is no slower with packed matrices on this GPU: true for the generations of the RTX 30 and 40 cards.
+  bool packed_fast;
 };
 
 // Null where the GPU or its backend cannot: the block's graph runs everywhere.
