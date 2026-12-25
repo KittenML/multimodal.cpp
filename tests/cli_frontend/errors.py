@@ -159,6 +159,23 @@ def main(executable, published_catalog=None, backend="cpu"):
                 (["run", "ltx-2.5-distilled:q8_0", "a kite", "--device", "cpu"], 2,
                  "ltx-2.5-distilled needs an NVIDIA GPU", "see: multimodal show ltx-2.5-distilled"),
             ])
+            # Lists of recordings, in Kaldi's and NeMo's forms: a bad line stops the run before any model is fetched.
+            (path / "bad.scp").write_text("onlyname\n", encoding="utf-8")
+            (path / "bad.jsonl").write_text('\n{"offset": 1}\n', encoding="utf-8")
+            (path / "late.json").write_text('{"audio_filepath": "a.wav", "offset": -1}\n', encoding="utf-8")
+            (path / "empty.jsonl").write_text("\n", encoding="utf-8")
+            (path / "gone.scp").write_text("talk gone.wav\n", encoding="utf-8")
+            scp = "write a name and a file a line, such as: talk talk.wav"
+            manifest = 'write one JSON object a line, such as {"audio_filepath": "talk.wav"}'
+            check_errors(executable, env, [
+                (["run", "parakeet", "bad.scp"], 1, "no file on line 1 of 'bad.scp'", scp),
+                (["run", "parakeet", "bad.jsonl"], 1, "no audio_filepath on line 2 of 'bad.jsonl'", manifest),
+                (["run", "parakeet", "late.json"], 1, "offset is not a number of seconds on line 1 of 'late.json'",
+                 manifest),
+                (["run", "parakeet", "empty.jsonl"], 1, "'empty.jsonl' lists no recordings", "give one recording a line"),
+                (["run", "parakeet", "gone.scp"], 1, "cannot read input file 'gone.wav'",
+                 "provide an existing audio file"),
+            ])
             assert not (path / "models").exists(), "invalid input touched the model cache"
             # "-", /dev/stdin and a pipe with no text read standard input: blank input is refused, and text gets as far
             # as the output path. A single word ending in an accepted file type is a file name, not text.

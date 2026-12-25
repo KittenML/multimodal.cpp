@@ -34,6 +34,7 @@ struct CliOptions {
        list_mics = false;
   std::vector<Assignment> params, inputs;
   std::vector<std::string> more;  // recordings after the first one
+  std::string listed_path;  // the file that a list named, when the upload is a copy of it
 };
 
 struct Device {
