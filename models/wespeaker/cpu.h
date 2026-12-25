@@ -1,4 +1,4 @@
-// The x86-64 kernels: convolutions written straight from a blocked layout, with bias, shortcut and ReLU done on the
+// The CPU kernels (x86-64, and NEON on Android arm64): convolutions written straight from a blocked layout, with bias, shortcut and ReLU done on the
 // accumulators before they reach memory, and the mean and deviation over time. Stride-1 3x3 convolutions use
 // Winograd's F(2x2, 3x3): four outputs from 16 multiplications per pair of channels instead of 36.
 #pragma once
@@ -7,7 +7,7 @@
 
 namespace mm_wespeaker {
 
-constexpr int kBlock = 16;  // channels held side by side: one AVX-512 register, or two AVX2 registers
+constexpr int kBlock = 16;  // channels held side by side: one AVX-512, two AVX2 or four NEON registers
 
 // A feature map of `blocks` x 16 channels over h x w positions, with zero positions round it, one before and two
 // after in each direction, so a convolution never tests bounds (the second is read by Winograd's last patch when h
@@ -50,12 +50,13 @@ struct Kernels {
   int step;  // input channels per multiply-accumulate in winograd(): 1, or 2 in BF16
 };
 
-// nullptr unless this CPU has AVX-512 or AVX2 with FMA. `bf16` asks for BF16 products, which this CPU may not have:
+// nullptr unless this CPU has AVX-512 or AVX2 with FMA, or the build has the NEON form (MM_WESPEAKER_NEON). `bf16` asks for BF16 products, which this CPU may not have:
 // the F32 kernels then compute, and Kernels::step says which were returned.
 const Kernels* cpu_kernels(bool bf16 = false);
 
 const Kernels& avx512_kernels();
 const Kernels& avx512bf16_kernels();
 const Kernels& avx2_kernels();
+const Kernels& neon_kernels();
 
 }  // namespace mm_wespeaker

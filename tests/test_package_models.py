@@ -549,25 +549,9 @@ GAPS = {
 
     ("android-arm64", "mithi", "f32"),
 
-    ("android-arm64", "moonshine-streaming-medium", "f32"),
-    ("android-arm64", "moonshine-streaming-medium", "bf16"),
-    ("android-arm64", "moonshine-streaming-medium", "f16"),
-    ("android-arm64", "moonshine-streaming-medium", "q8_0"),
 
-    ("android-arm64", "moonshine-streaming-small", "f32"),
-    ("android-arm64", "moonshine-streaming-small", "bf16"),
-    ("android-arm64", "moonshine-streaming-small", "f16"),
-    ("android-arm64", "moonshine-streaming-small", "q8_0"),
 
-    ("android-arm64", "moonshine-streaming-tiny", "f32"),
-    ("android-arm64", "moonshine-streaming-tiny", "bf16"),
-    ("android-arm64", "moonshine-streaming-tiny", "f16"),
-    ("android-arm64", "moonshine-streaming-tiny", "q8_0"),
 
-    ("android-arm64", "nemotron-3-diarization", "f32"),
-    ("android-arm64", "nemotron-3-diarization", "bf16"),
-    ("android-arm64", "nemotron-3-diarization", "f16"),
-    ("android-arm64", "nemotron-3-diarization", "q8_0"),
 
     ("android-arm64", "qwen-image-2.1-turbo", "f32"),
     ("android-arm64", "qwen-image-2.1-turbo", "bf16"),
@@ -578,9 +562,6 @@ GAPS = {
     ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),
 
-    ("android-arm64", "wespeaker-resnet34-lm", "f32"),
-    ("android-arm64", "wespeaker-resnet34-lm", "f16"),
-    ("android-arm64", "wespeaker-resnet34-lm", "bf16"),
 
     ("android-arm64", "z-image-turbo", "bf16"),
     ("android-arm64", "z-image-turbo", "f32"),

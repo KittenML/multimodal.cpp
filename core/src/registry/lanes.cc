@@ -177,6 +177,7 @@ const LanesTable& LanesTable::builtin() {
 #endif
 #if defined(MM_HAVE_MODEL_NEMOTRON_DIAR)
     add("nemotron-3-diarization", "cpu-x86_64", "nemotron-diar-ggml-cpu", "X", "fp32", "");
+    add("nemotron-3-diarization", "android-arm64", "nemotron-diar-ggml-cpu", "X", "fp32", "");
     add("nemotron-3-diarization", "nvidia", "nemotron-diar-ggml-cuda", "P", "fp32 (TF32 matmul), fp16 attention K/V", "");
     add("nemotron-3-diarization", "amd", "nemotron-diar-ggml-rocm", "X", "fp32, fp16 attention K/V", "");
 #endif
@@ -210,6 +211,7 @@ const LanesTable& LanesTable::builtin() {
 #endif
 #if defined(MM_HAVE_MODEL_WESPEAKER)
     add("wespeaker-resnet34-lm", "cpu-x86_64", "wespeaker-cpu", "X", "fp32", "");
+    add("wespeaker-resnet34-lm", "android-arm64", "wespeaker-cpu", "X", "fp32", "");
     add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");
 #endif
     return t;
