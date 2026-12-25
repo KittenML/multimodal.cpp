@@ -33,9 +33,9 @@ The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI ref
 
 ## Models
 
-On x86-64, every catalog model runs on the CPU except LTX-2.5 distilled, which needs an NVIDIA GPU. On ARM64, these do not run either: Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Moonshine Streaming, Nemotron 3.5 ASR, Nemotron 3 Diarization, Parakeet, Qwen3-ASR, VieNeu V3 Turbo, AST AudioSet (`ast-audioset`), Qwen Image 2.1 Turbo, WeSpeaker (`wespeaker-resnet34-lm`), FLUX.2 Klein and Z-Image Turbo.
+On x86-64, every catalog model runs on the CPU except LTX-2.5 distilled, which needs an NVIDIA GPU. On ARM64, these do not run either: Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Moonshine Streaming, Nemotron 3.5 ASR, Nemotron 3 Diarization, VieNeu V3 Turbo, AST AudioSet (`ast-audioset`), Qwen Image 2.1 Turbo, WeSpeaker (`wespeaker-resnet34-lm`), FLUX.2 Klein and Z-Image Turbo.
 
-A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico. KittenTTS 2 (GGUF), Chatterbox Turbo, OmniVoice, BreezeTTS 2 and Drama3 need a Raspberry Pi 5 or another Armv8.2 CPU with dot-product and FP16.
+A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico. KittenTTS 2 (GGUF), Chatterbox Turbo, OmniVoice, BreezeTTS 2, Drama3, Parakeet and Qwen3-ASR need a Raspberry Pi 5 or another Armv8.2 CPU with dot-product and FP16.
 
 | Kind | Models |
 |---|---|
