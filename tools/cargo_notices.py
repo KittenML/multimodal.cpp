@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 NOTICE_NAMES = ("LICENSE*", "LICENCE*", "license*", "COPYING*", "NOTICE*", "UNLICENSE*")
+SOURCE_SUFFIXES = (".rs", ".py", ".c", ".h", ".cpp")
 
 
 def linked_packages(metadata):
@@ -46,9 +47,13 @@ def main(manifest, destination, *flags):
         source = Path(package["manifest_path"]).parent
         folder = destination / f"{package['name']}-{package['version']}"
         folder.mkdir(parents=True, exist_ok=True)
-        notices = {path for name in NOTICE_NAMES for path in source.glob(name) if path.is_file()}
+        # At any depth: a crate that carries C sources or data tables keeps their notices beside them.
+        notices = {path for name in NOTICE_NAMES for path in source.rglob(name)
+                   if path.is_file() and path.suffix not in SOURCE_SUFFIXES}
         for notice in notices:
-            shutil.copyfile(notice, folder / notice.name)
+            target = folder / notice.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(notice, target)
         if not notices:  # the crate ships no licence file: record what its manifest declares
             (folder / "LICENSE.txt").write_text(
                 f"{package['name']} {package['version']}\nLicence: {package['license']}\n"
