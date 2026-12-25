@@ -18,7 +18,7 @@ multimodal serve --device cpu
 
 ### Transcription
 
-`indic-conformer-nemo-hi` is Hindi with CTC on a CPU: Linux x86-64 or ARM64, or a Mac with Apple silicon. It uses the F32 weights of `indic-conformer:f32`, so pulling both downloads them once.
+`indic-conformer-nemo-hi` is Hindi with CTC on Linux x86-64, Linux ARM64 and Windows CPUs or a Mac with Apple silicon. It uses the F32 weights of `indic-conformer:f32`, so pulling both downloads them once.
 
 ```sh
 multimodal run indic-conformer-nemo-hi hindi.wav --device cpu -o hindi.txt
