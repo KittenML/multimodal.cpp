@@ -4,6 +4,7 @@
 #include "qwen_image_21_pipeline.h"
 #include "util.h"
 
+#include <limits>
 #include <png.h>
 
 #include <ggml-backend.h>
@@ -133,6 +134,14 @@ class Placement {
   size_t free_at_start_ = 0, others_ = 0, idle_ = 0;
 };
 
+// The option resident_text: true keeps as many text encoder layers on the device as free memory allows, a number at most
+// that many; false or unset streams every layer.
+size_t resident_text_layers(const json& set) {
+  const auto value = set.value("resident_text", json(false));
+  if (value.is_number_unsigned()) return value.get<size_t>();
+  return value.get<bool>() ? std::numeric_limits<size_t>::max() : 0;
+}
+
 class QwenImageBackend final : public Backend {
  public:
   QwenImageBackend(const std::string& name, const json& config)
@@ -151,6 +160,12 @@ class QwenImageBackend final : public Backend {
 
   ~QwenImageBackend() override { shutdown(); }
   std::string kind() const override { return "image"; }
+  // The kept text encoder layers (resident_text) go back while another model is on the device.
+  void share_device(bool shared) override {
+    shared_ = shared;
+    std::shared_lock lock(runtime_mutex_);
+    if (runtime_) runtime_->share_device(shared);
+  }
   json info() const override {
     return {{"backend", "qwen-image-21"}, {"task", "image"}, {"device", device_ == "CPU" ? "cpu" : device_},
             {"reference_image", true}};
@@ -241,8 +256,11 @@ class QwenImageBackend final : public Backend {
         root, assets.value("shared_root", root), set.value("threads", 4), device_, true, device_ != "CPU", on("discard_text_pages"),
         on("stream_edit_text"), on("accelerator_vision"), on("stream_text_weights"), on("cpu_blas"), streams_,
         on("cache_edit_prefix"), on("transpose_attention_values"), on("direct_vae_convolution"), on("bf16_denoise_gemm"),
-        on("flash_attention"), on("accelerator_text"), on("float16_sums"), set.value("spare_denoise_blocks", 0));
+        on("flash_attention"), on("accelerator_text"), on("float16_sums"), set.value("spare_denoise_blocks", 0),
+        // Only beside a denoiser that is on the device whole, and never past a budget that the user set.
+        streams_ || parse_offload(set).mode == Offload::Mode::budget ? 0 : resident_text_layers(set));
     pipeline->shift_sigmas = set.value("shift_sigmas", true);
+    if (shared_) pipeline->share_device(true);
     return pipeline;
   }
 
@@ -387,6 +405,7 @@ class QwenImageBackend final : public Backend {
   json config_;
   Placement placement_;
   bool streams_;  // the loaded model has its denoising blocks in host memory
+  std::atomic<bool> shared_{false};  // another model is on the device (share_device)
   int staged_blocks_ = media::QwenImage21Pipeline::kDenoiseBlocks;  // how many the next request streams; the others have a copy on the device
   int wanted_blocks_ = staged_blocks_;  // how many it would be with the memory that was free at the start
   std::shared_mutex runtime_mutex_;  // replacing runtime_ waits for encode_ahead

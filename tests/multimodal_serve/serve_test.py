@@ -1581,6 +1581,9 @@ def downloads(router):
     partial = weights.with_name(weights.name + ".part")
     pulled = lambda: {model["id"] for model in expect_ok(router.request("/v1/models"))["data"] if model["pulled"]}
     size = len(Mirror.payload)
+    # The models that say a part of them is on this computer. Both of this test's models are made of the same file.
+    partly = lambda: {model["id"]: p["partial_bytes"] for model in expect_ok(router.request("/v1/models"))["data"]
+                      for p in model["precisions"] if "partial_bytes" in p}
 
     # Refused before anything starts: other pages, and anything that is not a catalog name.
     port = {"Origin": "http://127.0.0.1:3000"}
@@ -1618,14 +1621,16 @@ def downloads(router):
         wait(voice, "cancelled")
         assert time.monotonic() - start < 3 and partial.read_bytes() == Mirror.payload[:19]
         assert len(mirror.ranges) == 1, mirror.ranges
+        assert partly() == {VOICE: 19}, "what one model's stopped download left was not its own"
         assert expect_error(router.send("POST", cancel, {"model": voice}), 404)["code"] == "download_not_found"
 
         resumed = [router.send("POST", pull, {"model": voice})[1] for _ in range(2)]
         assert resumed[0]["done"] == 19 and [job["attempt"] for job in resumed] == [2, 2], resumed
+        assert partly() == {VOICE: 19}, "a running download says what it has"
         mirror.flow.set()
         wait(voice, "done", done=size, total=size)
         assert mirror.ranges == [None, "bytes=19-"] and weights.read_bytes() == Mirror.payload
-        assert VOICE in pulled()
+        assert VOICE in pulled() and partly() == {}
 
         # Files that were verified count at once: they are not read again, so a change that keeps size and time goes unseen.
         stamp = weights.stat()
@@ -1656,9 +1661,18 @@ def downloads(router):
         wait(whisper, "failed", attempt=failed["attempt"] + 1)
         assert router.log.read_text().count(f"pull  model={voice}  state=done") == 2
 
-        # Stopping the server ends a stalled download and the open event streams.
+        # A stopped download is deleted under its own model, and its record goes with it.
         mirror.status = 200
         mirror.flow.clear()
+        router.send("POST", pull, {"model": voice})
+        wait(voice, "downloading", done=19)
+        router.send("POST", cancel, {"model": voice})
+        wait(voice, "cancelled")
+        assert partly() == {VOICE: 19}
+        expect_ok(router.send("DELETE", f"/v1/models/{voice}", headers=own))
+        assert partly() == {} and not partial.exists() and not list((weights.parent / ".refs").glob("*.unfinished"))
+
+        # Stopping the server ends a stalled download and the open event streams.
         router.send("POST", pull, {"model": voice})
         wait(voice, "downloading", done=19)
         router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
