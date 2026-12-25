@@ -93,7 +93,7 @@ class InstallTest(unittest.TestCase):
                "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
         return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
 
-    def build(self, root, *options, system=None):
+    def build(self, root, *options, system=None, stubs={}):
         """Run install.sh --only with stand-ins for the sources, the build tools and the build."""
         releases = root / "build-inputs"
         (releases / "tools").mkdir(parents=True, exist_ok=True)
@@ -104,7 +104,7 @@ class InstallTest(unittest.TestCase):
             'import sys\nnames = sys.argv[sys.argv.index("--only") + 1]\n'
             'sys.exit("error: unknown runner or model nope") if "nope" in names else print(names.replace(",", ", "))\n')
         (root / "stubs").mkdir(exist_ok=True)
-        for name, body in {**STUBS, **BUILD_STUBS}.items():
+        for name, body in {**STUBS, **BUILD_STUBS, **stubs}.items():
             stub = root / "stubs" / name
             stub.write_text(f"#!/bin/sh\n{body}\n")
             stub.chmod(0o755)
@@ -140,6 +140,22 @@ class InstallTest(unittest.TestCase):
             self.assertIn("(feat-x-1234abcd, cpu)", result.stdout)
             self.assertIn(" feat/x\n", (root / "build-inputs/fetch.log").read_text())
             self.assertNotIn("this replaces", result.stderr)
+
+    @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
+    def test_only_installs_rust_for_vieneu_and_for_nothing_else(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            log = root / "rustup.log"
+            # The rustup download is a stand-in that only says it ran. The system's Cargo is too old to be used.
+            stubs = {"cargo": "echo 'cargo 1.75.0'",
+                     "curl": '''while [ "$1" != -o ]; do shift; done; echo "echo rustup >>'$LOG'" >"$2"'''}
+            result = self.build(root, "--only", "kokoro", system={"LOG": str(log)}, stubs=stubs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(log.exists())
+            result = self.build(root, "--only", "kokoro,vieneu", system={"LOG": str(log)}, stubs=stubs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Rust into", result.stderr)
+            self.assertEqual(log.read_text(), "rustup\n")
 
     def test_only_on_a_mac_installs_the_missing_formulae(self):
         with tempfile.TemporaryDirectory() as temporary:

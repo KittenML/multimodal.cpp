@@ -482,12 +482,17 @@ mac_tools() {
 }
 
 # VieNeu's text frontend is Rust. Homebrew's list above has it; elsewhere it goes into the build directory.
+# VieNeu's text frontend is Rust. Without Cargo its build still succeeds, and the model then cannot load.
+new_enough_cargo() {
+    cargo --version 2>/dev/null | awk 'NR == 1 { split($2, v, "."); found = v[1] > 1 || v[2] >= 91 } END { exit !found }'
+}
+
 rust_tools() {
-    case "$only" in *vieneu*) ;; *) return 0 ;; esac
-    command -v cargo >/dev/null && return 0
+    case ", $engines, " in *', vieneu, '*) ;; *) return 0 ;; esac
+    new_enough_cargo && return 0
     export CARGO_HOME="$build_dir/cargo" RUSTUP_HOME="$build_dir/rustup"
     export PATH="$CARGO_HOME/bin:$PATH"
-    [ ! -x "$CARGO_HOME/bin/cargo" ] || return 0
+    new_enough_cargo && return 0
     say installing "Rust into $build_dir"
     curl -fsSL --retry 3 https://sh.rustup.rs -o "$tmp/rustup.sh" &&
         sh "$tmp/rustup.sh" -y --profile minimal --default-toolchain 1.91.1 --no-modify-path </dev/null ||
@@ -525,9 +530,9 @@ build_release() {
     if command -v python3 >/dev/null; then check_engines; fi
     if [ "$method" = native ]; then
         if [ "$platform" = macos-arm64 ]; then mac_tools; else linux_tools; fi
-        rust_tools
         # A computer without python3 has it now.
         [ -n "$engines" ] || check_engines
+        rust_tools
     fi
     local_gpu_targets
     commit=$(git -C "$sources" rev-parse --short=8 HEAD)

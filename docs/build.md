@@ -47,7 +47,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | NVIDIA or AMD (Linux x86-64) | The GPU driver, plus Docker or an installed CUDA 12 or ROCm toolkit |
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew |
 
-It lists any missing build tools and installs them with `apt-get` or `brew`. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
+It lists any missing build tools and installs them with `apt-get` or `brew`; for `vieneu` it also gets Rust, into that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
 
 To build the archive yourself instead, start with:
 
