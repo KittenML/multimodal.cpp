@@ -116,6 +116,7 @@ Model load_model(const std::filesystem::path& path) {
     param.status = entry.value("status", "");
     model.params.emplace(name, std::move(param));
   }
+  std::vector<std::string> own_cpu_default;  // platforms that already have a cpu_default_platforms precision
   for (const auto& [tag, entry] : doc.at("precisions").items()) {
     Precision precision;
     precision.tag = tag;
@@ -131,6 +132,15 @@ Model load_model(const std::filesystem::path& path) {
         std::erase(precision.backends, std::string("cpu"));
         std::erase(precision.default_on, std::string("cpu"));
       }
+    }
+    // Platforms where this precision is the CPU default, because the general one does not fit there.
+    for (const auto& name : entry.value("cpu_default_platforms", std::vector<std::string>{})) {
+      if ((!contains(precision.backends, "cpu") && !precision.cpu_elsewhere) ||
+          (!precision.cpu_platforms.empty() && !contains(precision.cpu_platforms, name)))
+        throw std::runtime_error(tag + " cpu_default_platforms needs the cpu backend on " + name);
+      if (contains(own_cpu_default, name)) throw std::runtime_error(tag + " is a second CPU default on " + name);
+      own_cpu_default.push_back(name);
+      if (name == cpu_platform()) precision.cpu_default = true;
     }
     precision.files = entry.at("files").get<std::vector<std::string>>();
     precision.memory_gb = entry.value("memory_gb", 0.0);
@@ -562,6 +572,7 @@ unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
 std::string default_precision(const Model& model, std::string_view backend) {
   std::string general;
   for (const auto& [tag, precision] : model.precisions) {
+    if (backend == "cpu" && precision.cpu_default) return tag;
     if (!contains(precision.backends, backend) || !contains(precision.default_on, backend)) continue;
     // A default limited to some platforms replaces the general default where it ships.
     if (precision.backend_platforms.contains(backend)) return tag;
