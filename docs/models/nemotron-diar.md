@@ -62,7 +62,7 @@ The model reads audio in chunks. `latency` sets how much audio each step waits f
 | `asr_la0` | 0.08 s | |
 | `asr_la3`, `asr_la6`, `asr_la13` | 0.32, 0.56, 1.12 s | |
 
-The first four are the publisher's recommended settings. `asr_la0` is the shortest wait the model supports; the publisher recommends 0.32 s or more. The `asr_la` settings, named as in audio.cpp, read one chunk of Nemotron ASR at a time with no look-ahead. A shorter wait means more steps, and so more computing for each second of audio.
+The first four are the publisher's recommended settings. `asr_la0` is the shortest wait the model supports; the publisher recommends 0.32 s or more. The `asr_la` settings, named as in audio.cpp, read one chunk of Nemotron ASR at a time with no look-ahead. A shorter wait means more steps, and so more computing for each second of audio: with `asr_la0`, 100 s of audio took 7 s on an RTX 4090 and 180 s on a 16-core server CPU, which is too slow there for a live stream.
 
 The five streaming settings can also be set one by one, counted in frames of 80 ms. They override what `latency` chose.
 
