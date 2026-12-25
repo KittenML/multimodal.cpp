@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts.
+A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts. `max_chunk_sec`, from 1 to 30, makes the parts shorter; each is cut at its quietest point. `max_tokens` caps the words of each part, in tokens of the model; without it a part gets up to 6.5 tokens for each second of audio, as the publisher sets it. On the command line use `--set`; over HTTP, `control={"max_chunk_sec":10}`.
 
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav
