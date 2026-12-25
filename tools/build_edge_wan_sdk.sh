@@ -468,6 +468,11 @@ if [[ $gpu == metal || $gpu == ios ]]; then
     git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"
 fi
 
+# LTX audio input with the distilled recipe, in the builds that have that recipe.
+if grep -q ED_SAMPLER_EULER_A "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
+    git -C "$source_dir" apply -C1 "$tools/edge_ltx_audio_two_pass.patch"
+fi
+
 build="$source_dir/build"
 if [[ $gpu == ios ]]; then
     cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${gpu_flags[@]}" \

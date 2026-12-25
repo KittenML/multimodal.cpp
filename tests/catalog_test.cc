@@ -143,6 +143,9 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx_fast, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty() &&
                 mm::validate_request(ltx_fast, {}, {{"end_image", "last.png"}}, "e2v").empty(),
             "the distilled LTX model rejected a last-frame request");
+    require(mm::validate_request(ltx_fast, {{"audio_start_time", 0.25}}, {{"audio", "beat.wav"}}, "a2v").empty() &&
+                mm::validate_request(ltx_fast, {}, {{"audio", "beat.wav"}, {"image", "frame.png"}}, "a2v").empty(),
+            "the distilled LTX model rejected an audio-guided request");
     const auto& ltx_q4 = ltx.precisions.at("q4_k");
     require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
     for (const auto& [tag, precision] : ltx.precisions) {
