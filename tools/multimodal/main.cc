@@ -28,6 +28,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -367,6 +368,52 @@ CliOptions with_saved_voice(const Model& model, CliOptions options) {
     options.params.push_back({fields.sound_only, "true", "--set"});
   }
   return options;
+}
+
+// A transcript of a part of a file, with its times on the whole file's clock, as NeMo's diarizer gives them. A
+// transcript that is only text has no times.
+std::string later(const std::string& transcript, const std::string& format, double seconds) {
+  if (format == "json" || format == "verbose_json") {
+    auto answer = json::parse(transcript, nullptr, false);
+    if (!answer.is_object()) return transcript;
+    for (const char* list : {"segments", "words"}) {
+      if (!answer.contains(list)) continue;
+      for (auto& item : answer[list])
+        for (const char* edge : {"start", "end"})
+          if (item.contains(edge)) item[edge] = std::round((item[edge].get<double>() + seconds) * 1000) / 1000;
+    }
+    return answer.dump(-1, ' ', false, json::error_handler_t::replace);
+  }
+  if (format != "srt" && format != "vtt" && format != "rttm") return transcript;
+  std::istringstream lines(transcript);
+  std::string moved, line;
+  while (std::getline(lines, line)) {
+    int from[4], to[4], read = 0;
+    char point;
+    if (format == "rttm") {  // SPEAKER name channel start duration ...
+      std::istringstream fields(line);
+      std::string type, name, channel, rest;
+      double start;
+      if (fields >> type >> name >> channel >> start && std::getline(fields, rest)) {
+        char stamp[32];
+        std::snprintf(stamp, sizeof(stamp), "%.3f", start + seconds);
+        line = type + ' ' + name + ' ' + channel + ' ' + stamp + rest;
+      }
+    } else if (std::sscanf(line.c_str(), "%d:%d:%d%c%d --> %d:%d:%d%*c%d%n", &from[0], &from[1], &from[2], &point,
+                           &from[3], &to[0], &to[1], &to[2], &to[3], &read) == 9 &&
+               read == static_cast<int>(line.size())) {
+      const auto stamp = [&](const int (&t)[4]) {
+        const long long ms = (t[0] * 3600LL + t[1] * 60 + t[2]) * 1000 + t[3] + std::llround(seconds * 1000);
+        char out[32];
+        std::snprintf(out, sizeof(out), "%02lld:%02lld:%02lld%c%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60,
+                      point, ms % 1000);
+        return std::string(out);
+      };
+      line = stamp(from) + " --> " + stamp(to);
+    }
+    moved += line + '\n';
+  }
+  return moved;
 }
 
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir,
@@ -999,6 +1046,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   if (!kept) stop_runner(runner);
   timings["total"] = elapsed(started);
+  if (options.listed_offset > 0) {
+    const auto format = output_format(*model, precision, options.output, options.stream);
+    if (result.output_path.empty() || result.output_path == "-") {
+      result.text = later(result.text, format, options.listed_offset);
+    } else {
+      const auto moved = later(read_input_file(result.output_path, max_recording_mb), format, options.listed_offset);
+      std::ofstream file(utf8_path(result.output_path), std::ios::binary | std::ios::trunc);
+      file << moved;
+      if (!file.flush()) throw CliError(4, "could not write output '" + result.output_path + "'", "check space and permissions");
+    }
+  }
   if (options.json) {
     auto json_result = run_report(*model, precision, device, timings,
                                   result.output_path.empty() ? json(nullptr) : json(result.output_path));
@@ -1009,6 +1067,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     for (const auto& [file, seed] : result.images) json_result["images"].push_back({{"output_path", file}, {"seed", seed}});
     if (!result.text.empty()) json_result["text"] = result.text;
     if (kept) json_result["input"] = options.listed_path.empty() ? options.positional : options.listed_path;
+    if (!options.listed_name.empty()) json_result["name"] = options.listed_name;
     std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
   } else if (!result.images.empty()) {
     for (const auto& image : result.images) std::cout << image.first << '\n';
@@ -1039,14 +1098,19 @@ struct Recording {
 };
 
 // A list in place of a recording: Kaldi's wav.scp, or a NeMo manifest, which is one JSON object a line.
-bool recording_list(const fs::path& path) {
+std::string list_ending(const fs::path& path) {
   auto extension = path.extension().string();
   std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return extension == ".scp" || extension == ".jsonl" || extension == ".json";
+  return extension;
+}
+
+bool recording_list(const fs::path& path) {
+  const auto ending = list_ending(path);
+  return ending == ".scp" || ending == ".jsonl" || ending == ".json";
 }
 
 std::vector<Recording> read_recording_list(const std::string& list) {
-  const bool manifest = utf8_path(list).extension() != ".scp";
+  const bool manifest = list_ending(utf8_path(list)) != ".scp";
   std::string text;
   try {
     text = read_input_file(list);
@@ -1087,8 +1151,13 @@ std::vector<Recording> read_recording_list(const std::string& list) {
       recording.name = line.substr(start, space - start);
       recording.path = line.substr(line.find_first_not_of(" \t", space));
     }
+    if (recording.path.find('\0') != std::string::npos) wrong("a file name with a NUL character");
     if (recording.name.empty()) recording.name = utf8(utf8_path(recording.path).stem());
-    std::replace_if(recording.name.begin(), recording.name.end(), [](char c) { return c == '/' || c == '\\'; }, '_');
+    // The name becomes a file's: nothing in it may leave the folder, end the name early, or be a drive on Windows.
+    std::replace_if(recording.name.begin(), recording.name.end(), [](unsigned char c) {
+      return c < 0x20 || c == 0x7f || std::string_view("/\\:*?\"<>|").find(static_cast<char>(c)) != std::string_view::npos;
+    }, '_');
+    if (recording.name.find_first_not_of(". ") == std::string::npos) wrong("a name of dots only");
     // As NeMo does, a file that is not found from here is looked for beside the list.
     std::error_code error;
     const auto source = utf8_path(recording.path);
@@ -1120,8 +1189,11 @@ std::string listed_upload(const Recording& recording, const fs::path& home, Phon
                    "install FFmpeg or set MULTIMODAL_FFMPEG to an executable path");
   std::vector<std::string> args{"-ss", std::to_string(recording.offset)};
   if (recording.duration) args.insert(args.end(), {"-t", std::to_string(*recording.duration)});
-  args.insert(args.end(), {"-i", recording.path, "-vn", "-c:a", "pcm_s16le", utf8(copy)});
+  args.insert(args.end(), {"-i", "file:" + recording.path, "-vn", "-c:a", "pcm_s16le", utf8(copy)});  // a ':' in a name
   run_ffmpeg(args, "cut " + recording.path);
+  if (fs::file_size(copy) > max_recording_mb << 20)
+    throw CliError(1, "the part of '" + recording.path + "' is larger than " + format_size(max_recording_mb << 20),
+                   "give it a shorter duration");
   return utf8(copy);
 }
 
@@ -1183,14 +1255,22 @@ int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& h
     else if (!options.json && recordings.size() > 1) std::cout << (i ? "\n" : "") << "==> " << shown << " <==\n" << std::flush;
     PhoneScratch scratch;
     int code;
+    bool prepared = false;
     try {
       options.positional = recording.listed ? listed_upload(recording, home, scratch) : recording.path;
       options.listed_path = recording.listed ? recording.path : std::string();
+      options.listed_name = recording.listed ? recording.name : std::string();
+      options.listed_offset = recording.offset;
+      prepared = true;
       code = run_model(catalog, options, home, files_dir, &runner);
     } catch (const CliError& error) {
-      if (i == 0) throw;  // most often an option, which is wrong for all of them
+      if (prepared && i == 0) throw;  // most often an option, which is wrong for all of them
       diagnostic(error.what(), error.hint);
       code = error.code;
+    } catch (const std::exception& error) {
+      if (prepared) throw;
+      diagnostic("could not prepare " + shown + ": " + error.what(), "check the file and the name the list gives it");
+      code = 1;
     }
     if (interrupted()) return 130;
     if (!code) continue;

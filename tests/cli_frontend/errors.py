@@ -165,6 +165,9 @@ def main(executable, published_catalog=None, backend="cpu"):
             (path / "late.json").write_text('{"audio_filepath": "a.wav", "offset": -1}\n', encoding="utf-8")
             (path / "empty.jsonl").write_text("\n", encoding="utf-8")
             (path / "gone.scp").write_text("talk gone.wav\n", encoding="utf-8")
+            (path / "upper.SCP").write_text("onlyname\n", encoding="utf-8")
+            (path / "dots.jsonl").write_text('{"audio_filepath": "a.wav", "uniq_id": ".."}\n', encoding="utf-8")
+            (path / "nul.jsonl").write_text('{"audio_filepath": "a\\u0000.wav"}\n', encoding="utf-8")
             scp = "write a name and a file a line, such as: talk talk.wav"
             manifest = 'write one JSON object a line, such as {"audio_filepath": "talk.wav"}'
             check_errors(executable, env, [
@@ -175,6 +178,9 @@ def main(executable, published_catalog=None, backend="cpu"):
                 (["run", "parakeet", "empty.jsonl"], 1, "'empty.jsonl' lists no recordings", "give one recording a line"),
                 (["run", "parakeet", "gone.scp"], 1, "cannot read input file 'gone.wav'",
                  "provide an existing audio file"),
+                (["run", "parakeet", "upper.SCP"], 1, "no file on line 1 of 'upper.SCP'", scp),
+                (["run", "parakeet", "dots.jsonl"], 1, "a name of dots only on line 1 of 'dots.jsonl'", manifest),
+                (["run", "parakeet", "nul.jsonl"], 1, "a file name with a NUL character on line 1 of 'nul.jsonl'", manifest),
             ])
             assert not (path / "models").exists(), "invalid input touched the model cache"
             # "-", /dev/stdin and a pipe with no text read standard input: blank input is refused, and text gets as far
