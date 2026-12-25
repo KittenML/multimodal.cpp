@@ -33,6 +33,9 @@ const Kernels* cpu_kernels(bool bf16) {
     if (!cpu.avx512f) return &avx2_kernels();
     return bf16 && cpu.avx512bw && cpu.avx512_bf16 ? &avx512bf16_kernels() : &avx512_kernels();
   }
+#elif defined(MM_WESPEAKER_NEON)
+  (void)bf16;
+  return &neon_kernels();
 #endif
   return nullptr;
 }
