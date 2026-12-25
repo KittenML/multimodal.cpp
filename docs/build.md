@@ -30,7 +30,7 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 ## Smaller builds
 
-Build a package with just the engine you need. Start with:
+Build a package with just the engine you need. Install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
@@ -43,7 +43,7 @@ Then run the command for your hardware. `kokoro` can be any runner from the tabl
 # Linux CPU (Ubuntu 24.04 or Debian 13)
 bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-x64 cpu dist --only kokoro
 
-# Linux ARM64 and Raspberry Pi (Ubuntu 24.04 or Raspberry Pi OS 13)
+# Linux ARM64 and Raspberry Pi (Ubuntu 24.04, or Debian or Raspberry Pi OS 12 or 13)
 bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 
 # NVIDIA (Linux with Docker)
