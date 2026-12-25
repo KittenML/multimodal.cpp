@@ -1,4 +1,5 @@
 #include "flux2_klein.h"
+#include "repaint_picture.h"
 
 #include "cpu_gemm.h"
 #include "dit_ops.h"
@@ -686,8 +687,11 @@ struct Flux2Klein::Model {
     return read(output, size_t(tokens * kWidth));
   }
 
+  // With a `picture` (tokens like the noise) it is repainted where `weights`, one per token, say: the steps start from
+  // the picture with the noise of step `first`, and after each step the rest follows the picture at that noise level.
   std::vector<float> sample(std::span<const float> text, std::span<const float> noise, std::span<const float> references,
-                            const std::array<std::vector<int32_t>, 4>& positions, std::span<const float> sigmas,
+                            const std::array<std::vector<int32_t>, 4>& positions, std::span<const float> sigmas, size_t first,
+                            std::span<const float> picture, std::span<const float> weights,
                             const std::function<void()>& check_cancel) const {
     auto data = context(1 << 20);
     auto operations = context(8 << 20);
@@ -704,7 +708,12 @@ struct Flux2Klein::Model {
     if (fused_kernels) in.rope = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kHeadWidth, tokens);
     auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning);
     Graph execution(operations.get(), data.get(), next, backend, scratch, nullptr, float16_sums);
-    set(in.noise, noise.data());
+    const auto rounded = [&](float value) { return bfloat16_conditioning ? to_bfloat16(value) : value; };
+    const auto picture_at = [&](size_t i, float sigma) { return rounded(sigma * noise[i] + (1.0f - sigma) * picture[i]); };
+    std::vector<float> current(noise.begin(), noise.end());
+    if (!picture.empty())
+      for (size_t i = 0; i < current.size(); ++i) current[i] = picture_at(i, sigmas[first]);
+    set(in.noise, current.data());
     if (in.references) set(in.references, references.data());
     set(in.text, text.data());
     for (size_t axis = 0; axis < 4; ++axis)
@@ -716,16 +725,26 @@ struct Flux2Klein::Model {
       factors[p] = float(std::pow(kGgmlRopeBase, -p / 64.0) / std::pow(kRopeTheta, -(p % 16) / 16.0));
     set(in.positions.factors, factors.data());
     if (in.rope) set(in.rope, rope_table(positions).data());
-    for (size_t step = 0; step + 1 < sigmas.size(); ++step) {
+    for (size_t step = first; step + 1 < sigmas.size(); ++step) {
       if (check_cancel) check_cancel();
       const auto embedding = time_embedding(sigmas[step]);
       const float size = sigmas[step + 1] - sigmas[step];
       set(in.time, embedding.data());
       set(in.delta, &size);
       execution.compute();
-      if (step + 2 < sigmas.size()) ggml_backend_tensor_copy(next, in.noise);
+      const bool last = step + 2 == sigmas.size();
+      if (picture.empty()) {
+        if (!last) ggml_backend_tensor_copy(next, in.noise);
+        continue;
+      }
+      current = read(next, noise.size());
+      for (size_t i = 0; i < current.size(); ++i) {
+        const float weight = weights[i / kChannels];
+        current[i] = rounded((1.0f - weight) * picture_at(i, sigmas[step + 1]) + weight * current[i]);
+      }
+      if (!last) set(in.noise, current.data());
     }
-    return read(next, noise.size());
+    return picture.empty() ? read(next, noise.size()) : current;
   }
 
   // The publisher's BF16 run rounds the time before and after scaling it, then its embedding.
@@ -789,6 +808,12 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
   const auto valid = [](int side) { return side >= 64 && side <= 2048 && side % 16 == 0; };
   if (!valid(width) || !valid(height))
     throw std::invalid_argument("FLUX.2 image sides must be from 64 to 2048 and divisible by 16");
+  if (request.mask && (references.empty() || request.mask->extent.width != request.references[0].extent.width ||
+                       request.mask->extent.height != request.references[0].extent.height ||
+                       !(request.strength >= 0.0f && request.strength <= 1.0f)))
+    throw std::invalid_argument("FLUX.2 inpainting needs a picture, a mask of its size and a strength from 0 to 1");
+  const size_t first = request.mask ? size_t(repaint_first_step(steps, request.strength)) : 0;
+  if (first >= size_t(steps)) throw std::invalid_argument("FLUX.2 strength leaves no denoising step");
 
   const size_t noise_count = size_t(width / 16) * (height / 16) * kChannels;
   if (!request.noise.empty() && request.noise.size() != noise_count)
@@ -825,13 +850,42 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
       for (int x = 0; x < references[i].extent.width / 16; ++x) push(10 + 10 * int(i), y, x, 0);
   }
   phases.lap("references");
+  // Inpainting: the latent of the picture and a weight per token. At the size the publisher would make, both are its
+  // preprocessed picture and mask (the mask cut at half, then sampled at each 16 x 16 block's centre, as its bilinear
+  // interpolation does).
+  std::vector<float> picture, weights;
+  if (request.mask) {
+    const auto same = [&](QwenImage21Extent extent) { return extent.width == width && extent.height == height; };
+    if (same(references[0].extent)) {
+      picture.assign(conditioning.begin(), conditioning.begin() + std::ptrdiff_t(noise_count));
+    } else {
+      const auto rgb = repaint_fitted(request.references[0], width, height);
+      QwenImage21Reference fitted{{width, height}, std::vector<uint8_t>(size_t(width) * height * 4, 255)};
+      for (size_t i = 0; i < size_t(width) * height; ++i) std::copy_n(&rgb[i * 3], 3, &fitted.rgba[i * 4]);
+      picture = model_->encode_reference(fitted);
+    }
+    const auto marks = flux2_klein_reference(*request.mask);
+    std::vector<uint8_t> pixels;
+    if (same(marks.extent)) {
+      pixels.resize(size_t(width) * height);
+      for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = marks.rgba[i * 4] >= 128 ? 255 : 0;
+    } else {
+      pixels = repaint_fitted_mask(marks, width, height);
+    }
+    for (int y = 0; y < height / 16; ++y)
+      for (int x = 0; x < width / 16; ++x) {
+        const size_t at = size_t(y * 16 + 7) * width + x * 16 + 7;
+        weights.push_back(float(pixels[at] + pixels[at + 1] + pixels[at + width] + pixels[at + width + 1]) / (4 * 255.0f));
+      }
+  }
   const auto sigmas = flux2_klein_sigmas(request.sigmas, steps, int64_t(noise_count) / kChannels);
-  auto latents = model_->sample(model_->project_text(prompt.hidden_states), noise.get(), conditioning, positions, sigmas, check_cancel);
+  auto latents = model_->sample(model_->project_text(prompt.hidden_states), noise.get(), conditioning, positions, sigmas, first,
+                                picture, weights, check_cancel);
   phases.lap("denoise");
   if (check_cancel) check_cancel();
   auto rgb = model_->decode(latents, width, height);
   phases.lap("vae");
-  return {width, height, steps, std::move(latents), std::move(rgb)};
+  return {width, height, steps - int(first), std::move(latents), std::move(rgb)};
 }
 
 }  // namespace vc::media

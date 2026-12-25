@@ -13,8 +13,8 @@
 
 struct ggml_backend;
 
-// FLUX.2 [klein] 4B (distilled): text to image and editing with any number of reference images, following the
-// publisher's diffusers Flux2KleinPipeline.
+// FLUX.2 [klein] 4B (distilled): text to image, editing with any number of reference images and inpainting, following
+// the publisher's diffusers Flux2KleinPipeline and Flux2KleinInpaintPipeline.
 namespace vc::media {
 
 struct Flux2KleinOptions {
@@ -37,6 +37,10 @@ struct Flux2KleinRequest {
   int max_sequence_length = 512;
   std::span<const QwenImage21Reference> references;  // RGBA of any size
   std::span<const float> noise;                      // tests: replaces the seeded noise, [tokens][128]
+  // Inpainting: the first reference is the picture to repaint, the others are shown to the model. The mask is grey
+  // (255: repaint), the size of the first reference (repaint_marks).
+  const QwenImage21Reference* mask = nullptr;
+  float strength = 0.8f;  // of the schedule, with a mask
 };
 
 struct Flux2KleinOutput {

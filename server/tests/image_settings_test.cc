@@ -56,6 +56,9 @@ int main() {
   check(minimax_h3_canvas(768, 4096, 4194304) == Canvas{896, 4736}, "MiniMax-H3: 4096x768 grows past 4096 a side");
   check(minimax_h3_canvas(768, 4096, 1048576) == Canvas{768, 4096}, "MiniMax-H3: a smaller area leaves 4096x768 alone");
   check(minimax_h3_canvas(77, 100, 1024) == Canvas{64, 96}, "MiniMax-H3: sides are multiples of 32");
+  check(repaint_first_step(4, 0.8f) == 0 && repaint_first_step(4, 0.75f) == 1 && repaint_first_step(4, 0.5f) == 2 &&
+            repaint_first_step(4, 0.0f) == 4,
+        "FLUX.2 inpainting counts its steps as the publisher does");
   check(z_image_first_step(9, 0.6f) == 3 && z_image_first_step(9, 1.0f) == 0 && z_image_first_step(9, 0.1f) == 8 &&
             z_image_first_step(9, 0.0f) == 9,
         "a strength starts the schedule where the publisher's pipeline does");

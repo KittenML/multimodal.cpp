@@ -1,5 +1,7 @@
 #pragma once
 
+#include "repaint_picture.h"
+
 #include <ggml-backend.h>
 
 #include <algorithm>
@@ -37,10 +39,7 @@ struct ZImageOutput {
 
 // The first step that runs when a picture is repainted with this strength, as the publisher's get_timesteps counts it;
 // `steps` when none does.
-inline int z_image_first_step(int steps, float strength) {
-  const double run = std::min(double(steps) * strength, double(steps));
-  return int(std::max(double(steps) - run, 0.0));
-}
+inline int z_image_first_step(int steps, float strength) { return repaint_first_step(steps, strength); }
 
 // Tongyi-MAI Z-Image (Turbo): Qwen3 text encoder, single-stream flow transformer, FLUX.1 VAE.
 class ZImage {
