@@ -1,9 +1,8 @@
 diff --git a/src/whisper.cpp b/src/whisper.cpp
-index 8b6e140..8573d3b 100644
+index 8b6e140..92580da 100644
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
-@@ -3117,24 +3117,35 @@ struct whisper_global_cache {
- } global_cache;
+@@ -3118,22 +3118,33 @@ struct whisper_global_cache {
  }
  
 +// The FFT works on several frames at once, one per lane, so that the compiler can vectorize it.
@@ -45,9 +44,7 @@ index 8b6e140..8573d3b 100644
 +        memcpy(out[k*2 + 1], im, sizeof(im));
      }
  }
- 
-@@ -3142,111 +3153,126 @@ static void dft(const float* in, int N, float* out) {
- // poor man's implementation - use something better
+@@ -3143,11 +3154,5 @@ static void dft(const float* in, int N, float* out) {
  // input is real-valued
  // output is complex-valued
 -static void fft(float* in, int N, float* out) {
@@ -60,8 +57,7 @@ index 8b6e140..8573d3b 100644
 +static void fft(whisper_lanes * in, int N, whisper_lanes * out) {
      const int half_N = N / 2;
      if (N - half_N*2 == 1) {
-         dft(in, N, out);
-         return;
+@@ -3156,16 +3161,16 @@ static void fft(float* in, int N, float* out) {
      }
  
 -    float* even = in + N;
@@ -84,7 +80,7 @@ index 8b6e140..8573d3b 100644
 +    whisper_lanes * odd_fft = even_fft + N;
      fft(odd, half_N, odd_fft);
  
-     const int sin_cos_step = SIN_COS_N_COUNT / N;
+@@ -3173,79 +3178,100 @@ static void fft(float* in, int N, float* out) {
      for (int k = 0; k < half_N; k++) {
          int idx = k * sin_cos_step; // t = 2*M_PI*k/N
 -        float re = global_cache.cos_vals[idx]; // cos(t)
@@ -231,9 +227,7 @@ index 8b6e140..8573d3b 100644
 -            mel.data[j * mel.n_len + i] = sum;
          }
      }
- }
-@@ -3276,12 +3302,9 @@ static bool log_mel_spectrogram(
- 
+@@ -3277,10 +3303,7 @@ static bool log_mel_spectrogram(
      // Initialize a vector and copy data from C array to it.
      std::vector<float> samples_padded;
 -    samples_padded.resize(n_samples + stage_1_pad + stage_2_pad * 2);
@@ -245,25 +239,17 @@ index 8b6e140..8573d3b 100644
 -
      // reflective pad up to 200 samples at the beginning of audio
      // clamp the reflected count to the available input so very short audio (n_samples <= stage_2_pad)
-     // does not read past the end of `samples`
-@@ -3292,23 +3315,27 @@ static bool log_mel_spectrogram(
-     mel.n_mel     = n_mel;
+@@ -3293,5 +3316,8 @@ static bool log_mel_spectrogram(
      // https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/SpectralOps.cpp#L936
      // Calculate number of frames + remove the last frame
 -    mel.n_len     = (samples_padded.size() - frame_size) / frame_step;
 +    // with 30 seconds of zeros at the end of audio (480,000 samples), which are not stored
 +    mel.n_len     = (samples_padded.size() + stage_1_pad - frame_size) / frame_step;
-     // Calculate semi-padded sample length to ensure compatibility
-     mel.n_len_org = 1 + (n_samples + stage_2_pad - frame_size) / frame_step;
-     mel.n_samples = n_samples;
-     mel.data.resize(mel.n_mel * mel.n_len);
- 
 +    // the frames after these are all zero
 +    const int n_frames = std::min(int(n_samples + stage_2_pad) / frame_step + 1, mel.n_len);
-+
-     {
-         std::vector<std::thread> workers(n_threads - 1);
-         for (int iw = 0; iw < n_threads - 1; ++iw) {
+     // Calculate semi-padded sample length to ensure compatibility
+     mel.n_len_org = 1 + (n_samples + stage_2_pad - frame_size) / frame_step;
+@@ -3304,10 +3330,10 @@ static bool log_mel_spectrogram(
              workers[iw] = std::thread(
                      log_mel_spectrogram_worker_thread, iw + 1, hann, std::cref(samples_padded),
 -                    n_samples + stage_2_pad, frame_size, frame_step, n_threads,
@@ -276,9 +262,7 @@ index 8b6e140..8573d3b 100644
 +        log_mel_spectrogram_worker_thread(0, hann, samples_padded, n_samples + stage_2_pad, frame_size, frame_step, n_frames, n_threads, filters, mel);
  
          for (int iw = 0; iw < n_threads - 1; ++iw) {
-             workers[iw].join();
-@@ -3316,21 +3343,33 @@ static bool log_mel_spectrogram(
-     }
+@@ -3317,8 +3343,13 @@ static bool log_mel_spectrogram(
  
      // clamping and normalization
 -    double mmax = -1e20;
@@ -296,7 +280,7 @@ index 8b6e140..8573d3b 100644
 +            }
          }
      }
- 
+@@ -3326,10 +3357,17 @@ static bool log_mel_spectrogram(
      mmax -= 8.0;
  
 -    for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
@@ -318,4 +302,3 @@ index 8b6e140..8573d3b 100644
 +        std::fill(row + n_frames, row + mel.n_len, normalize(silence));
      }
  
-     wstate.t_mel_us += ggml_time_us() - t_start_us;
