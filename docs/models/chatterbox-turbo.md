@@ -59,7 +59,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 The clone pack runs on Linux x86-64 and ARM64 CPUs and on Android. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
 
-On a Galaxy S25+ with 12 GB of memory the clone peaks at about 4.2 GiB in `f32`, the default, and 2.7 GiB in `q4_k`.
+Android phones default to `q4_k`, the only precision that ran on a 4 GB phone (Galaxy A16), where it peaked at 1.9 GiB; `q8_0`, `f16` and `bf16` ran that phone out of memory. A 6 GB phone (Galaxy A53) also runs `q8_0`, `f16` and `bf16`, and not `f32`. On a Galaxy S25+ with 12 GB of memory the clone peaks at about 4.2 GiB in `f32` and 2.7 GiB in `q4_k`.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On an x86-64 Linux CPU `q8_0` is faster than real time; the others take about 1.5 to 2.3 seconds per second of speech on a 6-core desktop processor. On a Mac's CPU only `q8_0` runs. The CPU clone offers `f32`, `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`. It defaults to `f32`, and on Linux ARM64 to `q8_0`, the highest precision that leaves a 4 GB machine room for the system.
+The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On an x86-64 Linux CPU `q8_0` is faster than real time; the others take about 1.5 to 2.3 seconds per second of speech on a 6-core desktop processor. On a Mac's CPU only `q8_0` runs. The CPU clone offers `f32`, `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`. It defaults to `f32`, on Linux ARM64 to `q8_0`, the highest precision that leaves a 4 GB machine room for the system, and on Android to `q4_k`.
 
 The clone on an 8-core ARM64 server with an 11 s reference. The long text is 1,900 characters, about 110 s of speech.
 
