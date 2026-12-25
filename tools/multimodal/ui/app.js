@@ -388,6 +388,9 @@ const soundOf = async take => unsaved.get(take.id) ?? await records("readonly", 
 const audio = new Audio();
 const live = {ctx: null, nodes: new Set(), take: null, next: 0, start: 0};
 const now = {take: null, url: ""};
+// How fast to listen, kept for the next visit. A take that plays while it is still being made keeps its own speed.
+const SPEEDS = [.75, 1, 1.25, 1.5, 2];
+audio.defaultPlaybackRate = audio.playbackRate = SPEEDS.find(speed => String(speed) === store.get("speed")) ?? 1;
 function openLive(rate) {
   if (live.ctx?.sampleRate !== rate) { live.ctx?.close(); live.ctx = new AudioContext({sampleRate: rate}); }
   live.ctx.resume();
@@ -627,7 +630,7 @@ function drawPlayer() {
   const menuOf = kind => `data-menu="${kind}" aria-haspopup="dialog" aria-expanded="${S.menu === kind}"`;
   el.dataset.tone = take.tone;
   const line = `<svg viewBox="0 0 ${(take.done ? take.bars.length : BARS) * 4} 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="${path(take.bars)}"/></svg>`;
-  swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>`)
+  swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>${take.done ? `<select id="speed" aria-label="Playback speed" title="Playback speed">${SPEEDS.map(speed => `<option value="${speed}"${speed === audio.defaultPlaybackRate ? " selected" : ""}>${speed}×</option>`).join("")}</select>` : "<span></span>"}`)
     + (!take.done ? `<div class="tools"></div>` : S.asking === take.id ? `<div class="tools"><span>Delete it?</span><button type="button" class="chip danger" data-tool="delete">Delete</button><button type="button" class="chip" id="tool-keep" data-tool="keep">Keep</button></div>`
       : `<div class="tools">${seen ? pictureTools(take) : take.kind === "speech" ? tool("again", "Say it again") + tool("edit", "Edit the text") + tool("save", `Save ${take.format.toUpperCase()}`)
         : tool("again", "Transcribe again") + (take.lines.length ? tool("edit", "Correct the text", `aria-pressed="${S.editing === take.id}"`) + tool("copy", "Copy the text") : "") + tool("save", "Save", menuOf("save"))}${tool("star", take.star ? "Remove from favourites" : "Keep in favourites", `aria-pressed="${!!take.star}"`)}${tool("code", "Command and API request", menuOf("code"))}${tool("bin", "Delete")}</div>`)
@@ -999,6 +1002,7 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) useFiles([...el.files]);
   else if (el.id === "format") S.format = el.value;
+  else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
