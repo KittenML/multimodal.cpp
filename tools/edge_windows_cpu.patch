@@ -1,0 +1,140 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 451df77..467628b 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -7241,6 +7241,11 @@ public:
+                 pinned_buft = ggml_backend_dev_host_buffer_type(dev);
+             }
+         }
++#if defined(_WIN32)
++        if (pinned_buft == nullptr && ed_mapped::enabled() && ggml_backend_is_cpu(params_backend)) {
++            params_buffer = ed_mapped::reserve_params(params_ctx);
++        } else
++#endif
+         params_buffer = pinned_buft != nullptr
+                             ? ggml_backend_alloc_ctx_tensors_from_buft(params_ctx, pinned_buft)
+                             : ggml_backend_alloc_ctx_tensors(params_ctx, params_backend);
+diff --git a/src/core/runtime/model_loader.cpp b/src/core/runtime/model_loader.cpp
+index 8af3828..e560fc1 100644
+--- a/src/core/runtime/model_loader.cpp
++++ b/src/core/runtime/model_loader.cpp
+@@ -1973,6 +1973,12 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                         bytes_processed.fetch_add(nbytes_to_read);
+                         continue;
+                     }
++#if defined(_WIN32)
++                    if (ed_mapped::enabled() && dst_tensor->data != nullptr && !ed_win::commit(dst_tensor->data, ggml_nbytes(dst_tensor))) {
++                        failed = true;
++                        break;
++                    }
++#endif
+                     char* read_buf = nullptr;
+                     char* target_buf = nullptr;
+                     char* convert_buf = nullptr;
+diff --git a/src/utils/mapped_weights.hpp b/src/utils/mapped_weights.hpp
+index ed61eba..ed2f64a 100644
+--- a/src/utils/mapped_weights.hpp
++++ b/src/utils/mapped_weights.hpp
+@@ -2,10 +2,14 @@
+ // CPU zero-copy GGUF weights (ED_CPU_MAPPED_WEIGHTS=1): weight tensors point into a read-only shared mapping of
+ // the model file instead of a malloc'd copy, so a phase can hand its pages back with MADV_DONTNEED (they stay in
+ // the page cache; the next touch is a minor fault). Only file-mapped ranges are ever dropped.
++#if defined(_WIN32)
++#include "utils/windows_files.h"
++#else
+ #include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -16,6 +20,9 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++
+ namespace ed_mapped {
+ 
+ struct Region {
+@@ -51,6 +58,15 @@ inline const char* map_file(const std::string& path) {
+     if (it != registry().end()) {
+         return it->second.base;
+     }
++#if defined(_WIN32)
++    size_t size   = 0;
++    const int fd  = ed_win::open_file(path, &size);
++    const void* p = fd < 0 ? nullptr : ed_win::map(fd, false);
++    ed_win::close_file(fd);
++    if (p == nullptr) {
++        return nullptr;
++    }
++#else
+     const int fd = open(path.c_str(), O_RDONLY);
+     if (fd < 0) {
+         return nullptr;
+@@ -63,13 +79,45 @@ inline const char* map_file(const std::string& path) {
+     if (p == MAP_FAILED) {
+         return nullptr;
+     }
+-    registry()[path] = {static_cast<const char*>(p), static_cast<size_t>(st.st_size)};
++    const size_t size = static_cast<size_t>(st.st_size);
++#endif
++    registry()[path] = {static_cast<const char*>(p), size};
+     return static_cast<const char*>(p);
+ }
+ 
++#if defined(_WIN32)
++// Windows counts memory as used from its allocation, not from the first write. So the buffer of the weights is only
++// addresses, and commit() gives memory to the few that are read or converted into it. Like the mappings, it is not freed.
++inline ggml_backend_buffer_t reserve_params(ggml_context* ctx) {
++    const size_t align = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
++    size_t size        = align;
++    for (ggml_tensor* t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++        size += t->data == nullptr && t->view_src == nullptr ? GGML_PAD(ggml_nbytes(t), align) : 0;
++    }
++    void* base = ed_win::reserve(size);
++    if (base == nullptr) {
++        return nullptr;
++    }
++    ggml_backend_buffer_t buffer = ggml_backend_cpu_buffer_from_ptr(base, size);
++    ggml_tallocr place           = ggml_tallocr_new(buffer);
++    for (ggml_tensor* t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++        if (t->data == nullptr && t->view_src == nullptr) {
++            ggml_tallocr_alloc(&place, t);
++        } else if (t->view_src != nullptr && t->buffer == nullptr) {
++            ggml_backend_view_init(t);
++        }
++    }
++    return buffer;
++}
++#endif
++
+ // Drops the resident pages of the ranges that lie inside a mapped model file. Returns the bytes advised.
+ inline size_t drop(std::vector<std::pair<const char*, const char*>> ranges) {
++#if defined(_WIN32)
++    const uintptr_t page = 4096;
++#else
+     const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
++#endif
+     std::vector<std::pair<uintptr_t, uintptr_t>> spans;
+     {
+         std::lock_guard<std::mutex> lock(registry_mutex());
+@@ -92,9 +140,14 @@ inline size_t drop(std::vector<std::pair<const char*, const char*>> ranges) {
+         for (++i; i < spans.size() && spans[i].first <= e; ++i) {
+             e = std::max(e, spans[i].second);
+         }
++#if defined(_WIN32)
++        ed_win::drop_pages(reinterpret_cast<const void*>(b), e - b);
++        advised += e - b;
++#else
+         if (madvise(reinterpret_cast<void*>(b), e - b, MADV_DONTNEED) == 0) {
+             advised += e - b;
+         }
++#endif
+     }
+     return advised;
+ }

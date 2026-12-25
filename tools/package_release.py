@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 
 from check_glibc_floor import check_glibc_floor
+from check_windows_dlls import check_windows_dlls
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
@@ -82,7 +83,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
-        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch")]
+        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
+        "ggml_cpu_repack.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -724,6 +726,9 @@ def package(args):
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
     if args.backend == "rocm":
         env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
+        # With that option ccache's direct mode records no headers (clang preprocesses into a compressed bundle), and would
+        # serve an object made with an older header.
+        env["CCACHE_NODIRECT"] = "1"
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
     variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs, python=sys.executable)
     args.android = None
@@ -788,8 +793,9 @@ def package(args):
                                                       with_espeak=needs_espeak(runners))
         elif args.runners is not None:
             # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
+            # On Windows that links vcpkg's FFmpeg.
             ffmpeg = None
-            if any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
+            if os.name != "nt" and any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
                 print("  runtimes       preparing LGPL FFmpeg for the video runner", flush=True)
                 ffmpeg = prepare_runtimes(runtime_sources, stage / ".runtime", run, env, log)
                 shutil.rmtree(stage / ".runtime")
@@ -900,6 +906,8 @@ def package(args):
         if args.glibc_floor:
             count = check_glibc_floor(stage, args.glibc_floor)
             print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
+        if os.name == "nt":
+            print(f"  windows        {check_windows_dlls(stage)} programs and DLLs need nothing that Windows lacks", flush=True)
         basename = archive_basename(args.version, key, runners, args.kitten, args.only)
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
