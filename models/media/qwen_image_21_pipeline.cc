@@ -30,6 +30,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -187,6 +188,9 @@ Backend cpu_blas_backend(bool enabled, int threads, std::string_view device) {
 }
 
 constexpr int kTextWidth = 4096;
+// Prompt tokens besides the references' place holders (those are bounded by the latent token limit). The publisher's
+// code has no limit; the text encoder's attention mask grows with the square of the total.
+constexpr size_t kMaxPromptTokens = 4096;
 constexpr int kStripPixels = 256 * 1024;  // decoded at once on an accelerator: 512x512, or a quarter of 1024x1024
 constexpr int kVisionPatch = 16;
 constexpr int kVisionTile = 2 * kVisionPatch;
@@ -534,10 +538,8 @@ class TextEncoder {
                             const std::function<void()>& check_cancel) const {
     const auto count = static_cast<int64_t>(tokens.ids.size());
     constexpr int width = kTextWidth;
-    const int limit = references.empty() ? 512 : 4096;
-    if (count <= 0 || count > limit || tokens.system_tokens >= tokens.ids.size() ||
-        tokens.reference_offsets.size() != references.size())
-      throw std::invalid_argument("Qwen Image prompt exceeds the token limit or has invalid reference offsets");
+    if (count <= 0 || tokens.system_tokens >= tokens.ids.size() || tokens.reference_offsets.size() != references.size())
+      throw std::invalid_argument("Qwen Image prompt has invalid reference offsets");
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
     const auto inputs = text_input(data.get(), count);
@@ -982,7 +984,7 @@ struct QwenImage21Pipeline::Model {
 
   QwenImageTokens tokenize(std::string_view prompt, std::span<const size_t> reference_slots = {}) const {
     auto tokens = tokenizer.text_to_image(prompt.empty() ? std::string_view{" "} : prompt, reference_slots);
-    if (tokens.ids.size() > (reference_slots.empty() ? 512 : 4096))
+    if (tokens.ids.size() - std::accumulate(reference_slots.begin(), reference_slots.end(), size_t{0}) > kMaxPromptTokens)
       throw std::invalid_argument("Qwen Image prompt exceeds the token limit");
     return tokens;
   }
