@@ -48,7 +48,7 @@
   "precisions": {
     "bf16": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
       "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -89,7 +89,8 @@
         "$backend": {
           "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
           "rocm": {"options": {"max_vram_gb": 22.0}}
-        }
+        },
+        "$cpu_platform": {"linux-arm64": {"options": {"threads": "$cpu_limit:cores"}}}
       },
       "runner_env": {
         "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
@@ -108,7 +109,7 @@
     },
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
       "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [
@@ -149,7 +150,8 @@
         "$backend": {
           "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
           "rocm": {"options": {"max_vram_gb": 22.0}}
-        }
+        },
+        "$cpu_platform": {"linux-arm64": {"options": {"threads": "$cpu_limit:cores"}}}
       },
       "runner_env": {
         "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
