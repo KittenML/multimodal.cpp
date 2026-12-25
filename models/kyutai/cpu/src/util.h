@@ -1,7 +1,11 @@
 // Multimodal.cpp Kyutai TTS CPU plugin: threading and small numeric helpers.
 // No torch, no Python. Arithmetic is fp32; the exactness rules are in kyutai_engine.h.
 #pragma once
+#if defined(__aarch64__)
+#include "../../../../kernels/cpu/kyutai/avx2_neon.h"
+#else
 #include <immintrin.h>
+#endif
 
 #include <algorithm>
 #include <atomic>

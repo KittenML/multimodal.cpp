@@ -74,7 +74,8 @@ std::string resolve_sampler(const SamplerRequest& req, SamplerMode no_settings_d
 struct Config {
   std::string engine_path;           // engine.kt2n
   std::string expect_source_sha256;  // "" = do not check (otherwise the converter's recorded source sha)
-  int device = 0;
+  int device = 0;                    // GPU number; ggml builds: -1 = the CPU
+  int threads = 0;                   // ggml builds: CPU threads (0 = half of the logical CPUs)
   int max_rows = 64;                 // concurrent rows = K/V slots (<= kMaxRows)
   int max_ctx = 4096;                // K/V columns per slot (the reference default 4096)
   int ctx_limit = 4096;              // the reference context limit for the demo-chunked ceiling rule
