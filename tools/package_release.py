@@ -92,8 +92,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
             "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch")]
         if sys.platform.startswith("linux"):
-            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
-            # Linux ships that model.
+            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
+            # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
     if variables["backend"] == "metal":
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
