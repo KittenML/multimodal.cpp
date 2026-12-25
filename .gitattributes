@@ -9,6 +9,7 @@
 /models/ggml_tts/sdk-breeze-cuda-decode.patch -text
 /models/ggml_tts/sdk-cpu-kernels.patch -text
 /models/ggml_tts/sdk-kokoro-ios.patch -text
+/models/ggml_tts/sdk-kokoro-ios-serial.patch -text
 /models/ggml_tts/sdk-kokoro-metal-fusion.patch -text
 # Kitten engines: keep their bytes (line endings included) on every checkout.
 /models/kitten_tts/lite/** -text
