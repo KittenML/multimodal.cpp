@@ -96,9 +96,9 @@ QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int o
   return target;
 }
 
-QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference) {
-  const int longest = std::max({kQwenImage21MaxSide, reference.width, reference.height});
-  const auto side = [&](int length) { return std::max(32, length * kQwenImage21MaxSide / longest / 32 * 32); };
+QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference, int max_side) {
+  const int longest = std::max({max_side, reference.width, reference.height});
+  const auto side = [&](int length) { return std::max(32, length * max_side / longest / 32 * 32); };
   return {side(reference.width), side(reference.height)};
 }
 

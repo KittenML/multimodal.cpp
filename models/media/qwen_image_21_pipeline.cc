@@ -189,9 +189,6 @@ Backend cpu_blas_backend(bool enabled, int threads, std::string_view device) {
 }
 
 constexpr int kTextWidth = 4096;
-// Prompt tokens besides the references' place holders (those are bounded by the latent token limit). The publisher's
-// code has no limit; the text encoder's attention mask grows with the square of the total.
-constexpr size_t kMaxPromptTokens = 4096;
 constexpr int kStripPixels = 256 * 1024;  // decoded at once on an accelerator: 512x512, or a quarter of 1024x1024
 constexpr int kVisionPatch = 16;
 constexpr int kVisionTile = 2 * kVisionPatch;
@@ -913,6 +910,7 @@ struct QwenImage21Pipeline::Model {
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
         bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention), text_layers(resident_text_layers) {
+    limits = qwen_image_21_limits(device);
     if ((cache_edit_prefix || transpose_attention_values) && device != "CPU")
       throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
     if ((bf16_denoise_gemm || flash_attention) && device == "CPU")
@@ -985,8 +983,11 @@ struct QwenImage21Pipeline::Model {
 
   QwenImageTokens tokenize(std::string_view prompt, std::span<const size_t> reference_slots = {}) const {
     auto tokens = tokenizer.text_to_image(prompt.empty() ? std::string_view{" "} : prompt, reference_slots);
-    if (tokens.ids.size() - std::accumulate(reference_slots.begin(), reference_slots.end(), size_t{0}) > kMaxPromptTokens)
-      throw std::invalid_argument("Qwen Image prompt exceeds the token limit");
+    // The text encoder's attention mask grows with the square of the total, the references' place holders included.
+    const bool fits = limits.long_prompts
+                          ? tokens.ids.size() - std::accumulate(reference_slots.begin(), reference_slots.end(), size_t{0}) <= 4096
+                          : tokens.ids.size() <= (reference_slots.empty() ? 512 : 4096);
+    if (!fits) throw QwenImage21PromptTooLong();
     return tokens;
   }
 
@@ -1513,6 +1514,7 @@ struct QwenImage21Pipeline::Model {
   bool transpose_attention_values;
   bool bf16_denoise_gemm;
   bool flash_attention;
+  QwenImage21Limits limits = kQwenImage21BaseLimits;
   std::array<float, 64> latent_mean{}, latent_std{};
   std::mutex mutex;
   // One per graph kind, so each stays at its own size after the first request (sharing one regrew it).
@@ -1572,7 +1574,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
                                                 std::span<const float> sigmas, const QwenImage21Prompt& prepared,
                                                 const std::function<void(int)>& step_done) const {
-  if (prompt.empty() || width < 32 || height < 32 || width > kQwenImage21MaxSide || height > kQwenImage21MaxSide ||
+  const auto& limits = model_->limits;
+  if (prompt.empty() || width < 32 || height < 32 || width > limits.side || height > limits.side ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
   std::lock_guard lock(model_->mutex);
@@ -1617,7 +1620,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     image_tokens += slots * 4;
   }
   shapes.push_back({grid_height, grid_width});
-  if (image_tokens > kQwenImage21MaxLatentTokens)
+  if (image_tokens > limits.latent_tokens)
     throw std::invalid_argument("Qwen Image edit exceeds the combined latent token limit");
   const auto prompt_tokens = model_->tokenize(prompt, reference_slots);
   std::optional<QwenImageTokens> negative_tokens;

@@ -67,8 +67,8 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | 32 to 2752, multiples of 32. `auto` gives an edit the shape of its last reference | 512x512; an edit over HTTP: `auto` |
-| `output_resolution` | 32 to 2048, at least 256 for edits. Scales the references of an edit. Without a size, it also sets the size of the picture and must be a multiple of 32 | 1024 |
+| `size`, or `width` and `height` | 32 to 2752, multiples of 32 (to 1024 unless on an NVIDIA GPU under Linux x86-64, see below). `auto` gives an edit the shape of its last reference | 512x512; an edit over HTTP: `auto` |
+| `output_resolution` | 32 to 2048 (to 1024 elsewhere, as above), at least 256 for edits. Scales the references of an edit. Without a size, it also sets the size of the picture and must be a multiple of 32 | 1024 |
 | `steps` | 1 to 100 | 12 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
 | `negative_prompt` | text | none |
@@ -98,6 +98,19 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","sigmas":[1,0.9,0.75,0.5,0.25]}' \
   | jq -er .image_b64 | base64 -d > sigmas.png
 ```
+
+### Largest requests
+
+| Limit | NVIDIA GPU under Linux x86-64 | Everywhere else: AMD, Apple, CPU, Windows, Linux Arm, Android |
+| --- | --- | --- |
+| `width`, `height` | 2752 | 1024 |
+| `output_resolution` | 2048 | 1024 |
+| Prompt | 4096 tokens | 512 tokens for text to image, 4096 for an edit with its references; the template's tokens count |
+| References and picture together | ten references at 1024x1024 and a 2048x2048 picture | about three references at 1024x1024 and a 1024x1024 picture |
+
+The larger sizes have run only on NVIDIA GPUs under Linux x86-64. Elsewhere a request that does not fit in memory may get the server killed instead of returning an error, so it is refused with the limit that applies. A request body is at most 25 MiB, so ten references fit only when they average about 1.8 MB each; send larger sets as JPEG.
+
+Larger pictures and more references need more memory. In BF16 on an RTX 4090, a 2048x2048 or 2752x1536 Turbo picture takes about 24 seconds and 21 GB of GPU memory, and making a 2048x2048 picture from one 1024x1024 reference about 23 GB. On a 24 GB card, add `--offload auto` to `multimodal serve` or `multimodal run` for edits at `output_resolution` 2048, with four or more references at 1024, or for a 2752x2752 picture: a part of the transformer then stays in system memory. Ten references at 1024 need a 48 GB card with `--offload auto`.
 
 ## Precision and memory
 
@@ -132,5 +145,3 @@ BF16 is the default. Turbo uses the text encoder, VAE and tokenizer of Qwen Imag
 On NVIDIA GPUs, editing one image at 1024x1024 takes about 20 GB of GPU memory in BF16 or F16, 14 GB in Q8_0, 11 GB in Q4_K and 8 GB in F32; text to image takes less. F32 keeps the transformer in system memory (about 15 GB of it) and streams it to the GPU.
 
 On AMD GPUs, editing one image at 1024x1024 takes about 20 GB of GPU memory in BF16 or F16, 14 GB in Q8_0 and F32 and 11 GB in Q4_K. Text to image takes about 16 GB in BF16 or F16 and 13 GB in F32. With Q8_0 and Q4_K it takes about 21 GB on a 24 GB card, because the server also keeps part of the text encoder on the card while about 7.5 GB stays free, which saves about a second per image. A card with less free memory keeps less of it, down to none: 11 GB in Q8_0 and 8 GB in Q4_K. It also keeps none with `--offload <size>`, or while `multimodal serve` has another model on the card.
-
-Larger pictures and more references need more memory. In BF16 on an RTX 4090, a 2048x2048 or 2752x1536 Turbo picture takes about 24 seconds and 21 GB of GPU memory, and making a 2048x2048 picture from one 1024x1024 reference about 23 GB. On a 24 GB card, add `--offload auto` to `multimodal serve` or `multimodal run` for edits at `output_resolution` 2048, with four or more references at 1024, or for a 2752x2752 picture: a part of the transformer then stays in system memory. Ten references at 1024 need a 48 GB card with `--offload auto`.

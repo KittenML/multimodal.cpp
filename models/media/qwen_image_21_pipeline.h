@@ -12,11 +12,29 @@
 
 namespace vc::media {
 
-// The widest size the publisher recommends is 2752 x 1536; its code sets no limit.
-inline constexpr int kQwenImage21MaxSide = 2752;
-// Latent tokens (16 x 16 pixels each) of the picture and its references together: the publisher's ten references at
-// 1024 x 1024 and a 2048 x 2048 picture. Memory grows with them, so the largest requests need a 48 GB card.
-inline constexpr size_t kQwenImage21MaxLatentTokens = 57344;
+// What one request may ask for.
+struct QwenImage21Limits {
+  int side;               // of the picture
+  int output_resolution;  // of the references of an edit, and of a picture without a size
+  size_t latent_tokens;   // 16 x 16 pixels each, of the picture and its references together
+  // true: 4096 prompt tokens besides the references' own. false: 512 for text to image, 4096 for an edit with its references.
+  bool long_prompts;
+};
+// The publisher's code sets no limit. It recommends sizes up to 2752 x 1536 and 2048 x 2048, and takes ten references.
+// 57344 latent tokens are ten references at 1024 x 1024 and a 2048 x 2048 picture; the largest requests need a 48 GB card.
+inline constexpr QwenImage21Limits kQwenImage21FullLimits{2752, 2048, 57344, true};
+inline constexpr QwenImage21Limits kQwenImage21BaseLimits{1024, 1024, 16384, false};
+
+// The full limits apply where they have run: an NVIDIA GPU under Linux x86-64. Elsewhere a request that does not fit
+// may get the process killed rather than return an error, so the base limits stay.
+inline QwenImage21Limits qwen_image_21_limits(std::string_view device) {
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+  if (device.starts_with("CUDA")) return kQwenImage21FullLimits;
+#else
+  (void)device;
+#endif
+  return kQwenImage21BaseLimits;
+}
 
 struct QwenImage21Output {
   std::vector<uint8_t> rgba;
@@ -35,8 +53,13 @@ struct QwenImage21Reference {
 
 // The edit model preserves the source aspect ratio at the requested reference area.
 QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int output_resolution);
-// The size of a picture that follows a reference: the same shape, no side above kQwenImage21MaxSide, multiples of 32.
-QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference);
+// The size of a picture that follows a reference: the same shape, no side above max_side, multiples of 32.
+QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference, int max_side);
+
+class QwenImage21PromptTooLong : public std::invalid_argument {
+ public:
+  QwenImage21PromptTooLong() : std::invalid_argument("Qwen Image prompt exceeds the token limit") {}
+};
 
 // The device cannot hold what a request needs. Each denoising block that is streamed instead of kept there saves about 0.4 GB.
 class QwenImage21OutOfMemory : public std::runtime_error {
