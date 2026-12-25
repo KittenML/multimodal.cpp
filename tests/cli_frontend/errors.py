@@ -66,7 +66,18 @@ def main(executable, published_catalog=None, backend="cpu"):
             ["run", "qwen3-tts", "hello", "--device", "cpu"],
             2,
             "no model named 'qwen3-tts'",
-            "did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list",
+            "did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list --all",
+        ),
+        *(
+            (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'",
+             f"did you mean {name}? See: multimodal list --all")
+            for typed, name in (("Qwen3-TTS-Custom", "qwen3-tts-custom"), ("qwen3-tts-cutsom", "qwen3-tts-custom"),
+                                *((("Kokoro-82M", "kokoro"), ("Kitten-TTS", "kitten-tts-nano-0.8"),
+                                   ("wisper", "whisper-turbo"), ("kokoro-v1.0", "kokoro")) if published_catalog else ()))
+        ),
+        *(
+            (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'", "see: multimodal list --all")
+            for typed in ("zzzz", "x" * 100)
         ),
         (
             ["serve", "--models", "qwen3-tts-custom:f32"],

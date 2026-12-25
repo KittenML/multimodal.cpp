@@ -1198,9 +1198,9 @@ std::vector<Result> Engine::synthesize(const std::vector<const std::vector<int32
     int64_t tcols = kGapTokens;
     for (int r = 0; r < R; ++r) {
         const auto n = static_cast<int64_t>(batch[r]->size());
-        // Reference mode renders out-of-range texts single-pass like the numpy reference
-        // (length hint > 1); production chunking happens before the engine.
-        if (n < 1 || n > 4096) throw std::runtime_error("sano: token count out of range");
+        // Reference mode renders texts past the trained limit single-pass like the numpy reference
+        // (length hint > 1); the plugin splits anything longer than kMaxPassTokens before the engine.
+        if (n < 1 || n > kMaxPassTokens) throw std::runtime_error("token count out of range");
         tok_off[r] = tcols;
         tcols += n + kGapTokens;
     }

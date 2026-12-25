@@ -1501,8 +1501,11 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     if (asr) {
         if (!request.is_multipart_form_data())
             invalid_proxy_input("transcription requires multipart/form-data", "send model and file as form fields");
-        if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
+        const auto file = request.files.find("file");
+        if (file == request.files.end())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
+        if (file->second.content.empty())
+            invalid_proxy_input("the audio file is empty", "send the audio upload in the file form field");
         httplib::MultipartFormDataItems form;
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
@@ -1928,6 +1931,30 @@ public:
     std::shared_ptr<void> lease;
 };
 
+#ifdef _WIN32
+// A runner listens on this machine, so a blocking connect completes at once. cpp-httplib connects without blocking and
+// waits in WSAPoll, which in the router reports the connection only at a later clock tick: about 10 ms a request.
+socket_t connect_local(int port) {
+    const socket_t socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (socket == INVALID_SOCKET) return socket;
+    const int on = 1;
+    const DWORD wait_ms = 30000;  // cpp-httplib's read and write timeouts, as open_runner gave it before
+    setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof(wait_ms));
+    setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof(wait_ms));
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(static_cast<u_short>(port));
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) {
+        closesocket(socket);
+        return INVALID_SOCKET;
+    }
+    return socket;
+}
+#endif
+
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
                                               int port, httplib::Response& response, bool websocket) {
     if (!forward.target.starts_with("/") || std::any_of(forward.target.begin(), forward.target.end(),
@@ -1935,9 +1962,13 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
+#ifdef _WIN32
+    const auto socket = connect_local(port);
+#else
     httplib::Error connect_error;
     const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
                                                   2, 0, 30, 0, 30, 0, "", connect_error);
+#endif
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
                        "Check the runner log and retry.", "runner_unavailable");
@@ -2549,7 +2580,7 @@ std::size_t environment_digest() {
   // shortcut: a list of name prefixes; a runner that reads a variable with another prefix has to add it here.
   constexpr std::string_view read[] = {
       "CUDA_VISIBLE_DEVICES=", "CUDA_DEVICE_", "HIP_VISIBLE_DEVICES=", "ROCR_VISIBLE_DEVICES=", "GPU_DEVICE_ORDINAL=",
-      "HSA_OVERRIDE_", "NVIDIA_TF32_OVERRIDE=", "OMP_", "KMP_", "GGML_", "MM_", "MULTIMODAL_", "ED_", "AUDIOCPP_",
+      "HSA_OVERRIDE_", "NVIDIA_TF32_OVERRIDE=", "OMP_", "GOMP_", "KMP_", "GGML_", "MM_", "MULTIMODAL_", "ED_", "AUDIOCPP_",
       "KITTEN_", "KT08_", "KT2N_", "KK_", "KYH_", "SANO_", "MITHI_", "TURBO_", "VCK_", "VCI_", "VCN_", "VCW_", "VCVN_",
       "VN_", "VNC_", "VNH_"};
   // Not a model's: where this file is found, and what `mcp` tells the command that it starts.
@@ -3299,7 +3330,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 #endif
   if (!server.bind_to_port(args.host, args.port)) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
-                   "check the bind address or try a different --port");
+                   "another program may be using this port: try a different --port, or check --host");
   }
   local_only = saved_voices_on = server.loopback_listener();
   // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.

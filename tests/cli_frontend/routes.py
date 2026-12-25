@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -359,6 +360,9 @@ def test(executable, root):
     assert (root / "talks" / "one.srt").read_text() == (root / "talks" / "two.srt").read_text() == (root / "translated.srt").read_text()
     (root / "texts").mkdir()
     assert cli("whisper", "ref.wav", "-o", "texts/.text", "-q").stdout == b"texts/ref.text\n"
+    assert cli("whisper", "ref.wav", "-o", "new/folder/.text", "-q").stdout == b"new/folder/ref.text\n"
+    cli("whisper", *talks, "--set", "bogus=1", "-o", "never/.text", code=1)
+    assert not (root / "never").exists()
     (root / "talks" / "two.wav").write_bytes(b"not a recording")
     result = cli("whisper", *talks, "talks/three.wav", "-o", "texts/.text", code=1)
     assert result.stderr.endswith(b"error: not transcribed: talks/two.wav\n"), result.stderr
@@ -435,6 +439,57 @@ def test(executable, root):
         assert result.returncode == 0 and (root / "steps.mp4").read_bytes() == MP4, shown
         assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
         print("PASS a terminal shows the steps of a video")
+
+
+def test_split_upload(executable, root):
+    """An upload is read whole however it is split, the first read ending inside its first boundary line included."""
+    release = json.loads((Path(__file__).resolve().parents[2] / "tools" / "gguf-release.json").read_text())
+    marker = "layout-version.txt"  # a pinned file: serve only loads a model whose files are here
+    home, catalog = root / "split" / "cache", root / "split" / "catalog"
+    weights = home / "models" / release["repository"] / release["revision"] / marker
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(b"Multimodal.cpp weights layout 2: one folder per model.\n")
+    catalog.mkdir()
+    value = json.loads((root / "catalog" / "whisper.json").read_text())
+    value["precisions"]["f32"]["files"] = [marker]
+    (catalog / "whisper.json").write_text(json.dumps(value))
+    env = dict(os.environ, MULTIMODAL_HOME=str(home), MULTIMODAL_RUNNER_DIR=str(root),
+               MULTIMODAL_CATALOG_DIR=str(catalog), MULTIMODAL_FFMPEG=shutil.which("true") or "/bin/true")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    boundary = b"split-upload-boundary"
+    part = b"--" + boundary + b'\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n'
+    body = (part % (b"model", b"", b"whisper") + part % (b"stream", b"", b"false") +
+            part % (b"file", b'; filename="a.wav"\r\nContent-Type: audio/wav', wav_bytes()) + b"--" + boundary + b"--\r\n")
+    head = (b"POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\nConnection: close\r\n"
+            b"Content-Type: multipart/form-data; boundary=%s\r\n\r\n" % (len(body), boundary))
+    with open(root / "split.log", "w+b") as log:
+        server = subprocess.Popen([executable, "serve", "--host", "127.0.0.1", "--port", str(port), "--device", "cpu", "--no-ui"],
+                                  cwd=root, env=env, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline and server.poll() is None, (root / "split.log").read_bytes()
+                    time.sleep(0.02)
+            # Cuts inside the first boundary line, right after it, and in the middle of the recording.
+            for cut in (1, 5, len(boundary) + 1, len(boundary) + 4, len(body) - 30):
+                with socket.create_connection(("127.0.0.1", port), timeout=15) as client:
+                    client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    client.sendall(head)
+                    for piece in (body[:cut], body[cut:]):
+                        time.sleep(0.1)  # the router reads what has arrived
+                        client.sendall(piece)
+                    reply = b"".join(iter(lambda: client.recv(65536), b""))
+                assert reply.startswith(b"HTTP/1.1 200 ") and reply.endswith(b"hello world"), (cut, reply[:600])
+        finally:
+            server.terminate()
+            server.wait(15)
+    print("PASS an upload split anywhere is read whole")
 
 
 def test_mcp(executable, root):
@@ -579,12 +634,20 @@ def test_installed(executable, root, backend="cpu"):
     (runtime / "espeak-ng-data").mkdir(parents=True)
     (runtime / ESPEAK).touch()
     env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"))
-    for name in ("MULTIMODAL_RUNNER_DIR", "MULTIMODAL_CATALOG_DIR", "MULTIMODAL_FFMPEG"):
+    for name in ("MULTIMODAL_RUNNER_DIR", "MULTIMODAL_CATALOG_DIR", "MULTIMODAL_FFMPEG",
+                 "GOMP_SPINCOUNT", "OMP_WAIT_POLICY"):
         env.pop(name, None)
     result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
                             cwd=root, env=env, capture_output=True, timeout=15)
     assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
     print("PASS installed CPU companion, catalog, FFmpeg and eSpeak paths")
+
+    # A CPU runner gets a short OpenMP spin; a wait setting of the user's is left alone.
+    for setting, spin in (({"GOMP_SPINCOUNT": "7"}, "7"), ({"OMP_WAIT_POLICY": "PASSIVE"}, "")):
+        result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
+                                cwd=root, env=dict(env, TEST_SPINCOUNT=spin, **setting), capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+    print("PASS CPU runner spin setting")
 
     # Without one in the package, the first FFmpeg on PATH that can run is used.
     other = root / "other"
@@ -630,15 +693,19 @@ if __name__ == "__main__":
             assert args.ffmpeg == Path(os.environ.get("TEST_FFMPEG", runner_dir.parents[2] / "bin" / "ffmpeg"))
             assert os.environ["AUDIOCPP_ESPEAK_LIBRARY"] == str(runtime / ESPEAK)
             assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
+            default = "1000" if sys.platform == "linux" and os.uname().machine == "x86_64" else ""
+            assert os.environ.get("GOMP_SPINCOUNT", "") == os.environ.get("TEST_SPINCOUNT", default)
         if runner_dir.name == "fake":
             runtime = runner_dir.with_name("runtime")
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
             assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
+            assert "GOMP_SPINCOUNT" not in os.environ
         HTTPServer((args.host, args.port), Runner).serve_forever()
     else:
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())
             root = Path(temp).resolve()  # macOS's temporary folder is a link
             test(executable, root)
+            test_split_upload(executable, root)
             test_mcp(executable, root)
             test_installed(executable, root, *sys.argv[2:])

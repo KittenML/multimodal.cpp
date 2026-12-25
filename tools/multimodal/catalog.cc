@@ -259,6 +259,8 @@ unsigned cpu_limit(std::string_view limit) {
     const auto logical = target_cpus ? target_cpus : std::thread::hardware_concurrency();
     return std::clamp(logical / 2, 1u, 16u);
   }
+  // "cores:8": one thread for each physical core, at most 8.
+  if (limit.starts_with("cores:")) return std::min(cpu_limit("cores"), cpu_limit(limit.substr(6)));
   unsigned cpus = available_cpus();
   // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
   constexpr unsigned max_threads = 128;

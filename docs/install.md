@@ -98,6 +98,8 @@ multimodal list
 
 See the [CLI guide](cli.md) for every command and option.
 
+To check that your machine computes a model correctly, see [verify](../verify/README.md).
+
 ## Uninstall
 
 Stop any running `multimodal` processes first. On Linux and macOS, remove the binary link and the installed releases. If you chose a custom prefix, use the same `MULTIMODAL_PREFIX` value.
