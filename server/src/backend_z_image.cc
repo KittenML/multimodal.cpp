@@ -9,7 +9,9 @@
 #include <png.h>
 #include "ggml_cpu_backend.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 
@@ -50,10 +52,12 @@ struct Repaint {
 };
 
 // A side of the picture to make when the request leaves it to the reference: its own, rounded down to a multiple of 16
-// as the publisher does, and scaled to fit 2048.
+// as the publisher does, and scaled to fit 2048 a side and as many pixels as 2048 x 1536 (2048 x 2048 does not fit a
+// 24 GB card; a request can still ask for it).
 int picture_side(int side, media::QwenImage21Extent extent) {
-  const double scale = std::min(1.0, 2048.0 / std::max(extent.width, extent.height));
-  return std::clamp(int(side * scale) / 16 * 16, 64, 2048);
+  const double scale = std::min({1.0, 2048.0 / std::max(extent.width, extent.height),
+                                 std::sqrt(2048.0 * 1536.0 / (double(extent.width) * extent.height))});
+  return std::clamp(int(side * scale + 1e-6) / 16 * 16, 64, 2048);
 }
 
 class ZImageBackend final : public Backend {
