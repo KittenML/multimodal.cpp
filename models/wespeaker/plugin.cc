@@ -54,7 +54,8 @@ bool read_controls(const char* json, std::vector<std::pair<double, double>>* spe
   const auto* similarity = control.get("similarity");
   const auto* times = control.get("speech");
   if (control.obj.size() != size_t(similarity != nullptr) + size_t(times != nullptr) ||
-      (similarity && (!similarity->is_bool() || similarity->b)) || (times && !times->is_array())) {
+      (similarity && (!similarity->is_bool() || similarity->b)) ||
+      (times && (!times->is_array() || times->arr.empty()))) {  // no times at all would mean the whole recording
     return false;
   }
   double latest = 0;
@@ -73,9 +74,10 @@ bool read_controls(const char* json, std::vector<std::pair<double, double>>* spe
 // The stretches with speech, joined into one recording (the publisher's --vad).
 std::vector<float> spoken(const std::vector<float>& pcm, const std::vector<std::pair<double, double>>& speech) {
   std::vector<float> joined;
+  const double end = static_cast<double>(pcm.size());  // a time past it may not even fit a size_t
   for (const auto& [from, to] : speech) {
-    const size_t first = std::min(pcm.size(), static_cast<size_t>(from * kSampleRate));
-    const size_t last = std::min(pcm.size(), static_cast<size_t>(to * kSampleRate));
+    const auto first = static_cast<size_t>(std::min(end, from * kSampleRate));
+    const auto last = static_cast<size_t>(std::min(end, to * kSampleRate));
     joined.insert(joined.end(), pcm.begin() + static_cast<ptrdiff_t>(first), pcm.begin() + static_cast<ptrdiff_t>(last));
   }
   return joined;

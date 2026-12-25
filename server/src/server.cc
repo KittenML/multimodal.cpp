@@ -1090,7 +1090,8 @@ void HttpSession::transcriptions() {
   if (labelled_ && (asr_stream_ || files.size() > 1))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speaker labels need one whole recording, without stream", "speaker_turns"));
-  speaker_ = speaker_model(*srv_.host, p.model);
+  // Only these need to know the model, and finding out lists every model: other requests pay nothing.
+  speaker_ = (p.vad.value_or(false) || p.control.contains("speech")) && speaker_model(*srv_.host, p.model);
   if (speaker_ && p.control.contains("speech"))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speech is not a control: the server finds the speech with vad", "control"));
@@ -1215,9 +1216,9 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   if (p->vad.value_or(false)) {
     if (vc::Error e = need_detector(srv_.opt, p)) return e;
     if (speaker_) {
-      // WeSpeaker's --vad: the model hears the stretches with speech, joined, and takes their times as a control. Its
-      // publisher hands Silero the samples as torchaudio 2.8 and older load them: the 16-bit values of a 16-bit WAV or
-      // FLAC, which finds more of a quiet voice, and values in [-1, 1] otherwise.
+      // WeSpeaker's --vad: the model hears the stretches with speech, joined, and takes their times as a control. With
+      // torchaudio 2.8 and older its publisher hands Silero the 16-bit values of a 16-bit WAV or FLAC, which finds more
+      // of a quiet voice. Other files go in [-1, 1] here, which is what the publisher gives for float WAV and MP3.
       json speech = json::array();
       const float gain = pcm16 || flac16(file.data) ? 32768.f : 1.f;
       for (const auto& [from, to] : p->detector->timestamps(*pcm, gain)) speech.push_back({from, to});
