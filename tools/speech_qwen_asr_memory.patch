@@ -1,3 +1,41 @@
+diff --git a/src/common/graph.cpp b/src/common/graph.cpp
+index 03c7ccb..7518b07 100644
+--- a/src/common/graph.cpp
++++ b/src/common/graph.cpp
+@@ -98,6 +98,16 @@ void Graph::compute(ggml_backend_t backend, ggml_gallocr_t allocr) {
+     compute_again(backend);
+ }
+ 
++void Graph::compute_or_replace(ggml_backend_t backend, ggml_gallocr_t & allocr) {
++    try {
++        compute(backend, allocr);
++    } catch (...) {
++        ggml_gallocr_free(allocr);
++        allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
++        throw;
++    }
++}
++
+ void Graph::compute(ggml_backend_sched_t sched) {
+     std::string devices;
+     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); i++) {
+diff --git a/src/common/graph.h b/src/common/graph.h
+index c67fdb6..f7633ea 100644
+--- a/src/common/graph.h
++++ b/src/common/graph.h
+@@ -92,6 +92,12 @@ public:
+     /** Allocates the graph with `allocr`, uploads the inputs and computes it on `backend`. */
+     void compute(ggml_backend_t backend, ggml_gallocr_t allocr);
+ 
++    /**
++     * compute() with an allocator that is kept for later graphs, which a failure replaces: ggml keeps the plan of an
++     * allocation that failed but has no buffer for it, and would crash on the next graph that fits the plan.
++     */
++    void compute_or_replace(ggml_backend_t backend, ggml_gallocr_t & allocr);
++
+     /**
+      * Allocates the graph with `sched`, uploads the inputs and computes it on the scheduler's backends, each node on
+      * the one that holds the weights it reads.
 diff --git a/src/common/model-file.cpp b/src/common/model-file.cpp
 index 635429f..c4f9363 100644
 --- a/src/common/model-file.cpp
@@ -87,8 +125,52 @@ index 6b4373e..3300537 100644
      uint32_t version_ = 0;
      std::shared_ptr<gguf_context> gguf_;
      /** The shapes and types of every tensor of the file, which ggml reads with its metadata. */
+diff --git a/src/common/qwen3-decoder.cpp b/src/common/qwen3-decoder.cpp
+index ff369f0..0153f18 100644
+--- a/src/common/qwen3-decoder.cpp
++++ b/src/common/qwen3-decoder.cpp
+@@ -323,7 +323,7 @@ void Qwen3Decoder::resize_cache(int64_t positions) {
+                 g.expand(ggml_fill_inplace(ctx, next->values(ctx, l, n_past_, rest), 0.0f));
+             }
+         }
+-        g.compute(backend_, allocr_);
++        g.compute_or_replace(backend_, allocr_);
+     }
+     cache_ = std::move(next);
+ }
+@@ -460,7 +460,7 @@ void Qwen3Decoder::run(int64_t n, const Qwen3Rows & rows, ggml_tensor * head) {
+         ggml_tensor * x = layers(g, rows(g, from, count), count, output, inputs);
+         Outputs out;
+         if (output) out = outputs(g, ggml_view_2d(g.ctx(), x, shape_.hidden, 1, x->nb[1], (count - 1) * x->nb[1]), head);
+-        g.compute(backend_, allocr_);
++        g.compute_or_replace(backend_, allocr_);
+         if (output) read(out);
+         n_past_ += count;
+     }
+@@ -553,7 +553,7 @@ std::vector<int32_t> Qwen3Decoder::verify(const std::vector<int32_t> & ids, ggml
+     ggml_tensor * picks = ggml_argmax(ctx, all);
+     g.output(picks);
+     if (logits) g.output(all);
+-    g.compute(backend_, allocr_);
++    g.compute_or_replace(backend_, allocr_);
+     std::vector<int32_t> out((size_t) n);
+     ggml_backend_tensor_get(picks, out.data(), 0, out.size() * sizeof(int32_t));
+     if (logits) Graph::read(all, *logits);
+diff --git a/src/families/qwen3-asr/decoder.cpp b/src/families/qwen3-asr/decoder.cpp
+index 7361891..df4a975 100644
+--- a/src/families/qwen3-asr/decoder.cpp
++++ b/src/families/qwen3-asr/decoder.cpp
+@@ -61,7 +61,7 @@ std::vector<float> Decoder::embeddings(const PromptIds & prompt, const std::vect
+     Graph g(kEmbeddingGraphSize);
+     ggml_tensor * rows = ggml_get_rows(g.ctx(), m_.tensor("dec.token_embd"), g.input(text, (int64_t) text.size()));
+     g.output(rows);
+-    g.compute(backend_, allocr_);
++    g.compute_or_replace(backend_, allocr_);
+     const std::vector<float> text_rows = Graph::read(rows);
+     std::vector<float> out((size_t) (n * h));
+     const auto before = text_rows.begin() + (std::ptrdiff_t) (prompt.audio_start * h);
 diff --git a/src/families/qwen3-asr/encoder.cpp b/src/families/qwen3-asr/encoder.cpp
-index efbfb35..c326a1f 100644
+index efbfb35..c2e44dd 100644
 --- a/src/families/qwen3-asr/encoder.cpp
 +++ b/src/families/qwen3-asr/encoder.cpp
 @@ -146,16 +146,24 @@ ggml_tensor * Encoder::build(Graph & g, const std::vector<float> & features, con
@@ -125,6 +207,15 @@ index efbfb35..c326a1f 100644
      x = ggml_add(ctx, ggml_reshape_3d(ctx, x, d_model_, chunk_tokens_, chunks), g.input(positions_, d_model_, chunk_tokens_));
      // The tokens of the padding of the utterance's last chunk end the last window, and are dropped.
      x = ggml_view_2d(ctx, x, d_model_, tokens, x->nb[1], 0);
+@@ -190,7 +198,7 @@ std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & fea
+         Graph g(kGraphSize);
+         ggml_tensor * embeds = build(g, features, std::vector<EncoderWindow>(all.begin() + (std::ptrdiff_t) i, all.begin() + (std::ptrdiff_t) done));
+         g.output(embeds);
+-        g.compute(backend_, allocr_);
++        g.compute_or_replace(backend_, allocr_);
+         const std::vector<float> part = Graph::read(embeds);
+         out.insert(out.end(), part.begin(), part.end());
+         if (keep_going && !keep_going(done)) return std::nullopt;
 diff --git a/src/families/qwen3-asr/layout.cpp b/src/families/qwen3-asr/layout.cpp
 index c803686..f6646d9 100644
 --- a/src/families/qwen3-asr/layout.cpp
