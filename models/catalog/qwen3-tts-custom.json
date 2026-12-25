@@ -41,7 +41,6 @@
     "f32": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": [
         "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f32.gguf",
         "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
@@ -73,7 +72,6 @@
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": [
         "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-bf16.gguf",
         "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
@@ -129,7 +127,6 @@
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": [
         "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf",
         "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
@@ -159,7 +156,6 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": [
         "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q4_k_m.gguf",
         "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"

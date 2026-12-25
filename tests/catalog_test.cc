@@ -365,9 +365,6 @@ int main(int argc, char** argv) {
     const auto& custom = find(catalog, "qwen3-tts-custom");
     const auto& base = find(catalog, "qwen3-tts-base");
     for (const auto backend : {"cpu", "cuda", "rocm", "metal"}) {
-#if !defined(__linux__) || !defined(__x86_64__)
-      if (std::string_view(backend) == "cuda") continue;  // CUDA only from the Linux x86-64 package
-#endif
       require(mm::default_precision(custom, backend) == "q8_0",
               "Qwen3-TTS CustomVoice should use the Q8_0 default on " + std::string(backend));
       require(mm::default_precision(base, backend) == "q8_0",
