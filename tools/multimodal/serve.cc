@@ -893,9 +893,9 @@ void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
 }
 
 json proxy_json(const httplib::Request& request) {
-    auto body = json::parse(request.body, nullptr, false);
+    auto body = vc::parse_client_json(request.body);
     if (!body.is_object())
-        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json");
+        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json and at most 64 nested levels");
     return body;
 }
 
@@ -1003,7 +1003,7 @@ json image_form(const httplib::Request& request) {
         } else if (!field.filename.empty()) {
             invalid_proxy_input("unexpected file field '" + name + "'", "send images in the image field");
         } else if (std::find(std::begin(typed), std::end(typed), name) != std::end(typed)) {
-            auto value = json::parse(field.content, nullptr, false);
+            auto value = vc::parse_client_json(field.content);
             body[name] = value.is_discarded() ? json(field.content) : std::move(value);
         } else {
             body[name] = field.content;
@@ -1170,16 +1170,16 @@ std::string fetch_input_reference(std::string_view url, size_t limit) {
     client.set_connection_timeout(4);
     client.set_read_timeout(6);
     client.set_decompress(false);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    ConnectionDeadline deadline(client, 10s);
     std::string result;
     const auto response = client.Get(target, httplib::Headers{},
         [](const httplib::Response& head) { return head.status >= 200 && head.status < 300; },
         [&](const char* data, size_t size) {
-            if (size > limit - result.size() || std::chrono::steady_clock::now() > deadline) return false;
+            if (deadline.passed() || size > limit - result.size()) return false;
             result.append(data, size);
             return true;
         });
-    if (!response || result.empty())
+    if (!response || deadline.passed() || result.empty())
         invalid_proxy_input("could not download URL input", "use a direct public URL or send base64");
     return result;
 }
@@ -1880,7 +1880,8 @@ private:
             stream->begin_http_request();
             handled = process_request(*stream, remote, remote_port, local, local_port,
                                       remaining == 1, closed, nullptr);
-            if (!handled || closed || stream->close_after_response) break;
+            // At the size limit the end of the request may be unread, and it is not the next request.
+            if (!handled || closed || stream->close_after_response || stream->exceeded_budget()) break;
         }
         return handled;
     }
@@ -2472,7 +2473,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     FrameMask mask{};
     const auto first = read_websocket_text(client, true, text, mask);
     if (first == WebsocketRead::closed) return;
-    auto message = json::parse(text, nullptr, false);
+    auto message = vc::parse_client_json(text);
     json* options = nullptr;
     json named;  // of a Realtime session: the model in its settings, or in the URL
     if (realtime && first == WebsocketRead::complete) {
