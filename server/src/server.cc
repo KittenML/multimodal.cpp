@@ -212,6 +212,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool want_words_ = false, want_segments_ = false;
   // Speaker turns that came with a recording: the transcript says who said what.
   bool labelled_ = false, label_words_ = false;  // label_words_: the model times words, so use them
+  bool speaker_ = false;  // the model is WeSpeaker, whose vad follows its own publisher
   std::vector<vc::SpeakerTurn> turns_;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
@@ -661,7 +662,7 @@ void HttpSession::route() {
   } else if (path == "/v1/device" && method == http::verb::post) {  // from `multimodal serve`: Backend::share_device
     route_ = "device";
     if (!authorized()) return;
-    const auto body = json::parse(req_.body(), nullptr, false);
+    const auto body = vc::parse_client_json(req_.body());
     const auto shared = body.is_object() ? body.find("shared") : body.end();
     if (shared == body.end() || !shared->is_boolean())
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request", "expected {\"shared\": true or false}", "shared"));
@@ -683,7 +684,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   picture_ = nullptr;
   bool stream = false, embed = true;
   try {
-    const auto body = json::parse(req_.body());
+    const auto body = vc::parse_client_json(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
     if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
@@ -902,12 +903,9 @@ void HttpSession::speech() {
     keep_alive_ = false;
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 413, "request_too_large", "request body too large"));
   }
-  json body;
-  try {
-    body = json::parse(req_.body());
-  } catch (const std::exception&) {
-    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "the body is not valid JSON"));
-  }
+  json body = vc::parse_client_json(req_.body());
+  if (body.is_discarded())
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "the body is not valid JSON, or has more than 64 nested levels"));
   vc::TtsParams p;
   const auto accept = req_.find(http::field::accept);
   if (accept != req_.end() && accept->value() == "application/x-ndjson") {
@@ -970,6 +968,20 @@ void HttpSession::speech() {
   start_deadline(p.deadline_ns);
 }
 
+// Whether the model is a WeSpeaker speaker model.
+bool speaker_model(const vc::Host& host, const std::string& id) {
+  const json models = host.models_json();
+  return std::any_of(models.begin(), models.end(), [&](const json& m) {
+    return m.value("id", "") == id && m.value("plugin", "").starts_with("wespeaker-");
+  });
+}
+
+// A FLAC stream of 16-bit samples: its STREAMINFO block comes first and gives the sample size.
+bool flac16(std::string_view d) {
+  return d.size() > 21 && d.substr(0, 4) == "fLaC" && !(d[4] & 0x7f) &&
+         (((uint8_t(d[20]) & 1) << 4) | (uint8_t(d[21]) >> 4)) == 15;  // one less than the bits
+}
+
 // A 16 kHz WAV of at most two minutes or so: read in milliseconds, without ffmpeg.
 bool quick_wav(std::string_view d) {
   return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(8, 8) == "WAVEfmt " &&
@@ -996,6 +1008,7 @@ void HttpSession::transcriptions() {
   want_words_ = false;
   want_segments_ = false;
   labelled_ = label_words_ = false;
+  speaker_ = false;
   turns_.clear();
   for (auto& part : parts) {
     if (part.name == "file") files.push_back(std::move(part));
@@ -1026,7 +1039,7 @@ void HttpSession::transcriptions() {
     }
     else if (part.name == "stream") asr_stream_ = part.data == "true" || part.data == "1";
     else if (part.name == "speaker_turns") {  // {"words": bool, "turns": [{"speaker", "start", "end"}]}, from the router
-      const auto given = json::parse(part.data, nullptr, false);
+      const auto given = vc::parse_client_json(part.data);
       // Each word is matched against each turn, so the count is bounded: far above a turn a second for four hours.
       bool valid = given.is_object() && given.contains("turns") && given["turns"].is_array() &&
                    given["turns"].size() <= 50000 &&
@@ -1050,7 +1063,7 @@ void HttpSession::transcriptions() {
     }
     else if (part.name == "control") {  // KittenML extension: model-specific controls as one JSON object
       // Controls can carry a transcript to align, so they share the server's text input limit.
-      p.control = json::parse(part.data, nullptr, false);
+      p.control = vc::parse_client_json(part.data);
       const size_t limit = std::max<size_t>(4096, srv_.opt.max_input_chars);
       if (!p.control.is_object() || part.data.size() > limit)
         return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -1074,6 +1087,11 @@ void HttpSession::transcriptions() {
   if (labelled_ && (asr_stream_ || files.size() > 1))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speaker labels need one whole recording, without stream", "speaker_turns"));
+  // Only these need to know the model, and finding out lists every model: other requests pay nothing.
+  speaker_ = (p.vad.value_or(false) || p.control.contains("speech")) && speaker_model(*srv_.host, p.model);
+  if (speaker_ && p.control.contains("speech"))
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                      "speech is not a control: the server finds the speech with vad", "control"));
   if (files.size() > 1) {
     if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -1092,10 +1110,7 @@ void HttpSession::transcriptions() {
       similarity_ = it->get<bool>();
       p.control.erase("similarity");  // the models do not see it: each embeds one file
       if (similarity_) {  // refused here, before any file is decoded or transcribed
-        const json models = srv_.host->models_json();
-        if (std::none_of(models.begin(), models.end(), [&](const json& m) {
-              return m.value("id", "") == p.model && m.value("plugin", "").starts_with("wespeaker-");
-            }))
+        if (!speaker_model(*srv_.host, p.model))
           return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                             "similarity needs a speaker embedding model", "control"));
       }
@@ -1175,7 +1190,8 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   auto* source_s = &p->source_duration_s;  // the upload's own duration
   int rate = 0;
   std::string err;
-  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
+  bool pcm16 = false;
+  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err, nullptr, &pcm16);
   if (is_wav && !err.empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file");
   if (is_wav) *source_s = double(pcm->size()) / rate;
   if (is_wav && *source_s > vc::kMaxDecodeSeconds)
@@ -1196,7 +1212,19 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
   if (p->vad.value_or(false)) {
     if (vc::Error e = need_detector(srv_.opt, p)) return e;
-    p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+    if (speaker_) {
+      // WeSpeaker's --vad: the model hears the stretches with speech, joined, and takes their times as a control. With
+      // torchaudio 2.8 and older its publisher hands Silero the 16-bit values of a 16-bit WAV or FLAC, which finds more
+      // of a quiet voice. Other files go in [-1, 1] here, which is what the publisher gives for float WAV and MP3.
+      json speech = json::array();
+      const float gain = pcm16 || flac16(file.data) ? 32768.f : 1.f;
+      for (const auto& [from, to] : p->detector->timestamps(*pcm, gain)) speech.push_back({from, to});
+      if (speech.empty())
+        return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no speech found in the recording", "file");
+      p->control["speech"] = std::move(speech);
+    } else {
+      p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+    }
   } else if (const auto& detector = voice_detector(srv_.opt); detector && !asr_stream_ && (asr_format_ == "srt" || asr_format_ == "vtt")) {
     detector->speech(*pcm, &asr_pauses_);
   }
@@ -1998,15 +2026,11 @@ void WsSession::on_message() {
     return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message", "send JSON text frames"),
                 websocket::close_code::bad_payload);
   }
-  json m;
-  try {
-    m = json::parse(beast::buffers_to_string(in_.data()));
-  } catch (...) {
-    in_.consume(in_.size());
-    return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "message is not valid JSON"),
-                websocket::close_code::bad_payload);
-  }
+  json m = vc::parse_client_json(beast::buffers_to_string(in_.data()));
   in_.consume(in_.size());
+  if (m.is_discarded())
+    return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_json", "message is not valid JSON, or has more than 64 nested levels"),
+                websocket::close_code::bad_payload);
   if (!m.is_object() || !m.contains("type") || !m["type"].is_string())
     return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message", "message needs a string type"),
                 websocket::close_code::bad_payload);
@@ -2176,7 +2200,7 @@ void WsSession::feed_audio(const std::string& pcm) {
 
 // One message of the Realtime API. An event that cannot be used gets an `error`, and the session goes on.
 void WsSession::on_realtime(const std::string& data, bool text) {
-  const json m = text ? json::parse(data, nullptr, false) : json();
+  const json m = text ? vc::parse_client_json(data) : json();
   const auto field = [&](const char* key) {
     const auto found = m.is_object() ? m.find(key) : m.end();
     return found != m.end() && found->is_string() ? found->get_ref<const std::string&>() : std::string();

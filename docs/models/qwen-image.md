@@ -32,6 +32,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 Use an RGBA PNG and describe the change. The server accepts ordered references. CUDA edits missed the pixel tolerance in testing.
 
+The starting noise of an edit comes from the seed and the pixels of the references. The same request gives the same picture; a reference that differs by one pixel gives a different one.
+
 ```sh
 multimodal run qwen-image-2.1 'Make the kite blue and keep the sky as it is' --size 256x256 --set output_resolution=256 --in image=kite.png -o blue-kite.png
 ```
