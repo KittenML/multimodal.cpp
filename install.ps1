@@ -10,8 +10,13 @@ $platform = 'windows-x64'
 # Engine or model names, such as 'kokoro': build a package with only these from source, then install it.
 $only = $env:MULTIMODAL_ONLY
 
+# A source build ends a failure with a `throw`: `exit` would close the window that ran `irm ... | iex`, and the
+# message with it.
+$stopped = 'MULTIMODAL_ONLY install failed; the error is above'
+
 function Stop-Install($Message, $Hint, $Code = 1) {
     [Console]::Error.WriteLine("error: $Message`nhint: $Hint")
+    if ($env:MULTIMODAL_ONLY) { throw $stopped }
     exit $Code
 }
 
@@ -172,18 +177,29 @@ function Install-SharedLibraries($Staged) {
     }
 }
 
-# Source builds report errors by throwing: `exit` would close the window that ran `irm ... | iex`.
 function Stop-Build($Message, $Hint) {
     throw "$Message`nhint: $Hint"
 }
 
+# PATH can name drives that are not there, which Join-Path and Test-Path do not accept.
 function Find-Program($Name, $Path) {
-    $Path -split ';' | Where-Object { $_ } | ForEach-Object { Join-Path $_.Trim('"') $Name } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    foreach ($entry in $Path -split ';') {
+        $directory = $entry.Trim().Trim('"')
+        if (-not $directory -or $directory.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { continue }
+        $file = [IO.Path]::Combine($directory, $Name)
+        if ([IO.File]::Exists($file)) { return $file }
+    }
 }
 
 function Get-ProgramVersion($Program) {
     if ($Program -and "$(& $Program --version)" -match '\d+\.\d+\.\d+') { [version]$Matches[0] }
+}
+
+# When the caller redirects output (`*> log`, `iex 2>&1`), Windows PowerShell ends the script at a native program's
+# first line on stderr, progress and warnings too. These programs are judged by their exit codes.
+function Invoke-Program([scriptblock]$Command) {
+    $ErrorActionPreference = 'Continue'
+    & $Command
 }
 
 # The engines package_release.py will build for MULTIMODAL_ONLY, each with its backend. It reads the names (engines,
@@ -192,7 +208,11 @@ function Get-OnlyRunners($Source, $Backend) {
     $code = @'
 import json, sys
 sys.path.insert(0, 'tools')
-from package_release import only_runners
+try:
+    from package_release import only_runners
+except ImportError:
+    print('this version cannot build part of a package\nhint: use v0.1.5 or newer')
+    sys.exit(1)
 manifest = json.load(open('packaging/runners.json', encoding='utf-8'))
 key = 'windows-x64-' + sys.argv[1]
 runners = [(name, recipe, sys.argv[1]) for name, recipe in manifest['platforms'][key].items()]
@@ -208,7 +228,7 @@ except ValueError as error:
     sys.exit(1)
 '@
     Push-Location -LiteralPath $Source
-    try { $lines = @($code | & python -I - $Backend $only) } finally { Pop-Location }
+    try { $lines = @(Invoke-Program { $code | & python -I - $Backend $only }) } finally { Pop-Location }
     if ($LASTEXITCODE) { throw ($lines -join "`n") }
     @{
         Wanted = @($lines | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object -Unique)
@@ -216,14 +236,58 @@ except ValueError as error:
     }
 }
 
+# vcpkg's FFmpeg does not build under a path with spaces, and a user name can bring those or non-English letters.
+function Get-SourceDirectory {
+    $source = [IO.Path]::Combine($env:LOCALAPPDATA, 'mm-src')
+    if ($source -cmatch '^[A-Za-z0-9_.:~\\-]+\z') { return $source }
+    # Other accounts can write to a new folder under the drive root until its permissions are replaced.
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $source = "$env:SystemDrive\mm-src-$($user.Split('-')[-1])"
+    try {
+        $created = -not (Test-Path -LiteralPath $source)
+        if ($created) { New-Item -ItemType Directory -Path $source | Out-Null }
+        $item = Get-Item -LiteralPath $source -Force
+        $owner = (Get-Acl -LiteralPath $source).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if (-not $item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $owner -notin $user, 'S-1-5-32-544') { throw 'it is already there and is not your folder' }
+        Invoke-Program {
+            & icacls.exe $source /inheritance:r /grant:r "*$($user):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' `
+                '*S-1-5-32-544:(OI)(CI)F' /q | Out-Null
+        }
+        if ($LASTEXITCODE) { throw 'its permissions could not be set' }
+        if ($created -and @(Get-ChildItem -LiteralPath $source -Force).Count) { throw 'something else wrote into it' }
+    } catch {
+        Stop-Build "$env:LOCALAPPDATA cannot hold the build, and $source cannot be used: $($_.Exception.Message)" `
+            "remove $source (this can need an administrator) and run the line again"
+    }
+    [Console]::Error.WriteLine("The build cannot run under $env:LOCALAPPDATA, so it uses $source, which only you can open.")
+    $source
+}
+
 function Build-Package($Backend) {
     if (-not $env:LOCALAPPDATA) { Stop-Build 'LOCALAPPDATA is unavailable' 'run the installer from your user account' }
-    $source = Join-Path $env:LOCALAPPDATA 'mm-src'
+    $source = Get-SourceDirectory
     $ref = if ($Version) { $Version } else { 'main' }
     $missing = [Collections.Generic.List[string]]::new()
     $architectures = @()
-    if ($Backend -eq 'cuda') {
-        $architectures = @(& $nvidia.Source --query-gpu=compute_cap --format=csv,noheader |
+    $listed = $Backend -eq 'cuda'
+    if (-not $listed) {
+        # Display adapters on the PCI bus, with or without a working driver. A network session of a standard user
+        # may not ask.
+        $adapters = @()
+        try {
+            $adapters = @(Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%'" |
+                Where-Object { @($_.CompatibleID) -match 'CC_03' } | ForEach-Object { $_.PNPDeviceID })
+        } catch { }
+        if ($adapters -match 'VEN_10DE') {
+            $Backend = 'cuda'
+        } elseif ($adapters -match 'VEN_1002') {
+            [Console]::Error.WriteLine('Windows builds have no AMD GPU backend: building for the CPU.')
+        } else {
+            [Console]::Error.WriteLine('nvidia-smi lists no NVIDIA GPU: building for the CPU.')
+        }
+    } else {
+        $architectures = @(Invoke-Program { & $nvidia.Source --query-gpu=compute_cap --format=csv,noheader } |
             ForEach-Object { $_.Trim() -replace '\.' } | Where-Object { $_ -match '^\d+$' -and [int]$_ -ge 75 } |
             Sort-Object -Unique)
         if (-not $architectures) {
@@ -241,11 +305,14 @@ function Build-Package($Backend) {
     if (-not (Get-Command rustup -CommandType Application -ErrorAction SilentlyContinue)) {
         $missing.Add('winget install --id Rustlang.Rustup -e')
     }
+    $vs = $null
     $vcvars = $null
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path -LiteralPath $vswhere) {
-        $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $vs = Invoke-Program {
+            & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+                -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        }
         if ($vs) { $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat' }
     }
     $path = $env:Path
@@ -264,10 +331,12 @@ function Build-Package($Backend) {
     $wanted = @($only -split ',' | ForEach-Object { $_.Trim() })
     if ($git) {
         Show-Stage fetching "$repo $ref into $source"
-        & $git.Source init -q $source
-        & $git.Source -C $source fetch -q --depth 1 "https://github.com/$repo.git" $ref
-        if ($LASTEXITCODE) { Stop-Build "could not fetch $ref" 'check the connection and the release tag' }
-        & $git.Source -C $source checkout -q --force --detach FETCH_HEAD
+        Invoke-Program { & $git.Source init -q $source }
+        Invoke-Program { & $git.Source -C $source fetch -q --depth 1 "https://github.com/$repo.git" $ref }
+        if ($LASTEXITCODE) {
+            Stop-Build "could not fetch $ref" 'check the connection; give a release tag or a full commit hash'
+        }
+        Invoke-Program { & $git.Source -C $source checkout -q --force --detach FETCH_HEAD }
         if ($LASTEXITCODE) { Stop-Build "could not check out $ref" "delete $source and run the line again" }
     }
     if ($git -and $python) {
@@ -280,9 +349,25 @@ function Build-Package($Backend) {
     }
     $cuda = $null
     if ($Backend -eq 'cuda') {
-        $cuda = Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA\v13.0'
-        if (-not (Test-Path -LiteralPath (Join-Path $cuda 'bin\nvcc.exe'))) {
+        if (-not $listed) {
+            Stop-Build 'nvidia-smi does not list your NVIDIA GPU' `
+                'install or repair the NVIDIA driver (580 or newer), then run the line again'
+        }
+        $driver = "$(Invoke-Program { & $nvidia.Source --query-gpu=driver_version --format=csv,noheader } |
+            Select-Object -First 1)".Trim()
+        if ($driver -notmatch '^\d+\.' -or [int]$driver.Split('.')[0] -lt 580) {
+            Stop-Build "CUDA 13 needs NVIDIA driver 580 or newer, and this computer has '$driver'" `
+                'update the NVIDIA driver, then run the line again'
+        }
+        $cuda = @($env:CUDA_PATH_V13_0, [Environment]::GetEnvironmentVariable('CUDA_PATH_V13_0', 'Machine'),
+            "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA\v13.0") |
+            Where-Object { $_ -and [IO.File]::Exists([IO.Path]::Combine($_, 'bin\nvcc.exe')) } | Select-Object -First 1
+        if (-not $cuda) {
             $missing.Add('winget install --id Nvidia.CUDA -e --version 13.0')
+        } elseif ($vs -and -not [IO.File]::Exists(
+                [IO.Path]::Combine($vs, 'MSBuild\Microsoft\VC\v170\BuildCustomizations\CUDA 13.0.props'))) {
+            # CUDA adds this only to a Visual Studio that was there when it was installed.
+            $missing.Add('winget install --id Nvidia.CUDA -e --version 13.0 --force')
         }
     }
     # These engines compile with Clang and LLVM OpenMP, and unpack its source with 7-Zip.
@@ -296,8 +381,8 @@ function Build-Package($Backend) {
         if ($found) { $sevenZip = Split-Path $found } else { $missing.Add('winget install --id 7zip.7zip -e') }
     }
     if ($missing.Count) {
-        Stop-Build 'build tools are missing' ("install them, open a new PowerShell window and run the same lines again:`n  " +
-            ($missing -join "`n  "))
+        Stop-Build 'build tools are missing' ("install them (winget may ask for administrator approval), open a new " +
+            "PowerShell window and run the same lines again:`n  " + ($missing -join "`n  "))
     }
 
     $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($source))
@@ -306,8 +391,9 @@ function Build-Package($Backend) {
         Stop-Build ('{0} has {1:N0} GB free, and the build needs about {2} GB' -f
             $disk.Name, ($disk.AvailableFreeSpace / 1GB), $needed) 'free some space and run the line again'
     }
-    $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
-    if ($memory -lt 15GB) {
+    $memory = 0
+    try { $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory } catch { }
+    if ($memory -and $memory -lt 15GB) {
         [Console]::Error.WriteLine(('This computer has {0:N0} GB of RAM: the build can be slow or run out. ' +
             'If it does, set $env:CMAKE_BUILD_PARALLEL_LEVEL=1 and run the line again.') -f ($memory / 1GB))
     }
@@ -317,12 +403,19 @@ function Build-Package($Backend) {
     $script = Join-Path (New-Item -ItemType Directory -Force (Join-Path $source 'build')).FullName 'install-build.ps1'
     # A separate PowerShell 7 keeps the developer environment out of this window.
     Set-Content -LiteralPath $script -Encoding UTF8 -Value @'
-param($Vcvars, $Backend, $Cuda, $Llvm, $SevenZip)
+param($Vcvars, $Backend, $Cuda, $Llvm, $SevenZip, $Temp)
 $ErrorActionPreference = 'Stop'
 foreach ($line in cmd.exe /d /c "call `"$Vcvars`" >nul && set") {
     $name, $value = $line -split '=', 2
     if ($name) { Set-Item -LiteralPath "env:$name" -Value $value }
 }
+if ($Temp) {
+    # The user's own temporary and cache folders are under the path the build cannot use.
+    $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force (Join-Path $Temp 'files')).FullName
+    $env:VCPKG_DEFAULT_BINARY_CACHE = (New-Item -ItemType Directory -Force (Join-Path $Temp 'vcpkg')).FullName
+}
+# The developer environment points VCPKG_ROOT at Visual Studio's own copy; the build uses build/vcpkg.
+Remove-Item env:VCPKG_ROOT -ErrorAction SilentlyContinue
 if ($Llvm) { $env:Path = "$Llvm;$env:Path" }
 if ($SevenZip) { $env:Path = "$env:Path;$SevenZip" }
 if ($Cuda) {
@@ -330,6 +423,8 @@ if ($Cuda) {
     $env:Path = "$Cuda\bin;$env:Path"
 }
 Set-Location -LiteralPath (Split-Path $PSScriptRoot)
+# Versions up to v0.1.5 cannot prepare these files over the ones from an earlier run.
+Remove-Item -LiteralPath .mmhome/packaging/windows-runtime -Recurse -Force -ErrorAction SilentlyContinue
 ./tools/release_windows_deps.ps1 -RuntimeFiles
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 python tools/package_release.py local windows-x64 $Backend dist --only $env:MULTIMODAL_ONLY
@@ -340,11 +435,17 @@ exit $LASTEXITCODE
     if ($cuda) { $arguments += '-Cuda', $cuda }
     if ($llvm) { $arguments += '-Llvm', $llvm }
     if ($sevenZip) { $arguments += '-SevenZip', $sevenZip }
+    if (-not $source.StartsWith($env:LOCALAPPDATA)) { $arguments += '-Temp', (Join-Path $source 'temp') }
     # The release package targets one GPU generation; build for the ones in this computer.
     $chosen = $env:CUDAARCHS
     if ($cuda -and -not $chosen) { $env:CUDAARCHS = $architectures -join ';' }
     try {
-        & $pwsh.Source @arguments | Out-Host
+        # One stream for the build's output and errors, so that a redirect of this window's output records both.
+        Invoke-Program {
+            & $pwsh.Source @arguments 2>&1 | ForEach-Object {
+                Write-Host $(if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ })
+            }
+        }
     } finally {
         $env:CUDAARCHS = $chosen
     }
@@ -357,7 +458,7 @@ exit $LASTEXITCODE
     foreach ($file in Get-ChildItem -LiteralPath $dist -File) { $assets[$file.Name] = $file.FullName }
     @{
         Source = $source
-        Commit = "$(& $git.Source -C $source rev-parse --short HEAD)"
+        Commit = "$(Invoke-Program { & $git.Source -C $source rev-parse --short HEAD })"
         Ref = $ref
         Backend = $Backend
         Package = $archives[0].BaseName.Substring('multimodal-local-'.Length)
@@ -402,8 +503,8 @@ if ($only) {
         $built = Build-Package $backend
     } catch {
         [Console]::Error.WriteLine("error: $($_.Exception.Message)")
-        if ($PSCommandPath) { exit 1 }
-        return
+        Remove-Variable only, Version -ErrorAction SilentlyContinue
+        throw $stopped
     }
     $backend = $built.Backend
     $package = $built.Package
@@ -498,6 +599,7 @@ try {
     }
     Show-Stage installing $prefix
     $lock = [IO.File]::Open("$prefix.install.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    $removed = @()
     if (Test-Path -LiteralPath $prefix) {
         if (-not (Test-Path -LiteralPath (Join-Path $bin 'multimodal.exe') -PathType Leaf)) {
             Stop-Install "install directory already exists at $prefix" 'move the existing directory and rerun the installer'
@@ -524,6 +626,8 @@ try {
         throw
     }
 } catch {
+    if ($only) { Remove-Variable only, built, Version -ErrorAction SilentlyContinue }
+    if ($_.Exception.Message -ceq $stopped) { throw }
     Stop-Install "could not install to $prefix" 'close running multimodal processes, check permissions, and retry'
 } finally {
     if ($lock) { $lock.Dispose() }
@@ -561,3 +665,5 @@ $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {
     [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
 }
+# `irm ... | iex` runs in the caller's session: leave nothing behind that would pin the next install.
+if ($only) { Remove-Variable only, built, Version -ErrorAction SilentlyContinue }

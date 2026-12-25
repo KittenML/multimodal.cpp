@@ -1,5 +1,15 @@
 param([switch]$RuntimeFiles, [switch]$RuntimeOnly)
 $ErrorActionPreference = 'Stop'
+# Say these now: the vcpkg build below takes a long time before either one shows up.
+# Windows PowerShell 5.1 stops the script at `ffmpeg -L 2>&1`, the licence check.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    [Console]::Error.WriteLine('error: PowerShell 7 is needed: run "winget install --id Microsoft.PowerShell -e" and run this script in pwsh')
+    exit 1
+}
+if (-not $RuntimeOnly -and -not (Get-Command rustup -CommandType Application -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine('error: rustup is missing: run "winget install --id Rustlang.Rustup -e" and open a new PowerShell window')
+    exit 1
+}
 
 if (-not $RuntimeOnly) {
     if (-not (Test-Path build/vcpkg/.git)) {
