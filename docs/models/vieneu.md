@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, Windows x86-64 CPU or an Android phone.
+Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, Windows x86-64 CPU, a Linux ARM64 CPU or an Android phone.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' --voice 'Hải Đăng' -o speech.wav
@@ -94,4 +94,4 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on an x86-64 Linux CPU, about as fast as `int8` for one request at a time. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
 
-The CPU pack runs on x86-64 Linux and Windows and on Android phones, and the GPU packs on Linux. On Arm64 macOS and Linux, `multimodal` refuses VieNeu before it downloads anything.
+The CPU pack runs on x86-64 Linux and Windows, on ARM64 Linux (an Armv8.2 CPU with dot-product, such as a Raspberry Pi 5) and on Android phones, and the GPU packs on x86-64 Linux. On Arm64 macOS, `multimodal` refuses VieNeu before it downloads anything.
