@@ -17,13 +17,28 @@ const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
 // A video to edit (an input of type mp4) has no slot here: video editing is a terminal and HTTP feature.
 const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main && !input.types.includes("mp4")).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
 const isSound = input => input.types.includes("wav");
-function sizeFor(m, ratio, area = value(m, "width") * value(m, "height")) {
+// A very wide or tall picture is clamped to the longest side, which loses area. While its size stands, the area is the one before.
+const sizedBy = m => S.before[m.id]?.now === `${value(m, "width")}x${value(m, "height")}` ? S.before[m.id].was : null;
+const areaOf = (m, was = sizedBy(m)) => ["width", "height"].reduce((area, side) => area * (was ? was[side] ?? m.params[side].default : value(m, side)), 1);
+function sizeFor(m, ratio, area = areaOf(m)) {
   const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
   return [side(w, width), side(h, height)];
 }
 const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
+const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
+function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
+  const was = sizedBy(m) ?? {width: S.values[m.id]?.width, height: S.values[m.id]?.height};
+  const [width, height] = sizeFor(m, ratio);
+  set(m, {width, height});
+  S.before[m.id] = {now: `${width}x${height}`, was};
+}
+function giveShapeBack(m) { // no picture is left, also after a reload: unless another size was chosen since
+  const was = sizedBy(m);
+  delete S.before[m.id];
+  if (was) for (const side of ["width", "height"]) if (was[side] === undefined) delete S.values[m.id][side]; else set(m, {[side]: was[side]});
+}
 const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
   const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && Math.min(value(m, "frames"), longest(m, w, h));
@@ -39,6 +54,7 @@ export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
   if (count) return set(m, {count: Number(count)});
   const [width, height] = size ? size.split(" x ").map(Number) : sizeFor(m, Number(shape));
+  delete S.before[m.id]; // chosen by hand, so it stays when the picture goes
   set(m, {width, height});
   drawBox();
 }
@@ -46,15 +62,16 @@ export function pickSize(m, {shape, size, frames, count}) {
 // A model picked by hand takes the shape on screen while pictures are attached: its own would crop them.
 export async function pickModel(id) {
   const at = S[S.models.get(id).kind], before = S.manifests[at.model];
-  const ratio = Object.values(at.refs).some(list => list.some(ref => ref.url)) && value(before, "width") / value(before, "height");
+  const ratio = pictured(S.models.get(id).kind) && value(before, "width") / value(before, "height");
   await choose(id);
-  if (ratio && at.model === id) pickSize(S.manifests[id], {shape: ratio});
+  if (ratio && at.model === id) { takeShape(S.manifests[id], ratio); drawBox(); }
 }
 
 // What a picture starts from
 const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
 export function drawRefs(m) {
   const {refs} = S[S.kind];
+  if (!pictured(S.kind)) giveShapeBack(m);
   $("#refs").innerHTML = roles(m).map(([role, input]) => {
     const have = refs[role] ?? [], most = input.max_items ?? 1, name = slot(S.kind, role, input);
     return have.slice(0, most).map((ref, i) => `<div class="shot">${ref.url ? `<img src="${ref.url}" alt="${esc(ref.name)}">` : `${icon("speech")}<span>${esc(ref.name)}</span>`}<button type="button" data-unref="${role} ${i}" aria-label="Remove ${esc(ref.name)}" title="Remove">${icon("close")}</button></div>`).join("")
@@ -75,7 +92,7 @@ export async function addRefs(files, role) {
       if (isSound(m.inputs[to])) await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
       else {
         const {width, height} = await drawn(file);
-        if (!Object.values(at.refs).some(list => list.some(ref => ref.url))) { const [w, h] = sizeFor(m, width / height); set(m, {width: w, height: h}); }
+        if (!pictured(kind)) takeShape(m, width / height);
         ref.url = URL.createObjectURL(file);
       }
       const list = at.refs[to] ??= [];
@@ -148,7 +165,7 @@ export async function create() {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
-    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: {...all, seed: all.seed + i}, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
+    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: {...all, seed: all.seed + i}, values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
@@ -158,6 +175,7 @@ function add(what) {
   if (open) $("#tiles").prepend(tile(take));
   if (now?.take.kind !== take.kind || current()?.done) select(take);
   if (open && matchMedia("(max-width:720px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
+  drawQueue();
   drawEmpty();
   drawBox();
   work();
@@ -202,6 +220,7 @@ async function work() {
   }
   clearInterval(watch);
   now = null;
+  drawQueue();
   if (take.done) redraw(take, true);
   if (S.kind === take.kind) drawBox();
   work();
@@ -254,7 +273,18 @@ function tile(take) {
   if (take.id === S.on) el.setAttribute("aria-current", "true");
   return el;
 }
-export const drawTiles = () => $("#tiles").replaceChildren(...listed(S.kind).map(tile));
+export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
+// One press for the whole queue of the screen on show, once there is more than one.
+function drawQueue() {
+  const n = [...now ? [now.take] : [], ...queue].filter(take => take.kind === S.kind).length, button = $("#cancel-all");
+  button.hidden = n < 2;
+  button.textContent = `Cancel all ${n}`;
+}
+export function cancelAll() {
+  // The waiting ones first, so that none of them starts, the newest of them first, so that its words are the ones given back.
+  for (const take of queue.filter(take => take.kind === S.kind).reverse()) usePicture(take, "cancel");
+  if (now?.take.kind === S.kind) usePicture(now.take, "cancel");
+}
 export function retile(take) {
   const old = document.getElementById("t-" + take.id), focus = old?.contains(document.activeElement);
   old?.replaceWith(tile(take));
@@ -296,7 +326,7 @@ const start = (kind, blob, name) => { // from a result
 };
 export function usePicture(take, name) {
   if (name === "cancel") {
-    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); }
+    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
     if (!S.models.has(take.model) || !has(take.model, take.key.split(":")[1])) note("Download that model again first."); else add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}});
   } else if (name === "edit") edit(take);
@@ -314,6 +344,8 @@ async function edit(take) {
   const at = S[take.kind];
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
+  // A size that came from a picture goes back when the picture does, as it did when the result was made.
+  if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
   await useDevice(take.model, take.device);

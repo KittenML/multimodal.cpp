@@ -2935,6 +2935,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
           entry["download_bytes"] = bytes;
           entry["missing_bytes"] = download_size(missing);
+          if (!cached(precision, files_dir))
+            if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
+              entry["partial_bytes"] = left;
         }
         if (const auto memory = memory_gb(precision, device.backend); memory > 0) {
           entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;

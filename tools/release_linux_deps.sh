@@ -12,6 +12,8 @@ if grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
   echo 'deb http://deb.debian.org/debian bookworm-backports main' |
     "${elevate[@]}" tee /etc/apt/sources.list.d/bookworm-backports.list >/dev/null
   "${apt[@]}" update -qq
+  # curl first: without it the backports cmake brings a libcurl4 that Debian 12's own curl cannot be installed with.
+  "${apt[@]}" install -y --no-install-recommends curl
   "${apt[@]}" install -y --no-install-recommends -t bookworm-backports cmake
 fi
 "${apt[@]}" install -y --no-install-recommends \
@@ -31,7 +33,8 @@ if [[ $(uname -m) == aarch64 ]] && ! command -v g++-14 >/dev/null; then
     # The gcc:14 build image has GCC 14 only under the plain names; the Arm recipes ask for gcc-14.
     "${elevate[@]}" ln -sf "$(command -v gcc)" /usr/local/bin/gcc-14
     "${elevate[@]}" ln -sf "$(command -v g++)" /usr/local/bin/g++-14
-  else
+  elif ! grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
+    # Debian 12 and Raspberry Pi OS 12 have no GCC 14 package: package_release.py uses their GCC 12.
     "${apt[@]}" install -y --no-install-recommends gcc-14 g++-14
   fi
 fi
