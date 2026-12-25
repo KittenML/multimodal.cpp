@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -1576,6 +1577,17 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
   std::lock_guard lock(model_->mutex);
   model_->place_text(!references.empty());
+  // Only the decode gives the phase memory back to the spare blocks. A request that fails before it must give it back
+  // too, or the next request finds no room for those blocks.
+  const struct ReleaseOnFailure {
+    Model& model;
+    const int exceptions = std::uncaught_exceptions();
+    ~ReleaseOnFailure() {
+      if (std::uncaught_exceptions() == exceptions) return;
+      model.held_vae.reset();
+      if (model.memory) model.memory->release();
+    }
+  } release_on_failure{*model_};
   const auto cpu = model_->accelerator ? nullptr : model_->text_backend.get();
   CpuGraphCancellation cancel_graph(cpu, check_cancel);
   const int grid_width = width / 16, grid_height = height / 16;
