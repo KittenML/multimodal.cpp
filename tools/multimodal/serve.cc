@@ -1622,7 +1622,7 @@ public:
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
-    bool unread_body = false;  // the request was rejected before its body was read
+    bool unread_body = false;  // the client may still send bytes that nothing reads
     time_t upload_pause = 0;  // set while an upload is read; 0 keeps cpp-httplib's read timeout
     bool upload_stalled = false;
     httplib::Server::Handler deferred;
@@ -2450,6 +2450,9 @@ void websocket_error(ProxyStream& client, const httplib::Response& error) {
         event["error"]["type"] = error.status >= 500 ? "server_error" : "invalid_request_error";
     const std::string close = error.status >= 500 ? "\x03\xf3" : "\x03\xf0";
     if (write_websocket_frame(client, 1, event.dump())) write_websocket_frame(client, 8, close);
+    // The client's close frame is still on its way. Closing before reading it resets the connection, and the client can
+    // lose the error.
+    client.unread_body = true;
 }
 
 // An OpenAI Realtime API transcription session. Its events are in the runner; only the model is chosen here.

@@ -444,7 +444,15 @@ class Instance final : public vc::ModelInstance {
     std::vector<std::vector<float>> mel(batch.size()), cached(batch.size());
     std::vector<mm_diar::Model::Pass> passes(batch.size());
     {
-      std::vector<std::jthread> front;  // one per further request: the model waits for the slowest, not for the sum
+      // std::jthread, which Xcode 16.4's libc++ lacks.
+      struct Joined : std::thread {
+        using std::thread::thread;
+        Joined(Joined&&) = default;
+        ~Joined() {
+          if (joinable()) join();
+        }
+      };
+      std::vector<Joined> front;  // one per further request: the model waits for the slowest, not for the sum
       for (size_t b = 0; b < batch.size(); ++b) {
         const Work& item = batch[b];
         mel[b].assign(static_cast<size_t>(item.step.fresh) * kStacked, 0.f);

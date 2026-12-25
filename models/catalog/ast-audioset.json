@@ -114,6 +114,7 @@
       "backends": [
         "cpu",
         "cuda",
+        "rocm",
         "metal"
       ],
       "default_on": [],
@@ -124,6 +125,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -145,6 +149,7 @@
       "backends": [
         "cpu",
         "cuda",
+        "rocm",
         "metal"
       ],
       "default_on": [],
@@ -155,6 +160,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -176,6 +184,7 @@
       "backends": [
         "cpu",
         "cuda",
+        "rocm",
         "metal"
       ],
       "default_on": [],
@@ -185,6 +194,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
