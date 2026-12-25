@@ -1434,6 +1434,8 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         }
     }
     if (asr) {
+        if (fields.contains("diarizer"))
+            invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions");
         if (audio.empty())
             invalid_proxy_input("an audio input is required", "send inputs.audio as base64 or a public URL");
         if (task == "translate" || task == "translation") target = "/v1/audio/translations";
@@ -1457,6 +1459,15 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     } catch (const json::type_error&) {
         invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL");
     }
+}
+
+// One more field in a forwarded multipart body.
+void add_form_field(ForwardRequest& forward, const std::string& name, const std::string& value) {
+    const auto boundary = forward.content_type.substr(forward.content_type.find("boundary=") + 9);
+    const auto finish = httplib::detail::serialize_multipart_formdata_finish(boundary);
+    forward.body.resize(forward.body.size() - finish.size());
+    forward.body += httplib::detail::serialize_multipart_formdata_item_begin(httplib::MultipartFormData{name, "", "", ""}, boundary) + value +
+                    httplib::detail::serialize_multipart_formdata_item_end() + finish;
 }
 
 ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
@@ -1501,12 +1512,16 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     if (asr) {
         if (!request.is_multipart_form_data())
             invalid_proxy_input("transcription requires multipart/form-data", "send model and file as form fields");
-        if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
+        const auto file = request.files.find("file");
+        if (file == request.files.end())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
+        if (file->second.content.empty())
+            invalid_proxy_input("the audio file is empty", "send the audio upload in the file form field");
         httplib::MultipartFormDataItems form;
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
-            if (key == "device") continue;
+            // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
+            if (key == "device" || key == "diarizer" || key == "speaker_turns") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
@@ -1928,6 +1943,30 @@ public:
     std::shared_ptr<void> lease;
 };
 
+#ifdef _WIN32
+// A runner listens on this machine, so a blocking connect completes at once. cpp-httplib connects without blocking and
+// waits in WSAPoll, which in the router reports the connection only at a later clock tick: about 10 ms a request.
+socket_t connect_local(int port) {
+    const socket_t socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (socket == INVALID_SOCKET) return socket;
+    const int on = 1;
+    const DWORD wait_ms = 30000;  // cpp-httplib's read and write timeouts, as open_runner gave it before
+    setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof(wait_ms));
+    setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof(wait_ms));
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(static_cast<u_short>(port));
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) {
+        closesocket(socket);
+        return INVALID_SOCKET;
+    }
+    return socket;
+}
+#endif
+
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
                                               int port, httplib::Response& response, bool websocket) {
     if (!forward.target.starts_with("/") || std::any_of(forward.target.begin(), forward.target.end(),
@@ -1935,9 +1974,13 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
+#ifdef _WIN32
+    const auto socket = connect_local(port);
+#else
     httplib::Error connect_error;
     const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
                                                   2, 0, 30, 0, 30, 0, "", connect_error);
+#endif
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
                        "Check the runner log and retry.", "runner_unavailable");
@@ -2549,7 +2592,7 @@ std::size_t environment_digest() {
   // shortcut: a list of name prefixes; a runner that reads a variable with another prefix has to add it here.
   constexpr std::string_view read[] = {
       "CUDA_VISIBLE_DEVICES=", "CUDA_DEVICE_", "HIP_VISIBLE_DEVICES=", "ROCR_VISIBLE_DEVICES=", "GPU_DEVICE_ORDINAL=",
-      "HSA_OVERRIDE_", "NVIDIA_TF32_OVERRIDE=", "OMP_", "KMP_", "GGML_", "MM_", "MULTIMODAL_", "ED_", "AUDIOCPP_",
+      "HSA_OVERRIDE_", "NVIDIA_TF32_OVERRIDE=", "OMP_", "GOMP_", "KMP_", "GGML_", "MM_", "MULTIMODAL_", "ED_", "AUDIOCPP_",
       "KITTEN_", "KT08_", "KT2N_", "KK_", "KYH_", "SANO_", "MITHI_", "TURBO_", "VCK_", "VCI_", "VCN_", "VCW_", "VCVN_",
       "VN_", "VNC_", "VNH_"};
   // Not a model's: where this file is found, and what `mcp` tells the command that it starts.
@@ -3021,6 +3064,86 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
   };
 
+  // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what
+  // went wrong into `res`.
+  const auto speaker_turns = [&](PendingRequest& pending, const httplib::Request& turns_request, bool words,
+                                 httplib::Response& res) -> std::string {
+    const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
+    const auto runner = open_runner(turns_request, upstream->forward, upstream->port, res, false);
+    if (!runner) return {};
+    runner->lease = std::move(upstream->lease);
+    if (runner->response.status >= 400) {
+      runner_error(*runner, res);
+      return {};
+    }
+    std::string body;
+    read_runner_body(*runner, [&](const char* data, size_t n, uint64_t, uint64_t) {
+      body.append(data, n);
+      return body.size() <= (16u << 20);
+    });
+    const auto answer = json::parse(body, nullptr, false);
+    if (downstream_stream->listening() && !wire::is_socket_alive(downstream_stream->socket())) {
+      error_response(res, 499, "the client disconnected", "", "client_disconnected");
+      return {};
+    }
+    if (!answer.is_object() || !answer.contains("segments") || !answer["segments"].is_array()) {
+      error_response(res, 502, "the diarization model gave no speaker turns", "Check the runner log and retry.",
+                     "runner_error");
+      return {};
+    }
+    json turns = json::array();
+    for (const auto& segment : answer["segments"])
+      turns.push_back({{"speaker", segment.value("speaker", "")},
+                       {"start", segment.value("start", 0.0)},
+                       {"end", segment.value("end", 0.0)}});
+    return json{{"words", words}, {"turns", std::move(turns)}}.dump();
+  };
+
+  // A transcription that asks for speaker labels: the diarization model first, then the speech model with its turns.
+  // Loading one must not wait for the other, so the second is admitted only once the first has answered.
+  const auto labelled = [&](const httplib::Request& req, const std::string& selector, const std::string& asked) {
+    const auto diarizer = req.get_file_value("diarizer").content;
+    const auto [speech, speech_tag] = named(selector);
+    if (!speech->params.contains("diarizer"))
+      throw ServeError{400, "model '" + speech->id + "' does not time its words, so it cannot say who spoke",
+                       "use a model whose params list diarizer, such as whisper-turbo or parakeet", "invalid_request"};
+    select_precision(*speech, speech_tag, device_for(asked, speech, speech_tag));  // refused before any work
+    const auto [turns_model, turns_tag] = named(diarizer);
+    const auto& diarizers = speech->params.at("diarizer").values;
+    if (std::find(diarizers.begin(), diarizers.end(), turns_model->id) == diarizers.end())
+      throw ServeError{400, "model '" + turns_model->id + "' is not a diarization model",
+                       "set diarizer to " + diarizers.front(), "invalid_request"};
+    select_precision(*turns_model, turns_tag, device_for(asked, turns_model, turns_tag));
+    const auto stream = req.has_file("stream") ? req.get_file_value("stream").content : std::string();
+    if (stream == "true" || stream == "1" || req.files.count("file") > 1)
+      throw ServeError{400, "speaker labels need one whole recording", "send one file and leave out stream",
+                       "invalid_request"};
+    const auto timestamps = speech->params.find("timestamps");
+    const bool words = timestamps != speech->params.end() &&
+                       std::find(timestamps->second.values.begin(), timestamps->second.values.end(), "word") !=
+                           timestamps->second.values.end();
+    auto turns_request = std::make_shared<httplib::Request>();
+    turns_request->method = "POST";
+    turns_request->path = turns_request->target = "/v1/audio/transcriptions";
+    turns_request->headers = req.headers;
+    turns_request->files.emplace("file", req.get_file_value("file"));
+    turns_request->files.emplace("model", httplib::MultipartFormData{"model", diarizer, "", ""});
+    turns_request->files.emplace("response_format", httplib::MultipartFormData{"response_format", "verbose_json", "", ""});
+    // Admitted here, before the work is handed to a pool thread, as every other request is.
+    auto turns_pending = select(*turns_request, diarizer, asked);
+    downstream_stream->deferred = [&, selector, asked, words, turns_request,
+                                   turns_pending = std::move(turns_pending)](const auto& request, auto& response) mutable {
+      respond(response, [&] {
+        const auto turns = speaker_turns(turns_pending, *turns_request, words, response);
+        if (turns.empty()) return;  // answered above
+        auto pending = select(request, selector, asked);
+        add_form_field(pending.forward, "speaker_turns", turns);
+        const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
+        proxy_http(request, response, upstream->forward, upstream->port, std::move(upstream->lease));
+      });
+    };
+  };
+
   const auto route = [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       if (downstream_stream->exceeded_budget()) {
@@ -3053,6 +3176,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           });
         };
         return;
+      }
+      if (req.method == "POST" && req.has_file("diarizer") && req.has_file("file") &&
+          (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations")) {
+        return labelled(req, model, device);
       }
       downstream_stream->deferred = [&, pending = select(req, model, device), websocket](const auto& request, auto& response) mutable {
         respond(response, [&] {
@@ -3299,7 +3426,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 #endif
   if (!server.bind_to_port(args.host, args.port)) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
-                   "check the bind address or try a different --port");
+                   "another program may be using this port: try a different --port, or check --host");
   }
   local_only = saved_voices_on = server.loopback_listener();
   // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.

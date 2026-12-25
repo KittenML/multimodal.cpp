@@ -17,7 +17,7 @@
 // Options (mm_model_desc.options_json), all optional:
 //   "instances": K executors (default = threads budget), "threads": OpenMP budget (default = CPUs in the process
 //   affinity mask), "adaptive": true, "g2p_instances": 2, "g2p_langs": "a", "g2p_cmd": [...],
-//   "default_voice": "af_heart", "warmup": 1, "verify_sha256": true, "max_input_chars": 100000
+//   "default_voice": "af_heart", "warmup": 0, "verify_sha256": true, "max_input_chars": 100000
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -107,9 +107,11 @@ class KokoroCpu final : public vc::ModelInstance {
     adaptive_ = adaptive;
     const int64_t t0 = now_ns();
     ex_.resize(size_t(std::max(1, instances)));
+    // Without adaptive threading each executor keeps this share; with it, run_job picks a count per segment.
+    const int threads = adaptive ? budget_ : std::max(1, budget_ / int(ex_.size()));
     for (size_t i = 0; i < ex_.size(); ++i) {
-      const int rc = i == 0 ? vck_load(arch.c_str(), weights.c_str(), adaptive ? budget_ : 1, &ex_[i].m)
-                            : vck_load_shared(arch.c_str(), weights.c_str(), adaptive ? budget_ : 1, ex_[0].m, &ex_[i].m,
+      const int rc = i == 0 ? vck_load(arch.c_str(), weights.c_str(), threads, &ex_[i].m)
+                            : vck_load_shared(arch.c_str(), weights.c_str(), threads, ex_[0].m, &ex_[i].m,
                                               &ex_[i].shared_bytes);
       if (rc != 0) return Status::Error(MM_ERR_INTERNAL, std::string("kokoro cpu: load failed: ") + vck_last_error(), "pack");
       shared_bytes_ += ex_[i].shared_bytes;
@@ -373,13 +375,14 @@ class KokoroCpu final : public vc::ModelInstance {
   }
 
   // Warm-up before the instance is visible: grows each executor's activation buffers and pages its weights in.
+  // Always checks that the front end phonemizes, so a broken one fails the load; n adds test syntheses per executor.
   Status warm(int n) {
-    if (n <= 0) return Status::Ok();
     std::vector<std::string> chunks;
     Status s = g2p_->phonemize("Hello there. This is a short warm up sentence for the engine, with a few more words.",
                                langs_.substr(0, 1), &chunks);
     if (!s.ok()) return s;
     if (chunks.empty()) return Status::Error(MM_ERR_INTERNAL, "kokoro warm-up: no phonemes");
+    if (n <= 0) return Status::Ok();
     std::vector<int> ids;
     int row = 0;
     phonemes_to_ids(pack_, chunks[0], &ids, &row);
@@ -597,7 +600,7 @@ Status make_cpu_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelIn
   auto inst = std::make_unique<KokoroCpu>(ctx.sink, std::move(pack), std::move(pool), langs,
                                           size_t(opt.number_or("max_input_chars", 100000)));
   s = inst->start(gguf ? dir : dir + "/cpu/kokoro_fp32_arch.json", gguf ? dir : dir + "/cpu/kokoro_fp32.bin", instances, budget,
-                  opt.bool_or("adaptive", true), int(opt.number_or("warmup", 1)));
+                  opt.bool_or("adaptive", true), int(opt.number_or("warmup", 0)));
   if (!s.ok()) return s;
   *out = std::move(inst);
   return Status::Ok();

@@ -5,6 +5,7 @@
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
 #include "flux_image_3_vae.h"
+#include "ggml_weight_stream.h"
 #include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
@@ -35,6 +36,12 @@ constexpr int64_t kTextWidth = 2560, kTime = 256, kMultiple = 32;
 constexpr size_t kStaging = size_t(32) << 20;
 constexpr int kLayers = 30, kRefiners = 2, kTextLayers = 35;  // the pipeline takes hidden_states[-2] of the 36 layers
 constexpr std::array<int, 3> kAxes{32, 48, 48};
+// What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and 3.9 GiB on AMD (ROCm's decode
+// keeps FP32 activations).
+constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
+// With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
+// request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's decode keeps FP32 activations and needs more room.
+constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8;
 using Axes = std::array<ggml_tensor*, 3>;
 constexpr double kRopeTheta = 256.0, kTextRopeTheta = 1e6;
 constexpr float kNormEpsilon = 1e-5f, kFinalEpsilon = 1e-6f;
@@ -97,8 +104,13 @@ class Weights {
     return tensor;
   }
 
-  void load() {
-    buffer_.reset(ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
+  // A tensor of the file that stays on the host.
+  const MiniMaxH3Weight& source(const std::string& name) const { return file_.at(name); }
+
+  // host: keep the declared tensors in host memory of this type instead of on the device.
+  void load(ggml_backend_buffer_type_t host = nullptr) {
+    buffer_.reset(host ? ggml_backend_alloc_ctx_tensors_from_buft(tensors_.get(), host)
+                       : ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
     if (!buffer_) throw std::runtime_error("Z-Image weights do not fit on the device");
     ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     const bool gpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) != GGML_BACKEND_DEVICE_TYPE_CPU;
@@ -165,6 +177,15 @@ Block block(Weights& w, const std::string& p, bool modulated, bool adjacent) {
     b.modulation_bias = w.at(p + "adaLN_modulation.0.bias");
   }
   return b;
+}
+
+std::array<ggml_tensor*, 11> tensors_of(const Qwen3VLTextWeights& w) {
+  return {w.input_norm, w.query, w.key, w.value, w.query_norm, w.key_norm, w.projection, w.output_norm, w.gate, w.up, w.down};
+}
+
+std::array<ggml_tensor**, 14> fields(Block& b) {
+  return {&b.norm1, &b.norm2, &b.ffn_norm1, &b.ffn_norm2, &b.q, &b.k, &b.v, &b.out,
+          &b.norm_q, &b.norm_k, &b.w13, &b.w2, &b.modulation, &b.modulation_bias};
 }
 
 // ggml's quantized matmuls round the activations to int8, which the publisher's code does not. rows is set for a request
@@ -412,10 +433,37 @@ std::vector<float> get(ggml_tensor* tensor) {
 
 struct ZImage::Impl {
   Impl(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
-       const std::filesystem::path& tokenizer_path, const std::filesystem::path& vae_path, ggml_backend* device)
-      : backend(device), denoiser(transformer, device), text(text_encoder, device), tokenizer(tokenizer_path),
+       const std::filesystem::path& tokenizer_path, const std::filesystem::path& vae_path, ggml_backend* device,
+       int64_t offload_budget_mib)
+      : backend(device), denoiser(transformer, device), text(text_encoder, device), tail(transformer, device),
+        tokenizer(tokenizer_path),
         scratch(device), trace(std::getenv("MM_ZIMAGE_TRACE") != nullptr) {
     hip = std::string_view(ggml_backend_name(device)).starts_with("ROCm");
+    // Offload: the text encoder's layers stay in host memory and pass over the card one at a time, and
+    // the last transformer layers are copied in for the denoising steps, when the three parts
+    // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
+    auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
+    if (offload_budget_mib >= 0 && host &&
+        ggml_backend_dev_type(ggml_backend_get_device(device)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+      size_t free = 0, total = 0;
+      ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
+      const size_t budget = offload_budget_mib ? size_t(offload_budget_mib) << 20 : free;
+      // The text encoder without the embedding table, which stays in its file, and without its last layer, which is not loaded.
+      const size_t encoder = (std::filesystem::file_size(text_encoder) - text.source("embed_tokens.weight").bytes) *
+                             kTextLayers / (kTextLayers + 1);
+      const size_t resident = std::filesystem::file_size(transformer) + encoder + std::filesystem::file_size(vae_path) +
+                              (hip ? kWorkspaceHip : kWorkspace);
+      if (resident > budget) {
+        uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
+        if (uploads && !create_queue(uploads.get())) uploads.reset();
+      } else {
+        host = nullptr;
+      }
+    } else {
+      host = nullptr;
+    }
+    streamed_text = host != nullptr;
+    offloaded = !streamed_text ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
     time_out = denoiser.at("t_embedder.mlp.2.weight");
@@ -435,8 +483,11 @@ struct ZImage::Impl {
       noise_refiner.push_back(block(denoiser, "noise_refiner." + std::to_string(i) + '.', true, hip));
       context_refiner.push_back(block(denoiser, "context_refiner." + std::to_string(i) + '.', false, hip));
     }
-    for (int i = 0; i < kLayers; ++i) layers.push_back(block(denoiser, "layers." + std::to_string(i) + '.', true, hip));
-    embeddings = text.at("embed_tokens.weight");
+    for (int i = 0; i < kLayers; ++i) {
+      const bool in_tail = i >= kLayers - offloaded;
+      layers.push_back(block(in_tail ? tail : denoiser, "layers." + std::to_string(i) + '.', true, hip));
+      if (in_tail) host_layers.push_back(layers.back());
+    }
     for (int i = 0; i < kTextLayers; ++i) {
       const auto p = "layers." + std::to_string(i) + '.';
       text_layers.push_back({text.at(p + "input_layernorm.weight"), text.at(p + "self_attn.q_proj.weight"),
@@ -445,6 +496,29 @@ struct ZImage::Impl {
                              text.at(p + "self_attn.o_proj.weight"), text.at(p + "post_attention_layernorm.weight"),
                              text.at(p + "mlp.gate_proj.weight"), text.at(p + "mlp.up_proj.weight"),
                              text.at(p + "mlp.down_proj.weight")});
+    }
+    if (streamed_text) {
+      // One set of tensors on the card takes each text layer in turn.
+      const auto first = tensors_of(text_layers.front());
+      for (const auto& layer : text_layers) {
+        const auto parts = tensors_of(layer);
+        for (size_t i = 0; i < parts.size(); ++i)
+          if (parts[i]->type != first[i]->type || ggml_nbytes(parts[i]) != ggml_nbytes(first[i]))
+            throw std::runtime_error("Z-Image offload needs text encoder layers of one type and size");
+      }
+    }
+    if (offloaded && offload_budget_mib > 0) {
+      // A size only decides whether to offload: say so when what stays on the card is more than it.
+      size_t tail_bytes = 0;
+      for (auto& layer : host_layers)
+        for (auto** field : fields(layer))
+          if (*field) tail_bytes += ggml_nbytes(*field);
+      const size_t stays = std::filesystem::file_size(transformer) - tail_bytes + std::filesystem::file_size(vae_path) +
+                           (hip ? kWorkspaceHip : kWorkspace);
+      if (stays > size_t(offload_budget_mib) << 20)
+        std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"z-image\",\"detail\":\"offload keeps most of the transformer on "
+                             "the card: about %.1f GB stays there, more than the %.1f GB asked for\"}\n",
+                     double(stays) / 1e9, double(offload_budget_mib) * (1 << 20) / 1e9);
     }
     // Fused kernels need the CUDA ops of tools/ggml_cuda_dit_ops.patch.
     auto probe = context(8);
@@ -456,16 +530,18 @@ struct ZImage::Impl {
             ggml_backend_supports_op(device, dit_op(probe.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16,
                                                     {kHead, 1, 1}, {row, weight}));
     double start = now();
-    text.load();
+    text.load(host);
     log("load text", start);
     start = now();
     denoiser.load();
+    if (offloaded) tail.load(host);
     indices.resize(kMaxRows);
     std::iota(indices.begin(), indices.end(), 0);
     for (auto* blocks : {&noise_refiner, &layers})
       for (const auto& b : *blocks)
         for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
-          if (weight->type == GGML_TYPE_BF16) bf16_weights.push_back(weight);
+          if (weight->type == GGML_TYPE_BF16 && !(blocks == &layers && &b - blocks->data() >= kLayers - offloaded))
+            bf16_weights.push_back(weight);
     set_sums16(true);
     log("load transformer", start);
     if (ggml_backend_dev_type(ggml_backend_get_device(device)) == GGML_BACKEND_DEVICE_TYPE_CPU &&
@@ -538,15 +614,26 @@ struct ZImage::Impl {
       }
       for (int64_t later = n + 1; later < tokens; ++later) mask[n * tokens + later] = -INFINITY;
     }
+    // The tokens' rows of the embedding table, read from the file: the table is not on the card.
+    const auto& table = text.source("embed_tokens.weight");
+    std::vector<float> states(size_t(kTextWidth * tokens));
+    for (int64_t n = 0; n < tokens; ++n) {
+      if (ids[n] < 0 || ids[n] >= table.shape[1] || table.shape[0] != kTextWidth)
+        throw std::runtime_error("Z-Image embedding table does not fit the tokenizer");
+      const auto* row = table.data + size_t(ids[n]) * ggml_row_size(table.type, kTextWidth);
+      float* out = states.data() + n * kTextWidth;
+      if (table.type == GGML_TYPE_F32) std::memcpy(out, row, kTextWidth * sizeof(float));
+      else ggml_get_type_traits(table.type)->to_float(row, out, kTextWidth);
+    }
+    if (streamed_text) states = stream_text_layers(states, cosine, sine, mask, tokens);
     auto c = context(8192);
-    auto* id = input_tensor(c.get(), GGML_TYPE_I32, tokens);
-    auto* cos_t = input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
-    auto* sin_t = input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
-    auto* causal = input_tensor(c.get(), GGML_TYPE_F32, tokens, tokens);
-    auto* hidden = ggml_get_rows(c.get(), embeddings, id);
-    if (hidden->type != GGML_TYPE_F32) hidden = ggml_cast(c.get(), hidden, GGML_TYPE_F32);
-    for (const auto& layer : text_layers)
-      hidden = qwen3_vl_text_layer(c.get(), hidden, cos_t, sin_t, causal, layer, true);
+    auto* cos_t = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
+    auto* sin_t = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
+    auto* causal = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, tokens, tokens);
+    auto* input = input_tensor(c.get(), GGML_TYPE_F32, kTextWidth, tokens);
+    auto* hidden = input;
+    if (!streamed_text)
+      for (const auto& layer : text_layers) hidden = qwen3_vl_text_layer(c.get(), hidden, cos_t, sin_t, causal, layer, true);
 
     // Caption tokens sit at (1 + i, 0, 0); padding tokens are the learned pad token.
     std::vector<Position> positions(static_cast<size_t>(*padded));
@@ -567,13 +654,81 @@ struct ZImage::Impl {
     ggml_build_forward_expand(graph, caption);
     auto alloc = allocator();
     compute(graph, alloc);
-    set(id, ids.data());
-    set(cos_t, cosine.data()), set(sin_t, sine.data()), set(causal, mask.data());
+    set(input, states.data());
+    if (!streamed_text) set(cos_t, cosine.data()), set(sin_t, sine.data()), set(causal, mask.data());
     if (hip) set_axes(cap_at, positions);
     else set(cap_cos, rope_cos.data()), set(cap_sin, rope_sin.data());
     if (rows && rows->data) set(rows, indices.data());  // unused without quantized weights: not allocated
     run(graph);
     return get(caption);
+  }
+
+  // The text layers with one layer's weights on the card at a time: each layer's weights are copied into the same
+  // tensors while the layer before them computes, and one graph runs for all of them.
+  std::vector<float> stream_text_layers(const std::vector<float>& states, const std::vector<float>& cosine,
+                                        const std::vector<float>& sine, const std::vector<float>& mask, int64_t tokens) {
+    auto slots = context(16);
+    std::array<ggml_tensor*, 11> slot{};
+    const auto first = tensors_of(text_layers.front());
+    for (size_t i = 0; i < slot.size(); ++i) slot[i] = ggml_dup_tensor(slots.get(), first[i]);
+    Buffer buffer(ggml_backend_alloc_ctx_tensors(slots.get(), backend), &ggml_backend_buffer_free);
+    if (!buffer) throw std::runtime_error("Z-Image text layer does not fit on the device");
+    const Qwen3VLTextWeights weights{slot[0], slot[1], slot[2], slot[3], slot[4], slot[5],
+                                     slot[6], slot[7], slot[8], slot[9], slot[10]};
+    auto c = context(1024);
+    auto* hidden = input_tensor(c.get(), GGML_TYPE_F32, kTextWidth, tokens);
+    auto* cos_t = input_tensor(c.get(), GGML_TYPE_F32, kHead / 2, 1, tokens);
+    auto* sin_t = input_tensor(c.get(), GGML_TYPE_F32, kHead / 2, 1, tokens);
+    auto* causal = input_tensor(c.get(), GGML_TYPE_F32, tokens, tokens);
+    for (auto* kept : {hidden, cos_t, sin_t, causal}) ggml_set_output(kept);  // the graph runs once per layer
+    auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
+    ggml_build_forward_expand(graph, ggml_cpy(c.get(), qwen3_vl_text_layer(c.get(), hidden, cos_t, sin_t, causal, weights, true),
+                                              hidden));
+    auto alloc = allocator();
+    compute(graph, alloc);
+    set(hidden, states.data()), set(cos_t, cosine.data()), set(sin_t, sine.data()), set(causal, mask.data());
+    const auto sources = [&](size_t layer) {
+      std::vector<const void*> result;
+      for (auto* tensor : tensors_of(text_layers[layer])) result.push_back(tensor->data);
+      return result;
+    };
+    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get());
+    stream.prefetch(sources(0));
+    for (size_t layer = 0; layer < text_layers.size(); ++layer) {
+      stream.take();
+      if (layer + 1 < text_layers.size()) stream.prefetch(sources(layer + 1));
+      if (ggml_backend_graph_compute_async(backend, graph) != GGML_STATUS_SUCCESS)
+        throw std::runtime_error("Z-Image graph execution failed");
+    }
+    ggml_backend_synchronize(backend);
+    scratch.ran(graph);
+    return get(hidden);
+  }
+
+  // Copies the offloaded layers onto the card, in the matmul type the other layers have now.
+  void load_tail(Context& tensors, Buffer& buffer) {
+    tensors = context(size_t(14 * offloaded));
+    for (int i = 0; i < offloaded; ++i) {
+      auto& layer = layers[size_t(kLayers - offloaded + i)];
+      layer = host_layers[size_t(i)];
+      for (auto** field : fields(layer)) *field = ggml_dup_tensor(tensors.get(), *field);
+    }
+    buffer.reset(ggml_backend_alloc_ctx_tensors(tensors.get(), backend));
+    if (!buffer) throw std::runtime_error("Z-Image transformer does not fit on the device");
+    std::vector<ggml_tensor*> narrow;
+    for (int i = 0; i < offloaded; ++i) {
+      auto& layer = layers[size_t(kLayers - offloaded + i)];
+      auto host = fields(host_layers[size_t(i)]);
+      auto card = fields(layer);
+      for (size_t n = 0; n < card.size(); ++n)
+        if (*card[n])
+          ggml_backend_tensor_set(*card[n], (*host[n])->data, 0, ggml_nbytes(*card[n]));
+      for (auto* weight : {layer.q, layer.k, layer.v, layer.out, layer.w13, layer.w2})
+        if (sums16 && weight->type == GGML_TYPE_BF16) narrow.push_back(weight);
+    }
+    if (narrow.empty()) return;
+    for (auto* weight : narrow) weight->type = GGML_TYPE_F16;
+    bfloat16_to_float16_in_place(backend, narrow, false);
   }
 
   ZImageOutput generate(const ZImageRequest& r, const std::function<void()>& cancel, const std::function<void(int)>& progress) {
@@ -679,6 +834,9 @@ struct ZImage::Impl {
       ggml_build_forward_expand(d.graph, d.output);
       return d;
     };
+    Context tail_tensors{nullptr, &ggml_free};
+    Buffer tail_buffer{nullptr, &ggml_backend_buffer_free};
+    if (offloaded) load_tail(tail_tensors, tail_buffer);
     std::vector<Denoiser> denoisers;
     for (int i = 0; i < (guided ? 2 : 1); ++i) denoisers.push_back(build(captions[i]));
     auto shared = allocator();  // the graphs run one after another, so they share their memory
@@ -734,6 +892,7 @@ struct ZImage::Impl {
     }
     denoisers.clear();
     shared.reset();
+    tail_buffer.reset();  // before the decode, which is the peak of the request
     if (cancel) cancel();
 
     start = now();
@@ -744,11 +903,22 @@ struct ZImage::Impl {
     ggml_set_output(decoded);
     ggml_build_forward_expand(graph, decoded);
     auto alloc = allocator();
-    compute(graph, alloc);
+    // With offload the decode has a backend of its own: ggml keeps a backend's scratch blocks until it is freed, and the
+    // decode's would otherwise sit on the card through the next request's denoising.
+    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> decoder{
+        offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
+    // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
+    if (offloaded && (!decoder || !media::create_compute_queue(decoder.get())))
+      throw std::runtime_error("Z-Image decode does not fit on the device");
+    GpuScratch fresh(decoder ? decoder.get() : backend);
+    if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(decoder ? fresh.fits(graph) : scratch.fits(graph)))
+      throw std::runtime_error("Z-Image decode does not fit on the device");
     std::vector<float> scaled(latent.size());
     for (size_t i = 0; i < latent.size(); ++i) scaled[i] = latent[i] / 0.3611f + 0.1159f;
     set(input, scaled.data());
-    run(graph);
+    if (ggml_backend_graph_compute(decoder ? decoder.get() : backend, graph) != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("Z-Image graph execution failed");
+    if (!decoder) scratch.ran(graph);
     const auto pixels = get(decoded);  // [width, height, 3] in [-1, 1]
     ZImageOutput result{std::vector<uint8_t>(size_t(r.width) * r.height * 3), std::move(latent), r.width, r.height, steps};
     const size_t plane = size_t(r.width) * r.height;
@@ -762,7 +932,7 @@ struct ZImage::Impl {
   }
 
   ggml_backend* backend;
-  Weights denoiser, text;
+  Weights denoiser, text, tail;
   QwenImageTokenizer tokenizer;
   GpuScratch scratch;
   bool trace, fused, sums16 = false;
@@ -770,16 +940,21 @@ struct ZImage::Impl {
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Vae> vae;
   std::vector<Block> noise_refiner, context_refiner, layers;
+  std::vector<Block> host_layers;          // the offloaded ones of `layers`, in host memory
   std::vector<ggml_tensor*> bf16_weights;  // the fused blocks' matmul weights of a BF16 checkpoint
   std::vector<int32_t> indices;            // 0, 1, 2, ..., kMaxRows - 1
   std::vector<Qwen3VLTextWeights> text_layers;
+  bool streamed_text = false;
+  int offloaded = 0;  // the last layers that are copied in for each request
+  std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> uploads{nullptr, &ggml_backend_free};  // copies text layers
   ggml_tensor *time_in, *time_in_bias, *time_out, *time_out_bias, *caption_norm, *caption_in, *caption_bias, *image_in,
-      *image_bias, *image_pad, *caption_pad, *final_modulation, *final_modulation_bias, *final_out, *final_bias, *embeddings;
+      *image_bias, *image_pad, *caption_pad, *final_modulation, *final_modulation_bias, *final_out, *final_bias;
 };
 
 ZImage::ZImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
-               const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend)
-    : impl_(std::make_unique<Impl>(transformer, text_encoder, tokenizer, vae, backend)) {}
+               const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
+               int64_t offload_budget_mib)
+    : impl_(std::make_unique<Impl>(transformer, text_encoder, tokenizer, vae, backend, offload_budget_mib)) {}
 
 ZImage::~ZImage() = default;
 

@@ -128,12 +128,14 @@
         "cuda",
         "rocm"
       ],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 20.7,
+      "memory_gb": 20.0,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -183,6 +185,8 @@
         "cuda"
       ],
       "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -234,12 +238,14 @@
         "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 20.9,
+      "memory_gb": 20.0,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -290,12 +296,14 @@
         "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 15.4,
+      "memory_gb": 14.6,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -346,12 +354,14 @@
         "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 12.5,
+      "memory_gb": 11.7,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",

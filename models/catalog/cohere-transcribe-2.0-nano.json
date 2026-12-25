@@ -12,6 +12,7 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true, "max_items": 16}},
   "params": {
+    "diarizer": {"type": "enum", "values": ["nemotron-3-diarization"], "server": "diarizer"},
     "language": {
       "type": "enum",
       "values": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
@@ -45,7 +46,8 @@
         "pack": "$file:Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf",
         "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
         "dtype": "bf16",
-        "quant": "none"
+        "quant": "none",
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     },
     "q8_0": {
@@ -62,7 +64,8 @@
         "pack": "$file:Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
         "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
         "dtype": "q8_0",
-        "quant": "q8_0"
+        "quant": "q8_0",
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     },
     "q4_k": {
@@ -79,7 +82,8 @@
         "pack": "$file:Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf",
         "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
         "dtype": "q4_k",
-        "quant": "q4_k"
+        "quant": "q4_k",
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     }
   },

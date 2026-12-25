@@ -12,6 +12,7 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true, "max_items": 16}},
   "params": {
+    "diarizer": {"type": "enum", "values": ["nemotron-3-diarization"], "server": "diarizer"},
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "num_lookahead_tokens": {"type": "enum", "values": ["0", "1", "3", "6", "13"], "default": "3", "server": "control.num_lookahead_tokens"},
     "strip_lang_tags": {"type": "bool", "default": true, "server": "control.strip_lang_tags"},

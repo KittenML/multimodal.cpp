@@ -279,6 +279,27 @@ int main(int argc, char** argv) {
     require(mm::default_precision(qwen_image, "cuda") == "bf16" && mm::default_precision(qwen_image, "rocm") == "bf16",
             "Qwen Image should default to BF16 on CUDA and ROCm");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
+    // Cohere on a Linux x86-64 CPU: one thread per physical core, at most 8. Elsewhere the runner chooses.
+    for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
+      const auto& cohere = find(catalog, id);
+      for (const char* tag : {"bf16", "q8_0", "q4_k"}) {
+        const auto config = [&](const char* platform, unsigned cpus, const char* backend) {
+          mm::set_target_platform(platform, cpus);
+          auto entry = mm::runner_config(cohere, cohere.precisions.at(tag), backend, path).at("models").at(0);
+          mm::set_target_platform("", 0);
+          return entry;
+        };
+        require(config("linux-x86_64", 4, "cpu").at("options").at("threads") == 4 &&
+                    config("linux-x86_64", 20, "cpu").at("options").at("threads") == 8,
+                "Cohere should use one thread per core, at most 8");
+        require(!config("linux-x86_64", 20, "cuda").contains("options") &&
+                    !config("linux-arm64", 20, "cpu").contains("options"),
+                "only the Linux x86-64 CPU should get a Cohere thread count");
+        auto entry = config("linux-x86_64", 20, "cpu");
+        mm::set_threads(entry, 3);
+        require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
+      }
+    }
 #if defined(__linux__)
     // One thread per CPU core on Linux; accelerators keep four host threads.
     mm::set_target_platform("", 20);
@@ -449,6 +470,22 @@ int main(int argc, char** argv) {
         const auto pack = std::string(id) + ":" + tag;
         require(cpu_here("android-arm64", id, tag), pack + " should run on the Android CPU");
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
+      }
+    }
+    // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
+    // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
+    // Arm machine with a large GPU.
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const std::string tag : {"bf16", "f32", "f16", "q8_0", "q4_k"}) {
+        auto expected = std::vector<std::string>{};
+        if (platform == "linux-x86_64") expected = {"cpu", "cuda", "rocm"};
+        if (platform == "linux-arm64") expected = {"cuda", "rocm"};
+        if (tag == "f32" && !expected.empty()) expected.pop_back();
+        require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
+                "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
     }
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships

@@ -234,7 +234,9 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
             } else {
                 form.push_back({"timestamp_granularities[]", transcript_field(value), {}, {}});
             }
-        } else if (key == "model" || key == "language" || key == "prompt" || key == "temperature" ||
+        } else if (key == "diarizer" && value.is_object()) {  // the turns that `run` already asked for
+            form.push_back({"speaker_turns", value.dump(), {}, {}});
+        } else if (key == "model" || key == "language" || key == "prompt" || key == "temperature" || key == "diarizer" ||
                    key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "device") {
             form.push_back({key, transcript_field(value), {}, {}});
         } else {

@@ -33,8 +33,11 @@ struct ZImageOutput {
 // Tongyi-MAI Z-Image (Turbo): Qwen3 text encoder, single-stream flow transformer, FLUX.1 VAE decoder.
 class ZImage {
  public:
+  // offload_budget_mib: -1 keeps every weight on the device; 0 (free memory) or a budget in MiB streams the text
+  // encoder's layers from host memory when the weights do not fit in it.
   ZImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
-         const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend);
+         const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
+         int64_t offload_budget_mib = -1);
   ~ZImage();
   ZImage(const ZImage&) = delete;
   ZImage& operator=(const ZImage&) = delete;
