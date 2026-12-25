@@ -441,7 +441,7 @@ check_engines() {
     say engines "$engines"
     # Chatterbox Turbo's CUDA engine is the one that needs more than the toolkit. The Docker build has it.
     case "$method $backend, $engines, " in
-        'native cuda, '*', turbo, '*)
+        'native cuda,'*' turbo, '*)
             [ -e /usr/include/x86_64-linux-gnu/cudnn.h ] || [ -e /usr/include/cudnn.h ] ||
                 [ -e "$CUDA_PATH/include/cudnn.h" ] || die 'the turbo engine also needs cuDNN 9' \
                 "install libcudnn9-cuda-12 and libcudnn9-dev-cuda-12 from NVIDIA's apt repository, or use Docker" 3 ;;

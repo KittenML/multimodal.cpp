@@ -218,9 +218,10 @@ class InstallTest(unittest.TestCase):
             (root / "stubs/nvidia-smi").chmod(0o755)
             (root / "lib64").mkdir()
             (root / "lib64/libcublas.so.12").touch()
-            result = self.build(root, "--only", "kokoro,turbo", system=none)
-            self.assertEqual(result.returncode, 3, result.stderr)
-            self.assertIn("the turbo engine also needs cuDNN 9", result.stderr)
+            for names in ("turbo", "kokoro,turbo"):
+                result = self.build(root, "--only", names, system=none)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("the turbo engine also needs cuDNN 9", result.stderr)
             self.assertFalse((root / "build-inputs/build.log").exists())
 
     def test_only_names_the_same_images_and_formulae_as_the_build_page(self):
