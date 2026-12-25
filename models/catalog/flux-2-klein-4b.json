@@ -126,7 +126,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-f32.gguf",
@@ -210,7 +210,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-bf16.gguf",
@@ -282,7 +282,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-f16.gguf",
@@ -354,7 +354,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "cuda_min_compute_capability": [
         8,
@@ -430,7 +430,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "cuda_min_compute_capability": [
         8,
@@ -506,7 +506,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q8_0.gguf",
@@ -578,7 +578,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q6_k.gguf",
@@ -650,7 +650,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_k.gguf",
@@ -722,7 +722,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_1.gguf",
@@ -794,7 +794,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_0.gguf",
@@ -866,7 +866,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_k.gguf",
@@ -938,7 +938,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_1.gguf",
@@ -1010,7 +1010,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_0.gguf",
@@ -1082,7 +1082,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q3_k.gguf",
@@ -1154,7 +1154,7 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
-        ]
+        , "windows"]
       },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q2_k.gguf",
