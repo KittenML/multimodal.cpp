@@ -13,6 +13,7 @@
 //   "voice_cache_voices": 0
 //   "inference_only": true      KT2N_CFG_INFERENCE_ONLY (no clone builds)
 //   "threads_text": 0
+//   "threads": 0                CPU and Metal builds: threads for the models (0 = half of the logical CPUs)
 //   "verify_sha256": true       check every bundle file's SHA-256 against config.json before create
 #include <algorithm>
 #include <atomic>
@@ -430,8 +431,15 @@ class Kitten2Plugin final : public vc::ModelPlugin {
   uint32_t caps() const override { return MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_TEXT_SESSIONS; }
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
+#if defined(MM_KITTEN2_GGML)
+    const bool cpu = ctx.device_kind == MM_DEVICE_CPU;
+    if (!cpu && ctx.device_kind != MM_DEVICE_METAL)
+      return Status::Error(MM_ERR_UNSUPPORTED, "this kitten2 build runs on the CPU or Metal");
+#else
+    const bool cpu = false;
     if (ctx.device_kind != MM_DEVICE_CUDA && ctx.device_kind != MM_DEVICE_HIP)
-      return Status::Error(MM_ERR_UNSUPPORTED, "kitten2 runs on CUDA or HIP devices only");
+      return Status::Error(MM_ERR_UNSUPPORTED, "this kitten2 build runs on CUDA or HIP devices");
+#endif
     if (!ctx.desc->pack || !*ctx.desc->pack)
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "kitten2 needs desc.pack = a prepared bundle directory", "pack");
     vc::json::Value opt;
@@ -463,7 +471,7 @@ class Kitten2Plugin final : public vc::ModelPlugin {
     if (ctx.engine_flags & MM_CFG_TIMELINE_ALLOWED) c.flags |= KT2N_CFG_TIMELINE_ALLOWED;
     if (ctx.engine_flags & MM_CFG_NO_GRAPHS) c.flags |= KT2N_CFG_NO_GRAPHS;
     if (ctx.engine_flags & MM_CFG_SPIN_KEEPWARM) c.flags |= KT2N_CFG_SPIN_KEEPWARM;
-    c.device = ctx.device;
+    c.device = cpu ? -1 : ctx.device;
     c.max_streams = max_streams;
     c.lm_file = bundle.model.c_str();
     c.s3gen_file = bundle.decoder.c_str();
@@ -472,6 +480,7 @@ class Kitten2Plugin final : public vc::ModelPlugin {
     c.text_data_dir = bundle.text_data.c_str();
     if (!inference_only && !bundle.voice_build_dir.empty()) c.voice_build_dir = bundle.voice_build_dir.c_str();
     c.threads_text = int32_t(opt.number_or("threads_text", 0));
+    c.threads_compute = int32_t(opt.number_or("threads", 0));
     c.voice_cache_mode = cache == "all" ? KT2N_VOICE_CACHE_ALL : cache == "none" ? KT2N_VOICE_CACHE_NONE
                                                                                  : KT2N_VOICE_CACHE_LRU;
     c.voice_cache_max_voices = cache == "lru" && cache_voices == 0 ? std::max(1, max_streams) : cache_voices;
