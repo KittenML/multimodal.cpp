@@ -62,12 +62,14 @@ class ZImageBackend final : public Backend {
         return invalid(key, "Z-Image does not accept this setting");
       }
     }
+    // The publisher's cfg_normalization is a boolean, and its code reads true as a factor of 1.
+    if (auto& factor = settings.at("cfg_normalization"); factor.is_boolean()) factor = factor.get<bool>() ? 1.0 : 0.0;
     if (auto error = validate(settings)) return error;
     if (!request.reference.empty() || !request.image_references.empty())
       return invalid("image", "Z-Image Turbo is a text-to-image model and takes no reference pictures");
     return queue_.submit(request.deadline_ns, std::move(sink),
-                         [this, prompt = std::move(request.prompt), settings = std::move(settings)] {
-                           return generate(prompt, settings);
+                         [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings)]() mutable {
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings); });
                          }, handle);
   }
 

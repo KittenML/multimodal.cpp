@@ -28,9 +28,10 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 | `size`, `width`, `height` | 1024 | 64 to 2048, multiples of 16 |
 | `steps` | 9 | denoising steps |
 | `seed` | 42 | same seed, same picture (not the same noise as PyTorch); -1 draws one |
+| `n` (`-n`) | 1 | up to ten pictures of one prompt, each with the next seed |
 | `guidance_scale` | 0 | Turbo is distilled for 0; above 0 runs classifier-free guidance |
 | `negative_prompt` | empty | used with guidance |
-| `cfg_normalization`, `cfg_truncation` | 0, 1 | the publisher's guidance controls |
+| `cfg_normalization`, `cfg_truncation` | 0, 1 | the publisher's guidance controls; `cfg_normalization` also takes true (1) or false (0) over HTTP |
 | `max_sequence_length` | 512 | prompt tokens kept |
 | `sigmas` | unset | custom noise levels before the schedule shift |
 | `publisher_precision` | false | compute at the precision of the publisher's code (below) |
