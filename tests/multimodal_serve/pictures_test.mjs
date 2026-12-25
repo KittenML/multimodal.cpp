@@ -79,11 +79,13 @@ assert.match(stage.innerHTML, /Waiting for the video to finish/);
 
 // "Cancel all" ends the pictures that wait and leaves the video that runs: it belongs to the other screen.
 globalThis.drop = take => { S.takes = S.takes.filter(t => t !== take); };
-globalThis.giveBack = () => {};
-element.value = "a kite";
+const back = [];
+globalThis.giveBack = (_, text) => back.push(text);
+element.value = "a boat";
 await create();
 assert.equal(element.textContent, "Cancel all 2");
 assert.equal(element.hidden, false);
 cancelAll();
+assert.equal(back[0], "a boat");
 assert.deepEqual(S.takes.map(t => t.kind), ["video"]);
 assert.equal(element.hidden, true);

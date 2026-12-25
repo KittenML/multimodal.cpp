@@ -280,7 +280,8 @@ function drawQueue() {
   button.textContent = `Cancel all ${n}`;
 }
 export function cancelAll() {
-  for (const take of queue.filter(take => take.kind === S.kind)) usePicture(take, "cancel"); // first, so that none of them starts
+  // The waiting ones first, so that none of them starts, the newest of them first, so that its words are the ones given back.
+  for (const take of queue.filter(take => take.kind === S.kind).reverse()) usePicture(take, "cancel");
   if (now?.take.kind === S.kind) usePicture(now.take, "cancel");
 }
 export function retile(take) {
