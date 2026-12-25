@@ -431,6 +431,11 @@ class EdgeVideoBackend final : public Backend {
       const double needed = settings.at("num_frames").get<double>() / settings.at("fps").get<double>();
       if (audio.pcm.size() / audio.channels < static_cast<size_t>(std::ceil(needed * audio.rate)))
         return invalid_setting("audio_reference", "the audio after audio_start_time must cover the whole clip");
+      if (!std::all_of(audio.pcm.begin(), audio.pcm.end(), [](float sample) { return std::isfinite(sample); }))
+        return invalid_setting("audio_reference", "the audio has samples that are not finite numbers");
+      // The engine encodes the clip's length of audio at 16 kHz and needs more than 512 samples of it.
+      if (std::ceil(std::llround(needed * audio.rate) * 16000.0 / audio.rate) <= 512)
+        return invalid_setting("num_frames", "audio guidance needs a clip longer than 32 ms: more frames or a lower fps");
     }
     return worker_.submit(args.deadline_ns, std::move(sink),
                           [this, prompt = std::move(args.prompt), settings = std::move(settings),

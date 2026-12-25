@@ -79,7 +79,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Audio guidance
 
-Use ROCm for audio guidance. CUDA audio guidance failed validation. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
+For `ltx-2.5`, use ROCm for audio guidance: its CUDA audio guidance failed validation. `ltx-2.5-distilled` takes audio on NVIDIA cards ([below](#fast-version-distilled)). Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --device rocm:0 --set audio_start_time=0.25 --in audio=beat.wav -o audio-guided.mp4
@@ -139,7 +139,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < 
   | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
 ```
 
-Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added.
+Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried on a 48 GB card under Linux. The Windows package has it too, but it has not been run on Windows, and it has not been tried on a 24 GB card.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o fast-audio.mp4
