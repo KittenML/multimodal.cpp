@@ -727,9 +727,9 @@ std::string Model::piece(int token) const {
 
 void Model::encode(std::span<const Audio> audio) {
   Impl& p = *p_;
-  // On a CPU ggml's attention runs other code, which rounds differently, below 64 states than from 64 on, and below 64
-  // the result also depends on the padded length. So a recording under 0.965 s is encoded only beside recordings that
-  // are padded as it is alone (16, 32 or 48 states); padding it to 64 instead doubled the time of a 0.3 s recording.
+  // On a CPU ggml's attention runs other code, which rounds differently, below 64 states than from 64 on. So a
+  // recording under 0.965 s is encoded only beside recordings that are padded as it is alone (16, 32 or 48 states);
+  // padding it to 64 instead doubled the time of a 0.3 s recording and changed some words of single requests.
   if (!p.gpu && audio.size() > 1) {
     const auto padding = [](const Audio& a) { return std::min(round_up(static_cast<int>((a.count / kFrame + 3) / 4), 16), 64); };
     std::vector<Audio> alike, others;

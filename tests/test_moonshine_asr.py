@@ -141,7 +141,7 @@ def main():
 
     assert ask(audio) == TEXT[args.model], ask(audio)
     assert ask(audio, stream=True) == TEXT[args.model]
-    # 0.8 s is shorter than the CPU encoder's least padding, 150 s is more than one part
+    # on a CPU 0.8 s is encoded apart from the longer ones, 150 s is more than one part
     clips = {n: resized(audio, n) for n in (0.05, 0.8, 3, 11, 25, 150)}
     alone = {n: ask(clip) for n, clip in clips.items()}
     with ThreadPoolExecutor(16) as pool:
