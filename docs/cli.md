@@ -137,7 +137,7 @@ The words are still the speech model's. The [diarization model](models/nemotron-
 
 ## Your microphone
 
-`multimodal listen` writes down what you say as you speak. It works on Linux and macOS; on Windows and Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+`multimodal listen` writes down what you say as you speak. It works on Linux, macOS and Windows; on Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
 
 ```sh
 multimodal listen whisper-turbo
@@ -146,7 +146,7 @@ multimodal listen whisper-turbo --language de > notes.txt
 
 Each pause ends a line. In a terminal, models that write as you speak also show the words while you say them. With a redirect, the file gets the finished lines.
 
-The default microphone is used. `multimodal listen --list-mics` lists the others, and `--mic NAME` chooses one. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone.
+The default microphone is used. `multimodal listen --list-mics` lists the microphones, and `--mic` takes a name from that list; on macOS and Windows it also takes the number in front of the name. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone. If Windows does not open it, turn on microphone access, also for desktop apps, in Settings under Privacy & security, Microphone.
 
 `--set`, `--language` and `--device` work as with `run`. `--set vad=false` does not split at pauses and writes the text in long parts. `--json` prints every event of the [live transcription](server.md#websocket-speech-and-live-transcription) as a line of JSON, with the start and end of each turn.
 

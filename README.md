@@ -41,7 +41,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - **Pipe text in:** `echo "Hello" | multimodal run kokoro -o hello.wav`
 
 **Transcription**
-- **Live**, from your microphone (`multimodal listen`, Linux and macOS), over WebSocket or as an [OpenAI Realtime session](docs/server.md#openai-realtime-transcription).
+- **Live**, from your microphone (`multimodal listen`, Linux, macOS and Windows), over WebSocket or as an [OpenAI Realtime session](docs/server.md#openai-realtime-transcription).
 - **Audio and video files**, several at once, with SRT or WebVTT subtitles from models that give times.
 - **Skip silence and noise** with `--set vad=true`.
 
