@@ -85,7 +85,8 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
 #ifndef __HIP__
         // The kernels need 8.0. Add a version here once tests/kernel_test.cu and a clip pass on such a card.
         const int version = major * 10 + minor;
-        if (version != 89 && version != 120 && version != (is_kquant(d->m->type()) ? 86 : 90))
+        const bool k = is_kquant(d->m->type());
+        if (version != 86 && version != 89 && version != 120 && (k || (version != 80 && version != 90)))
             throw std::runtime_error(std::string("not tested with ") + ggml_type_name((ggml_type)d->m->type()) +
                                      " weights on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
