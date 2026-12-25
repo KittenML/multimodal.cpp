@@ -90,6 +90,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
             # Linux ships that model.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
+    if variables["backend"] == "metal":
+        # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+        patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
     flags = [expand(flag, variables) for flag in profile]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (

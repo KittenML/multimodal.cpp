@@ -79,6 +79,11 @@ for patch in "${patches[@]}"; do
   git -C "$llama" apply --check "$patch"
   git -C "$llama" apply "$patch"
 done
+if [[ $backend == metal || $backend == ios ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+  git -C "$llama" apply -C2 --directory=ggml "$root/ggml_metal_report_failure.patch"
+  git -C "$llama" apply "$engine/llama-metal-report-failure.patch"
+fi
 
 mkdir -p "$destination"
 prefix=$(cd "$destination" && pwd)

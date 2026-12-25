@@ -448,6 +448,10 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
     git -C "$source_dir/third_party/ggml" apply --check "$tools/$patch"
     git -C "$source_dir/third_party/ggml" apply "$tools/$patch"
 done
+if [[ $gpu == metal || $gpu == ios ]]; then
+    # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+    git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"
+fi
 
 build="$source_dir/build"
 if [[ $gpu == ios ]]; then
