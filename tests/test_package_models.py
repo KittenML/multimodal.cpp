@@ -489,7 +489,6 @@ GAPS = {
     ("android-arm64", "flux-2-klein-4b", "q3_k"),
     ("android-arm64", "flux-2-klein-4b", "q2_k"),
 
-    ("android-arm64", "kitten-tts-2-gguf", "ternary"),
 
     ("android-arm64", "kyutai", "bf16"),
 

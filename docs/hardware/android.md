@@ -126,6 +126,7 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | Chatterbox Turbo | tts (q4_k) | 8.7 s | 14.1 s | 11.9 s | 18.3 s | 50.1 s |
 | Drama3 Small | tts (iq3_xxs) | — | — | — | × | × |
 | KittenTTS 2 GGUF | tts (q8_0) | — | — | — | 396.1 s | — |
+| KittenTTS 2 GGUF | tts (ternary) | 10.6 s | 14.4 s | 10.2 s | 21.1 s | 40.8 s |
 | KittenTTS 2 Mini | tts (int4) | — | — | — | 6.3 s | — |
 | KittenTTS 2 Nano | tts (int4) | — | — | — | 2.2 s | — |
 | KittenTTS 2 Pico | tts (int4) | — | — | — | 1.7 s | — |
@@ -142,6 +143,13 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | Qwen Image 2.1 | t2i (q4_k) | × | × | × | × | × |
 | LTX-2.5 | t2v (q4_k) | × | × | × | × | × |
 | Wan2.2 TI2V-5B | t2v (q4_k) | 683.4 s | — | — | — | — |
+
+`kitten-tts-2-gguf:ternary` streams on a phone, but none of these phones keeps up reliably, so playback pauses. Making 11 seconds of speech with a running `multimodal serve`:
+
+| | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
+|---|---|---|---|---|---|
+| Time to first audio | 0.6 to 1.1 s | 1.3 s | 0.9 s | 1.5 s | 3.8 s |
+| Time to finish | 9 to 14 s | 17 s | 13 s | 23 s | 47 s |
 
 ## Benchmarks
 
