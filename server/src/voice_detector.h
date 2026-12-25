@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vc/split_audio.h"
@@ -27,11 +28,14 @@ class VoiceDetector {
     std::array<float, 128> hidden{}, cell{};
   };
   // How likely it is that somebody speaks in the next window.
-  float probability(State& state, std::span<const float, kWindow> window) const;
+  float probability(State& state, std::span<const float, kWindow> window, float limit = 8) const;
 
   // The stretches of a recording with speech, each with a margin. A pause has to last two seconds to end one.
   // `pauses` gets all the stretches without a voice, however short.
   std::vector<AudioPiece> speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses = nullptr) const;
+
+  // The stretches with speech as speech_timestamps gives them, with the samples multiplied by `gain` first.
+  std::vector<std::pair<double, double>> timestamps(std::span<const float> pcm, float gain = 1) const;
 
  private:
   struct Layer {
@@ -39,6 +43,11 @@ class VoiceDetector {
   };
   Layer basis_, convs_[4], input_, hidden_, output_;
 };
+
+// Silero's get_speech_timestamps with its default settings, on one probability for each window of `samples` samples
+// of 16 kHz audio: the start and end of each stretch with speech, in seconds rounded to 0.1. This is what WeSpeaker's
+// own code cuts for --vad and for diarization.
+std::vector<std::pair<double, double>> speech_timestamps(std::span<const float> probabilities, size_t samples);
 
 // Follows a recording or live session, window by window, and says where a stretch of speech begins and ends.
 class SpeechFinder {
