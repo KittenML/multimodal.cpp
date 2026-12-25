@@ -1,9 +1,9 @@
 diff --git a/src/ggml-metal/ggml-metal.cpp b/src/ggml-metal/ggml-metal.cpp
-index 9bed642..ab69d2e 100644
+index bceb40b..dddeb97 100644
 --- a/src/ggml-metal/ggml-metal.cpp
 +++ b/src/ggml-metal/ggml-metal.cpp
-@@ -1012,7 +1012,18 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
-     ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
+@@ -1016,7 +1016,18 @@ static enum ggml_status ggml_backend_metal_take_failure(ggml_backend_t backend)
+     return ggml_metal_take_failure(backend ? (ggml_metal_t) backend->context : nullptr) ? GGML_STATUS_FAILED : GGML_STATUS_SUCCESS;
  }
  
 +// GPU-private buffer type of a device, whatever the shared-buffer default: for data the CPU never reads back
@@ -18,6 +18,6 @@ index 9bed642..ab69d2e 100644
 +    if (strcmp(name, "ggml_backend_metal_dev_private_buffer_type") == 0) {
 +        return (void *)ggml_backend_metal_dev_private_buffer_type;
 +    }
-     if (strcmp(name, "ggml_backend_get_features") == 0) {
-         return (void *)ggml_backend_metal_get_features;
+     if (strcmp(name, "ggml_backend_take_failure") == 0) {
+         return (void *)ggml_backend_metal_take_failure;
      }

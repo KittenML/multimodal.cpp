@@ -1477,14 +1477,20 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
   }
   ggml_backend_tensor_set(graph.audio, features.data(), 0, features.size() * sizeof(float));
   encoder_run_.start(graph.build.graph);
+  bool encoded = true;
   {
-    struct Finish {
+    struct Finish {  // also when while_running throws, so that the next graph does not report this one's failure
       Executor& run;
-      ~Finish() { run.finish(); }
-    } encoded{encoder_run_};
+      ggml_backend_t accelerator;
+      bool& encoded;
+      ~Finish() {
+        run.finish();
+        encoded = !accelerator || vc::ggml_finish(accelerator);
+      }
+    } finish{encoder_run_, accelerator_.get(), encoded};
     if (while_running) while_running();
   }
-  if (accelerator_ && !vc::ggml_finish(accelerator_.get())) throw std::runtime_error("Cohere encoder execution failed");
+  if (!encoded) throw std::runtime_error("Cohere encoder execution failed");
   if (timing) read_timing(graph.heads, *timing);
 }
 
