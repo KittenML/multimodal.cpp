@@ -48,8 +48,12 @@ struct Engine {
   float *fcw[2] = {nullptr, nullptr}, *fcb[2] = {nullptr, nullptr};
   int fcn[2] = {0, 0};
   std::map<std::string, AdaIN> ada;
-  char* arena = nullptr;
-  size_t arena_size = 0, arena_top = 0, arena_hw = 0;  // arena_hw: high-water mark since load (bytes)
+  // Activation arena: a bump allocator over a list of device blocks. arena_top counts through the blocks in order; a
+  // block is added only when an allocation does not fit in the ones held, so nothing in use ever moves. arena_peak
+  // leaves out the block tails skipped that way (gap): it is what one block would need.
+  struct Block { char* p; size_t size, gap; };
+  std::vector<Block> blocks;
+  size_t arena_top = 0, arena_peak = 0;
   int microbatch = 8;
   int prof = 0;  // KK_PROFILE: 1 = keep stage timings (kk_last_profile), 2 = also print them
   std::string last_prof;
@@ -60,7 +64,7 @@ struct Engine {
     for (auto& kv : WT) (void)hipFree(kv.second);
     for (auto& kv : WTT) (void)hipFree(kv.second);
     for (int s = 0; s < 2; ++s) { if (fcw[s]) (void)hipFree(fcw[s]); if (fcb[s]) (void)hipFree(fcb[s]); }
-    if (arena) (void)hipFree(arena);
+    free_blocks();
     if (wdev) (void)hipFree(wdev);
     if (stage) (void)hipHostFree(stage);
     if (blas) kk_blas_destroy(blas);
@@ -78,12 +82,42 @@ struct Engine {
   }
   const std::vector<int64_t>& shape(const std::string& k) { return W.at(k).first; }
 
+  void add_block(size_t bytes) {
+    constexpr size_t step = size_t{32} << 20;
+    const size_t size = (bytes + step - 1) & ~(step - 1);
+    char* p = nullptr;
+    HC(hipMalloc(&p, size));
+    blocks.push_back({p, size, 0});
+  }
+  void free_blocks() {
+    for (auto& k : blocks) (void)hipFree(k.p);
+    blocks.clear();
+  }
+
   void* alloc(size_t bytes, bool zero = true) {
-    size_t b = (bytes + 255) & ~size_t(255);
-    if (arena_top + b > arena_size) throw std::runtime_error("arena exhausted (" + std::to_string((arena_top + b) >> 20) + " MiB)");
-    void* p = arena + arena_top;
+    const size_t b = (bytes + 255) & ~size_t(255);
+    size_t base = 0, gaps = 0, i = 0;  // block i covers [base, base + its size) of arena_top's range
+    for (;;) {
+      if (i == blocks.size()) add_block(b);
+      const size_t end = base + blocks[i].size;
+      if (arena_top + b <= end) break;
+      if (arena_top <= base) {  // too small and nothing live in it: give it back, not hold it beside a larger one
+        HC(hipStreamSynchronize(st));
+        HC(hipFree(blocks[i].p));
+        blocks.erase(blocks.begin() + i);
+        continue;
+      }
+      if (arena_top < end) {  // does not fit: skip the rest of this block
+        blocks[i].gap = end - arena_top;
+        arena_top = end;
+      }
+      base = end;
+      gaps += blocks[i++].gap;
+    }
+    blocks[i].gap = 0;
+    void* p = blocks[i].p + (arena_top - base);
     arena_top += b;
-    if (arena_top > arena_hw) arena_hw = arena_top;
+    arena_peak = std::max(arena_peak, arena_top - gaps);
     if (zero) HC(hipMemsetAsync(p, 0, b, st));
     return p;
   }
@@ -471,8 +505,7 @@ struct Engine {
     HC(hipMemcpyToSymbol(HIP_SYMBOL(kk_sin20), s_, sizeof(s_)));
     HC(hipMemcpyToSymbol(HIP_SYMBOL(kk_hann20), hw20, sizeof(hw20)));
     HC(hipHostMalloc(&stage, stage_size));
-    arena_size = arena_mb << 20;
-    HC(hipMalloc(&arena, arena_size));
+    add_block(arena_mb << 20);
     HC(hipStreamCreate(&st));
     BC(kk_blas_create(&blas, st));
     HC(hipEventCreate(&ev0));
@@ -533,6 +566,9 @@ struct Engine {
     toc("style_fc");
     // ---- PL-BERT ----
     int TR = dt.rows;
+    float* x640 = falloc((size_t)TR * 640, false);  // these two are all that stage B reads of what follows
+    float* te = falloc((size_t)TR * 512, false);
+    const size_t markA = arena_top;
     float* e128 = falloc((size_t)TR * 128, false);
     k_bert_embed<<<TR, 128, 0, st>>>(d_tok, dt.rmap, w("bert.wemb"), w("bert.pemb"), w("bert.temb"), w("bert.eln.g"), w("bert.eln.b"), e128);
     float* hb = falloc((size_t)TR * 768, false);
@@ -556,13 +592,13 @@ struct Engine {
       k_layernorm<<<TR, 256, 0, st>>>(fo, 768, w("bert.ffo.b"), ao, 768, w("bert.fln.g"), w("bert.fln.b"), 1e-12f, ACT_NONE, 0.f, hb, 768, 768, dt.rmap);
     }
     // bert_encoder -> d_en, concat predictor style -> x0 (T x 640)
-    float* x640 = falloc((size_t)TR * 640, false);
     gemm(hb, 768, w("benc.w"), 768, 512, x640, 640, TR);
     k_bias_style<<<TR, 256, 0, st>>>(x640, w("benc.b"), d_sp, 128, dt.rmap);
     dumpd("bert", hb, 768, 768, dt);
     dumpd("d_en", x640, 640, 640, dt);
     toc("bert");
     // ---- DurationEncoder: 3 x (biLSTM -> AdaLayerNorm + style) ----
+    arena_top = markA;
     float* h512 = falloc((size_t)TR * 512);
     for (int i = 0; i < 3; ++i) {
       lstm("pred.te.lstm" + std::to_string(i), x640, 640, 640, dt, h512, 512);
@@ -576,7 +612,6 @@ struct Engine {
     int* d_dur = (int*)alloc((size_t)TR * sizeof(int), false);
     k_duration<<<(TR + 255) / 256, 256, 0, st>>>(proj, w("pred.dur.b"), d_spd, d_dur, dt.rmap, TR);
     // text encoder (token level)
-    float* te = falloc((size_t)TR * 512, false);
     {
       size_t mark = arena_top;
       float* a = falloc((size_t)TR * 512, false);
@@ -607,14 +642,16 @@ struct Engine {
       for (int t = 0; t < R[i].ntok; ++t) F[i] += dur[dt.start[i] + t];
     frames = F;
     audio.assign(n, {});
-    size_t markA = arena_top;
     long long noise_off = 0;
     // ---- stage B in micro-batches ----
-    for (int b0 = 0; b0 < n; b0 += microbatch) {
+    // Its memory grows with the frames of a batch. Long texts gain nothing from more than a minute of audio at once.
+    constexpr int kFrames = 2400;
+    for (int b0 = 0, m; b0 < n; b0 += m) {
+      m = 1;
+      for (int f = F[b0]; b0 + m < n && m < microbatch && (f += F[b0 + m]) <= kFrames;) ++m;
       arena_top = markA;
       HC(hipStreamSynchronize(st));
       stage_top = 0;
-      int m = std::min(microbatch, n - b0);
       std::vector<int> lF(m), l2F(m), lG1(m), lG2(m), lS(m);
       for (int i = 0; i < m; ++i) {
         int f = F[b0 + i];
@@ -629,6 +666,16 @@ struct Engine {
           for (int k = 0; k < dur[ts + t]; ++k) f2t[r++] = ts + t;
       }
       int* d_f2t = upload(f2t);
+      std::vector<int> pst(m), sst(m);
+      int ptot = 0, stot = 0;
+      for (int i = 0; i < m; ++i) { pst[i] = ptot; ptot += l2F[i]; sst[i] = stot; stot += lS[i]; }
+      int* d_sst = upload(sst);
+      int* d_slen = upload(lS);
+      // The generator reads only xg, har22 and what is allocated before them. Everything after `keep` is released before
+      // it runs (one stream runs the kernels in order, so the reuse is safe).
+      float* xg = falloc((size_t)d2F.rows * 512, false);
+      float* har22 = falloc((size_t)dG2.rows * 22, false);
+      const size_t keep = arena_top;
       // sub-batch style rows: gb rows offset by b0
       const float* gbm[2] = {gb[0] + (size_t)b0 * ldgb[0], gb[1] + (size_t)b0 * ldgb[1]};
       // ---- F0Ntrain ----
@@ -677,18 +724,12 @@ struct Engine {
         resblk1d("dec.dec" + std::to_string(i), cat, 1090, 1090, 1024, false, dF, dF, x1024, gbm, ldgb);
       }
       k_copy_cols<<<nblk((size_t)dF.rows * 1024), 256, 0, st>>>(cat, 1090, 0, x1024, 1024, 0, 1024, dF.rows);
-      float* xg = falloc((size_t)d2F.rows * 512, false);
       resblk1d("dec.dec3", cat, 1090, 1090, 512, true, dF, d2F, xg, gbm, ldgb);
       dumpd("dec_enc", x1024, 1024, 1024, dF);
       dumpd("dec_out", xg, 512, 512, d2F);
       toc("decoder");
       // ---- generator source ----
-      std::vector<int> pst(m), sst(m);
-      int ptot = 0, stot = 0;
-      for (int i = 0; i < m; ++i) { pst[i] = ptot; ptot += l2F[i]; sst[i] = stot; stot += lS[i]; }
       int* d_pst = upload(pst);
-      int* d_sst = upload(sst);
-      int* d_slen = upload(lS);
       float* P = falloc((size_t)ptot * 9, false);
       k_src_phase<<<m, 32, 0, st>>>(f0n, 2, d2F.d_start, d2F.d_len, P, d_pst);
       std::vector<unsigned long long> seeds(m);
@@ -714,7 +755,6 @@ struct Engine {
       for (int v : lS) maxS = std::max(maxS, v);
       k_source<<<dim3((maxS + 255) / 256, m), 256, 0, st>>>(f0n, 2, d2F.d_start, d2F.d_len, P, d_pst, d_sst, d_slen, m, d_seeds, d_ext,
                                                             d_eoff, w("gen.src.w"), w("gen.src.b"), har);
-      float* har22 = falloc((size_t)dG2.rows * 22, false);
       k_stft<<<(dG2.rows + 255) / 256, 256, 0, st>>>(har, d_sst, d_slen, har22, dG2.rows, dG2.rmap);
       if (b0 == 0 && getenv("KK_HAR_INJECT")) {  // debug: replace segment 0's harmonic source with a reference file
         std::vector<float> hh(lS[0]);
@@ -728,6 +768,9 @@ struct Engine {
       dumpd("har22", har22, 22, 22, dG2);
       toc("gen_source");
       // ---- generator stage 1 (256 ch, 20F) ----
+      arena_top = keep;
+      float* xs = falloc((size_t)dG1.rows * 256, false);
+      const size_t stage2 = arena_top;
       k_scale_act<<<nblk((size_t)d2F.rows * 512), 256, 0, st>>>(xg, 512, d2F.rows, 1.f, ACT_LEAKY, 0.1f, d2F.rmap);
       float* col = falloc((size_t)dG1.rows * 264, false);
       k_im2col_nc0<<<nblk((size_t)dG1.rows * 264), 256, 0, st>>>(har22, dG2.d_start, dG2.d_len, col, dG1.rows, dG1.rmap);
@@ -741,7 +784,6 @@ struct Engine {
       float* x1 = falloc((size_t)dG1.rows * 256, false);
       k_convT_gather<<<nblk((size_t)dG1.rows * 256), 256, 0, st>>>(Y, d2F.d_start, d2F.d_len, 20, 10, 5, 256, w("gen.ups0.b"), xsrc, 0, x1,
                                                                     dG1.rows, dG1.rmap);
-      float* xs = falloc((size_t)dG1.rows * 256, false);
       float* rbo = falloc((size_t)dG1.rows * 256, false);
       for (int j = 0; j < 3; ++j) {
         adainres1("gen.rb" + std::to_string(j), x1, 256, dG1, rbo, gbm, ldgb);
@@ -753,6 +795,9 @@ struct Engine {
       dumpd("stage1", xs, 256, 256, dG1);
       toc("gen_stage1");
       // ---- generator stage 2 (128 ch, 120F+1) ----
+      arena_top = stage2;  // it reads xs and har22
+      float* x2 = falloc((size_t)dG2.rows * 128, false);
+      const size_t resblocks = arena_top;
       float* xs1 = falloc((size_t)dG2.rows * 128, false);
       gemm(har22, 22, w("gen.nc1.w"), 22, 128, xs1, 128, dG2.rows);
       epilogue(xs1, 128, 128, dG2, w("gen.nc1.b"), nullptr, 0, 1.f);
@@ -760,9 +805,9 @@ struct Engine {
       adainres1("gen.nres1", xs1, 128, dG2, xsrc2, gbm, ldgb);
       float* Y2 = falloc((size_t)dG1.rows * 12 * 128, false);
       gemm(xs, 256, w("gen.ups1.w"), 256, 12 * 128, Y2, 12 * 128, dG1.rows);
-      float* x2 = falloc((size_t)dG2.rows * 128, false);
       k_convT_gather<<<nblk((size_t)dG2.rows * 128), 256, 0, st>>>(Y2, dG1.d_start, dG1.d_len, 12, 6, 3, 128, w("gen.ups1.b"), xsrc2, 1, x2,
                                                                     dG2.rows, dG2.rmap);
+      arena_top = resblocks;  // they read x2
       float* xs2 = falloc((size_t)dG2.rows * 128, false);
       float* rbo2 = falloc((size_t)dG2.rows * 128, false);
       for (int j = 0; j < 3; ++j) {
@@ -792,6 +837,15 @@ struct Engine {
         }
     }
     HC(hipStreamSynchronize(st));
+    // The arena grew: one block of the high-water size replaces the list, now so that no idle engine holds the pieces.
+    if (blocks.size() > 1) {
+      free_blocks();
+      try {
+        add_block(arena_peak);
+      } catch (const std::runtime_error&) {
+        // no room any more: the audio is complete, and the next batch grows the arena again
+      }
+    }
     if (prof) {
       std::string o = "n=" + std::to_string(n);
       char b[64];
@@ -799,7 +853,7 @@ struct Engine {
         snprintf(b, sizeof b, " %s=%.2f", t.first.c_str(), t.second);
         o += b;
       }
-      snprintf(b, sizeof b, " arena_peak_mb=%zu", arena_hw >> 20);
+      snprintf(b, sizeof b, " arena_peak_mb=%zu", arena_peak >> 20);
       o += b;
       last_prof = o;
       if (prof > 1) fprintf(stderr, "[kk] %s\n", o.c_str());
@@ -817,7 +871,7 @@ kk_engine* kk_create(const char* weights, int device, int arena_mb) {
   try {
     HC(hipSetDevice(device));
     auto e = std::make_unique<Engine>();
-    e->load(weights, arena_mb > 0 ? (size_t)arena_mb : 6144);
+    e->load(weights, arena_mb > 0 ? (size_t)arena_mb : 64);
     return reinterpret_cast<kk_engine*>(e.release());
   } catch (std::exception& ex) {
     g_err = ex.what();
@@ -826,25 +880,6 @@ kk_engine* kk_create(const char* weights, int device, int arena_mb) {
 }
 
 const char* kk_last_error() { return g_err.c_str(); }
-
-// Replaces the activation arena with a larger one (mb MiB); no-op when it is already that large.
-int kk_grow_arena(kk_engine* h, int mb) {
-  try {
-    Engine* e = (Engine*)h;
-    const size_t want = (size_t)mb << 20;
-    if (want <= e->arena_size) return 0;
-    HC(hipStreamSynchronize(e->st));
-    HC(hipFree(e->arena));
-    e->arena = nullptr;
-    e->arena_size = 0;
-    HC(hipMalloc(&e->arena, want));
-    e->arena_size = want;
-    return 0;
-  } catch (std::exception& ex) {
-    g_err = ex.what();
-    return -1;
-  }
-}
 
 void kk_set_microbatch(kk_engine* h, int mb) { ((Engine*)h)->microbatch = std::max(1, mb); }
 
