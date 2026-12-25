@@ -13,7 +13,7 @@ let now = null; // the one the model is working on
 addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
 
 // Size and length
-const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
+const ORDER = ["image", "mask", "end_image", "audio"]; // the server lists them by name
 const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
 const isSound = input => input.types.includes("wav");
 // A very wide or tall picture is clamped to the longest side, which loses area. While its size stands, the area is the one before.

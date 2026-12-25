@@ -32,7 +32,7 @@ inline std::vector<uint8_t> repaint_fitted(const QwenImage21Reference& picture, 
 // the OpenAI API does, with its transparent pixels; one without, as diffusers does, with its light pixels.
 inline QwenImage21Reference repaint_marks(QwenImage21Reference mask) {
   bool transparency = false;
-  for (size_t i = 3; i < mask.rgba.size() && !transparency; i += 4) transparency = mask.rgba[i] != 255;
+  for (size_t i = 3; i < mask.rgba.size() && !transparency; i += 4) transparency = mask.rgba[i] < 128;
   for (size_t i = 0; i < mask.rgba.size(); i += 4) {
     auto* p = &mask.rgba[i];
     // PIL's luma, the "L" mode diffusers converts a mask to.

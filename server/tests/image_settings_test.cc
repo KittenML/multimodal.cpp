@@ -56,8 +56,8 @@ int main() {
   check(minimax_h3_canvas(768, 4096, 4194304) == Canvas{896, 4736}, "MiniMax-H3: 4096x768 grows past 4096 a side");
   check(minimax_h3_canvas(768, 4096, 1048576) == Canvas{768, 4096}, "MiniMax-H3: a smaller area leaves 4096x768 alone");
   check(minimax_h3_canvas(77, 100, 1024) == Canvas{64, 96}, "MiniMax-H3: sides are multiples of 32");
-  check(z_image_first_step(9, 0.6f) == 3 && z_image_first_step(9, 1.0f) == 0 && z_image_first_step(9, 0.1f) == 8 &&
-            z_image_first_step(9, 0.0f) == 9,
+  check(z_image_first_step(9, 0.6) == 3 && z_image_first_step(9, 1.0) == 0 && z_image_first_step(9, 0.1) == 8 &&
+            z_image_first_step(9, 0.0) == 9 && z_image_first_step(10, 0.6) == 4 && z_image_first_step(50, 0.6) == 20,
         "a strength starts the schedule where the publisher's pipeline does");
   // Two pixels: opaque white, then black.
   const auto marks = [](std::vector<uint8_t> rgba) { return repaint_marks({{2, 1}, std::move(rgba)}).rgba; };
@@ -65,6 +65,8 @@ int main() {
         "a mask without transparency repaints its light pixels");
   check(marks({255, 255, 255, 255, 0, 0, 0, 0}) == std::vector<uint8_t>{0, 0, 0, 255, 255, 255, 255, 255},
         "a mask with transparency repaints its transparent pixels");
+  check(marks({255, 255, 255, 254, 0, 0, 0, 255}) == std::vector<uint8_t>{255, 255, 255, 255, 0, 0, 0, 255},
+        "an almost opaque pixel does not make a mask a transparency mask");
   // A 4x2 picture cut to a square keeps its middle two columns.
   std::vector<uint8_t> wide;
   for (int i = 0; i < 8; ++i) wide.insert(wide.end(), {uint8_t(i * 10), 0, 0, 7});

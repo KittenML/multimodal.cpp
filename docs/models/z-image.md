@@ -50,7 +50,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/edits \
 ```
 
 Over HTTP a request without a size keeps the picture's shape: its sides rounded down to multiples of 16, scaled down to
-at most 2048 a side and as many pixels as 2048x1536. 2048x1536 needs about 23 GiB of device memory.
+at most 2048 a side and as many pixels as 2048x1536. 2048x1536 needs about 23 GiB of device memory, so give a size on a smaller card or a CPU.
 `multimodal run` makes 1024x1024 unless `--size auto` is given. A picture of another shape than the size asked for is
 cropped around its centre.
 
