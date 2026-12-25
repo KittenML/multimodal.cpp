@@ -44,7 +44,7 @@
       "runner": "kitten2",
       "stream": true,
       "backends": ["cuda", "rocm"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": ["cuda", "rocm"],
       "cuda_min_compute_capability": [7, 5],
       "rocm_gfx": ["gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201"],
