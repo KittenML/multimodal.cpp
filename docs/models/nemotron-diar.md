@@ -105,6 +105,7 @@ The smaller precisions store only the matrix weights that way. On a CPU, `f32` m
 The [benchmarks](../benchmarks/nemotron-3-diarization.md) run against `multimodal serve` with its default settings, with the model name giving the precision:
 
 ```sh
+multimodal pull nemotron-3-diarization:bf16
 multimodal serve                       # on a CPU: taskset -c 0-7 multimodal serve --device cpu
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=nemotron-3-diarization:bf16 -F file=@meeting.wav -F response_format=verbose_json
