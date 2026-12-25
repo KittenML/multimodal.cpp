@@ -815,6 +815,18 @@ if(KITTEN_BUILD_C_LIBRARY)
         target_compile_definitions(ja_tool PRIVATE KT_JA_TOOL_API=1)
         target_link_libraries(ja_tool PRIVATE kitten_tts08)
     endif()
+    # The two x86 kernel copies must give the same bits (skipped, exit 77, on CPUs without AVX-512 VNNI). Not in the
+    # default build: cmake --build <dir> --target kt_x86_isa_test && ctest --test-dir <dir>
+    if(KT_X86_ISA_SOURCES AND NOT BUILD_SHARED_LIBS)
+        enable_testing()
+        add_executable(kt_x86_isa_test EXCLUDE_FROM_ALL src/backend/cpu/isa/x86_isa_test.cpp)
+        target_link_libraries(kt_x86_isa_test PRIVATE kitten_tts08)
+        if(ENABLE_OPENMP AND OpenMP_CXX_FOUND)
+            target_link_libraries(kt_x86_isa_test PRIVATE OpenMP::OpenMP_CXX)
+        endif()
+        add_test(NAME kt_x86_isa_test COMMAND kt_x86_isa_test)
+        set_tests_properties(kt_x86_isa_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    endif()
 endif()
 
 # ── Apple Accelerate route (optional) ─────────────────────────
