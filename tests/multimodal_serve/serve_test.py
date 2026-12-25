@@ -1406,6 +1406,33 @@ def long_paths(router):
     print("A path with a very long name is an unknown one")
 
 
+def deep_json(router):
+    # The JSON library copies and writes a value with one call a level. 64 levels are read, as in the engines.
+    def deep(levels, **fields):
+        """These fields and "x", which holds arrays, as JSON of so many levels."""
+        return json.dumps(fields)[:-1].encode() + b', "x": ' + b"[" * (levels - 1) + b"]" * (levels - 1) + b"}"
+
+    brackets = r'a "quote\\" and ' + "[{" * 100  # in text they are no levels
+    assert expect_ok(router.request(SPEECH, deep(64, model=VOICE, input=brackets)))["request"]["input"] == brackets
+    for levels in (65, 200000):
+        for path, fields in ((SPEECH, {"model": VOICE, "input": "hello"}), (IMAGES, {"model": "flux", "prompt": "kite"}),
+                             ("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}),
+                             ("/v1/models/unload", {"model": VOICE})):
+            assert "JSON" in expect_error(router.request(path, deep(levels, **fields)), 400)["message"], (path, levels)
+    # A form field that is no JSON is text, and the model refuses it.
+    field = lambda name, value: b'--b\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (name, value)
+    for levels, kind in ((64, list), (65, str)):
+        form = field(b"model", b"flux") + field(b"prompt", b"kite") + field(b"boxes", b"[" * levels + b"]" * levels)
+        sent = expect_ok(router.request(EDITS, form + b"--b--\r\n", "multipart/form-data; boundary=b"))["request"]["boxes"]
+        assert isinstance(sent, kind), (levels, sent)
+    for levels, kind in ((64, "speech.create"), (65, "error")):
+        with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+            ws_frame(stream)
+            ws_send(conn, 1, deep(levels, type="speech.create", input="hi", model=VOICE))
+            assert json.loads(ws_frame(stream)[1])["type"] == kind, levels
+    print("JSON of more than 64 levels is refused like invalid JSON")
+
+
 def client_gone(router):
     speech(router)
     conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
@@ -1447,9 +1474,10 @@ def ws_frame(stream):
 
 
 def ws_send(conn, opcode, payload):
-    mask = b"test"
+    mask, size = b"test", len(payload)
     masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
-    conn.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
+    head = bytes([0x80 | opcode, 0x80 | size]) if size < 126 else struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, size)
+    conn.sendall(head + mask + masked)
 
 
 @contextmanager
@@ -1978,6 +2006,7 @@ def main():
         "long_replies": (long_replies, [], {"missing": {"whisper"}, "mirror": True}),
         "endless_headers": (endless_headers, [], {}),
         "long_paths": (long_paths, [], {}),
+        "deep_json": (deep_json, [], {}),
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
         "upload_headers": (upload_headers, [], {}),

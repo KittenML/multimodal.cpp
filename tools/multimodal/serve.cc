@@ -893,9 +893,9 @@ void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
 }
 
 json proxy_json(const httplib::Request& request) {
-    auto body = json::parse(request.body, nullptr, false);
+    auto body = vc::parse_client_json(request.body);
     if (!body.is_object())
-        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json");
+        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json and at most 64 nested levels");
     return body;
 }
 
@@ -1003,7 +1003,7 @@ json image_form(const httplib::Request& request) {
         } else if (!field.filename.empty()) {
             invalid_proxy_input("unexpected file field '" + name + "'", "send images in the image field");
         } else if (std::find(std::begin(typed), std::end(typed), name) != std::end(typed)) {
-            auto value = json::parse(field.content, nullptr, false);
+            auto value = vc::parse_client_json(field.content);
             body[name] = value.is_discarded() ? json(field.content) : std::move(value);
         } else {
             body[name] = field.content;
@@ -2469,7 +2469,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     FrameMask mask{};
     const auto first = read_websocket_text(client, true, text, mask);
     if (first == WebsocketRead::closed) return;
-    auto message = json::parse(text, nullptr, false);
+    auto message = vc::parse_client_json(text);
     json* options = nullptr;
     json named;  // of a Realtime session: the model in its settings, or in the URL
     if (realtime && first == WebsocketRead::complete) {
