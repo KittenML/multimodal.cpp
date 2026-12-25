@@ -413,7 +413,7 @@ class DenoisingLayers {
  public:
   // pack: BF16 matrices take 13 bits a value on the card, on the bus and in page-locked memory, where the kernels can read that.
   // A layer takes a fifth less room and time on the bus. Its block computes 6 to 9 % longer on an RTX 5090 and 4 % shorter on
-  // an RTX 4090, which waits for its memory.
+  // an RTX 4090.
   DenoisingLayers(const Device& backend, const MiniMaxH3Weights& model, WeightRing* ring, bool fused, bool pack)
       : compute_(backend), model_(model), ring_(ring) {
     auto* device = ggml_backend_get_device(backend);
@@ -1400,12 +1400,13 @@ class MiniMaxH3ImageRuntime::Impl {
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
   static constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
 
-  // Cards with up to 24 GB. More layers of those cross the bus, which packing saves time on; a card with 32 GB loses more in
-  // the blocks of a large image than it gains there.
+  // Cards with up to 24 GB whose blocks are no slower with packed layers. The others would lose time on large images, where the
+  // bus is not what they wait for.
   bool packs_by_default() const {
+    const auto* kernels = gpu_block_functions(backend_.get());
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(backend_.get()), &free, &total);
-    return total < size_t(28) << 30;
+    return kernels && kernels->packed_fast && total < size_t(28) << 30;
   }
 
   void prepare_layers(bool pack) {
