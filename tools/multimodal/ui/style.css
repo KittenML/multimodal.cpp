@@ -124,6 +124,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .pick span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .pick small,.take time{color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
 #earlier{margin:12px auto 0;display:flex}
+#cancel-all{display:flex;margin:0 auto 14px}
 #empty{height:100%;display:grid;align-content:center;justify-items:center;gap:4px;padding:32px 16px;text-align:center;color:var(--dim)}
 #empty .cat{width:148px;height:148px;margin-bottom:8px}
 #empty h2{color:var(--ink);font-size:22px;line-height:1.2;font-weight:650}
@@ -160,8 +161,9 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #tiles progress{width:62%}
 #tiles small{position:absolute;right:6px;bottom:6px;padding:0 6px;border-radius:7px;background:#000b;color:#fff;font-size:13px}
 
-#player{grid-column:2;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:0 16px;align-items:center;padding:12px 22px 10px;background:light-dark(#f1f1ef,#1f1f21)}
+#player{grid-column:2;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;gap:0 16px;align-items:center;padding:12px 22px 10px;background:light-dark(#f1f1ef,#1f1f21)}
 #player time{color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
+#speed{width:auto;height:36px;margin-left:-10px;padding:0 4px;background-color:transparent;color:var(--dim);font-size:14px}
 #player p{grid-column:2/-1;color:var(--dim);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #player.seen{grid-template-columns:minmax(0,1fr) auto}
 #player.seen b{font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -185,7 +187,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #menu h2{margin:10px 11px 2px}
 #go-to{width:100%;margin-bottom:6px}#places p{padding:7px 11px;color:var(--dim)}
 .fields{display:grid;gap:14px;padding:10px}
-.fields p{display:flex;gap:6px}.fields p small{margin-left:auto;color:var(--dim)}.fields .dim{color:var(--dim);font-size:14px}#menu .fields h2{margin:0}
+.fields p{display:flex;gap:6px}.fields p small{margin-left:auto;color:var(--dim)}.fields .held{align-items:center}.held span{margin-right:auto}.fields .held small{display:block}.held [aria-disabled]{opacity:.45}.fields .dim{color:var(--dim);font-size:14px}#menu .fields h2{margin:0}
 .cmd{display:grid;gap:8px;padding:6px}
 .cmd div{display:flex;gap:4px}
 .cmd button{padding:0 13px;border-radius:11px;color:var(--dim);font-weight:550}
@@ -280,7 +282,7 @@ nav{grid-area:3/1;flex-direction:row;justify-content:space-around;gap:4px;paddin
 nav:not(:has(#to-models[aria-current])) :is(#memory,#theme){display:none}nav{flex-wrap:wrap}#memory{display:flex;flex:1;justify-content:center;gap:6px;margin:0;padding:11px 0}#memory b{font-size:13px}#theme{margin:0}
 #stage :is(img,video,canvas){max-height:60dvh}#tiles{padding-inline:8px;grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}#player.seen{grid-template-columns:minmax(0,1fr)}#player.seen .tools{grid-area:auto}
 .cards{display:flex;overflow-x:auto;margin-inline:-16px;padding-inline:16px;scrollbar-width:none}.cards button{flex:0 0 132px}.cards.shapes{gap:6px}.cards.shapes button{flex:1 0 56px;padding-inline:0;font-size:12.5px}.cards.wide button{flex-basis:200px}#paper{padding:4px 10px 24px}#paper .timed li{grid-template-columns:58px minmax(0,1fr)}
-#player .tools{grid-column:1/-1;justify-content:space-around}#player p{display:none}.wave{height:40px}.tools button:not(.chip){width:44px;min-height:44px}
+#player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto}#speed{height:44px}#player .tools{grid-column:1/-1;justify-content:space-around}#player p{display:none}.wave{height:40px}.tools button:not(.chip){width:44px;min-height:44px}
 #menu{left:12px!important;width:auto!important;right:12px}#note{bottom:200px}
 .rows li{grid-template-columns:40px minmax(0,1fr) auto}.rows .picks{grid-column:2}.rows select{margin-left:-12px;text-align-last:left}.acts{grid-column:3;grid-row:1;min-width:0}.acts:has(progress),.acts:has(.danger){grid-column:2/-1;grid-row:auto;justify-content:start}.rows .problem{grid-column:1/-1}
 }

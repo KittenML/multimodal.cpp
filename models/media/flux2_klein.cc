@@ -119,6 +119,7 @@ struct Slice {
   ggml_tensor* target;
   const MiniMaxH3Weight* source;
   int64_t column, rotary;
+  float scale;  // not 0: an FP8 or NVFP4 matrix, decoded into the BF16 target and multiplied by this
 };
 
 // Each 128-wide head goes from adjacent rotary pairs (0 1)(2 3)... to half-split pairs (0 64)(1 65)..., the layout of
@@ -138,17 +139,27 @@ void upload(const MiniMaxH3Weights& weights, const Slice& slice, std::span<uint8
     ggml_backend_tensor_set(slice.target, placed.data(), 0, ggml_nbytes(slice.target));
     return;
   }
-  const size_t unit = ggml_row_size(source.type, slice.target->ne[0]);
+  const size_t unit = ggml_row_size(slice.target->type, slice.target->ne[0]);
   const size_t stride = ggml_row_size(source.type, source.shape[0]);
   const size_t offset = ggml_row_size(source.type, slice.column);
   const int64_t count = slice.target->ne[1];
   // Whole heads at a time: half_split moves rows only within their head.
   const int64_t batch = std::max<int64_t>(kHeadWidth, int64_t(staging.size() / unit) / kHeadWidth * kHeadWidth);
   if (size_t(std::min(batch, count)) * unit > staging.size()) throw std::runtime_error("FLUX.2 staging buffer is too small");
+  std::vector<float> values(slice.scale != 0 ? size_t(slice.target->ne[0]) : 0);
   for (int64_t first = 0; first < count; first += batch) {
     const int64_t rows = std::min(batch, count - first);
-    for (int64_t i = first; i < first + rows; ++i)
-      std::memcpy(staging.data() + size_t((i < slice.rotary ? half_split(i) : i) - first) * unit, source.data + i * stride + offset, unit);
+    for (int64_t i = first; i < first + rows; ++i) {
+      auto* to = staging.data() + size_t((i < slice.rotary ? half_split(i) : i) - first) * unit;
+      const auto* from = source.data + i * stride + offset;
+      if (values.empty()) {
+        std::memcpy(to, from, unit);
+        continue;
+      }
+      ggml_get_type_traits(source.type)->to_float(from, values.data(), slice.target->ne[0]);
+      for (auto& value : values) value *= slice.scale;
+      ggml_fp32_to_bf16_row(values.data(), reinterpret_cast<ggml_bf16_t*>(to), slice.target->ne[0]);
+    }
     ggml_backend_tensor_set(slice.target, staging.data(), size_t(first) * unit, size_t(rows) * unit);
     // Copied: drop the file's pages, or the whole GGUF counts in host memory until the load ends.
     MiniMaxH3Weights::discard_piece(source.data + first * stride, size_t(rows) * stride);
@@ -162,16 +173,30 @@ struct Checkpoint {
     std::vector<Slice> slices;
     // The publisher's FP8 and NVFP4 files scale each block matrix. FP8: one scale for the weights and one, calibrated,
     // for the activations they multiply. NVFP4: one for the weights (its block scales are inside the ggml blocks).
+    // Without the CUDA kernels (CPU, ROCm) such a matrix is decoded to BF16 as it loads: the same weights, with BF16's
+    // memory and speed.
+    const bool decode = !has_dit_ops(backend);
     std::vector<std::pair<ggml_tensor*, std::string>> scaled;
+    const auto value = [&](const std::string& name, const std::string& suffix) {
+      const auto& source = weights.at(name.substr(0, name.rfind('.')) + suffix);
+      if (source.type != GGML_TYPE_F32 || source.bytes != sizeof(float))
+        throw std::runtime_error("unexpected FLUX.2 matrix scale of " + name);
+      float result;
+      std::memcpy(&result, source.data, sizeof(result));
+      return result;
+    };
     const auto load = [&](const std::string& name, int64_t columns, int64_t rows, int64_t rotary = 0, int64_t column = 0,
                           int64_t stored_columns = 0) {
       const auto& source = weights.at(name);
       if (source.shape[0] != (stored_columns ? stored_columns : columns) || source.shape[1] != rows || source.shape[2] != 1)
         throw std::runtime_error("unexpected FLUX.2 weight shape " + name);
+      const bool narrow = rows > 1 && (source.type == GGML_TYPE_F8_E4M3 || source.type == GGML_TYPE_NVFP4);
       auto* tensor = rows == 1 ? ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, columns)
-                               : ggml_new_tensor_2d(tensors.get(), source.type, columns, rows);
+                               : ggml_new_tensor_2d(tensors.get(), narrow && decode ? GGML_TYPE_BF16 : source.type, columns, rows);
       ggml_set_name(tensor, name.c_str());
-      slices.push_back({tensor, &source, column, rotary});
+      // ggml's 4-bit code table is twice E2M1 and its block-scale decode returns half, so NVFP4's tensor scale is the file's.
+      slices.push_back({tensor, &source, column, rotary,
+                        narrow && decode ? value(name, source.type == GGML_TYPE_NVFP4 ? ".weight_scale_2" : ".weight_scale") : 0.f});
       if (tensor->type == GGML_TYPE_F8_E4M3 || tensor->type == GGML_TYPE_NVFP4) {
         auto* scales = ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, tensor->type == GGML_TYPE_NVFP4 ? 1 : 2);
         matrix_scales.emplace(tensor, scales);
@@ -216,18 +241,9 @@ struct Checkpoint {
     if (!buffer) throw std::runtime_error("FLUX.2 weights do not fit on the selected backend");
     ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     for (const auto& [scales, name] : scaled) {
-      const auto value = [&](const std::string& suffix) {
-        const auto& source = weights.at(name.substr(0, name.rfind('.')) + suffix);
-        if (source.type != GGML_TYPE_F32 || source.bytes != sizeof(float))
-          throw std::runtime_error("unexpected FLUX.2 matrix scale of " + name);
-        float result;
-        std::memcpy(&result, source.data, sizeof(result));
-        return result;
-      };
-      // ggml's 4-bit code table is twice E2M1 and its block-scale decode returns half, so the tensor scale is the file's.
       const std::array<float, 2> values = scales->ne[0] == 1
-          ? std::array<float, 2>{value(".weight_scale_2"), 0.f}
-          : std::array<float, 2>{value(".weight_scale"), value(".input_scale")};
+          ? std::array<float, 2>{value(name, ".weight_scale_2"), 0.f}
+          : std::array<float, 2>{value(name, ".weight_scale"), value(name, ".input_scale")};
       set(scales, values.data());
     }
     // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with

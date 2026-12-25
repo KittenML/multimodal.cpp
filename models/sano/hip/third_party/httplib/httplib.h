@@ -7435,8 +7435,9 @@ inline bool ClientImpl::read_response_line(Stream &strm, const Request &req,
     return req.method == "CONNECT";
   }
 
-  // Ignore '100 Continue'
-  while (res.status == StatusCode::Continue_100) {
+  // Ignore '100 Continue'. Changed from upstream, which reads any number.
+  for (auto n = 0; res.status == StatusCode::Continue_100; n++) {
+    if (n == 8) { return false; }
     if (!line_reader.getline()) { return false; } // CRLF
     if (!line_reader.getline()) { return false; } // next response line
 

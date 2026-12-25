@@ -54,7 +54,8 @@
       }
     },
     "bf16": {
-      "backends": ["cuda", "rocm"],
+      "backends": ["cuda", "rocm", "cpu"],
+      "cpu_platforms": ["linux-x86_64"],
       "default_on": ["cuda", "rocm"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "cuda_min_compute_capability": [8, 0],
@@ -70,10 +71,17 @@
         "VieNeu-TTS-v3-Turbo-GGUF/rocm/vieneu-hip.gguf",
         "VieNeu-TTS-v3-Turbo-GGUF/rocm/NOTICE.md",
         "VieNeu-TTS-v3-Turbo-GGUF/perth.gguf",
-        "VieNeu-TTS-v3-Turbo-GGUF/rocm/tokenizer.json"
+        "VieNeu-TTS-v3-Turbo-GGUF/rocm/tokenizer.json",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/model.json",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/moss-codec.gguf",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/tokenizer.json",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/voices.tsv",
+        "VieNeu-TTS-v3-Turbo-GGUF/cpu/voices.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.5, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",
@@ -82,6 +90,10 @@
         "dtype": "bf16+fp32",
         "quant": "none",
         "$backend": {
+          "cpu": {
+            "pack": "$dir:VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf",
+            "options": {"acoustic_pack": "$file:VieNeu-TTS-v3-Turbo-GGUF/cuda/vieneu-cuda.gguf", "sea_g2p_bin": "$file:VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin", "perth": "$file:VieNeu-TTS-v3-Turbo-GGUF/perth.gguf"}
+          },
           "cuda": {
             "max_inflight": 16,
             "options": {
