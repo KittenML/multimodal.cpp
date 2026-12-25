@@ -1,0 +1,140 @@
+# x86-64, for the GGML_LLAMAFILE=ON build: the flag alone made three kinds of matmul slower than ggml's own loop.
+#
+# llamafile's kernels for quantized weights (Q8_0, Q4_0, Q5_0, IQ4_NL) give each thread one fixed share of a matmul, so
+# the slowest thread sets the time. They now take 16x16 blocks of outputs from the threadpool's shared counter, as
+# llamafile's float kernel and ggml's own loop already do.
+#
+# llamafile_sgemm also computes one matmul a call, between two thread barriers of its own. A batched matmul, such as
+# attention with its heads, paid them once a slice; it now stays on ggml's loop, which hands out every slice from one
+# counter.
+#
+# ggml lets llamafile's x86 float kernel take any depth, finishing with a partial vector. For the 9 weights of a 3x3
+# convolution that was slower than ggml's loop, so a float matmul goes to llamafile only when its depth is a whole
+# number of vectors, llamafile's own rule.
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index e3e1f27..f11f146 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -1319,7 +1319,11 @@ void ggml_compute_forward_mul_mat(
+ 
+     const bool src1_cont = ggml_is_contiguous(src1);
+ 
+-    if (!params->use_ref && src1_cont) {
++    // llamafile_sgemm computes one matmul a call, between two thread barriers of its own. A batched matmul, such as
++    // attention with its heads, stays on the loop below, which hands out every slice from one counter.
++    const bool one_slice = ne12 * ne13 == 1;
++
++    if (!params->use_ref && src1_cont && one_slice) {
+         for (int64_t i13 = 0; i13 < ne13; i13++)
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+@@ -1398,7 +1402,7 @@ UseGgmlGemm1:;
+     ggml_barrier(params->threadpool);
+ 
+ #if GGML_USE_LLAMAFILE
+-    if (!params->use_ref && src1->type != vec_dot_type) {
++    if (!params->use_ref && src1->type != vec_dot_type && one_slice) {
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
+diff --git a/src/ggml-cpu/llamafile/sgemm.cpp b/src/ggml-cpu/llamafile/sgemm.cpp
+index d28840a..1798cde 100644
+--- a/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -566,10 +566,9 @@ class tinyBLAS {
+     }
+ 
+     bool matmul(int64_t m, int64_t n) {
+-#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__)
++        // a depth that is not a whole number of vectors, such as the 9 weights of a 3x3 convolution, stays on ggml's loop
+         if (k % KN != 0)
+             return false;
+-#endif
+         // compute RM for only need tile with size RM&RM-1
+ #if VECTOR_REGISTERS == 32
+         if (m % 16 == 0 && (m/16 >= params->nth)) {
+@@ -1463,6 +1462,11 @@ class tinyBLAS_Q0_AVX {
+         mnpack(0, m, 0, n);
+     }
+ 
++    // rows m0 to m of the output's first dimension by n0 to n of its second
++    void matmul(int64_t m0, int64_t m, int64_t n0, int64_t n) {
++        mnpack(m0, m, n0, n);
++    }
++
+   private:
+     void mnpack(int64_t m0, int64_t m, int64_t n0, int64_t n) {
+         int64_t mc, nc, mp, np;
+@@ -1883,6 +1887,28 @@ class tinyBLAS_Q0_AVX {
+     const int nth;
+     __m128i iq4nlt;
+ };
++// The kernels above split a matmul into one fixed share per thread, so a thread that shares its core, with its own
++// sibling or another program, holds up all the others. Hand out blocks of 16x16 outputs from a shared counter instead,
++// the blocks ggml's own loop uses, each computed by the thread that takes it (tb is built for one thread).
++template <typename T>
++static void llamafile_q0_blocks(const ggml_compute_params * params, T & tb, int64_t m, int64_t n) {
++    const int64_t size = 16;
++    const int64_t mb = (m + size - 1) / size;
++    const int64_t nb = (n + size - 1) / size;
++
++    if (params->ith == 0) {
++        // every thread starts at its own number, so the first block to hand out is nth
++        ggml_threadpool_chunk_set(params->threadpool, params->nth);
++    }
++    ggml_barrier(params->threadpool);
++
++    for (int64_t job = params->ith; job < mb * nb; job = ggml_threadpool_chunk_add(params->threadpool, 1)) {
++        const int64_t m0 = job % mb * size;
++        const int64_t n0 = job / mb * size;
++        tb.matmul(m0, MIN(m0 + size, m), n0, MIN(n0 + size, n));
++    }
++    ggml_barrier(params->threadpool);
++}
+ #endif // __AVX__
+ 
+ //PPC Implementation
+@@ -4137,8 +4163,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+             k, (const block_q8_0 *)A, lda,
+             (const block_q8_0 *)B, ldb,
+             (float *)C, ldc,
+-            params->ith, params->nth};
+-        tb.matmul(m, n);
++            0, 1};
++        llamafile_q0_blocks(params, tb, m, n);
+         return true;
+ #elif defined(__ARM_FEATURE_DOTPROD)
+         tinyBLAS_Q0_ARM<block_q8_0> tb{
+@@ -4174,8 +4200,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+             k, (const block_q4_0 *)A, lda,
+             (const block_q8_0 *)B, ldb,
+             (float *)C, ldc,
+-            params->ith, params->nth};
+-        tb.matmul(m, n);
++            0, 1};
++        llamafile_q0_blocks(params, tb, m, n);
+         return true;
+ #elif defined(__ARM_FEATURE_DOTPROD)
+         tinyBLAS_Q0_ARM<block_q4_0> tb{
+@@ -4211,8 +4237,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+             k, (const block_q5_0 *)A, lda,
+             (const block_q8_0 *)B, ldb,
+             (float *)C, ldc,
+-            params->ith, params->nth};
+-        tb.matmul(m, n);
++            0, 1};
++        llamafile_q0_blocks(params, tb, m, n);
+         return true;
+ #else
+         return false;
+@@ -4227,8 +4253,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+             k, (const block_iq4_nl *)A, lda,
+             (const block_q8_0 *)B, ldb,
+             (float *)C, ldc,
+-            params->ith, params->nth};
+-        tb.matmul(m, n);
++            0, 1};
++        llamafile_q0_blocks(params, tb, m, n);
+         return true;
+ #else
+         return false;
