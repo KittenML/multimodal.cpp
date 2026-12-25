@@ -2,6 +2,14 @@
 # CRLF context lines of the engine sources.
 /tools/edge_wan_cuda_text_parts.patch -text
 /tools/edge_wan_cuda_full_card.patch -text
+/tools/edge_umt5_bf16_embedding.patch -text
+/tools/edge_wan_q6k_embedding.patch -text
+/tools/edge_wan_t5_phase_pin.patch -text
+/models/ggml_tts/sdk-apple-cpu-sgemm.patch -text
+/models/ggml_tts/sdk-breeze-cuda-decode.patch -text
+/models/ggml_tts/sdk-cpu-kernels.patch -text
+/models/ggml_tts/sdk-kokoro-ios.patch -text
+/models/ggml_tts/sdk-kokoro-metal-fusion.patch -text
 # Kitten engines: keep their bytes (line endings included) on every checkout.
 /models/kitten_tts/lite/** -text
 /models/kitten_tts/kt2n/** -text

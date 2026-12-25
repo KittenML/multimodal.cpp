@@ -137,7 +137,7 @@
           ["git", "-C", "${downloads}/speech-source", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/speech-source", "submodule", "update", "--init", "--recursive", "--depth", "1"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_asr_bf16_sdk.patch"],
-          ["cmake", "-S", "${downloads}/speech-source/ggml", "-B", "${downloads}/ggml-build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${downloads}/ggml"],
+          ["cmake", "-S", "${downloads}/speech-source/ggml", "-B", "${downloads}/ggml-build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${downloads}/ggml"],
           ["cmake", "--build", "${downloads}/ggml-build", "--parallel", "${jobs}"],
           ["cmake", "--install", "${downloads}/ggml-build"],
           ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DSPEECH_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${downloads}/ggml"],
@@ -680,13 +680,18 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["curl", "-fL", "--retry", "3", "https://github.com/nyosegawa/speech.cpp/releases/download/v0.11.3/speech-0.11.3-macos-arm64-metal.zip", "-o", "${downloads}/speech-metal.zip"],
-          ["unzip", "-oq", "${downloads}/speech-metal.zip", "-d", "${sdk}"],
+          ["git", "init", "-q", "${downloads}/speech-metal"],
+          ["git", "-C", "${downloads}/speech-metal", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
+          ["git", "-C", "${downloads}/speech-metal", "checkout", "--detach", "FETCH_HEAD"],
+          ["git", "-C", "${downloads}/speech-metal", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+          ["git", "-C", "${downloads}/speech-metal/ggml", "apply", "${root}/tools/ggml_metal_report_failure.patch"],
+          ["cmake", "-S", "${downloads}/speech-metal", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_NATIVE=OFF"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "libspeech.dylib"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib"],
-          ["cmake", "-E", "copy", "${sdk}/speech.h", "${sdk}/include/"],
-          ["bash", "-euo", "pipefail", "-c", "cp -P \"${sdk}/\"libspeech*.dylib \"${sdk}/lib/\""],
+          ["cmake", "-E", "copy", "${downloads}/speech-metal/include/speech.h", "${sdk}/include/"],
+          ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech*.dylib \"${sdk}/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${root}/packaging/licenses/speech.cpp-v0.11.3.txt", "${sdk}/share/licenses/speech.cpp/LICENSE"]
+          ["cmake", "-E", "copy", "${downloads}/speech-metal/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
         ]
       },
       "image": {

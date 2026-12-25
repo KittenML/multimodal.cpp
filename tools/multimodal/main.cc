@@ -369,9 +369,67 @@ CliOptions with_saved_voice(const Model& model, CliOptions options) {
   return options;
 }
 
+int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir,
+              RunnerHandle* kept = nullptr);
+
+// `--set diarizer=` without a `multimodal serve`: asks the diarization model who spoke when, and puts its turns in place
+// of its name, for the speech model's runner. Returns 0, or the exit code of a diarization run that failed.
+int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir,
+                      bool word_times, json& params) {
+  const auto asked = params.find("diarizer");
+  if (asked == params.end() || !asked->is_string()) return 0;
+  PhoneScratch scratch;
+  const auto answer = scratch.paths.emplace_back(
+      fs::temp_directory_path() /
+      ("multimodal-turns-" + std::to_string(Clock::now().time_since_epoch().count()) + ".verbose_json"));
+  CliOptions turns = options;
+  turns.model = asked->get<std::string>();
+  turns.output = utf8(answer);
+  turns.params.clear();
+  turns.more.clear();
+  turns.task.clear();
+  turns.offload.clear();
+  turns.stream = turns.json = turns.play = false;
+  turns.quiet = true;
+  const auto started = Clock::now();
+  int code = 0;
+  {
+    // run_model prints where it wrote, which is no result of this command.
+    std::ostringstream path_line;
+    struct Restore {
+      std::streambuf* out;
+      ~Restore() { std::cout.rdbuf(out); }
+    } const restore{std::cout.rdbuf(path_line.rdbuf())};
+    try {
+      code = run_model(catalog, turns, home, files_dir);
+    } catch (const RunnerError& error) {  // as a failed recording, so that the other recordings still run
+      if (interrupted()) throw;           // Ctrl-C while it loaded
+      diagnostic(error.what(), error.hint, error.log_path);
+      return 4;
+    }
+  }
+  if (code != 0) return code;
+  std::ifstream file(answer);
+  const auto body = json::parse(file, nullptr, false);
+  if (!body.is_object() || !body.contains("segments"))
+    throw CliError(5, turns.model + " gave no speaker turns", "run it alone on the recording to see why");
+  json found = json::array();
+  std::set<std::string> speakers;
+  for (const auto& segment : body["segments"]) {
+    found.push_back({{"speaker", segment.value("speaker", "")},
+                     {"start", segment.value("start", 0.0)},
+                     {"end", segment.value("end", 0.0)}});
+    speakers.insert(segment.value("speaker", ""));
+  }
+  if (!options.json && !options.quiet)
+    stage("speakers", turns.model + "  " + std::to_string(speakers.size()) + " found", elapsed(started));
+  params["diarizer"] = {{"words", word_times}, {"turns", std::move(found)}};
+  return 0;
+}
+
 // `kept` holds the started model between runs of the same command.
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir,
-              RunnerHandle* kept = nullptr) {
+              RunnerHandle* kept) {
   auto [id, tag] = parse_model(options.model);
   if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
@@ -456,6 +514,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     prompt = prepare_inputs(*model, voiced, inputs, &live);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
+    if (params.contains("diarizer") && options.stream)
+      throw CliError(1, "speaker labels need the whole recording", "leave out --stream");
     if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
       const auto name = error.rfind(model->id);
       if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);
@@ -508,6 +568,14 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, "several images cannot go to standard output", "pass -o FILE, and each image gets a number");
     if (options.play && (model->kind != "speech" || format != "wav" || output == "-"))
       throw CliError(1, "--play needs speech in a .wav file", "leave out --stream, and use -o with a name that ends in .wav");
+    // Several recordings only: "-o subtitles/.srt" names a folder to fill. Made here, after the request was checked.
+    if (const auto folder = utf8_path(output).parent_path(); kept && !folder.empty()) {
+      std::error_code error;
+      fs::create_directories(folder, error);
+      if (error)
+        throw CliError(1, "could not make the folder '" + utf8(folder) + "' (" + error.message() + ")",
+                       "choose a writable path with -o");
+    }
     try {
       for (int index = 0; index < options.count; ++index) probe_output(numbered_output(output, index));
     } catch (const std::exception& ex) {
@@ -576,6 +644,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     params = parse_params(*model, options.params);
     if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
       throw CliError(1, error, params_hint(*model));
+    if (params.contains("diarizer"))
+      throw CliError(1, "speaker labels need a whole recording", "record first, then use multimodal run");
     offload = offload_value(options.offload);
     warn_low_memory(*model, precision, device, options.offload, id);
   }
@@ -811,7 +881,14 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
                       options.count, server ? &target : nullptr);
   };
   for (;;) {
-    if (!server) load();
+    if (!server) {
+      const auto times = model->params.find("timestamps");
+      const bool words = times != model->params.end() &&
+                         std::find(times->second.values.begin(), times->second.values.end(), "word") !=
+                             times->second.values.end();
+      if (const int code = add_speaker_turns(catalog, options, home, files_dir, words, params)) return code;
+      load();
+    }
     generating = Clock::now();
     try {
       try {

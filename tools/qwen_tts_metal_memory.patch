@@ -39,7 +39,7 @@ index 1bb9469..d5fbdcf 100644
  }
  
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
-index 40d6776..a90457c 100644
+index ff919ea..247bdba 100644
 --- a/src/pipeline-tts.cpp
 +++ b/src/pipeline-tts.cpp
 @@ -164,15 +164,6 @@ bool pipeline_tts_load(PipelineTTS * pt,
@@ -114,10 +114,10 @@ index b5380fc..4fc5c5d 100644
      ggml_set_name(out, "prompt_text_projection");
      ggml_set_output(out);
 diff --git a/src/qwen.cpp b/src/qwen.cpp
-index 0974624..5bd195c 100644
+index e591fd5..fe07f25 100644
 --- a/src/qwen.cpp
 +++ b/src/qwen.cpp
-@@ -371,6 +371,7 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+@@ -370,6 +370,7 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
  // done flag under mu and a cv_done broadcast so the blocked callers
  // wake.
  static void qt_worker(qt_context * q) {
@@ -126,7 +126,7 @@ index 0974624..5bd195c 100644
      std::vector<TtsJob *>        retired;
      std::unique_lock<std::mutex> lk(q->mu);
 diff --git a/src/weight-ctx.h b/src/weight-ctx.h
-index d1d90f9..b815a27 100644
+index 5e7cda2..830e995 100644
 --- a/src/weight-ctx.h
 +++ b/src/weight-ctx.h
 @@ -14,20 +14,28 @@
@@ -231,7 +231,7 @@ index d1d90f9..b815a27 100644
              continue;
          }
          if (ggml_backend_tensor_alloc(buffer, copy.tensor, const_cast<void *>(copy.src)) == GGML_STATUS_SUCCESS) {
-@@ -121,10 +164,36 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+@@ -121,10 +164,38 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
      return mapped;
  }
  
@@ -259,6 +259,8 @@ index d1d90f9..b815a27 100644
 +    return fn ? fn(dev) : nullptr;
 +}
 +
++static void wctx_free(WeightCtx * wctx);
++
  static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
      const size_t mapped = wctx_bind_mapped(wctx, ggml_backend_get_device(backend));
      if (mapped != wctx->pending.size() || !mapped) {
@@ -269,8 +271,19 @@ index d1d90f9..b815a27 100644
          if (!wctx->buffer) {
              if (wctx->mapped_buffer) {
                  ggml_backend_buffer_free(wctx->mapped_buffer);
-@@ -147,6 +216,25 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+@@ -145,8 +216,36 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+         ggml_backend_tensor_set(pc.tensor, pc.src, pc.offset, pc.nbytes);
+         total += pc.nbytes;
      }
++    // Metal copies into private memory on the GPU, which can fail (out of memory): such weights were never written, and
++    // every request would answer with noise. ggml_backend_tensor_set cannot say so, so ask once here.
++    auto * reg  = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
++    auto * take = ggml_backend_reg_get_proc_address(reg, "ggml_backend_take_failure");
++    if (take && ((enum ggml_status (*)(ggml_backend_t)) take)(backend) != GGML_STATUS_SUCCESS) {
++        qt_log(QT_LOG_ERROR, "[WeightCtx] FATAL: the GPU could not copy the weights");
++        wctx_free(wctx);
++        return false;
++    }
      qt_log(QT_LOG_INFO, "[WeightCtx] Loaded %zu tensors, %.1f MB into backend", wctx->pending.size(),
             (float) total / (1024 * 1024));
 +#ifndef _WIN32

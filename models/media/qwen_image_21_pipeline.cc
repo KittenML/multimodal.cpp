@@ -12,6 +12,7 @@
 #include "qwen_image_21_preprocess.h"
 #include "qwen_image_21_vae.h"
 #include "qwen_image_tokenizer.h"
+#include "vc/ggml_finish.h"
 #include "weight_ring.h"
 
 #include <ggml-alloc.h>
@@ -560,8 +561,14 @@ class TextEncoder {
     struct GivesWay {};
     while (ring_ && memory_) {
       const auto lock = turn_.ahead();
-      if (!ahead_) ahead_ = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
-      if (!ahead_->memory.held() && memory_->available() < size_t(1) << 30) return {};
+      const auto full = [&] { return (!ahead_ || !ahead_->memory.held()) && memory_->available() < size_t(1) << 30; };
+      if (full()) return {};  // ask before taking anything: the running request may need what is left
+      if (!ahead_) {
+        auto ahead = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
+        if (!create_compute_queue(ahead->queue.get())) return {};  // another request has the card full
+        ahead_ = std::move(ahead);
+        if (full()) return {};  // the queue and its library handle took some
+      }
       try {
         auto data = tensor_context(1 << 20);
         const auto inputs = text_input(data.get(), int64_t(tokens.ids.size()));
@@ -1248,6 +1255,10 @@ struct QwenImage21Pipeline::Model {
     std::array<Event, 2> queued{Event{nullptr, &ggml_backend_event_free}, Event{nullptr, &ggml_backend_event_free}};
     if (text.copy_queue())
       for (auto& event : queued) event.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
+    struct Drain {  // an exception leaves no queued work, and takes its failure along: the next image does not report it
+      ggml_backend_t backend;
+      ~Drain() { vc::ggml_finish(backend); }
+    } drain{backend};
     size_t taken = 0;
     for (int step = 0; step < steps; ++step) {
       check_cancel();
@@ -1281,7 +1292,7 @@ struct QwenImage21Pipeline::Model {
         }
       }
       submit(end);
-      ggml_backend_synchronize(backend);
+      if (!vc::ggml_finish(backend)) throw std::runtime_error("Qwen Image graph compute failed");
       if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);

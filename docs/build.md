@@ -30,11 +30,55 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 ## Smaller builds
 
-Name the runners you want. The package holds only those runners and lists only their models. For example, on Linux ARM64:
+Build a package with just the engine you need. Start with:
 
 ```sh
-bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
+git clone https://github.com/KittenML/multimodal.cpp.git
+cd multimodal.cpp
 ```
+
+Then run the command for your hardware. `kokoro` can be any name from the table below.
+
+```sh
+# Linux CPU (Ubuntu 24.04 or Debian 13)
+bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-x64 cpu dist --only kokoro
+
+# Linux ARM64 and Raspberry Pi (Ubuntu 24.04 or Raspberry Pi OS 13)
+bash tools/release_linux_deps.sh && bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
+
+# NVIDIA (Linux with Docker)
+docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cuda nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43 bash tools/release_gpu_container.sh local linux-x64 cuda dist --only kokoro
+
+# AMD (Linux with Docker)
+docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=rocm rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 bash tools/release_gpu_container.sh local linux-x64 rocm dist --only kokoro
+
+# Mac, Apple silicon (after the Homebrew setup under "Metal")
+bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
+
+# Android (on Ubuntu 24.04, after the NDK setup under "Android")
+bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
+```
+
+On Linux and Mac, unpack and run it:
+
+```sh
+mkdir -p multimodal-local
+tar -xzf dist/multimodal-local-*-kokoro.tar.gz -C multimodal-local
+export PATH="$PWD/multimodal-local/bin:$PATH"
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+On Windows, after the tools listed under [Windows](#windows) (PowerShell):
+
+```powershell
+./tools/release_windows_deps.ps1 -RuntimeFiles
+python tools/package_release.py local windows-x64 cpu dist --only kokoro
+Expand-Archive dist/multimodal-local-windows-x64-cpu-kokoro.zip multimodal-local
+$env:PATH = "$PWD\multimodal-local\bin;$env:PATH"
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also writes a `-runtime` archive with the CUDA libraries: if your computer doesn't have them, unpack it into the same folder (on Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`). Android packages run on the phone ([Android guide](hardware/android.md)). There's no smaller build for iPhone.
 
 | Runner | Models |
 |---|---|

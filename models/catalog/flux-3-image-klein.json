@@ -279,7 +279,7 @@
           "text_float32_compute": true,
           "prompt_cache_mb": 64
         },
-        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores", "text_threads": "$cpu_limit:cores"}}},
+        "$cpu_platform": {"darwin-arm64": {"options": {"cpu_blas": true}}, "linux": {"options": {"threads": "$cpu_limit:cores", "text_threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
             "queue_timeout_ms": 600000,

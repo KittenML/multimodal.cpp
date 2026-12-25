@@ -335,7 +335,7 @@
           }
         }
       },
-      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1", "$backend": {"metal": {"ED_T5_EMBEDDING_Q6_K": "1"}}}
     }
   },
   "features": {

@@ -4,6 +4,7 @@
 
 #include "../cohere_asr/pack_file.h"
 #include "gelu.h"
+#include "gemm_bf16.h"
 
 #include "vc/cpu/kernels.h"
 
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -20,6 +22,9 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
+#include <vector>
 
 namespace mm_diar {
 namespace {
@@ -39,6 +44,7 @@ struct Packed {
 struct Linear {
   ggml_tensor *w, *b;  // b is null for the biasless projections
   const Packed* cpu = nullptr;
+  const mm_diar::Bf16B* cpu16 = nullptr;
 };
 struct Layer {
   Norm attn_norm, ffn_norm;
@@ -63,6 +69,16 @@ void linear_task(ggml_tensor* dst, int ith, int nth, void* data) {
   }
 }
 
+// One thread's share of a BF16 matmul node on the CPU.
+void bf16_task(ggml_tensor* dst, int ith, int nth, void* data) {
+#ifdef MM_BF16_TARGET
+  const ggml_tensor *x = dst->src[0], *residual = dst->src[1];
+  mm_diar::gemm_bf16(static_cast<const float*>(x->data), *static_cast<const mm_diar::Bf16B*>(data),
+                     static_cast<float*>(dst->data), static_cast<int>(x->ne[1]),
+                     residual ? static_cast<const float*>(residual->data) : nullptr, ith, nth);
+#endif
+}
+
 // One thread's share of a CPU GELU node.
 void gelu_task(ggml_tensor* dst, const ggml_tensor* src, int ith, int nth, void*) {
   const int64_t n = ggml_nelements(src), begin = n * ith / nth, end = n * (ith + 1) / nth;
@@ -76,6 +92,7 @@ struct Model::Weights {
   Norm input_norm, norm;
   std::array<Layer, kLayers> layers;
   std::deque<Packed> packed;  // a deque: Linear::cpu points into it
+  std::deque<mm_diar::Bf16B> packed16;
 };
 
 Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t backend)
@@ -155,9 +172,20 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
       if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
       set_threads(backend_, threads);
       // The repo's F32 GEMM is about a quarter faster than ggml's on these shapes; it needs its own copy of the
-      // weights. Other precisions, and x86 without AVX2, stay on ggml.
+      // weights, as does the BF16 one on CPUs with AVX-512 BF16. Other precisions, and x86 without AVX2, stay on ggml.
       if (vc::platform::best_isa() != vc::platform::Isa::kScalar) {
+        struct Narrow {
+          Linear* l;
+          int in, out;
+        };
+        std::vector<Narrow> narrow;  // BF16 weights, repacked below
         const auto pack = [&](Linear& l, int in, int out) {
+#ifdef MM_BF16_TARGET
+          if (l.w->type == GGML_TYPE_BF16 && mm_diar::bf16_gemm_runs()) {
+            narrow.push_back({&l, in, out});
+            return;
+          }
+#endif
           if (l.w->type != GGML_TYPE_F32) return;
           l.cpu = &w_->packed.emplace_back(
               Packed{vc::cpu::pack_b_nr(static_cast<const float*>(l.w->data), in, out, in, true, 16),
@@ -174,6 +202,35 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
           pack(layer.up, kDim, kHidden);
           pack(layer.down, kHidden, kDim);
         }
+#ifdef MM_BF16_TARGET
+        // On all the threads: with one, a warm start was about 50 ms slower than with F32 weights.
+        w_->packed16.resize(narrow.size());
+        std::atomic<size_t> next{0};
+        std::atomic<bool> full{false};
+        const auto work = [&] {
+          for (size_t i; (i = next++) < narrow.size();) {
+            const Linear& l = *narrow[i].l;
+            try {
+              w_->packed16[i] = mm_diar::pack_bf16(static_cast<const uint16_t*>(l.w->data), narrow[i].in, narrow[i].out,
+                                                   l.b ? static_cast<const float*>(l.b->data) : nullptr);
+              pack_->release(l.w->data, ggml_nbytes(l.w));  // at once: the file's pages and the copy add up
+            } catch (const std::bad_alloc&) {
+              full = true;
+            }
+          }
+        };
+        std::vector<std::thread> helpers;
+        helpers.reserve(static_cast<size_t>(std::max(threads - 1, 0)));  // no reallocation once a thread runs
+        try {
+          for (int t = 1; t < threads; ++t) helpers.emplace_back(work);
+        } catch (const std::system_error&) {
+          // No more threads can start (a process limit): those that did, and this one, repack the rest.
+        }
+        work();
+        for (std::thread& helper : helpers) helper.join();
+        if (full) throw std::bad_alloc();
+        for (size_t i = 0; i < narrow.size(); ++i) narrow[i].l->cpu16 = &w_->packed16[i];
+#endif
       }
     }
     silence_.resize(kDim);
@@ -228,6 +285,11 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
   const bool cuda = reg == "CUDA", rocm = reg == "ROCm";
 
   const auto linear = [&](const Linear& l, ggml_tensor* x, ggml_tensor* residual = nullptr) {
+    if (l.cpu16) {
+      ggml_tensor* args[] = {x, residual};
+      return ggml_custom_4d(c, GGML_TYPE_F32, l.cpu16->N, x->ne[1], 1, 1, args, residual ? 2 : 1, bf16_task,
+                            GGML_N_TASKS_MAX, const_cast<mm_diar::Bf16B*>(l.cpu16));
+    }
     if (l.cpu) {
       ggml_tensor* args[] = {x, residual};
       return ggml_custom_4d(c, GGML_TYPE_F32, l.cpu->b.N, x->ne[1], 1, 1, args, residual ? 2 : 1, linear_task,

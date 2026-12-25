@@ -1,0 +1,41 @@
+diff --git a/include/engine/framework/core/backend_weight_store.h b/include/engine/framework/core/backend_weight_store.h
+index fbb67d0..e8b50de 100644
+--- a/include/engine/framework/core/backend_weight_store.h
++++ b/include/engine/framework/core/backend_weight_store.h
+@@ -32,6 +32,16 @@
+ 
+ namespace engine::core {
+ 
++// The GPU itself copies to and from a private buffer, and can fail (out of memory). ggml_backend_tensor_set and _get cannot say
++// so. Throws when a copy this thread made since the last call or graph failed.
++inline void require_copies(ggml_backend_t backend, const std::string & what) {
++    auto * reg  = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
++    auto * take = ggml_backend_reg_get_proc_address(reg, "ggml_backend_take_failure");
++    if (take != nullptr && reinterpret_cast<ggml_status (*)(ggml_backend_t)>(take)(backend) != GGML_STATUS_SUCCESS) {
++        throw std::runtime_error("the GPU could not copy " + what);
++    }
++}
++
+ class BackendWeightStore {
+ public:
+     struct TensorPart {
+@@ -281,6 +291,7 @@ public:
+             engine::core::add_uploaded_weight_bytes(ggml_nbytes(upload.tensor));
+             engine::core::emit_weight_upload_progress(name_);
+         }
++        require_copies(backend_, name_ + " weights");
+         pending_.clear();
+         pending_.shrink_to_fit();
+     }
+diff --git a/src/models/breeze_tts/speech_decoder.cpp b/src/models/breeze_tts/speech_decoder.cpp
+index 8571058..0d6e9d6 100644
+--- a/src/models/breeze_tts/speech_decoder.cpp
++++ b/src/models/breeze_tts/speech_decoder.cpp
+@@ -1013,6 +1013,7 @@ public:
+         }
+         std::vector<float> audio(static_cast<size_t>(waveform_frames_), 0.0F);
+         ggml_backend_tensor_get(output_, audio.data(), 0, audio.size() * sizeof(float));
++        core::require_copies(backend_, "the decoded speech");
+         return audio;
+     }
+ 

@@ -119,6 +119,22 @@ A speech recognition model can write words where nobody speaks, such as "Thank y
 multimodal run whisper-turbo meeting.m4a --set vad=true
 ```
 
+## Who said what
+
+`--set diarizer=nemotron-3-diarization` says who spoke each part of a transcript. It works with speech recognition models that time their words: `multimodal show` lists `diarizer` among their settings.
+
+```sh
+multimodal run parakeet meeting.wav --set diarizer=nemotron-3-diarization -o meeting.txt
+multimodal run whisper-turbo meeting.wav --set diarizer=nemotron-3-diarization -o meeting.srt
+```
+
+```text
+speaker_0: Shall we start?
+speaker_1: Yes, go ahead.
+```
+
+The words are still the speech model's. The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart and runs on Linux x86-64 only. Times of words are not exact, so a word next to a change of speaker can get the other speaker.
+
 ## Your microphone
 
 `multimodal listen` writes down what you say as you speak. It works on Linux and macOS; on Windows and Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
@@ -177,7 +193,7 @@ multimodal run qwen3-tts "Hello" --device cpu
 
 ```text
 error: no model named 'qwen3-tts'
-hint: did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list
+hint: did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list --all
 ```
 
 An unsupported precision gets the options for that device.
