@@ -489,9 +489,10 @@ docker_build() {
     owner="$(id -u):$(id -g)"
     if docker info -f '{{.SecurityOptions}}' 2>/dev/null </dev/null | grep -q rootless; then owner=0:0; fi
     say building "in Docker image ${image%@*} (several GB on the first run)"
+    # Without the images' own entry point, which greets with a warning that the build sees no GPU.
     docker run --rm --init -v "$sources:/src" -w /src -e MULTIMODAL_BACKEND="$backend" \
-        -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS -e OWNER="$owner" "$image" \
-        bash -c 'trap "chown -R $OWNER /src" EXIT; bash tools/release_gpu_container.sh "$@"' build "$@" </dev/null
+        -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS -e OWNER="$owner" --entrypoint bash "$image" \
+        -c 'trap "chown -R $OWNER /src" EXIT; bash tools/release_gpu_container.sh "$@"' build "$@" </dev/null
 }
 
 build_release() {
