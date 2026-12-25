@@ -15,6 +15,7 @@
 
 namespace kt2n::engine {
 
+#if !defined(KT2N_GGML)  // ggml builds: src/ggml/backends_ggml.cc
 // ------------------------------------------------------------------------------------- CUDA LM
 namespace {
 class L3Lm final : public LmBackend {
@@ -54,6 +55,7 @@ std::unique_ptr<LmBackend> make_l3_lm(const lm::Config& cfg, std::string* err) {
   if (!e) return nullptr;
   return std::make_unique<L3Lm>(std::move(e));
 }
+#endif
 
 // ------------------------------------------------------------------------------------- stub LM
 namespace {

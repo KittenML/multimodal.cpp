@@ -27,6 +27,8 @@ if [[ $route == app ]]; then
   out=$(mkdir -p "${2:?OUT}" && cd "$2" && pwd); shift 2
   runners=("$@"); [[ ${#runners[@]} -gt 0 ]] || read -r -a runners <<< "$ios_runners_default"
   # Each runner builds in its own work directory (its SDK, patches and ggml copy), then joins the app.
+  # The app takes what is in these: clear an earlier build's, or a smaller app would carry its libraries and data.
+  rm -rf "$out/Frameworks" "$out/espeak-ng-data" "$out/espeak-ng-COPYING"
   mkdir -p "$out/Frameworks"
   for runner in "${runners[@]}"; do
     # MM_IOS_REUSE=1 packages frameworks already built by `framework RUNNER OUT/work-RUNNER` (e.g. built in parallel).
