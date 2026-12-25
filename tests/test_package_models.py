@@ -41,21 +41,6 @@ GAPS = {
     ("linux-arm64-cpu", "chatterbox-turbo-clone", "q8_0"),
     ("linux-arm64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
-    ("linux-arm64-cpu", "flux-2-klein-4b", "f32"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "bf16"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "f16"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "fp8"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "nvfp4"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q8_0"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q6_k"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q5_k"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q5_1"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q5_0"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q4_k"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q4_1"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q4_0"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q3_k"),
-    ("linux-arm64-cpu", "flux-2-klein-4b", "q2_k"),
 
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
@@ -96,11 +81,6 @@ GAPS = {
     ("linux-arm64-cpu", "parakeet", "q8_0"),
     ("linux-arm64-cpu", "parakeet", "q4_k"),
 
-    ("linux-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
-    ("linux-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),
-    ("linux-arm64-cpu", "qwen-image-2.1-turbo", "f16"),
-    ("linux-arm64-cpu", "qwen-image-2.1-turbo", "q8_0"),
-    ("linux-arm64-cpu", "qwen-image-2.1-turbo", "q4_k"),
 
     ("linux-arm64-cpu", "qwen3-asr", "f32"),
     ("linux-arm64-cpu", "qwen3-asr", "bf16"),
@@ -115,11 +95,6 @@ GAPS = {
     ("linux-arm64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("linux-arm64-cpu", "wespeaker-resnet34-lm", "bf16"),
 
-    ("linux-arm64-cpu", "z-image-turbo", "bf16"),
-    ("linux-arm64-cpu", "z-image-turbo", "f32"),
-    ("linux-arm64-cpu", "z-image-turbo", "f16"),
-    ("linux-arm64-cpu", "z-image-turbo", "q8_0"),
-    ("linux-arm64-cpu", "z-image-turbo", "q4_k"),
 
     ("macos-arm64-metal", "chatterbox-turbo-clone", "f32"),
     ("macos-arm64-metal", "chatterbox-turbo-clone", "bf16"),
