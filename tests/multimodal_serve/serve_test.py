@@ -1237,6 +1237,19 @@ def endless_headers(router):
             response = http.client.HTTPResponse(conn)
             response.begin()
             assert response.status == status, (status, response.status, response.read()[:300])
+    # A body that ends just where the size limit does: the router answers once and closes the connection.
+    with socket.create_connection(("127.0.0.1", router.port), timeout=8) as conn:
+        head = b"POST /v1/models/unload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" + chunked
+        size = (256 << 10) + (25 << 20) - len(head) - len(b"1900000\r\n\r\n0\r\n")
+        conn.sendall(head + b"%x\r\n" % size + (b'{"model":"%s"' % VOICE.encode()).ljust(size - 1) + b"}\r\n0\r\n")
+        answers = b""
+        try:
+            conn.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            while piece := conn.recv(65536):
+                answers += piece
+        except ConnectionError:
+            pass  # closed before it was read
+        assert answers.count(b"HTTP/1.1 ") < 2, answers[:300]
     assert router.healthy(router.port)
     print("Header lines without end are refused early, and long but ordinary ones are read")
 

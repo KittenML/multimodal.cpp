@@ -1880,7 +1880,8 @@ private:
             stream->begin_http_request();
             handled = process_request(*stream, remote, remote_port, local, local_port,
                                       remaining == 1, closed, nullptr);
-            if (!handled || closed || stream->close_after_response) break;
+            // At the size limit the end of the request may be unread, and it is not the next request.
+            if (!handled || closed || stream->close_after_response || stream->exceeded_budget()) break;
         }
         return handled;
     }
