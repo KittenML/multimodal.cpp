@@ -481,6 +481,14 @@ int main(int argc, char** argv) {
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
       }
     }
+    // The clone's f32 and f16 need more than a 4 GB Arm board has, so Arm64 Linux defaults to q8_0.
+    for (const auto& [platform, tag] : {std::pair{"linux-arm64", "q8_0"}, std::pair{"linux-x86_64", "f32"}}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
+              std::string("Wrong CPU default for Turbo cloning on ") + platform);
+    }
     // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
     // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
     // Arm machine with a large GPU.

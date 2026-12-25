@@ -726,6 +726,9 @@ def package(args):
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
     if args.backend == "rocm":
         env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
+        # With that option ccache's direct mode records no headers (clang preprocesses into a compressed bundle), and would
+        # serve an object made with an older header.
+        env["CCACHE_NODIRECT"] = "1"
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
     variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs, python=sys.executable)
     args.android = None
