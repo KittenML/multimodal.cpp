@@ -17,6 +17,10 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
        -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF
        -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
        -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF)
+# Kokoro: "2.5" and "1,000,000" reach eSpeak whole, as in our own front end.
+if [[ ";$models;" == *";kokoro_tts;"* ]]; then
+  patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
+fi
 case "$backend" in
   cpu)
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON)

@@ -43,6 +43,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Pronunciation
 
+In English, prices and times are read the way they are said: `$5.99` is "5 dollars and 99 cents" and `3:05` is "3 oh 5".
+
 Say how a word sounds with `[word](/sounds/)`. The sounds can be in the notation of dictionaries and Wikipedia (IPA) or in [Kokoro's own](https://github.com/hexgrad/misaki/blob/main/EN_PHONES.md). This works in every language, on the page and over HTTP too.
 
 ```sh

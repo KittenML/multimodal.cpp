@@ -33,7 +33,7 @@ using vc::Status;
 using mm_moonshine::kSampleRate;
 
 constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_CROSS_REQUEST_BATCHING;
-constexpr int kMaxPartSeconds = 60;                        // the longest recording transcribed in one piece
+constexpr int kMaxPartSeconds = 30;                        // longest piece; past about 40 s the model stops writing
 constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;   // live audio that may wait to be transcribed
 constexpr size_t kMinSamples = kSampleRate / 40;           // 25 ms
