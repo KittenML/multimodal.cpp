@@ -562,7 +562,7 @@ class TextEncoder {
       const auto lock = turn_.ahead();
       if (!ahead_) {
         auto ahead = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
-        if (!create_queue(ahead->queue.get())) return {};  // another request has the card full
+        if (!create_compute_queue(ahead->queue.get())) return {};  // another request has the card full
         ahead_ = std::move(ahead);
       }
       if (!ahead_->memory.held() && memory_->available() < size_t(1) << 30) return {};
