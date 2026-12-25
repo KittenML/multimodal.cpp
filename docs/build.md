@@ -37,7 +37,7 @@ git clone https://github.com/KittenML/multimodal.cpp.git
 cd multimodal.cpp
 ```
 
-Then run the command for your hardware. `kokoro` can be any name from the table below.
+Then run the command for your hardware. `kokoro` can be any runner from the table below or any model name.
 
 ```sh
 # Linux CPU (Ubuntu 24.04 or Debian 13)
@@ -58,6 +58,8 @@ bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
 # Android (on Ubuntu 24.04, after the NDK setup under "Android")
 bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
 ```
+
+Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
 
 On Linux and Mac, unpack and run it:
 
@@ -86,21 +88,21 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
 | `whisper` | Whisper large-v3 turbo |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet (the last two in Linux x86-64, macOS and Android packages and the iPhone framework), WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs WeSpeaker runs on the CPU) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
-| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image |
-| `indic` | IndicConformer 600M and Hindi (NeMo) |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |
+| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`), Linux CUDA and ROCm only |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux x86-64 packages only, on the CPU) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
-Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. Not every platform has every runner: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless you name `kokoro` or `sano`. The archive name ends in the runner names, such as `-kokoro`.
+Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
 `--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux CUDA and ROCm. Its archive name ends in `-kitten`.
 
