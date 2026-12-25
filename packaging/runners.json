@@ -452,8 +452,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "ast-audioset", "nemotron-3.5-asr-streaming", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "nemotron-3-diarization"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;ast_audioset;nemotron_asr;moonshine_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "ast-audioset", "nemotron-3.5-asr-streaming", "wespeaker-resnet34-lm", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "nemotron-3-diarization"],
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;ast_audioset;nemotron_asr;wespeaker;moonshine_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
