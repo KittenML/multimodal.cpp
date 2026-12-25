@@ -53,7 +53,7 @@ struct Engine {
   // leaves out the block tails skipped that way (gap): it is what one block would need.
   struct Block { char* p; size_t size, gap; };
   std::vector<Block> blocks;
-  size_t arena_top = 0, arena_peak = 0;
+  size_t arena_top = 0, arena_peak = 0, arena_kept = 0;  // arena_kept: arena_peak before the batch that runs
   int microbatch = 8;
   int prof = 0;  // KK_PROFILE: 1 = keep stage timings (kk_last_profile), 2 = also print them
   std::string last_prof;
@@ -92,6 +92,19 @@ struct Engine {
   void free_blocks() {
     for (auto& k : blocks) (void)hipFree(k.p);
     blocks.clear();
+  }
+  // After a failed batch: one block of the size needed before it, as if it had not run. Otherwise its blocks and the peak
+  // it reached would stay, and the next merge would take a block of that size.
+  void undo_batch() {
+    (void)hipStreamSynchronize(st);  // what was launched may still use the blocks
+    free_blocks();
+    arena_top = 0;
+    arena_peak = arena_kept;
+    try {
+      add_block(std::max(arena_peak, size_t{64} << 20));
+    } catch (const std::exception&) {
+      // no room: the next batch adds what it needs
+    }
   }
 
   void* alloc(size_t bytes, bool zero = true) {
@@ -531,6 +544,7 @@ struct Engine {
              std::vector<int>& frames, const std::function<void(int, const std::vector<float>&, int)>& on_ready = {}) {
     times.clear();
     arena_top = 0;
+    arena_kept = arena_peak;
     HC(hipStreamSynchronize(st));
     stage_top = 0;
     tic();
@@ -907,6 +921,7 @@ int kk_synth(kk_engine* h, int n, const int* ntok, const int* tokens, const floa
     return 0;
   } catch (std::exception& ex) {
     g_err = ex.what();
+    ((Engine*)h)->undo_batch();
     return -1;
   }
 }
@@ -928,6 +943,7 @@ int kk_synth_cb(kk_engine* h, int n, const int* ntok, const int* tokens, const f
     return 0;
   } catch (std::exception& ex) {
     g_err = ex.what();
+    ((Engine*)h)->undo_batch();
     return -1;
   }
 }
