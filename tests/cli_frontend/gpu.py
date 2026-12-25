@@ -157,6 +157,14 @@ esac
                 "could not download '",
                 warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)",
             )
+            # `pull` counts the whole card: 24 GB on cuda:1, and 48 GB on the HIP stand-in.
+            check(
+                ["pull", "ltx-2.5:q8_0", "--device", device],
+                3,
+                "could not download '",
+                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB (try ltx-2.5:q4_k or --offload auto)"
+                if backend == "cuda" else None,
+            )
         if backend == "rocm":
             for device in ("rocm:2", "rocm:3"):
                 check(["pull", "vieneu:bf16", "--device", device], 3, "could not download '")

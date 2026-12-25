@@ -1,4 +1,5 @@
 #include "cli_options.h"
+#include "download.h"
 #include "iphone.h"
 #include "runner.h"
 
@@ -993,25 +994,45 @@ json system_info(const Device& device, const fs::path& home) {
 }
 
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
-                     std::string_view display_id) {
-  const auto required = minimum_memory_gb(precision, device.backend);
-  if ((!offload.empty() && offload != "none") || required <= 0) return;
-  const auto memory = gpu_memory(device);
-  if (!memory || memory->free >= required) return;
+                     std::string_view display_id, bool loading) {
+  // Models on the CPU and on Metal take main memory. A phone has its own limit, and --offload moves what a graphics
+  // card cannot hold into main memory.
+  const bool card = device.backend == "cuda" || device.backend == "rocm";
+  if (!device.phone.empty() || (card && !offload.empty() && offload != "none")) return;
+  const auto gib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (uint64_t{1} << 30); };
+  // A card that loads the model now counts what is free. Everything else follows the web page: the whole memory, a near
+  // miss passes, and a precision without an estimate counts the size of its download.
+  const bool free_memory = card && loading;
+  const auto needs = [&](const Precision& candidate) {
+    const auto estimate = minimum_memory_gb(candidate, device.backend);
+    return estimate > 0 || free_memory ? estimate : gib(download_size(candidate.files));
+  };
+  const auto required = needs(precision);
+  if (required <= 0) return;
+  double have = 0;
+  if (!card) {
+    have = gib(total_ram());
+  } else if (const auto memory = gpu_memory(device)) {
+    have = loading ? memory->free : memory->total;
+  }
+  const double limit = free_memory ? have : have * 1.05;
+  if (have <= 0 || required <= limit) return;
   const std::string id(display_id);
   const auto preferred = default_precision(model, device.backend);
   std::vector<std::string> alternatives;
   for (const auto& [tag, candidate] : model.precisions) {
-    const auto estimate = minimum_memory_gb(candidate, device.backend);
-    if (estimate > 0 && estimate <= memory->free && contains(candidate.backends, device.backend)) {
+    const auto estimate = needs(candidate);
+    if (estimate > 0 && estimate <= limit && contains(candidate.backends, device.backend)) {
       if (tag == preferred) alternatives.insert(alternatives.begin(), id + ":" + tag + " (default)");
       else alternatives.push_back(id + ":" + tag);
     }
   }
-  if (model.kind == "video" || alternatives.empty()) alternatives.push_back("--offload auto");
+  if (card && (model.kind == "video" || alternatives.empty())) alternatives.push_back("--offload auto");
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
-            << " and this GPU has " << format_memory_gb(memory->free) << " free (try "
-            << joined(alternatives, " or ") << ")\n";
+            << (card ? " and this GPU has " : " of memory and this computer has ") << format_memory_gb(have)
+            << (free_memory ? " free" : "");
+  if (!alternatives.empty()) std::cerr << " (try " << joined(alternatives, " or ") << ")";
+  std::cerr << '\n';
 }
 
 // How many letters to add, remove or change to turn one name into the other.
