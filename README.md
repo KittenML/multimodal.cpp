@@ -33,19 +33,34 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 
 ## Features
 
-- Speech, transcription, image and video models behind one CLI, `multimodal`, and one HTTP server, `multimodal serve`.
-- OpenAI-compatible routes: `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`, `/v1/images/edits` and `/v1/videos`, plus `/v1/models` and `/v1/generate`.
-- Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone.
-- Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
-- Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket, also as an [OpenAI Realtime transcription session](docs/server.md#openai-realtime-transcription), or from your microphone with `multimodal listen` (Linux and macOS).
-- Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo; save a voice once and use it by name. Preset voices for KittenTTS, Kokoro, Qwen3-TTS CustomVoice, VieNeu and others.
-- Use several of a model's own voices in one text with `[voice:NAME]`, add silence with `[pause:1s]`, and hear the result with `--play`.
-- Transcribe long recordings, or several files in one command, with SRT or WebVTT subtitles from models that give times.
-- [A web page](docs/ui.md) for speech, transcription, images and video, served by `multimodal serve`.
-- `multimodal mcp` lets assistants such as Claude and Cursor [use the downloaded models as tools](docs/cli.md#use-from-an-assistant).
-- [Open WebUI and llama-swap](docs/apps.md) work with it through the OpenAI-compatible API.
-- `multimodal pull` downloads weights once, resumes interrupted downloads, checks SHA-256 and caches them for offline use.
-- No Python at run time, except Mithi's text frontend. Each download bundles its runtimes, eSpeak NG and FFmpeg.
+**Speech**
+- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox Turbo). Save a voice and use it by name.
+- **Preset voices and speed control.** Several voices in one text with `[voice:NAME]`, pauses with `[pause:1s]`.
+- **Streaming** as PCM, server-sent events or WebSocket.
+- **WAV, MP3, Opus, AAC, FLAC or PCM** output.
+- **Pipe text in:** `echo "Hello" | multimodal run kokoro -o hello.wav`
+
+**Transcription**
+- **Live**, from your microphone (`multimodal listen`, Linux and macOS), over WebSocket or as an [OpenAI Realtime session](docs/server.md#openai-realtime-transcription).
+- **Audio and video files**, several at once, with SRT or WebVTT subtitles from models that give times.
+- **Skip silence and noise** with `--set vad=true`.
+
+**Images and video**
+- **Make and edit pictures**, up to 10 per request, from text or your own images.
+- **Video** from text or a first frame.
+
+**Server and apps**
+- **OpenAI-compatible API** for speech, transcription, images and video.
+- **Works with [Open WebUI and llama-swap](docs/apps.md)**, and with Claude and Cursor through [`multimodal mcp`](docs/cli.md#use-from-an-assistant).
+- **[Built-in web page](docs/ui.md)** served by `multimodal serve`.
+- **Models load on demand** and unload when idle.
+
+**Install and hardware**
+- **CPU, NVIDIA, AMD and Apple GPUs**, on Linux, macOS, Windows, Android and iPhone.
+- **Several precisions**, from `f32` to `q4_k`: pick one with `model:precision`.
+- **No Python** at run time, except Mithi's text frontend.
+- **Works offline** once a model is downloaded; downloads resume and are checked.
+- **[Smaller builds](docs/build.md#smaller-builds)** with only the models you need.
 
 ## Quickstart
 
