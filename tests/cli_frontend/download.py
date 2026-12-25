@@ -372,6 +372,28 @@ def main(executable):
                 cli("rm", "fixture-other")
                 assert not dest.exists() and not stopped.exists()
 
+                # A killed pull leaves only its claim. When the next one stops before anything new arrives, what the first
+                # left is still recorded, so that it stays shown and can be deleted.
+                claim, stopped = (record.with_name(f"fixture-one--q8_0{end}") for end in (".pull.json", ".unfinished"))
+                held.clear()
+                release_held.clear()
+                pulling = subprocess.Popen([executable, "pull", "fixture-one"], env={**env, "HF_TOKEN": token},
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    assert held.wait(10), "the pull did not start"
+                    partial.write_bytes(payload[:19])
+                finally:
+                    pulling.kill()
+                    pulling.wait()
+                    release_held.set()
+                assert claim.exists() and not stopped.exists()
+                mode = "missing"
+                assert "HTTP 404" in cli("pull", "fixture-one", token=token, code=3).stderr
+                assert stopped.exists() and not claim.exists() and partial.exists(), "a killed pull's part lost its record"
+                cli("rm", "fixture-one")
+                assert not stopped.exists() and not partial.exists()
+                mode = "resume"
+
                 mode = "bad checksum"
                 failure = cli("pull", "fixture-one", token=token, code=3)
                 assert failure.stderr.startswith(f"error: SHA-256 verification failed for '{asset}'\n")

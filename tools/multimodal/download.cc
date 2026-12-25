@@ -271,6 +271,9 @@ class Claim {
     if (marker.empty() || cache_file_matches(marker, files)) return;
     CacheLock lock(refs_lock_path(dir_), options);
     path_ = claim_path(marker);
+    // The model's lock is held, so a claim that is already there was left by a killed pull. It stays as the record of
+    // what that pull left: this one writes none when it stops before it adds anything.
+    if (fs::exists(path_)) fs::rename(path_, unfinished_path(marker));
     write_cache_file(path_, files);
   }
   ~Claim() {
