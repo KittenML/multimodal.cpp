@@ -22,4 +22,4 @@
 | AMD Radeon RX 9070 XT | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.5 s**<br>19.8 s | **13.0 GiB**<br>14.6 GiB | **2**<br>1 | **26.7 s**<br>40.4 s |
 | Apple M6 Mac CPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **26.5 s**<br>94.0 s | 11.7 GiB<br>**8.02 GiB** | – | – |
 | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **23.5 s**<br>85.2 s | 11.5 GiB<br>**7.93 GiB** | – | – |
-| Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **25.2 s**<br>66.0 s | – | – | – |
+| Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 18.4 s<br>**17.4 s** | – | 1<br>1 | **18.6 s**<br>25.8 s |
