@@ -7,7 +7,7 @@
   - [Termux](https://termux.dev) on the phone.
   - `adb` from Android Platform Tools on a computer, with USB debugging turned on.
 
-An Android emulator on an x86-64 computer can't run the models: its ARM translation has no dot-product instructions.
+An Android emulator on an x86-64 computer can't run these packages: its ARM translation has no dot-product instructions.
 
 The Android package runs every model on the phone's CPU, so no driver is needed. It includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
 
