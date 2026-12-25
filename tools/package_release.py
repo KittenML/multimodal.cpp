@@ -80,7 +80,8 @@ def remove_sdk_cache(directory):
 def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
-    patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch", ROOT / "tools" / "ggml_arm_f16_f32.patch"]
+    patches = [ROOT / "tools" / name for name in (
+        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -97,6 +98,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
     flags = [expand(flag, variables) for flag in profile]
+    if not shutil.which("g++-14", path=env.get("PATH")):
+        # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
+        flags = [flag for flag in flags if not flag.endswith(("_COMPILER=gcc-14", "_COMPILER=g++-14"))]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
         "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
