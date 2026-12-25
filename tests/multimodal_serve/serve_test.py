@@ -1,6 +1,6 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -1035,6 +1035,107 @@ def memory_batch(router):
     print(f"answers {served}, slowest {slowest}, {loads() - before} loads")
 
 
+def memory_one_by_one(router):
+    """Loading takes 0.3 s here. Clients that send one request after the other must not pay that for each answer."""
+    def ask(path, body):
+        began = time.monotonic()
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == 200, (response.status, response.read())
+            response.read()
+            load = response.getheader("Server-Timing", "load;dur=0").removeprefix("load;dur=")
+        return time.monotonic() - began, float(load) / 1000
+
+    talk = lambda text="work 20": ask(SPEECH, {"model": VOICE, "input": text})
+    paint = lambda text="work 20": ask(IMAGES, {"model": "flux", "prompt": text})
+    loads = lambda: sum(len(router.starts(model)) for model in RUNNERS)
+    with ThreadPoolExecutor(4) as pool, within(router, 2, 1):
+        until = time.monotonic() + 5
+
+        def user(send):
+            count = 0
+            while time.monotonic() < until:
+                send()
+                count += 1
+            return count
+
+        served = [one.result() for one in [pool.submit(user, talk), pool.submit(user, paint)]]
+        assert min(served) > 5 and sum(served) > 3 * loads(), f"{served} answers with {loads()} loads"
+
+        # One client that changes the model each time waits only a moment longer than loading takes.
+        talk()
+        for send in (paint, talk) * 2:
+            took, load = send()
+            assert load >= 0.3 and took - load < 0.6, (took, load)
+
+        # The load time does not count the wait for another model.
+        held = pool.submit(paint, "until one")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        before = router.log.read_text().count(f"waiting  {VOICE}")
+        waiting = pool.submit(talk)
+        waits(router, VOICE, before + 1)
+        time.sleep(1)
+        (router.state / "one").touch()
+        held.result()
+        took, load = waiting.result()
+        assert load >= 0.3 and took - load > 0.9, (took, load)
+    print(f"answers {served}; a wait of {took:.1f} s for a load of {load:.1f} s")
+
+
+def memory_session(router):
+    """What a live session sends while it waits for its model is kept, and does not hide that its client has left. The
+    limit is two waiting requests."""
+    update = json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+        "transcription": {"model": "whisper"}}}}}).encode()
+    audio = [bytes([65 + i % 26]) * 60000 for i in range(30)]
+
+    class Left(Exception):
+        pass
+
+    def session(frames, ready=lambda: None, leave=False):
+        with suppress(Left), ws_connect(router, "/v1/realtime") as (conn, stream):
+            assert json.loads(ws_frame(stream)[1])["type"] == "session.created"
+            ws_send(conn, 1, update)
+            for frame in frames:
+                ws_send(conn, 1, frame)
+            ready()
+            if leave:
+                raise Left
+            return [ws_frame(stream)[1] for _ in range(1 + len(frames))]
+
+    def said():
+        return router.log.read_text().count("waiting  whisper")
+
+    def left(count):
+        eventually(lambda: router.log.read_text().count("status=101") >= count, "a session whose client left still waits")
+
+    with ThreadPoolExecutor(4) as pool, within(router, 2, 1):
+        held = pool.submit(picture, router, "until one")
+        eventually(lambda: at_work(router, "flux"), "no picture is being made")
+        for turn, frames in ((1, audio[:1]), (2, audio)):
+            both, before = threading.Barrier(3, timeout=8), said()
+            gone = [pool.submit(session, frames, lambda: (both.wait(), both.wait()), True) for _ in range(2)]
+            both.wait()
+            waits(router, "whisper", before + 1)
+            time.sleep(0.2)
+            assert expect_error(words(router), 429)["code"] == "server_overloaded"
+            both.wait()
+            for one in gone:
+                one.result()
+            left(2 * turn)
+        before = said()
+        stays = pool.submit(session, audio)
+        waits(router, "whisper", before + 1)
+        time.sleep(0.5)
+        assert not stays.done() and not router.starts("whisper"), "a session whose client left had its model loaded"
+        (router.state / "one").touch()
+        expect_ok(held.result())
+        assert stays.result() == [update, *audio], "the session lost what it sent while it waited"
+        assert len(router.starts("whisper")) == 1
+    print("Sessions whose clients left gave up their places, and one that stayed lost nothing")
+
+
 def memory_gone(router):
     """The limit is two waiting requests. Those that wait for memory count, and leave when their client does."""
     def left(count):
@@ -1585,7 +1686,8 @@ def ws_frame(stream):
 def ws_send(conn, opcode, payload):
     mask = b"test"
     masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
-    conn.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
+    size = bytes([0x80 | len(payload)]) if len(payload) < 126 else bytes([0x80 | 126]) + struct.pack("!H", len(payload))
+    conn.sendall(bytes([0x80 | opcode]) + size + mask + masked)
 
 
 @contextmanager
@@ -2128,6 +2230,8 @@ def main():
         "page_off": (page_off, ["--no-ui"], {}),
         "memory_turns": (memory_turns, ["--max-memory", "2GB"], {"missing": {"ltx"}}),
         "memory_batch": (memory_batch, ["--max-memory", "2GB"], {"crash": RUNNERS["ltx"]}),
+        "memory_one_by_one": (memory_one_by_one, ["--max-memory", "2GB"], {}),
+        "memory_session": (memory_session, ["--max-memory", "2GB"], {"queue_limit": 2}),
         "memory_gone": (memory_gone, ["--max-memory", "2GB"], {"queue_limit": 2}),
         "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"server_config": {"max_inflight": 2}}),
         "memory_beside": (memory_beside, ["--max-memory", "3GB"], {"video_gb": 2.5}),
@@ -2145,7 +2249,7 @@ def main():
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
     if case == "memory_limit":
         os.environ["MULTIMODAL_TEST_MEMORY_WAIT"] = "1"
-    if case == "memory_batch":
+    if case in ("memory_batch", "memory_one_by_one"):
         os.environ["MM_SERVE_TEST_LOAD_MS"] = "300"
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.

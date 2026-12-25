@@ -76,6 +76,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     if (websocket::is_upgrade(req)) {
       websocket::stream<tcp::socket> ws(std::move(socket));
       ws.accept(req);
+      ws.auto_fragment(false);  // the tests read one frame for each message
       const std::string created = json({{"type", "session.created"}, {"target", target}, {"runner", id}}).dump();
       ws.write(net::buffer(created));
       for (;;) {
