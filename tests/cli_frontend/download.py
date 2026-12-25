@@ -363,6 +363,37 @@ def main(executable):
                 cli("rm", "fixture-two")
                 assert not dest.exists(), "a failed pull kept its claim"
 
+                # `rm` keeps a file that another model's stopped download has, until that model is removed too.
+                stopped = record.with_name("fixture-other--q8_0.unfinished")
+                cli("pull", "fixture-one", token=token)
+                stopped.write_text(json.dumps([asset]), encoding="utf-8")
+                cli("rm", "fixture-one")
+                assert dest.exists() and stopped.exists(), "rm took a file from another model's stopped download"
+                cli("rm", "fixture-other")
+                assert not dest.exists() and not stopped.exists()
+
+                # A killed pull leaves only its claim. When the next one stops before anything new arrives, what the first
+                # left is still recorded, so that it stays shown and can be deleted.
+                claim, stopped = (record.with_name(f"fixture-one--q8_0{end}") for end in (".pull.json", ".unfinished"))
+                held.clear()
+                release_held.clear()
+                pulling = subprocess.Popen([executable, "pull", "fixture-one"], env={**env, "HF_TOKEN": token},
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    assert held.wait(10), "the pull did not start"
+                    partial.write_bytes(payload[:19])
+                finally:
+                    pulling.kill()
+                    pulling.wait()
+                    release_held.set()
+                assert claim.exists() and not stopped.exists()
+                mode = "missing"
+                assert "HTTP 404" in cli("pull", "fixture-one", token=token, code=3).stderr
+                assert stopped.exists() and not claim.exists() and partial.exists(), "a killed pull's part lost its record"
+                cli("rm", "fixture-one")
+                assert not stopped.exists() and not partial.exists()
+                mode = "resume"
+
                 mode = "bad checksum"
                 failure = cli("pull", "fixture-one", token=token, code=3)
                 assert failure.stderr.startswith(f"error: SHA-256 verification failed for '{asset}'\n")

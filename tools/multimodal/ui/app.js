@@ -1,6 +1,6 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFiles} from "./transcribe.js";
-import {PICTURES, create, drawRefs, drawShapes, drawStage, drawTiles, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, takeFiles, unref, usePicture} from "./pictures.js";
+import {PICTURES, cancelAll, create, drawRefs, drawShapes, drawStage, drawTiles, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, takeFiles, unref, usePicture} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {cast, joined, plain} from "./cast.js";
 import {speechOptions, switchShown, watching} from "./stream.js";
@@ -28,6 +28,7 @@ const S = {
   page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", saved: [], files: [],
   takes: [], shown: 50, after: null, asking: null, editing: null, find: "", filter: "all", view: "Command", menu: null,
   runOn: {}, // the models that have a device of their own
+  before: {}, // by model, the size from before a picture set another
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
 const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b"};
@@ -163,11 +164,13 @@ function follow() {
     const before = S.pulls[event.model];
     S.pulls[event.model] = event;
     if (before?.state === event.state) return progress(event);
-    if (event.state === "done") await refresh();
+    const asked = !active(event) && event.model === S.after; // read before the wait: a press during it is for the next try
+    if (asked) S.after = null;
+    if (!active(event)) { await refreshing; await refresh(); } // what is on disk changed, however it ended
     drawPulls();
-    if (event.model !== S.after || active(event)) return;
-    S.after = null;
-    if (event.state !== "done" || S.job || keyOf(S.model) !== event.model) return;
+    if (event.state !== "done" || !asked && S.after !== event.model) return;
+    if (S.after === event.model) S.after = null;
+    if (S.job || keyOf(S.model) !== event.model) return;
     if (S.kind === "speech") speak(); else if (S.kind in PICTURES) create(); else if (S.files.length) useFiles(S.files);
   };
 }
@@ -215,7 +218,7 @@ async function remove(key) {
 const problem = error => `<p class="problem"><b>${esc(error.message)}</b>${esc(error.hint ?? "")}</p>`;
 
 // Settings of the chosen model. They stay for the next visit, so some may no longer fit after an update.
-try { [S.values, S.format, S.picked = {}, S.runOn = {}] = JSON.parse(store.get("settings")) ?? [{}, "wav"]; } catch { /* first visit */ }
+try { [S.values, S.format, S.picked = {}, S.runOn = {}, S.before = {}] = JSON.parse(store.get("settings")) ?? [{}, "wav"]; } catch { /* first visit */ }
 function tidy(m) {
   for (const [name, set] of Object.entries(S.values[m.id] ?? {})) {
     const p = m.params[name];
@@ -784,15 +787,16 @@ const placesOf = m => (S.loaded?.models ?? []).filter(x => x.id.split(":")[0] ==
 const precisions = m => usable(m).length ? `<select id="p-${esc(m.id)}" data-precision="${esc(m.id)}" aria-label="Precision of ${esc(m.name)}">${usable(m).map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : ""}>${esc(p.id)}${p.download_bytes ? ", " + size(p.download_bytes) : ""}</option>`).join("")}</select>` : "<span></span>";
 function modelRow(m) {
   const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), job = S.pulls[key], k = esc(key);
+  const part = !active(job) && !has(m.id, tag) && p.partial_bytes; // left by a download that stopped
   const acts = active(job) ? `${pulling(key, job)}<button type="button" id="b-${k}" data-cancel="${k}">Cancel</button>`
-    : S.asking === key ? `Delete ${p.download_bytes ? size(p.download_bytes) : esc(tag)}? <button type="button" id="b-${k}" class="danger" data-delete="${k}">Delete</button><button type="button" data-act="keep">Keep</button>`
+    : S.asking === key ? `Delete ${part ? size(part) : p.download_bytes ? size(p.download_bytes) : esc(tag)}? <button type="button" id="b-${k}" class="danger" data-delete="${k}">Delete</button><button type="button" data-act="keep">Keep</button>`
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">Delete</button>${m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">Use</button>` : ""}`
-    : p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">Download</button>`
-    : `<span>${!p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`;
+    : (part ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">Delete</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">${part ? "Resume" : "Download"}</button>`
+    : `<span>${!p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
   const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = m.device === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
   const loaded = placesOf(m);
-  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${usable(m).length ? runOn(m, "Run on: ") : ""}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
+  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${usable(m).length ? runOn(m, "Run on: ") : ""}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }
 function rows() {
   const find = S.find.toLowerCase(), shown = [...S.models.values()].filter(m => (S.filter === "all" || m.kind === S.filter) && [m.name, m.id, m.license, KIND[m.kind]].join(" ").toLowerCase().includes(find));
@@ -952,9 +956,10 @@ document.addEventListener("click", async event => {
   else if (d.cancel) { S.after = null; pull(d.cancel, true); }
   else if (d.ask) { S.asking = d.ask; drawRows(); document.getElementById("b-" + d.ask).focus(); }
   else if (d.delete) { button.disabled = true; remove(d.delete); }
-  else if (d.act === "keep") { const key = S.asking; S.asking = null; drawRows(); document.getElementById("b-" + key)?.focus(); }
+  else if (d.act === "keep") { const key = S.asking; S.asking = null; drawRows(); (document.getElementById("x-" + key) ?? document.getElementById("b-" + key))?.focus(); }
   else if (d.act === "speak") speak();
   else if (d.act === "create") create();
+  else if (d.act === "cancel-all") { cancelAll(); if (matchMedia("(pointer:fine)").matches) box.focus(); }
   else if (d.shape) pickSize(S.manifests[S.model], d);
   else if (d.unref) { const [role, i] = d.unref.split(" "); unref(S.kind, role, Number(i)); drawBox(); $("#refs input")?.focus(); }
   else if (d.act === "record") record();
@@ -1056,7 +1061,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return follow();
   events?.close();
   events = null;
-  store.set("settings", JSON.stringify([S.values, S.format, S.picked, S.runOn]));
+  store.set("settings", JSON.stringify([S.values, S.format, S.picked, S.runOn, S.before]));
 });
 
 theme();

@@ -34,7 +34,6 @@ GAPS = {
     ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
-    ("linux-x64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
 
     ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
@@ -60,11 +59,6 @@ GAPS = {
     ("linux-arm64-cpu", "ast-audioset", "bf16"),
     ("linux-arm64-cpu", "ast-audioset", "q8_0"),
 
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("linux-arm64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
     ("linux-arm64-cpu", "flux-2-klein-4b", "f32"),
     ("linux-arm64-cpu", "flux-2-klein-4b", "bf16"),
