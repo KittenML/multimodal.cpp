@@ -779,13 +779,13 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
   p.grow(position + 1, states, highest + 1);
   const int slots = std::min(power_of_two(highest + 1), p.slot_cap);
   int B = slots;
-#ifdef __ANDROID__
   // ggml's CPU backend runs one row and several rows through different code (llamafile is skipped below two rows, and
-  // flash attention splits one query's keys across threads), which round differently. With quantised weights that can
-  // flip a near-tied token, so a recording's words depended on what else was being decoded. Never compute one row: a
-  // lone recording is computed twice, reading and writing its one cache slot (a second slot would cost its memory).
-  if (B == 1 && ggml_is_quantized(p.decoder.front().q->type)) B = 2;
-#endif
+  // flash attention splits one query's keys across threads), which round differently. With quantised or BF16 weights
+  // that can flip a near-tied token, so a recording's words depended on what else was being decoded. Never compute
+  // one row on the CPU: a lone recording is computed twice, reading and writing its one cache slot (a second slot
+  // would cost its memory).
+  const auto weights = p.decoder.front().q->type;
+  if (!p.gpu && B == 1 && (ggml_is_quantized(weights) || weights == GGML_TYPE_BF16)) B = 2;
   const int length = std::min(round_up(position + 1, 32), p.length_cap);
   const int T = std::min(round_up(states, 64), p.states_cap);
   Graph& g = p.step_graph;
