@@ -35,6 +35,9 @@ GAPS = {
 
     ("linux-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
+    ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
+    ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
+
     ("linux-x64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
 
     ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
@@ -52,6 +55,9 @@ GAPS = {
     ("linux-x64-rocm", "flux-2-klein-4b", "q4_0"),
     ("linux-x64-rocm", "flux-2-klein-4b", "q3_k"),
     ("linux-x64-rocm", "flux-2-klein-4b", "q2_k"),
+
+    ("linux-x64-rocm", "ltx-2.5-distilled", "bf16"),
+    ("linux-x64-rocm", "ltx-2.5-distilled", "q8_0"),
 
     ("linux-arm64-cpu", "ast-audioset", "f32"),
     ("linux-arm64-cpu", "ast-audioset", "f16"),
@@ -85,6 +91,9 @@ GAPS = {
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
     ("linux-arm64-cpu", "kyutai", "bf16"),
+
+    ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
+    ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
 
     ("linux-arm64-cpu", "moonshine-streaming-medium", "f32"),
     ("linux-arm64-cpu", "moonshine-streaming-medium", "bf16"),
@@ -169,6 +178,9 @@ GAPS = {
     ("macos-arm64-metal", "kitten-tts-2-gguf", "ternary"),
 
     ("macos-arm64-metal", "kyutai", "bf16"),
+
+    ("macos-arm64-metal", "ltx-2.5-distilled", "bf16"),
+    ("macos-arm64-metal", "ltx-2.5-distilled", "q8_0"),
 
     ("macos-arm64-metal", "moonshine-streaming-medium", "f32"),
     ("macos-arm64-metal", "moonshine-streaming-medium", "bf16"),
@@ -255,6 +267,9 @@ GAPS = {
 
     ("macos-arm64-cpu", "kyutai", "bf16"),
 
+    ("macos-arm64-cpu", "ltx-2.5-distilled", "bf16"),
+    ("macos-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
+
     ("macos-arm64-cpu", "moonshine-streaming-medium", "f32"),
     ("macos-arm64-cpu", "moonshine-streaming-medium", "bf16"),
     ("macos-arm64-cpu", "moonshine-streaming-medium", "f16"),
@@ -335,6 +350,9 @@ GAPS = {
     ("windows-x64-cpu", "ltx-2.5-dev", "f16"),
     ("windows-x64-cpu", "ltx-2.5-dev", "q8_0"),
     ("windows-x64-cpu", "ltx-2.5-dev", "q4_k"),
+
+    ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
+    ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
     ("windows-x64-cpu", "moonshine-streaming-medium", "f32"),
     ("windows-x64-cpu", "moonshine-streaming-medium", "bf16"),
@@ -526,6 +544,9 @@ GAPS = {
 
     ("android-arm64", "kyutai", "bf16"),
 
+    ("android-arm64", "ltx-2.5-distilled", "bf16"),
+    ("android-arm64", "ltx-2.5-distilled", "q8_0"),
+
     ("android-arm64", "mithi", "f32"),
 
     ("android-arm64", "moonshine-streaming-medium", "f32"),
@@ -570,7 +591,7 @@ GAPS = {
 
 
 def gaps(packaging, catalog, platform):
-    """(model, precision) pairs of the models made for the package's hardware that nothing in the package can run."""
+    """(model, precision) pairs that nothing in the package can run."""
     system = next(name for start, name in SYSTEMS.items() if platform.startswith(start))
     # A GPU package also carries its CPU package's engines.
     parts = {"cpu" if part.startswith("android") else part.rsplit("-", 1)[1]: packaging["platforms"][part]
@@ -584,12 +605,12 @@ def gaps(packaging, catalog, platform):
 
         backends = {backend for backend in precision["backends"] if allowed(backend)}
         name = precision.get("runner", model["runner"])
-        # A GPU build of a runner also runs on the processor.
-        return any(model["id"] in runners.get(name, {}).get("models", ()) and backends & {backend, "cpu"}
+        # A GPU build also runs on the processor, but the CLI takes the runner's CPU build when the package has one.
+        return any(model["id"] in runners.get(name, {}).get("models", ())
+                   and backends & ({backend} if backend != "cpu" and name in parts.get("cpu", {}) else {backend, "cpu"})
                    for backend, runners in parts.items())
 
     return {(model["id"], tag) for model in catalog
-            if any(set(parts) & set(precision["backends"]) for precision in model["precisions"].values())
             for tag, precision in model["precisions"].items() if not runs(model, precision)}
 
 
