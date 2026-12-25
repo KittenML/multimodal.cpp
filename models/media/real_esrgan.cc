@@ -329,13 +329,19 @@ struct RealEsrgan::Impl {
       throw std::runtime_error("Real-ESRGAN graph failed");
   }
 
-  static void download(ggml_tensor* t, const Target& target, int x, int y) {
+  std::vector<uint8_t> staging;  // for outputs that are part of a row of the target
+
+  // An output that fills whole rows goes straight into the target: a buffer of its own for each output costs more, in
+  // page faults and a second copy, than the small model's whole read-back from the GPU.
+  void download(ggml_tensor* t, const Target& target, int x, int y) {
     const int width = int(t->ne[1]), height = int(t->ne[2]);
-    std::vector<uint8_t> part(ggml_nbytes(t));
-    ggml_backend_tensor_get(t, part.data(), 0, part.size());
+    uint8_t* const at = target.data + size_t(target.y + y) * target.stride + size_t(target.x + x) * target.pixel;
+    if (size_t(width) * target.pixel == target.stride && t->nb[2] == target.stride)
+      return ggml_backend_tensor_get(t, at, 0, ggml_nbytes(t));
+    if (staging.size() < ggml_nbytes(t)) staging.resize(ggml_nbytes(t));
+    ggml_backend_tensor_get(t, staging.data(), 0, ggml_nbytes(t));
     for (int row = 0; row < height; ++row)
-      std::memcpy(target.data + size_t(target.y + y + row) * target.stride + size_t(target.x + x) * target.pixel,
-                  part.data() + size_t(row) * t->nb[2], size_t(width) * target.pixel);
+      std::memcpy(at + size_t(row) * target.stride, staging.data() + size_t(row) * t->nb[2], size_t(width) * target.pixel);
   }
 
   // The network over `image` ([height][width][channels] FP32, as it takes them: unshuffled for a 2x model), keeping
@@ -417,7 +423,8 @@ RealEsrgan::RealEsrgan(const std::string& model, const std::string& denoise_mode
       throw std::runtime_error("the denoising weights do not match " + model);
     impl_->has_denoise = true;
   }
-  ggml_backend_load_all();
+  static std::once_flag backends;  // each load registers the backends again
+  std::call_once(backends, ggml_backend_load_all);
   impl_->backend.reset(ggml_backend_init_by_name(device.c_str(), nullptr));
   if (!impl_->backend) throw std::runtime_error("Real-ESRGAN device is unavailable: " + device);
   impl_->device = device;
@@ -444,7 +451,7 @@ std::string RealEsrgan::description() const {
 namespace {
 
 // torch.nn.functional.pad(..., 'reflect') on the right and bottom of [height][width][channels].
-std::vector<float> reflect_pad(const std::vector<float>& in, int& width, int& height, int channels, int right, int bottom) {
+std::vector<float> reflect_pad(std::vector<float> in, int& width, int& height, int channels, int right, int bottom) {
   if (right == 0 && bottom == 0) return in;
   if (right >= width || bottom >= height)
     throw std::invalid_argument("the image is too small for this padding: each side needs more pixels than the padding");
@@ -518,15 +525,15 @@ SrImage RealEsrgan::upscale(const SrImage& input, const SrOptions& options, cons
     std::vector<float> image = reflect_pad(rgb, w, h, 3, options.pre_pad, options.pre_pad);
     const int multiple = scale == 2 ? 2 : 1;
     const int extra_w = (multiple - w % multiple) % multiple, extra_h = (multiple - h % multiple) % multiple;
-    image = reflect_pad(image, w, h, 3, extra_w, extra_h);
+    image = reflect_pad(std::move(image), w, h, 3, extra_w, extra_h);
     const int factor = scale == 2 ? 2 : 1;  // the pixel unshuffle of a 2x RRDBNet, whose layers then work at 4x
     const size_t pixel = 3 * ggml_type_size(element);
     const int kept_w = width * scale, kept_h = height * scale;
     std::vector<uint8_t> out(size_t(kept_w) * kept_h * pixel);
     Target target{out.data(), size_t(kept_w) * pixel, pixel, 0, 0};
     if (options.tile == 0) {
-      impl_->forward(take(image, w, 0, 0, w, h, factor), w / factor, h / factor, 3 * factor * factor, {0, 0, kept_w, kept_h},
-                     element, target);
+      if (factor != 1) image = take(image, w, 0, 0, w, h, factor);
+      impl_->forward(image, w / factor, h / factor, 3 * factor * factor, {0, 0, kept_w, kept_h}, element, target);
       return out;
     }
     for (int y = 0; y < h; y += options.tile) {
