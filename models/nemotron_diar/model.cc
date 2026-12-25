@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -21,6 +22,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace mm_diar {
 namespace {
@@ -170,13 +173,16 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
       // The repo's F32 GEMM is about a quarter faster than ggml's on these shapes; it needs its own copy of the
       // weights, as does the BF16 one on CPUs with AVX-512 BF16. Other precisions, and x86 without AVX2, stay on ggml.
       if (vc::platform::best_isa() != vc::platform::Isa::kScalar) {
+        struct Narrow {
+          Linear* l;
+          int in, out;
+        };
+        std::vector<Narrow> narrow;  // BF16 weights, repacked below
         const auto pack = [&](Linear& l, int in, int out) {
 #ifdef MM_BF16_TARGET
           if (l.w->type == GGML_TYPE_BF16 && mm_diar::bf16_gemm_runs()) {
-            l.cpu16 = &w_->packed16.emplace_back(mm_diar::pack_bf16(
-                static_cast<const uint16_t*>(l.w->data), in, out,
-                l.b ? static_cast<const float*>(l.b->data) : nullptr));
-            pack_->release(l.w->data, ggml_nbytes(l.w));
+            narrow.push_back({&l, in, out});
+            return;
           }
 #endif
           if (l.w->type != GGML_TYPE_F32) return;
@@ -195,6 +201,32 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
           pack(layer.up, kDim, kHidden);
           pack(layer.down, kHidden, kDim);
         }
+#ifdef MM_BF16_TARGET
+        // On all the threads: one takes a tenth of a second for the model's BF16 weights.
+        w_->packed16.resize(narrow.size());
+        std::atomic<size_t> next{0};
+        std::atomic<bool> full{false};
+        const auto work = [&] {
+          for (size_t i; (i = next++) < narrow.size();) {
+            const Linear& l = *narrow[i].l;
+            try {
+              w_->packed16[i] = mm_diar::pack_bf16(static_cast<const uint16_t*>(l.w->data), narrow[i].in, narrow[i].out,
+                                                   l.b ? static_cast<const float*>(l.b->data) : nullptr);
+            } catch (const std::bad_alloc&) {
+              full = true;
+            }
+          }
+        };
+        std::vector<std::thread> helpers;
+        for (int t = 1; t < threads; ++t) helpers.emplace_back(work);
+        work();
+        for (std::thread& helper : helpers) helper.join();
+        if (full) throw std::bad_alloc();
+        for (size_t i = 0; i < narrow.size(); ++i) {
+          narrow[i].l->cpu16 = &w_->packed16[i];
+          pack_->release(narrow[i].l->w->data, ggml_nbytes(narrow[i].l->w));
+        }
+#endif
       }
     }
     silence_.resize(kDim);
