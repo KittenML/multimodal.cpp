@@ -189,6 +189,10 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
+        if sdk_owner == "ggml-tts":  # build_ggml_tts_sdk.sh applies these patches, so a change must rebuild the SDK
+            for patch in sorted((ROOT / "models" / "ggml_tts").glob("*.patch")):
+                fingerprint.update(patch.name.encode())
+                fingerprint.update(patch.read_bytes())
         if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
