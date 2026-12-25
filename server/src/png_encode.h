@@ -106,7 +106,7 @@ inline std::string encode_png(const uint8_t* pixels, unsigned width, unsigned he
   uLong check = adler32(0, nullptr, 0);
   for (auto& strip : strips) {
     const auto packed = strip.get();
-    check = adler32_combine(check, packed.check, z_off_t(packed.bytes));
+    check = adler32_combine(check, packed.check, static_cast<z_off_t>(packed.bytes));
     chunk("IDAT" + packed.blocks);
   }
   chunk("IDAT" + png_number(check));
