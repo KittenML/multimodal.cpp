@@ -51,6 +51,10 @@ Error invalid(std::string field, std::string reason) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_minimax_h3_request", std::move(reason), std::move(field));
 }
 
+std::optional<bool> pack_choice(const json& pack) {
+  return pack == "on" || pack == "off" ? std::optional(pack == "on") : std::nullopt;
+}
+
 class MiniMaxH3Backend final : public Backend {
  public:
   MiniMaxH3Backend(const std::string& name, const json& cfg)
@@ -62,7 +66,9 @@ class MiniMaxH3Backend final : public Backend {
                  (parse_offload(options_).mode == Offload::Mode::none ? size_t{50} : options_.value("resident_denoising_layers", size_t{})), options_.value("release_weight_pages", false),
                  options_.value("pin_denoising_weights", false), options_.value("threads", 0),
                  options_.value("prompt_cache_entries", size_t{4}), parse_offload(options_).runtime_budget_mib(),
-                 options_.value("fused_attention", false)),
+                 options_.value("fused_attention", false),
+                 // The option is the choice of the request that this model is loaded for. It does not change the default.
+                 pack_choice(options_.value("pack_weights", cfg.value("defaults", json::object()).value("pack_weights", json())))),
         worker_([this] { runtime_.request_cancel(); }) {
     const auto pack_identity = cfg.value("identity", json::object());
     identity_["dtype"] = pack_identity.value("dtype", "bf16");
@@ -123,15 +129,14 @@ class MiniMaxH3Backend final : public Backend {
     if (const auto& pack = settings.at("pack_weights"); pack != "auto" && pack != "on" && pack != "off")
       return invalid("pack_weights", "expected auto, on or off");
     if (settings.at("pack_weights") == "on" && !runtime_.can_pack())
-      return invalid("pack_weights", "only bf16 weights on an NVIDIA GPU can be packed");
+      return invalid("pack_weights", "only bf16 weights below 8192 on an NVIDIA GPU can be packed");
     return {};
   }
 
   json run(const MediaParams& request, const json& settings) {
     runtime_.clear_cancel();
     worker_.interrupt_if_cancelled();
-    const auto& pack = settings.at("pack_weights");
-    runtime_.pack_weights(pack == "auto" ? std::nullopt : std::optional(pack == "on"));
+    runtime_.pack_weights(pack_choice(settings.at("pack_weights")));
     const auto prepared = media::minimax_h3_prepare(tokenizer_, request.prompt, request.image_references,
                                                     settings.at("height").get<int64_t>(), settings.at("width").get<int64_t>(),
                                                     settings.at("min_generation_area").get<int64_t>());

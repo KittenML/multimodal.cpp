@@ -731,6 +731,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     auto& model_config = config["models"].at(0);
     if (options.threads != 0) set_threads(model_config, options.threads);
     set_offload(model_config, offload, device);
+    if (const auto chosen = load_options(*model, params); !chosen.empty()) model_config["options"].update(chosen);
     if (!started_before) path = write_config(home, key, config);
     run.home = home;
     run.threads = options.threads;

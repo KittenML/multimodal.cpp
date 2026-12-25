@@ -270,13 +270,15 @@ class MiniMaxH3Weights::Mapping {
     if (places.empty()) return;
     const auto fill = [&](void* base) {
       std::atomic<bool> good{true};
-      std::atomic<const std::string*> inexact{nullptr};
+      std::atomic<const std::string*> inexact{nullptr}, large{nullptr};
       parallel_chunks(parts.size(), 1, [&](size_t index, size_t) {
         const auto& part = parts[index];
         auto* target = static_cast<uint8_t*>(base) + part.target;
-        if (!good || inexact) return;
+        if (!good || inexact || large) return;
         if (part.pack) {
-          if (!read_packed(*part.shard, part.offset, target, 0, part.bytes / kPackedSource * kPackedBytes)) good = false;
+          const auto result = read_packed(*part.shard, part.offset, target, 0, part.bytes / kPackedSource * kPackedBytes);
+          if (result == Packing::unread) good = false;
+          if (result == Packing::too_large) large = part.name;
           return;
         }
         if (!part.narrow) {
@@ -293,8 +295,8 @@ class MiniMaxH3Weights::Mapping {
         for (size_t i = 0; i < bits.size(); ++i) low |= bits[i], to[i] = uint16_t(bits[i] >> 16);
         if (low & 0xffffu) inexact = part.name;
       }, 8);
-      if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string() +
-                                          (pack ? ", or one of them is 8192 or more" : ""));
+      if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
+      if (const auto* name = large.load()) throw CannotPack(*name + " has a value of 8192 or more");
       if (const auto* name = inexact.load())
         throw std::runtime_error("streamed F32 weight " + *name + " of " + shards_.front()->path.string() +
                                  " is not exactly representable in BF16; use a BF16 transformer GGUF or a device that "
@@ -347,30 +349,30 @@ class MiniMaxH3Weights::Mapping {
 
   bool mapped(const MiniMaxH3Weight& weight) const { return shard_of(weight.data) != nullptr; }
 
-  // Bytes `begin` and on of the packed form of the BF16 values at `offset` of the file. False when they cannot be read or packed.
-  static bool read_packed(const Shard& shard, size_t offset, uint8_t* to, size_t begin, size_t bytes) {
+  // Bytes `begin` and on of the packed form of the BF16 values at `offset` of the file.
+  static Packing read_packed(const Shard& shard, size_t offset, uint8_t* to, size_t begin, size_t bytes) {
     constexpr size_t kGroups = 128;  // 64 KiB, which stay in the CPU's cache
     std::array<uint16_t, kGroups * kPackedValues> values;
     std::array<uint8_t, kPackedBytes> part;
     while (bytes) {
       const size_t group = begin / kPackedBytes, skip = begin % kPackedBytes;
       const size_t groups = std::min(kGroups, (skip + bytes + kPackedBytes - 1) / kPackedBytes);
-      if (!shard.read(offset + group * kPackedSource, reinterpret_cast<uint8_t*>(values.data()), groups * kPackedSource)) return false;
+      if (!shard.read(offset + group * kPackedSource, reinterpret_cast<uint8_t*>(values.data()), groups * kPackedSource)) return Packing::unread;
       for (size_t i = 0; i < groups; ++i) {
         const std::span<const uint16_t, kPackedValues> from(values.data() + i * kPackedValues, kPackedValues);
         const size_t first = i ? 0 : skip, count = std::min(kPackedBytes - first, bytes);
         const bool whole = count == kPackedBytes;
-        if (!pack_bf16(from, std::span<uint8_t, kPackedBytes>(whole ? to : part.data(), kPackedBytes))) return false;
+        if (!pack_bf16(from, std::span<uint8_t, kPackedBytes>(whole ? to : part.data(), kPackedBytes))) return Packing::too_large;
         if (!whole) std::memcpy(to, part.data() + first, count);
         to += count, begin += count, bytes -= count;
       }
     }
-    return true;
+    return Packing::done;
   }
 
-  bool read_packed(const MiniMaxH3Weight& weight, uint8_t* to, size_t begin, size_t bytes) const {
+  Packing read_packed(const MiniMaxH3Weight& weight, uint8_t* to, size_t begin, size_t bytes) const {
     const auto* shard = shard_of(weight.data);
-    return shard && read_packed(*shard, size_t(weight.data - shard->data), to, begin, bytes);
+    return shard ? read_packed(*shard, size_t(weight.data - shard->data), to, begin, bytes) : Packing::unread;
   }
 
   void read_piece(const uint8_t* source, uint8_t* to, size_t bytes) const {
@@ -485,15 +487,15 @@ MiniMaxH3Weight MiniMaxH3Weights::packed(const MiniMaxH3Weight& source) {
   return result;
 }
 std::function<void(uint8_t*, const uint8_t*, size_t)> MiniMaxH3Weights::packer(std::span<const MiniMaxH3Weight* const> sources,
-                                                                              std::atomic_bool& failed) const {
-  return [this, sources = std::vector(sources.begin(), sources.end()), &failed](uint8_t* to, const uint8_t* source, size_t bytes) {
+                                                                              std::atomic<Packing>& result) const {
+  return [this, sources = std::vector(sources.begin(), sources.end()), &result](uint8_t* to, const uint8_t* source, size_t bytes) {
     for (const auto* weight : sources) {
       if (source < weight->data || source >= weight->data + weight->bytes) continue;
       if (packed(*weight).type == weight->type) mapping_->read_piece(source, to, bytes);
-      else if (!mapping_->read_packed(*weight, to, size_t(source - weight->data), bytes)) failed = true;
+      else if (const auto part = mapping_->read_packed(*weight, to, size_t(source - weight->data), bytes); part != Packing::done) result = part;
       return;
     }
-    failed = true;
+    result = Packing::unread;
   };
 }
 bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
