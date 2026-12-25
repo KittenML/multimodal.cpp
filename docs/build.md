@@ -155,6 +155,8 @@ export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libo
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
 
+Homebrew libraries are built for the macOS they are installed on, so the package you build needs that macOS version or later. Released packages are built on macOS 15 and need macOS 15 or later.
+
 ## Windows
 
 Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU and CUDA packages that include Cohere, Whisper, the image or video models or IndicConformer, also install LLVM 22.1.8 and 7-Zip. The video runner is built with the bash of [Git for Windows](https://gitforwindows.org/). Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, add the 7-Zip folder to it, and check that `clang --version` and `7z` run. The release recipe downloads LLVM's OpenMP library for these.
