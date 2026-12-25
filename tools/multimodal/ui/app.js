@@ -192,8 +192,8 @@ async function pull(key, cancel) {
   }
   drawPulls();
 }
-async function unload(key) {
-  const {busy} = await (await api("/v1/models/unload", {body: {model: key}})).json();
+async function unload(key, device) {
+  const {busy} = await (await api("/v1/models/unload", {body: {model: key, ...device && {device}}})).json();
   if (busy.length) throw {message: "This model is still working.", hint: "Stop it or wait, then try again."};
 }
 async function remove(key) {
@@ -710,8 +710,15 @@ const MENU = {
     return `<div class="cmd"><div>${["Command", "API"].map(view => `<button type="button" data-view="${view}" aria-pressed="${view === S.view}">${view}</button>`).join("")}<button type="button" data-act="copy">Copy</button></div><pre tabindex="0">${esc(command(take, m))}</pre></div>`;
   },
   memory() {
-    const {models} = S.loaded;
-    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(x => `<p>${esc(S.models.get(x.id.split(":")[0])?.name ?? x.id)}<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small></p>`).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
+    const {models} = S.loaded, several = models.length > 1; // then each copy can be unloaded by itself
+    const row = x => {
+      const [id, precision] = x.id.split(":"), known = S.models.get(id)?.name;
+      const name = !known ? x.id : models.filter(other => other.id.split(":")[0] === id).length > 1 ? `${known} ${precision}` : known;
+      const held = `<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small>`;
+      if (!several) return `<p>${esc(name)}${held}</p>`;
+      return `<p class="held"><span>${esc(name)}${held}</span>${x.state === "idle" ? `<button type="button" class="chip" id="${esc(`u-${x.id} ${x.device}`)}" data-unload="${esc(x.id)}" data-device="${esc(x.device)}" aria-label="Unload ${esc(name)} on ${esc(deviceName(x.device))}">Unload</button>` : ""}</p>`;
+    };
+    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(row).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
   },
   settings() {
     const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames");
@@ -832,7 +839,10 @@ function drawTabs() {
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
   $("#memory b").textContent = used ? size(used) : models.some(m => m.state === "loading") ? "Loading" : models.length ? "In use" : "0 MB";
-  if (S.menu === "memory") openMenu("memory");
+  if (S.menu !== "memory") return;
+  const on = menu.contains(document.activeElement) && document.activeElement.id; // a redraw keeps the keyboard's place
+  openMenu("memory");
+  if (on) document.getElementById(on)?.focus({preventScroll: true});
 }
 function theme(flip) {
   const dark = matchMedia("(prefers-color-scheme:dark)").matches, own = store.get("theme"), now = own || (dark ? "dark" : "light"), next = flip ? now === "dark" ? "light" : "dark" : now;
@@ -962,6 +972,7 @@ document.addEventListener("click", async event => {
   else if (d.act === "pull-go") { S.problem = null; S.after = keyOf(S.model); if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate); pull(S.after); }
   else if (d.copy) pickVoice(d.copy, S.manifests[S.model]);
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
+  else if (d.unload) unload(d.unload, d.device).catch(error => note(error.message));
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
   else if (d.place) goTo(d.place);

@@ -1671,6 +1671,11 @@ def devices(router):
                                                  "inputs": {"audio": "UklGRg=="}}), 400)
     status, payload = router.send("DELETE", "/v1/models/" + key)
     assert status == 409 and payload["error"]["code"] == "model_loaded", (status, payload)
+    # A request that names a device unloads only the copy there.
+    one = router.request("/v1/models/unload", {"model": key, "device": "cuda:1"})
+    assert expect_ok(one) == {"unloaded": [key], "busy": []}, one
+    left = expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert sorted(m["device"] for m in left if m["id"] == key) == ["cpu", "cuda:0"], left
     assert expect_ok(router.request("/v1/models/unload", {"model": VOICE})) == {"unloaded": [key], "busy": []}
     assert [m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["whisper:q8_0"]
     assert router.send("DELETE", "/v1/models/" + key)[0] == 200

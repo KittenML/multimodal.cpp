@@ -53,6 +53,8 @@ Describe what you want and press the arrow. The page shows each step while it wo
 
 Download and delete models, choose a precision, and see the memory and disk space they need and the device they run on.
 
+**Memory** shows the main memory that loaded models use. Open it to unload one of them, or all that are idle. On a phone-width window it is at the bottom of this screen.
+
 ## Good to know
 
 - Press the search button to jump to a screen, a model, a voice or saved settings.
