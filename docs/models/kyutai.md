@@ -71,6 +71,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precision and memory
 
-The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length. On an Android phone, one sentence peaks at about 5.6 GB.
+The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length. On a Galaxy S25 with 12 GB, one sentence peaks at about 3.8 GB and takes two to
+three times as long to generate as to play, so streamed playback pauses. Phones with less than 12 GB have not been run.
 
 [Build from source](../build.md#development-builds).
