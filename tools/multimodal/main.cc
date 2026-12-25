@@ -436,6 +436,7 @@ int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const f
   turns.more.clear();
   turns.task.clear();
   turns.offload.clear();
+  turns.listed_offset = 0;  // the speech model gets the same part, so its turns stay on the part's clock
   turns.stream = turns.json = turns.play = false;
   turns.quiet = true;
   const auto started = Clock::now();
@@ -1158,6 +1159,15 @@ std::vector<Recording> read_recording_list(const std::string& list) {
       return c < 0x20 || c == 0x7f || std::string_view("/\\:*?\"<>|").find(static_cast<char>(c)) != std::string_view::npos;
     }, '_');
     if (recording.name.find_first_not_of(". ") == std::string::npos) wrong("a name of dots only");
+    // Windows takes CON, NUL, COM1 and the like, with any ending, for devices: a result would be lost in one.
+    auto device = recording.name.substr(0, recording.name.find('.'));
+    device.erase(device.find_last_not_of(' ') + 1);
+    std::transform(device.begin(), device.end(), device.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool port = device.size() == 4 && (device.starts_with("com") || device.starts_with("lpt")) &&
+                      std::isdigit(static_cast<unsigned char>(device[3]));
+    if (port || device == "con" || device == "prn" || device == "aux" || device == "nul" || device == "conin$" ||
+        device == "conout$")
+      recording.name.insert(0, 1, '_');
     // As NeMo does, a file that is not found from here is looked for beside the list.
     std::error_code error;
     const auto source = utf8_path(recording.path);
