@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <condition_variable>
 #include <cstring>
 #include <map>
@@ -537,10 +538,21 @@ struct Model::Net {
   }
 };
 
+bool supports(ggml_backend_t backend) {
+  std::unique_ptr<ggml_context, void (*)(ggml_context*)> c(ggml_init({ggml_tensor_overhead() * 2, nullptr, true}),
+                                                           ggml_free);
+  return ggml_backend_supports_op(backend, ggml_mean(c.get(), ggml_new_tensor_2d(c.get(), GGML_TYPE_F32, 8, 8)));
+}
+
 Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads) : net_(std::make_unique<Net>()) {
   net_->backend = backend;  // owned from here on
+  if (backend && !supports(backend) && cpu_kernels()) {
+    std::fprintf(stderr, "WeSpeaker: this GPU cannot average rows (a virtual machine's Metal device); using the CPU\n");
+    ggml_backend_free(backend);
+    net_->backend = nullptr;
+  }
   net_->read(pack);
-  if (backend) {
+  if (net_->backend) {
     net_->prepare_ggml(threads);
   } else {
     net_->kernels = cpu_kernels(net_->type == GGML_TYPE_BF16);
