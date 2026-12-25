@@ -38,6 +38,25 @@ index 1bb9469..d5fbdcf 100644
      return fused;
  }
  
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index 0857ce4..0c7df67 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -752,6 +752,14 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+                                pc->qenc.hidden_size);
+         quant_encode_host_load(&pc->qenc_aco_host, pc->qenc.acoustic, pc->qenc.codebook_size, pc->qenc.codebook_dim,
+                                pc->qenc.hidden_size);
++        // On Metal these are GPU copies from private memory, which can fail (out of memory). This copy serves every later
++        // request: do not keep one that was not read.
++        auto * reg  = ggml_backend_dev_backend_reg(ggml_backend_get_device(pc->backend));
++        auto * take = ggml_backend_reg_get_proc_address(reg, "ggml_backend_take_failure");
++        if (take && ((enum ggml_status (*)(ggml_backend_t)) take)(pc->backend) != GGML_STATUS_SUCCESS) {
++            qt_log(QT_LOG_ERROR, "[Pipeline] the GPU could not copy the codec encoder's codebooks");
++            return {};
++        }
+         pc->qenc_host_ready = true;
+     }
+ 
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
 index ff919ea..247bdba 100644
 --- a/src/pipeline-tts.cpp
