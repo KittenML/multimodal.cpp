@@ -3035,7 +3035,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto device = device_for(asked, model, tag);
     const auto& precision = select_precision(*model, tag, device);
     check_phone_precision(*model, precision, device, model->id);
-    if (!asked.empty()) check_architecture(*model, precision, device, model->id);
+    // A runner this CPU cannot run is refused with that reason, not as a model to pull.
+    if (!asked.empty() || !cpu_can_run(precision.runner, device.backend))
+      check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
     auto forward = map_request(req, *model, precision, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
