@@ -595,8 +595,9 @@ GAPS = {
     ("android-arm64", "z-image-turbo", "q4_k"),
 
     # ios-arm64 is the iPhone app. Measured on an iPhone 17 Pro (iOS 26.3.1) with a test app without Apple's
-    # increased memory limit (3376 MiB per app). "CLI:" is what `multimodal pull --device iphone` answers;
-    # NOT RUN means the precision was never loaded on a phone.
+    # increased memory limit (3376 MiB per app). The CLI's signing asks for the increased limit, so a memory failure
+    # here may not happen for a user. "CLI:" is the CLI's rule for `multimodal pull --device iphone`; NOT RUN means
+    # the precision was never loaded on a phone.
 
     ("ios-arm64", "moonshine-streaming-tiny", "f32"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "moonshine-streaming-tiny", "bf16"),  # CLI: runs on CPU only on linux-x86_64
@@ -631,11 +632,11 @@ GAPS = {
     ("ios-arm64", "kokoro", "q4_k"),  # CLI: does not run on the iPhone (CPU precision of a GPU model)
     ("ios-arm64", "kokoro", "f32-multilingual"),  # CLI: does not run on the iPhone (CPU precision of a GPU model)
 
-    ("ios-arm64", "chatterbox-turbo-clone", "f32"),  # NOT RUN: the app lacks the voice-cloning patch
-    ("ios-arm64", "chatterbox-turbo-clone", "bf16"),  # NOT RUN: the app lacks the voice-cloning patch
-    ("ios-arm64", "chatterbox-turbo-clone", "f16"),  # NOT RUN: the app lacks the voice-cloning patch
-    ("ios-arm64", "chatterbox-turbo-clone", "q8_0"),  # NOT RUN: the app lacks the voice-cloning patch
-    ("ios-arm64", "chatterbox-turbo-clone", "q4_k"),  # NOT RUN: the app lacks the voice-cloning patch
+    ("ios-arm64", "chatterbox-turbo-clone", "f32"),  # CLI: runs on CPU only on linux-x86_64
+    ("ios-arm64", "chatterbox-turbo-clone", "bf16"),  # CLI: runs on CPU only on linux-x86_64
+    ("ios-arm64", "chatterbox-turbo-clone", "f16"),  # CLI: runs on CPU only on linux-x86_64
+    ("ios-arm64", "chatterbox-turbo-clone", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
+    ("ios-arm64", "chatterbox-turbo-clone", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
     ("ios-arm64", "vieneu-v3-turbo", "int8"),  # CLI: runs on CPU only on linux-x86_64, windows
     ("ios-arm64", "vieneu-v3-turbo", "bf16"),  # CLI: is not available on iPhone CPU
@@ -673,14 +674,16 @@ GAPS = {
     ("ios-arm64", "flux-3-image-klein", "f32"),  # CLI: does not run on the iPhone (use q4_k or q8_0)
     ("ios-arm64", "flux-3-image-klein", "bf16"),  # CLI: does not run on the iPhone (use q4_k or q8_0)
     ("ios-arm64", "flux-3-image-klein", "f16"),  # CLI: does not run on the iPhone (use q4_k or q8_0)
-    ("ios-arm64", "flux-3-image-klein", "q8_0"),  # NOT RUN: needs the 8.06 GB file q4_k could not map
-    ("ios-arm64", "flux-3-image-klein", "q4_k"),  # could not map the 8.06 GB text encoder
+    ("ios-arm64", "flux-3-image-klein", "q8_0"),  # NOT RUN: needs the 8.05 GB file q4_k could not map
+    ("ios-arm64", "flux-3-image-klein", "q4_k"),  # could not map the 8.05 GB text encoder
 
     ("ios-arm64", "ltx-2.5-dev", "f32"),  # CLI: does not run on the iPhone (use q4_k)
     ("ios-arm64", "ltx-2.5-dev", "bf16"),  # CLI: does not run on the iPhone (use q4_k)
     ("ios-arm64", "ltx-2.5-dev", "f16"),  # CLI: does not run on the iPhone (use q4_k)
     ("ios-arm64", "ltx-2.5-dev", "q8_0"),  # CLI: does not run on the iPhone (use q4_k)
-    ("ios-arm64", "ltx-2.5-dev", "q4_k"),  # NOT RUN: 26.3 GB, the test host had 19 GB free (has a 9.08 GB file)
+    ("ios-arm64", "ltx-2.5-dev", "q4_k"),  # NOT RUN: 26.3 GB in all, the test host had 19 GB free
+    ("ios-arm64", "ltx-2.5-distilled", "bf16"),  # CLI: needs an NVIDIA GPU
+    ("ios-arm64", "ltx-2.5-distilled", "q8_0"),  # CLI: needs an NVIDIA GPU
 
     ("ios-arm64", "minimax-h3-image", "f32"),  # CLI: does not run on the iPhone (converted on a computer)
     ("ios-arm64", "minimax-h3-image", "bf16"),  # CLI: does not run on the iPhone (converted on a computer)
@@ -691,8 +694,8 @@ GAPS = {
     ("ios-arm64", "qwen-image-2.1", "f32"),  # CLI: does not run on the iPhone (use q4_k or q8_0)
     ("ios-arm64", "qwen-image-2.1", "bf16"),  # CLI: does not run on the iPhone (use q4_k or q8_0)
     ("ios-arm64", "qwen-image-2.1", "f16"),  # CLI: does not run on the iPhone (use q4_k or q8_0)
-    ("ios-arm64", "qwen-image-2.1", "q8_0"),  # NOT RUN: over the test host's free disk (text encoder is 17.53 GB)
-    ("ios-arm64", "qwen-image-2.1", "q4_k"),  # NOT RUN: over the test host's free disk (text encoder is 17.53 GB)
+    ("ios-arm64", "qwen-image-2.1", "q8_0"),  # NOT RUN: 26.5 GB in all, the test host had 19 GB free
+    ("ios-arm64", "qwen-image-2.1", "q4_k"),  # NOT RUN: 22.9 GB in all, the test host had 19 GB free
 
     ("ios-arm64", "qwen-image-2.1-turbo", "f32"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "qwen-image-2.1-turbo", "bf16"),  # CLI: runs on CPU only on linux-x86_64
@@ -701,9 +704,9 @@ GAPS = {
     ("ios-arm64", "qwen-image-2.1-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
     ("ios-arm64", "wan2.2-ti2v-5b", "mixed"),  # CLI: does not run on the iPhone
-    ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: over the test host's free disk (umt5 file is 11.36 GB)
-    ("ios-arm64", "wan2.2-ti2v-5b", "f16"),  # NOT RUN: over the test host's free disk (umt5 file is 11.37 GB)
-    ("ios-arm64", "wan2.2-ti2v-5b", "f32"),  # NOT RUN: over the test host's free disk (umt5 file is 20.62 GB)
+    ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free
+    ("ios-arm64", "wan2.2-ti2v-5b", "f16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free
+    ("ios-arm64", "wan2.2-ti2v-5b", "f32"),  # NOT RUN: 43.4 GB in all, the test host had 19 GB free
     ("ios-arm64", "wan2.2-ti2v-5b", "q8_0"),  # NOT RUN: not tried after q4_k could not allocate
     ("ios-arm64", "wan2.2-ti2v-5b", "q4_k"),  # Metal buffer of 2975 MiB failed to allocate, then the app crashed
 
@@ -767,12 +770,11 @@ def iphone_gaps(packaging, catalog, sizes, script):
             return False
         if "metal" in backends(precision):
             return True
-        # A CPU precision of a model that also runs on the GPU can need a plugin the app lacks: the catalog names it.
-        return "cpu" in backends(precision) and (IPHONE in precision.get("cpu_platforms", ()) or not any(
-            "metal" in backends(other) for other in model["precisions"].values()))
+        # The CLI refuses a CPU precision of a model that also runs on the GPU.
+        return "cpu" in backends(precision) and not any(
+            "metal" in backends(other) for other in model["precisions"].values())
 
     return {(model["id"], tag) for model in catalog
-            if any({"cpu", "metal"} & set(precision["backends"]) for precision in model["precisions"].values())
             for tag, precision in model["precisions"].items() if not runs(model, precision)}
 
 
