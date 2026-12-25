@@ -626,7 +626,10 @@ mac_tools() {
     fi
     homebrew=$("$brew" --prefix)
     export PATH="$homebrew/bin:$("$brew" --prefix coreutils)/libexec/gnubin:$PATH"
-    export ICU_ROOT="$("$brew" --prefix icu4c)" CMAKE_PREFIX_PATH="$("$brew" --prefix libomp)" MACOSX_DEPLOYMENT_TARGET=15.0
+    # This package is for this Mac, and Homebrew's libraries are built for its macOS: the release packages' 15.0 would
+    # refuse them on a newer one.
+    export ICU_ROOT="$("$brew" --prefix icu4c)" CMAKE_PREFIX_PATH="$("$brew" --prefix libomp)"
+    export MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 }
 
 # VieNeu's text frontend is Rust. Homebrew's list above has it; elsewhere it goes into the build directory.

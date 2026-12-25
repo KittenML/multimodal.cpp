@@ -35,6 +35,7 @@ esac""",
 # The stand-in build: one runner for each name, in an archive named as package_release.py names it.
 BUILD = """#!/bin/bash
 echo "$*" >> "$RELEASES/build.log"
+echo "${MACOSX_DEPLOYMENT_TARGET:-}" > "$RELEASES/macos-target"
 stage=$(mktemp -d)
 mkdir -p "$stage/bin" "$stage/libexec/multimodal/$6" "$4"
 printf '#!/bin/sh\\necho built\\n' > "$stage/bin/multimodal"
@@ -167,9 +168,11 @@ class InstallTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             mac = {"SYSTEM": "Darwin", "ARCH": "arm64"}
-            result = self.build(root, "--only", "kokoro", "v9", system=mac)
+            result = self.build(root, "--only", "kokoro", "v9", system=mac, stubs={"sw_vers": "echo 27.2"})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("(v9, metal)", result.stdout)
+            # Built for this Mac's macOS, which its Homebrew libraries were built for.
+            self.assertEqual((root / "build-inputs/macos-target").read_text(), "27.0\n")
             self.assertEqual((root / "build-inputs/brew.log").read_text(), "rust\n")
 
             result = self.build(root, "--only", "kokoro", system={**mac, "NO_XCODE": "1"})
