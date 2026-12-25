@@ -40,7 +40,6 @@ GAPS = {
 
     ("linux-x64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
 
-    ("linux-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("linux-x64-rocm", "ast-audioset", "q8_0"),
 

@@ -81,7 +81,7 @@
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/voices.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.5, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",
