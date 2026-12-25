@@ -91,9 +91,12 @@ On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal packa
 ```sh
 brew install bash cmake ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm rust
 export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
-export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET=15.0
+export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)"
+export MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
+
+Homebrew libraries are built for the macOS they are installed on, so the package you build needs that macOS version or later. Released packages are built on macOS 15 and need macOS 15 or later.
 
 ## Windows
 
