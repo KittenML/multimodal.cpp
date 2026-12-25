@@ -108,6 +108,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On an x86-64 Linux CPU `q8_0` is faster than real time; the others take about 1.5 to 2.3 seconds per second of speech on a 6-core desktop processor. On a Mac's CPU only `q8_0` runs. The CPU clone defaults to `f32` and also offers `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`.
+The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On an x86-64 Linux CPU `q8_0` is faster than real time; the others take about 1.5 to 2.3 seconds per second of speech on a 6-core desktop processor. On a Mac's CPU only `q8_0` runs. The CPU clone defaults to `f32` and also offers `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`. On ARM64 it needs about 4.8 GB of memory with `f32` and 3.0 to 3.9 GB with the others, and `bf16` takes about five times as long as `f32`.
 
 [Build from source](../build.md#development-builds).
