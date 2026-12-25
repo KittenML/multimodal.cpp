@@ -60,6 +60,15 @@ ggml_tensor* product(ggml_context* c, bool exact, ggml_tensor* weight, ggml_tens
   return padded == n ? y : ggml_view_2d(c, y, y->ne[0], n, y->nb[1], 0);
 }
 
+// Allows a CPU backend to multiply F16 weights by activations rounded to F16 (tools/ggml_cpu_f16_activations.patch: on
+// Android, twice the multiply-adds per instruction). A backend that does not read the hint computes as before.
+void allow_f16_activations(ggml_cgraph* graph) {
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F16) ggml_prec_set_src(node, GGML_PREC_F16, 1);
+  }
+}
+
 ggml_context* new_context(size_t tensors) {
   auto* context = ggml_init({ggml_tensor_overhead() * tensors + ggml_graph_overhead_custom(tensors, false), nullptr,
                              true});
@@ -432,6 +441,7 @@ void Model::load_tables(int chunk) {
   }
   std::unique_ptr<ggml_gallocr, void (*)(ggml_gallocr_t)> allocator(
       ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), ggml_gallocr_free);
+  if (!gpu_) allow_f16_activations(graph);
   if (!ggml_gallocr_alloc_graph(allocator.get(), graph)) throw std::bad_alloc();
   ggml_backend_tensor_set(input, sinusoids.data(), 0, ggml_nbytes(input));
   if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
@@ -675,6 +685,7 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   e->out = x;
   ggml_set_output(x);
   ggml_build_forward_expand(graph, x);
+  if (!gpu_) allow_f16_activations(graph);
   allocate(encoder_alloc_, graph);
   // CUDA takes more memory when it launches a captured graph, and ggml ends the process if there is none. So several
   // requests in one step must leave some; without it they count as too many.
@@ -797,6 +808,7 @@ void Model::build_decoder(int streams, int window) {
     ggml_set_output(t);
     ggml_build_forward_expand(d->graph, t);
   }
+  if (!gpu_) allow_f16_activations(d->graph);
   allocate(decoder_alloc_, d->graph);
   decoder_ = std::move(d);
 }
