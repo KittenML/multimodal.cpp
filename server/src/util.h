@@ -82,6 +82,34 @@ inline bool valid_request_id(std::string_view s) {
   return true;
 }
 
+// Whether arrays and objects lie more than `most` levels deep in this JSON text.
+inline bool json_deeper_than(std::string_view text, int most) {
+  int depth = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '[' || text[i] == '{') {
+      if (++depth > most) return true;
+    } else if (text[i] == ']' || text[i] == '}') {
+      --depth;
+    } else if (text[i] == '"') {  // skip the string: a quote after an odd number of backslashes is part of it
+      for (bool escaped = true; escaped;) {
+        i = text.find('"', i + 1);
+        if (i == text.npos) return false;
+        size_t slashes = i;
+        while (text[slashes - 1] == '\\') --slashes;
+        escaped = (i - slashes) % 2;
+      }
+    }
+  }
+  return false;
+}
+
+// JSON from a client; discarded if it is invalid or has more than the 64 levels that the engines read (json_lite.h).
+// nlohmann reads any depth, but copying or writing a value takes one call a level, more than a thread's stack may hold.
+inline nlohmann::json parse_client_json(std::string_view text) {
+  if (json_deeper_than(text, 64)) return nlohmann::json::value_t::discarded;
+  return nlohmann::json::parse(text, nullptr, false);
+}
+
 // JSON that carries text from a model: a byte that is not UTF-8 becomes U+FFFD. nlohmann's plain dump() throws instead,
 // and an exception in the reply path ends the process.
 inline std::string dump_text(const nlohmann::json& j) {
