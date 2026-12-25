@@ -509,7 +509,7 @@ int main(int argc, char** argv) {
       }
     }
     // On a phone, the image models offer the precisions that ran on a 16 GB one, and default to the largest that ran
-    // every time.
+    // every time. Qwen Turbo's bf16 and f16 peak at more than a 12 GB phone has, so q8_0 stays its default.
     {
       mm::override_cpu_platform("android-arm64");
       const auto phone = mm::Catalog::load(argv[1]);
@@ -517,7 +517,7 @@ int main(int argc, char** argv) {
       for (const auto& [id, tags, fallback] : std::initializer_list<std::tuple<const char*, std::string, const char*>>{
                {"z-image-turbo", "q4_k", "q4_k"},
                {"flux-2-klein-4b", "f16 q2_k q3_k q4_0 q4_1 q4_k q5_0 q5_1 q5_k q6_k q8_0", "q8_0"},
-               {"qwen-image-2.1-turbo", "f32 q4_k q8_0", "q8_0"}}) {
+               {"qwen-image-2.1-turbo", "bf16 f16 f32 q4_k q8_0", "q8_0"}}) {
         std::string offered;
         for (const auto& [tag, precision] : find(phone, id).precisions)
           if (std::find(precision.backends.begin(), precision.backends.end(), "cpu") != precision.backends.end())

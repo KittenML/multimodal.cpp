@@ -129,7 +129,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 BF16 is the default. Turbo uses the text encoder, VAE and tokenizer of Qwen Image 2.1, so beside an installed Qwen Image 2.1 it adds only its transformer: about 14 GB in BF16 or F16, 28 GB in F32, 8 GB in Q8_0 and 4 GB in Q4_K. The other precisions are `qwen-image-2.1-turbo:f32`, `:f16`, `:q8_0` and `:q4_k`; all five run on the CPU, CUDA and ROCm. `multimodal serve --device cpu` runs them on the processor. On a Windows CPU a 512x512 picture peaked at about 29 GiB of resident memory with BF16, F16 and F32, 23 GiB with `q8_0` and 20 GiB with `q4_k` (the server's peak working set, measured on a 64 GB machine). Turbo is offered on x86-64 Linux (CPU, NVIDIA or AMD) on Windows on the CPU and on Android phones with 16 GB of memory; Arm Linux and macOS are not offered.
 
-On a phone the CPU runs `q8_0`, the default there, `q4_k` and `f32`. `bf16` and `f16` run a 16 GB phone out of memory. A
+On a phone the CPU runs `q8_0`, the default there, `q4_k`, `bf16`, `f16` and `f32`. BF16 is not the default there: it and
+`f16` take about 34 minutes a 512x512 picture and peak at 12.6 GiB on a 16 GB Pixel 9 Pro XL, more than a 12 GB phone has. A
 512x512 picture takes about 10 minutes and 11 GiB with `q8_0` on a Pixel 10 Pro XL, and about 30 minutes and 13 GiB with
 `f32` on a Pixel 9 Pro XL, after a download of about 47 GB. At 1024x1024, `q8_0` gave no picture: the phone ran out of
 memory after 48 minutes, so pass `--size 512x512` on a phone.
