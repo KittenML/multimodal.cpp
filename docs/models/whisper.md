@@ -45,7 +45,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Prompting
 
-Give names or spellings the recording uses. They apply to every part of it.
+Give names or spellings the recording uses. They apply to each part of it; with the text before as context (below), only to the start.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --set prompt=Kennedy

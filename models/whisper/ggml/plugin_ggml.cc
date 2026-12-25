@@ -683,7 +683,10 @@ class Instance final : public ModelInstance {
     // repeats a sentence carries it on for minutes.
     if (!job.condition_on_previous_text) {
       // whisper.cpp reads the prompt only with room for a text context: room for the prompt alone, in every part.
-      const int prompt_tokens = job.prompt.empty() ? 0 : whisper_token_count(context, job.prompt.c_str());
+      // Every token takes at least one byte of the prompt. whisper_token_count would log an error.
+      std::vector<whisper_token> tokens(job.prompt.size() + 1);
+      const int prompt_tokens = job.prompt.empty() ? 0 : whisper_tokenize(context, job.prompt.c_str(), tokens.data(),
+                                                                          static_cast<int>(tokens.size()));
       params.n_max_text_ctx = prompt_tokens > 0 ? prompt_tokens + 1 : 0;
       params.carry_initial_prompt = prompt_tokens > 0;
     }
