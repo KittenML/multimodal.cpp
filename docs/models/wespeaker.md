@@ -61,7 +61,7 @@ Without `similarity`, several files return one embedding each, in the order give
 | `f16` | 13 MB | FP16 weights, FP32 arithmetic | FP16 weights and products, FP32 feature maps |
 | `bf16` | 13 MB | BF16 weights; BF16 products in most convolutions with AVX-512 BF16 (AMD Zen 4, Intel Cooper Lake or newer), else FP32 arithmetic | BF16 weights and products, FP32 feature maps; needs an Ampere or newer GPU |
 
-Choose one with `multimodal pull wespeaker-resnet34-lm:bf16`. It runs on Linux x86-64, on a CPU or with CUDA, and on Apple silicon Macs, on the CPU or with Metal (which holds `bf16` weights in FP16). On a CPU it uses one thread per physical core; set the load option `threads` in the model's server `options`, or `--threads` with the CLI, to change that.
+Choose one with `multimodal pull wespeaker-resnet34-lm:bf16`. It runs on Linux x86-64, on a CPU or with CUDA, and on Apple silicon Macs, on the CPU or with Metal (which holds `bf16` weights in FP16). On an iPhone it runs with Metal: add `--device iphone`. On a CPU it uses one thread per physical core; set the load option `threads` in the model's server `options`, or `--threads` with the CLI, to change that.
 
 The weights are [CC BY 4.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e), by the WeSpeaker authors. [Licences](../licences.md)
 

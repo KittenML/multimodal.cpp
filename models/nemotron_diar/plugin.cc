@@ -444,7 +444,15 @@ class Instance final : public vc::ModelInstance {
     std::vector<std::vector<float>> mel(batch.size()), cached(batch.size());
     std::vector<mm_diar::Model::Pass> passes(batch.size());
     {
-      std::vector<std::jthread> front;  // one per further request: the model waits for the slowest, not for the sum
+      // One thread per further request: the model waits for the slowest, not for the sum. Not std::jthread: the
+      // libc++ of the Xcode that builds the iPhone app has none.
+      std::vector<std::thread> front;
+      const struct Join {
+        std::vector<std::thread>& threads;
+        ~Join() {
+          for (auto& thread : threads) thread.join();
+        }
+      } join{front};
       for (size_t b = 0; b < batch.size(); ++b) {
         const Work& item = batch[b];
         mel[b].assign(static_cast<size_t>(item.step.fresh) * kStacked, 0.f);
