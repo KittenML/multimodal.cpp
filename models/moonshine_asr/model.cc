@@ -625,8 +625,9 @@ void Model::Impl::build_step(int batch, int length, int states) {
   // depended on what else was being decoded. With these weights on a CPU, therefore,
   //  - every row is a matmul of its own, [width, 1, rows], which runs the same kernel at every batch size;
   //  - a lone row asks for its attention as `heads` one-head batches, which are not split.
-  // F32 and F16 weights have the same two differences, but no words changed there (0 of 328 clips) and guarding them
-  // cost time (two rows for a lone one: p50 44.0 -> 52.1 ms on tiny on Arm), so they are left as they are.
+  // F32 and F16 weights have the same two differences, but no words changed there (0 of 328 clips), so they keep
+  // main's graph. (An earlier form of this guard, which computed two rows for a lone one, took tiny's p50 from 44.0
+  // to 52.1 ms on Arm with F32.)
   const auto weights = decoder.front().q->type;
   const bool odd = !gpu && (ggml_is_quantized(weights) || weights == GGML_TYPE_BF16);
   const bool heads_apart = odd && B == 1;
