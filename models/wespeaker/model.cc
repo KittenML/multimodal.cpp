@@ -356,10 +356,11 @@ struct Model::Net {
   }
 
   void prepare_ggml(int threads) {
-    // ggml's HIP backend has no BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa is wider.
-    const bool hip = !std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend))),
-                                  "ROCm");
-    const ggml_type held = hip && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
+    // Neither ggml's HIP backend nor Metal has a BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa
+    // is wider.
+    const char* registry = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+    const bool hip = !std::strcmp(registry, "ROCm"), metal = !std::strcmp(registry, "MTL");
+    const ggml_type held = (hip || metal) && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
     if (hip) {
       // On one core the front end of 30 s of audio is as long as a sixth of the graph on a Radeon; four share it.
       vc::platform::PoolOptions options;
@@ -369,8 +370,6 @@ struct Model::Net {
     }
     weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
     std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
-    // Metal has no BF16 convolution: there a BF16 pack's weights are held as F16, which has their values.
-    if (type == GGML_TYPE_BF16 && std::string_view(ggml_backend_name(backend)).starts_with("MTL")) type = GGML_TYPE_F16;
     each_layer([&](Layer& l) {
       l.w = ggml_new_tensor_4d(weights_context, held, l.k, l.k, l.in, l.out);
       l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
