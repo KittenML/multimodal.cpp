@@ -90,6 +90,8 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
             throw std::runtime_error(std::string("not tested with ") + ggml_type_name((ggml_type)d->m->type()) +
                                      " weights on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
+        // Kept open beside edge-dit.cpp's denoiser it would only hold card memory (cuBLAS workspaces, streams).
+        if (!d->m->can_run()) throw std::runtime_error("the weights do not fit on this card (bf16: --offload SIZE)");
 #endif
         return d.release();
     } catch (const std::exception& e) {
@@ -156,7 +158,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         Dit& m = *d->m;
         m.drop_request();
         m.other_phase = q->other_phase;
-        bool kept = m.loaded(), fits = false;
+        bool kept = m.loaded() || m.gave(), fits = false;
         for (;; kept = fits = false) {
             try {
                 m.check_room(q->whole);
@@ -168,6 +170,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                 fits = true;
                 t1 = now();
                 if (!kept) m.load_weights();
+                else if (m.gave()) m.load_tail();
                 m.record();
                 break;
             } catch (const OutOfMemory& e) {

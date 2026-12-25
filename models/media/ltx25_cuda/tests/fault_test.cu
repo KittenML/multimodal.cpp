@@ -162,7 +162,8 @@ int main(int argc, char** argv) {
             card_size = size_t(card) << 30;
             ltx25_dit* d = ltx25_dit_open(argv[1], 0, size_t(limit) << 30, error, sizeof error);
             printf("    %d GiB card, %d GiB limit: %d\n", card, limit, d ? ltx25_dit_for_small_cards(d) : -1);
-            expect(d && ltx25_dit_for_small_cards(d) == streams, "wrong");
+            // where it cannot read blocks again it can never run, and does not open
+            expect(streams ? d && ltx25_dit_for_small_cards(d) : !d, "wrong");
             ltx25_dit_close(d);
         }
         card_size = 0;
@@ -327,6 +328,42 @@ int main(int argc, char** argv) {
     expect(clip(0, got) != 0, "the clip did not report the failure");
     fail = "";
     clean(before);
+    // With room asked for another phase, the last blocks leave the card until the next first step reads them again.
+    if (e->m->gives_back()) {
+        auto given_up = [&] {
+            fresh();
+            ltx25_dit_make_room(e, size_t(1) << 30);
+        };
+        printf("the last blocks given up between clips\n");
+        given_up();
+        const size_t gave = free_bytes() - beside;
+        expect(gave > weights / 10 && gave < weights / 4, "not an eighth of the weights was given up");
+        fail = "malloc", left = -1, calls = 0;
+        expect(clip(0, got) == 0 && got == want, "a clip after giving up blocks is different");
+        const int again = calls;
+        fail = "";
+        expect(again < mallocs, "all weights were loaded again");
+        for (int i : {0, again / 2, again - 1}) {
+            printf("malloc after giving up blocks, call %d of %d\n", i + 1, again);
+            given_up();
+            fail = "malloc", left = i, calls = 0;
+            const int r = clip(0, got);
+            fail = "";
+            expect(calls > i && r == 0 && got == want, "the clip after a failed allocation is different");
+        }
+        given_up();
+        fail = "read", left = -1, calls = 0;
+        clip(0, got);
+        const int back = calls;  // the last of these reads is a block that was given up
+        given_up();
+        fail = "read", left = back - 1, calls = 0;
+        expect(clip(0, got) != 0, "the clip did not report the failure");
+        fail = "";
+        clean(before);
+        expect(clip(0, got) == 0 && got == want, "the next clip is different");
+        ltx25_dit_release(e);
+        clean(before);
+    }
     printf("cublasCreate at open\n");
     fail = "cublasCreate", left = 0;
     expect(!ltx25_dit_open(argv[1], 0, 0, error, sizeof error), "open did not report the failure");
@@ -335,7 +372,7 @@ int main(int argc, char** argv) {
     ltx25_dit_close(e);
     e = ltx25_dit_open(argv[1], 0, size_t(256) << 20, error, sizeof error);
     printf("256 MB limit\n");
-    expect(e && clip(0, got) == 2, "a clip above the limit was not refused");
+    expect(!e || clip(0, got) == 2, "a clip above the limit was not refused");  // no e: it can never run under it
     ltx25_dit_close(e);
     e = ltx25_dit_open(argv[1], 0, weights + (size_t(8) << 30), error, sizeof error);
     printf("limit of 8 GB above the weights\n");

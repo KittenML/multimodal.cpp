@@ -1050,6 +1050,14 @@ class Dit {
     static constexpr size_t kRounding = 0;
 #endif
     size_t bytes_[kBlocks];         // of the matrices of each block
+    size_t size_[kBlocks];          // of each block
+    // CUDA, all blocks on the card: the blocks from cut_ on are in tail_, which make_room() gives up between two clips
+    // (gave_). About what the connectors need beside the denoiser.
+    static constexpr int kTail = 6;
+    bool gives_back_ = false;
+    int cut_ = kBlocks;
+    size_t tail_bytes_ = 0;
+    bool gave_ = false;
     size_t block_ = 0, tiles_ = 0;  // the largest block: bytes of its matrices, and their tiles
     std::vector<Piece> pieces_[kBlocks];
     cudaEvent_t left_[2][2] = {};  // the block that used the buffer is done: on st, and on the sound's stream (BF16)
@@ -1077,7 +1085,7 @@ class Dit {
     size_t other_phase = 0;  // of the request
     uint8_t* mark_;
     float *v_emb_, *a_emb_;
-    Pool weights, clip;
+    Pool weights, tail_, clip;
     Work w, wa_;
     Cond c{};
     // latents [T][128]; velocities [B][T][128], row 0 conditional
@@ -1122,7 +1130,7 @@ class Dit {
 #else
         // While a stream without this flag is recorded, nothing in the process may use the default stream.
         for (cudaStream_t* s : {&st, &audio_st_}) LTX_CK(cudaStreamCreateWithFlags(s, cudaStreamNonBlocking));
-        clip.st = weights.st = up_.user = st;  // what fills our memory: the default stream does not wait for these two
+        clip.st = weights.st = tail_.st = up_.user = st;  // what fills our memory runs here: not the default stream
 #endif
         for (auto& both : left_)
             for (cudaEvent_t& e : both)
@@ -1134,6 +1142,13 @@ class Dit {
         type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
         if (bf16_weights()) blas_.open();
 #ifndef __HIP__
+        // q8_0 and BF16 on compute capability 8.0 and 8.6 ran on edge-dit.cpp's denoiser before, which frees its
+        // weights after the steps. There make_room() gives up the last blocks, so that the peak does not pass that.
+        int gpu, major, minor;
+        LTX_CK(cudaGetDevice(&gpu));
+        LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, gpu));
+        LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, gpu));
+        gives_back_ = !is_kquant(type_) && major * 10 + minor < 89;
         // Without a limit below the card (--offload SIZE), BF16 is read again in every step only on 30 GiB or more: on an
         // RTX 4090 image-to-video has once taken over twice as long, cause unknown. Smaller cards use edge-dit.
         size_t free, card;
@@ -1146,8 +1161,10 @@ class Dit {
         for (int i = 0; i < kBlocks; ++i) {
             Pool matrices;
             matrices.plan = true;
+            const size_t before = all.bytes;
             tiles_ = std::max(tiles_, load_block(all, matrices, i).tiles);
             all.bytes += bytes_[i] = matrices.bytes;
+            size_[i] = all.bytes - before;
             block_ = std::max(block_, matrices.bytes);
         }
         up_.want.clear();
@@ -1174,8 +1191,14 @@ class Dit {
     // whole: no block may be left to be read again in every pass.
     void check_room(bool whole) {
         if (loaded()) {
-            if (limit_ && weights.bytes + clip.bytes > limit_) throw OutOfMemory();
+            if (limit_ && weights.bytes + tail_.bytes + clip.bytes > limit_) throw OutOfMemory();
             if (!has_room(kMargin)) throw OutOfMemory();
+            return;
+        }
+        if (gave_) {  // only the blocks that make_room() gave up come back
+            const size_t need = tail_bytes_ + total_ / kBlocks;
+            const bool over = limit_ && weights.bytes + need + clip.bytes > limit_;
+            if (over || !has_room(need + kMargin)) throw OutOfMemory();
             return;
         }
         for (streamed_ = kBlocks;;) {
@@ -1201,7 +1224,15 @@ class Dit {
         return n;
     }
     bool loaded() const { return ready_ == kBlocks; }
+    bool gave() const { return gave_; }
+    bool gives_back() const { return gives_back_; }  // whether make_room() gives up blocks on this card
     int type() const { return type_; }
+    // False: no clip can ever run here, because weights that are not read again have to fit on the card whole.
+    bool can_run() const {
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        return streams() || total_ <= (limit_ && limit_ < card ? limit_ : card);
+    }
     // The blocks' matrices stay as they are in the file, so they can be read straight into place.
     bool streams() const {
 #ifdef __HIP__
@@ -1212,18 +1243,32 @@ class Dit {
     }
     void make_room(size_t others) {
         drop_request();
-        bool keep = has_room(others + kMargin) && (!limit_ || weights.bytes + others <= limit_);
+        const size_t away = gave_ ? tail_bytes_ : 0;  // given up, and still part of the weights
+        const size_t held = weights.bytes + tail_.bytes + away;
+        bool keep = has_room(others + away + kMargin) && (!limit_ || held + others <= limit_);
 #ifndef __HIP__
         // A plan that reads blocks again holds for one share, one clip size and the memory that was free then. Kept, it
         // would sit under the upscaler and the video decode, and stay after the other program that shaped it has left.
         keep = keep && (streamed_ == kBlocks || !bf16_weights());
 #endif
-        if (!keep) drop_all();
+        if (!keep) return drop_all();
+        // The text encoder, the connectors and the video decode come next. Without the last blocks they stay near what
+        // the steps used; the next clip's first step reads those again while the card runs the blocks before them.
+        if (others && cut_ < kBlocks && loaded()) {
+            tail_.clear();
+            ready_ = cut_;
+            gave_ = true;
+        }
+    }
+    // The memory of those blocks again, for the first step to read them into.
+    void load_tail() {
+        gave_ = false;  // from here on a failure drops everything
+        place_tail(0);
     }
     // Reads the weights that `part` asks for; they are in place when this returns. On CUDA the first step may be
     // running: files are read and copied beside its kernels, and what sorts the weights waits for them in weights.st.
     template <class F>
-    void load(F part) {
+    void load(F part, Pool* to = nullptr) {  // to: where it goes, weights if not given (CUDA)
         Pool list;
         list.plan = true;
         part(list);
@@ -1233,7 +1278,7 @@ class Dit {
         part(weights);
 #else
         up_.fetch(false);
-        part(weights);
+        part(to ? *to : weights);
         LTX_CK(cudaStreamSynchronize(weights.st));
 #endif
     }
@@ -1243,26 +1288,14 @@ class Dit {
     // there another program can take memory meanwhile, and only begin() can still hand the clip to another engine.
     void load_weights() {
 #ifndef __HIP__
-        weights.reserve(weight_bytes());
+        cut_ = streamed_ == kBlocks && !kWsl && gives_back_ ? kBlocks - kTail : kBlocks;
+        tail_bytes_ = 0;
+        for (int i = cut_; i < kBlocks; ++i) tail_bytes_ += size_[i];
+        weights.reserve(weight_bytes() - tail_bytes_);
 #endif
         load([&](Pool& P) { load_outer(P); });
 #ifndef __HIP__
-        if (streamed_ == kBlocks && !kWsl) {
-            Pool place;
-            place.plan = true;
-            place.arena = weights.arena;
-            place.used = weights.used;
-            place.cap = weights.cap;
-            size_t most = 0;
-            for (int i = 0; i < kBlocks; ++i) {
-                up_.want.clear();
-                b_[i] = load_block(place, place, i);
-                most = std::max(most, up_.wanted());
-            }
-            up_.want.clear();
-            up_.tmp(most);
-            return;
-        }
+        if (cut_ < kBlocks) return place_tail(place_blocks(weights, 0, cut_));
 #endif
         Pool buffer[2];
         if (streamed_ < kBlocks)
@@ -1293,6 +1326,27 @@ class Dit {
         }
         up_.release();
         ready_ = kBlocks;
+    }
+    // Where blocks [from, to) will lie in the arena of `pool`, so that a step can be recorded before they are read.
+    // Returns the largest scratch that reading one of them takes.
+    size_t place_blocks(const Pool& pool, int from, int to) {
+        Pool place;
+        place.plan = true;
+        place.arena = pool.arena;
+        place.used = pool.used;
+        place.cap = pool.cap;
+        size_t most = 0;
+        for (int i = from; i < to; ++i) {
+            up_.want.clear();
+            b_[i] = load_block(place, place, i);
+            most = std::max(most, up_.wanted());
+        }
+        up_.want.clear();
+        return most;
+    }
+    void place_tail(size_t most) {
+        tail_.reserve(tail_bytes_);
+        up_.tmp(std::max(most, place_blocks(tail_, cut_, kBlocks)));
     }
     Block load_block(Pool& P, Pool& matrices, int i) {
         const std::string p = "transformer_blocks." + std::to_string(i) + ".";
@@ -1327,13 +1381,15 @@ class Dit {
 #endif
         clip.clear();
         v_lat = nullptr;
-        if (loaded()) return;
+        if (loaded() || gave_) return;
         ready_ = 0;  // the first step did not run or did not end
         weights.clear();
+        tail_.clear();
         up_.release();
     }
     void drop_all() {
         ready_ = 0;
+        gave_ = false;
         drop_request();
     }
     // y[n][M] = W[M][K] x[n][K]
@@ -1528,7 +1584,7 @@ class Dit {
         for (int i = 0, n = 0; i < kBlocks; ++i) {
             // The card runs block i - 1 meanwhile. One more than i, because the last norms read the next block's tables.
             for (; first && ready_ < std::min(i + 2, kBlocks); ++ready_)
-                load([&](Pool& P) { b_[ready_] = load_block(P, P, ready_); });
+                load([&](Pool& P) { b_[ready_] = load_block(P, P, ready_); }, ready_ < cut_ ? nullptr : &tail_);
             const bool read = n < kBlocks - streamed_ && i == again(n);
             if (read) {
                 if (!coming_.valid()) read_ahead(n);
