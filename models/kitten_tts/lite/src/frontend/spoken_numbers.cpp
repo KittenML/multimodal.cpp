@@ -153,7 +153,7 @@ string phones(const string& s) {
     return out;
 }
 
-// After "p.m." a capital ends the sentence only in a word that starts one: not in "5 p.m. Monday" or "9 a.m. GMT".
+// After "p.m." a capital ends the sentence, except on a weekday, month or time zone: "5 p.m. Monday", "9 a.m. GMT".
 bool sentence_ends(const string& s, size_t i) {
     static const std::regex goes_on(
         "(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July|August|September|"
@@ -264,7 +264,7 @@ string money(const string& s) {
         "(\\d{1,2}(?:,\\d{2}){1,6},\\d{3}(?!\\d)|\\d{1,3}(?:,\\d{3}){1,6}(?!\\d)|\\d{1,18})(?:\\.(\\d{1,18}))?"
         // A lone letter is a scale only when attached: not "5 k-pop", "10 M&S" or "30 m" and a superscript 2.
         "(?: ?([Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn|mn|tn)(?![A-Za-z0-9])|"
-        "((?: (?=[KMB]))?[KkMmBb])(?![A-Za-z0-9&\x27-]|\xc2[\xb2\xb3]))?");
+        "((?: (?=[KMB](?!&|-[A-Za-z])))?[KkMmBb])(?![A-Za-z0-9]|\xc2[\xb2\xb3]))?");
     return rewrite(s, amount, [&](const std::smatch& m, size_t, size_t to) {
         if (alnum(at(s, to))) return m.str(0);
         const bool pound = m.str(1) == "\xc2\xa3", dollar = m.str(1) == "$";

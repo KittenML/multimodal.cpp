@@ -100,6 +100,15 @@ int main() {
       {"\xc2\xa3""1.5 B, \xc2\xa3""250 K, \xe2\x82\xac"" 2 M",
        "one point five billion pounds, two hundred and fifty thousand pounds, two million euros",
        "one point five billion pounds, two hundred and fifty thousand pounds, two million euros"},
+      // An attached scale letter keeps its value before a hyphen or an apostrophe.
+      {"Homes cost \xc2\xa3""2m-\xc2\xa3""3m, a \xc2\xa3""1m-plus house.",
+       "homes cost two million pounds-three million pounds, a one million pounds-plus house.",
+       "Homes cost two million pounds-three million pounds, a one million pounds-plus house."},
+      {"A \xc2\xa3""5m-a-year deal. Between \xc2\xa3""5 M-\xc2\xa3""6 M. The \xc2\xa3""5 M's gone.",
+       "a five million pounds-a-year deal. between five million pounds-six million pounds. the five million pounds's gone.",
+       "A five million pounds-a-year deal. Between five million pounds-six million pounds. The five million pounds's gone."},
+      {"Spend \xc2\xa3""10 M&S, take the \xc2\xa3""5 B-road.", "spend ten pounds m&s, take the five pounds b-road.",
+       "Spend ten pounds M and S, take the five pounds B-road."},
       // The stop of "p.m." and "a.m." still ends a sentence.
       {"We close at 6 p.m. Tickets are \xc2\xa3""5.", "we close at six pm. tickets are five pounds.",
        "We close at six PM. Tickets are five pounds."},
