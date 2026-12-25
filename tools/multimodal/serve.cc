@@ -1175,7 +1175,7 @@ std::string fetch_input_reference(std::string_view url, size_t limit) {
     const auto response = client.Get(target, httplib::Headers{},
         [](const httplib::Response& head) { return head.status >= 200 && head.status < 300; },
         [&](const char* data, size_t size) {
-            if (size > limit - result.size()) return false;
+            if (deadline.passed() || size > limit - result.size()) return false;
             result.append(data, size);
             return true;
         });

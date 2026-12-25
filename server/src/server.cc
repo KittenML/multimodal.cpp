@@ -661,7 +661,7 @@ void HttpSession::route() {
   } else if (path == "/v1/device" && method == http::verb::post) {  // from `multimodal serve`: Backend::share_device
     route_ = "device";
     if (!authorized()) return;
-    const auto body = json::parse(req_.body(), nullptr, false);
+    const auto body = vc::parse_client_json(req_.body());
     const auto shared = body.is_object() ? body.find("shared") : body.end();
     if (shared == body.end() || !shared->is_boolean())
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request", "expected {\"shared\": true or false}", "shared"));
@@ -1023,7 +1023,7 @@ void HttpSession::transcriptions() {
     }
     else if (part.name == "stream") asr_stream_ = part.data == "true" || part.data == "1";
     else if (part.name == "speaker_turns") {  // {"words": bool, "turns": [{"speaker", "start", "end"}]}, from the router
-      const auto given = json::parse(part.data, nullptr, false);
+      const auto given = vc::parse_client_json(part.data);
       // Each word is matched against each turn, so the count is bounded: far above a turn a second for four hours.
       bool valid = given.is_object() && given.contains("turns") && given["turns"].is_array() &&
                    given["turns"].size() <= 50000 &&

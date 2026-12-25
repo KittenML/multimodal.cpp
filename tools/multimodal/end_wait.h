@@ -43,7 +43,7 @@ class ConnectionDeadline {
           passed_ = true;
           do {
             std::lock_guard lock(mutex_);
-            httplib::detail::shutdown_socket(copy_);
+            end_wait(copy_);
           } while (!done.sleep_for(std::chrono::milliseconds(100)));
         }) {
     client.set_socket_options([this](socket_t socket) {
