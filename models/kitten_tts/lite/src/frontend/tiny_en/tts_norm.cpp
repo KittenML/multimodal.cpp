@@ -1,6 +1,7 @@
 // Part of kitten-inference (Apache-2.0).
 // C++ port of src/kitten_inference/tts2_tiny/frontend/tts_norm.py (text normalisation before the English G2P).
-// Same rules, same order, except that ../spoken_numbers.cpp runs first and a decimal before a letter is read whole.
+// Same rules, same order, except that ../spoken_numbers.cpp runs first, a decimal before a letter is read whole and
+// "in" before "the", a number or a name is not inches.
 // The regular expressions run on UTF-8 bytes with std::regex (ASCII \b, \w, \s: the same as Python's for ASCII text).
 // Rules that need a digit (or '$', '@', a URL ...) are skipped when the text has none, so a plain sentence costs a few
 // scans. URLs, e-mail addresses, the abbreviation table and the leading minus are scanned by hand (no regex recursion
@@ -117,7 +118,7 @@ struct Rules {
     rx versions{R"(\b(\d+)\.(\d+)\.(\d+)\b)", ECMA};
     rx fractions{R"(\b(\d{1,3})/(\d{1,3})\b)", ECMA};
     rx magnitudes{R"(\b(\d[\d,]*(?:\.\d+)?)\s*([KMBT])\b)", ECMA};
-    rx units{R"(\b(\d[\d,]*(?:\.\d+)?)(?:\s?(mins|secs|lbs|hrs|min|sec|khz|mhz|ghz|mph|kph|km|mi|cm|mm|kg|lb|oz|ml|ft|hr|ms|gb|mb|kb|tb|hz|kw|l)|(in))\b)", ECMAI};
+    rx units{R"(\b(\d[\d,]*(?:\.\d+)?)\s?(mins|secs|lbs|hrs|min|sec|khz|mhz|ghz|mph|kph|km|mi|cm|mm|kg|lb|oz|ml|ft|in|hr|ms|gb|mb|kb|tb|hz|kw|l)\b)", ECMAI};
     rx deg{"((?:-|\xE2\x88\x92)?[\\d.]+)\\s?\xC2\xB0\\s?([CF])\\b", ECMA};
     rx st1{R"(\bSt\.\s+(?=[A-Z]))", ECMA}, st2{R"(\bSt\.(?=\s*$))", ECMA}, st3{R"(\bSt\.(?=\s*["'\)]))", ECMA},
         st4{R"(\bSt\.(?!\s+[A-Z]))", ECMA};
@@ -338,11 +339,23 @@ const char* unit_word(const string& u) {
     return "";
 }
 
+// "12in", "6 ft 2 in" and "12 in wide" are inches; in "5 in the morning", "3 in 4" and "5 in London" it is the word.
+bool preposition_in(const std::smatch& m, const string& s) {
+    static const rx object(
+        R"(^\s+(?:(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|each|every|all|any|some|no|one|two|three|four|five|six|seven|eight|nine|ten|total)\b|\d|[A-Z][a-z]))",
+        ECMA);
+    static const rx feet(R"(\b(?:ft|feet|foot) ?$)", ECMA);
+    const size_t at = (size_t)m.position(0), from = at > 8 ? at - 8 : 0;
+    return m.position(2) != m.position(1) + m.length(1) && !std::regex_search(s.substr(from, at - from), feet) &&
+           std::regex_search(m.suffix().first, m.suffix().second, object);
+}
+
 string units(string s) {
     const Rules& R = rules();
-    s = sub(R.units, s, [](const std::smatch& m, const string&) {
-        string n = m.str(1), unit = m[2].matched ? m.str(2) : m.str(3);  // "in" only as "12in": "5 in the morning"
+    s = sub(R.units, s, [](const std::smatch& m, const string& whole) {
+        string n = m.str(1), unit = m.str(2);
         for (auto& c : unit) c = (char)std::tolower((unsigned char)c);
+        if (unit == "in" && preposition_in(m, whole)) return m.str(0);
         string val = decimal_words(n);
         string word = unit_word(unit);
         string nc = strip_commas(n);

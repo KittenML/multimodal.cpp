@@ -6,7 +6,7 @@
 #include "../models/kitten_tts/lite/src/frontend/tts08_text.hpp"
 
 int main() {
-  // {text, what 0.8 says, what KittenTTS 2 says; "eh" is the letter A by name}
+  // {text, what 0.8 says, what KittenTTS 2 says or nullptr where its own older rules decide; "eh" is the letter A by name}
   const struct { const char *text, *v08, *v2; } cases[] = {
       {"At 9am.", "at nine eh em.", "At nine AM."},
       {"9:30 a.m. or 5 pm", "nine thirty eh em or five pm", "nine thirty AM or five PM"},
@@ -60,6 +60,66 @@ int main() {
       {"1e-5", "one times ten to the negative five", "1e-five"},
       {"Raise $2B.", "raise two billion dollars.", "Raise two billion dollars."},
       {"Use 1.5B or 5M.", "use one point five billion or five million.", "Use one point five billion or five million."},
+      // Indian digit groups, and billions where no address says "221B".
+      {"\xc2\xa3""1,20,000 and \xe2\x82\xac""2,00,000",
+       "one hundred and twenty thousand pounds and two hundred thousand euros",
+       "one hundred and twenty thousand pounds and two hundred thousand euros"},
+      {"$2-3B, USD 2B or \xc2\xa5""2B",
+       "two dollars to three billion, usd two billion or two billion yens",
+       "two dollars to three billion, USD two billion or yen two billion"},
+      {"$1.5B to 2B for 175B parameters",
+       "one point five billion dollars to two billion for one hundred seventy-five billion parameters",
+       "one point five billion dollars to two billion for one hundred and seventy-five billion parameters"},
+      {"Room 5B, 10B Downing Street.",
+       "room five b, ten b downing street.",
+       "Room five B, ten B Downing Street."},
+      // A spaced dash is not a time range, a price is not a time, and "0:30" is a position (KittenTTS 2 has its own rule).
+      {"July 4 - 6pm, Gate 4 \xe2\x80\x94 6am",
+       "july four - six pm, gate four \xe2\x80\x94 six eh em",
+       "July four - six PM, Gate four - six AM"},
+      {"\xc2\xa3""9.50 pm, \xe2\x82\xac""5.30 pm",
+       "nine pounds and fifty pence pm, five euros and thirty cents pm",
+       "nine pounds and fifty pence pm, five euros and thirty cents pm"},
+      {"0:30 into the video",
+       "zero thirty into the video",
+       nullptr},
+      {"14:05h, 12:30GMT",
+       "fourteen oh five h, twelve thirty gmt",
+       "fourteen oh five h, twelve thirty GMT"},
+      {"At level 5 am I eligible?",
+       "at level five am i eligible?",
+       "At level five AM I eligible?"},
+      {"We meet at 5 p.m. Monday.",
+       "we meet at five pm monday.",
+       "We meet at five PM Monday."},
+      {"In 2024 \xe2\x80\x93 3 years later",
+       "in twenty twenty-four \xe2\x80\x93 three years later",
+       nullptr},
+      // Signed numbers, lists and prices that are not telephone numbers, millions or ranges.
+      {"+12500000 and +0.00012345",
+       "+twelve million five hundred thousand and +zero point zero zero zero one two three four five",
+       "plus twelve million, five hundred thousand and plus zero point zero zero zero one two three four five"},
+      {"Numbers: 100 200 3000",
+       "numbers: one hundred two hundred three thousand",
+       nullptr},
+      {"Call 415 555 0132",
+       "call four one five, five five five, oh one three two",
+       "Call four one five, five five five, oh one three two"},
+      {"\xc2\xa3""1,500 m\xc2\xb2",
+       "one thousand, five hundred pounds m\xc2\xb2",
+       "one thousand, five hundred pounds m2"},
+      {"\xc2\xa3""5 k-pop ticket",
+       "five pounds k-pop ticket",
+       "five pounds k-pop ticket"},
+      {"500-1000 units at 0900 hours",
+       "five hundred to one thousand units at oh nine hundred hours",
+       "five hundred to one thousand units at oh nine hundred hours"},
+      {"A 3080-12GB card",
+       "a three thousand eighty-twelve gigabytes card",
+       "A three thousand and eighty-twelve gigabytes card"},
+      {"6 ft 2 in tall, 12 in wide, 3 in 4",
+       "six ft two in tall, twelve in wide, three in four",
+       "six feet two inches tall, twelve inches wide, three in four"},
   };
   const kt08fe::Normalizer08 v08;
   int failed = 0;
@@ -68,7 +128,7 @@ int main() {
   };
   for (const auto& c : cases) {
     check("0.8", c.text, kt08fe::u32_to_utf8(v08.normalize(kt08fe::utf8_to_u32(c.text))), c.v08);
-    check("2", c.text, kt_tinyen::tts_normalize(c.text), c.v2);
+    if (c.v2) check("2", c.text, kt_tinyen::tts_normalize(c.text), c.v2);
   }
   // Long lists of digits are scanned once per position, not once per pair of positions.
   std::string many;

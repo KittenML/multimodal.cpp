@@ -1,6 +1,8 @@
 // Part of kitten-inference (Apache-2.0). See spoken_numbers.hpp.
 #include "spoken_numbers.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <regex>
 #include <string_view>
 #include <vector>
@@ -23,6 +25,20 @@ bool joined(const string& s, size_t i, const char* set) {
 }
 bool ends_with(const string& s, size_t end, const string& tail) {
     return end >= tail.size() && s.compare(end - tail.size(), tail.size(), tail) == 0;
+}
+
+// The number at `from` is a price: after a currency sign, "9.50 pm" is per month.
+bool priced(const string& s, size_t from) {
+    if (from && s[from - 1] == ' ') --from;
+    for (const char* sign : {"$", "\xc2\xa3", "\xe2\x82\xac", "\xc2\xa5", "\xe2\x82\xb9", "USD", "GBP", "EUR", "Rs", "Rs."})
+        if (ends_with(s, from, sign)) return true;
+    return false;
+}
+// `re` matches in the few characters that end at `end`.
+bool preceded(const string& s, size_t end, const std::regex& re) {
+    const size_t from = end > 40 ? end - 40 : 0;
+    return std::regex_search(s.begin() + from, s.begin() + end, re,
+                             from ? std::regex_constants::match_prev_avail : std::regex_constants::match_default);
 }
 
 // Every match of `re` becomes what `say` returns for it; `say` also gets where the match starts and ends.
@@ -56,6 +72,14 @@ bool area_code(const string& s, size_t i) {
     size_t j = i + 1;
     while (digit(at(s, j))) ++j;
     return j > i + 1 && at(s, j) == ')';
+}
+
+// A spaced "415 555 0132" or a bare "+442079460958" is a telephone number only after a word that says so.
+bool cued(const string& s, size_t i) {
+    static const std::regex cue(
+        "\\b(?:call|phone|telephone|tel|ring|dial|fax|mobile|cell|text|whatsapp|contact|reach|number)\\b\\.?[^0-9.!?]*$",
+        std::regex::icase);
+    return preceded(s, i, cue);
 }
 
 // Telephone numbers are said digit by digit with a pause between the groups. Recognised: "+44 20 7946 0958",
@@ -98,14 +122,19 @@ string phones(const string& s) {
                            after != '-';
         const size_t n = groups.size();
         bool phone = false;
-        if (whole && plus) {
-            phone = total >= 8;
-        } else if (whole && n == 3) {
-            phone = groups[0].size() == 3 && groups[1].size() == 3 && groups[2].size() == 4;
+        if (whole && plus) {  // not "+51.507400", "+12 500 000" or "+12500000"
+            const bool thousands = n > 1 && separators == string(n - 1, ' ') &&
+                                   std::all_of(groups.begin() + 1, groups.end(), [](const string& g) { return g.size() == 3; });
+            phone = total >= 8 && !thousands && !(n == 2 && separators == ".") && (n > 1 || cued(s, i));
+        } else if (whole && n == 3) {  // not the list "100 200 3000"
+            phone = groups[0].size() == 3 && groups[1].size() == 3 && groups[2].size() == 4 &&
+                    (separators != "  " || std::string_view(s).substr(i, end - i).find('(') != std::string_view::npos ||
+                     cued(s, i));
         } else if (whole && n == 4) {
             phone = groups[0] == "1" && groups[1].size() == 3 && groups[2].size() == 3 && groups[3].size() == 4;
-        } else if (whole && n == 2) {
-            phone = groups[0].size() == 3 && groups[1].size() == 4 && separators == "-";
+        } else if (whole && n == 2) {  // not the range "500-1000"
+            phone = groups[0].size() == 3 && groups[1].size() == 4 && separators == "-" &&
+                    !(ends_with(groups[0], 3, "00") && ends_with(groups[1], 4, "00"));
         }
         if (whole && !phone && !plus && n >= 2 && groups[0][0] == '0' && groups[0].size() >= 2 && groups[0].size() <= 5 &&
             total >= 9 && total <= 11 && separators.find('.') == string::npos) {
@@ -124,46 +153,65 @@ string phones(const string& s) {
     return out;
 }
 
-// "9am", "9.30 p.m.", "14:05", and ranges of them ("9am-5pm").
+// After "p.m." a capital ends the sentence only in a word that starts one: not in "5 p.m. Monday" or "9 a.m. GMT".
+bool sentence_ends(const string& s, size_t i) {
+    static const std::regex starter(
+        "(?:The|A|An|I|We|He|She|It|They|You|This|That|These|Those|Then|There|Please|And|But|So|If|When|After|Before|In|On|At|"
+        "My|Our|Your|His|Her|Its|Their|Call|Do|Is|Are|Can|What|Where|How)\\b");
+    while (at(s, i) == ' ') ++i;
+    return i == s.size() || s[i] == '\n' ||
+           std::regex_search(s.begin() + i, s.end(), starter, std::regex_constants::match_continuous);
+}
+
+// "9am", "9.30 p.m.", "14:05", and ranges of them ("9am-5pm"). Only an unspaced dash makes a range: "July 4 - 6pm"
+// is a date and a time.
 string times(const string& s, const Letters& letters) {
     static const std::regex between(
-        "((?:\\d:[0-5]\\d|\\d ?[AaPp]\\.?[Mm]\\.?)) ?(?:-|\xe2\x80\x93|\xe2\x80\x94) ?"
+        "((?:\\d:[0-5]\\d|\\d ?[AaPp]\\.?[Mm]\\.?))(?:-|\xe2\x80\x93|\xe2\x80\x94)"
         "(?=\\d{1,2}(?::[0-5]\\d|(?:\\.[0-5]\\d)? ?[AaPp]\\.?[Mm](?![A-Za-z])))");
     static const std::regex from_hour(
-        "\\b(\\d{1,2}) ?(?:-|\xe2\x80\x93|\xe2\x80\x94) ?(?=\\d{1,2}(?::[0-5]\\d)? ?[AaPp]\\.?[Mm](?![A-Za-z]))");
+        "(^|[^A-Za-z0-9.:/_-])(\\d{1,2})(?:-|\xe2\x80\x93|\xe2\x80\x94)"
+        "(?=\\d{1,2}(?::[0-5]\\d)? ?[AaPp]\\.?[Mm](?![A-Za-z]))");
     static const std::regex clock("(\\d{1,2})(?:([:.])([0-5]\\d))?(?:( ?)([AaPp])\\.?[Mm](\\.?)(?![A-Za-z0-9]))?");
-    const string ranged = std::regex_replace(std::regex_replace(s, between, "$1 to "), from_hour, "$1 to ");
+    const string ranged = std::regex_replace(std::regex_replace(s, between, "$1 to "), from_hour, "$1$2 to ");
     return rewrite(ranged, clock, [&](const std::smatch& m, size_t from, size_t to) {
         const bool half = m[5].matched, colon = m[2].matched && m.str(2) == ":";
-        if ((!colon && !half) || joined(ranged, from, ".,:$_")) return m.str(0);
+        if ((!colon && !half) || joined(ranged, from, ".,:$_") || priced(ranged, from)) return m.str(0);
         if (!half && (digit(at(ranged, to)) || at(ranged, to) == ':')) return m.str(0);  // 1:23:45
-        int hour = std::stoi(m.str(1));
-        const int minute = m[3].matched ? std::stoi(m.str(3)) : 0;
+        if (half && m.length(4) && ranged.compare(to - 2, 2, "am") == 0 && ranged.compare(to, 2, " I") == 0 &&
+            !alnum(at(ranged, to + 2)) && at(ranged, to + 2) != '\'')
+            return m.str(0);  // "At level 5 am I eligible?"
+        const int hour = std::stoi(m.str(1)), minute = m[3].matched ? std::stoi(m.str(3)) : 0;
         if (hour > 23 || (!colon && (hour < 1 || hour > 12))) return m.str(0);
-        char meridiem = half ? static_cast<char>(m.str(5)[0] | 0x20) : '\0';
-        if (!hour && !half) hour = 12, meridiem = 'a';
+        if (!hour && !half) return m.str(0);  // "0:30 into the video" is not a time of day
+        const char meridiem = half ? static_cast<char>(m.str(5)[0] | 0x20) : '\0';
         string said = num_cardinal(static_cast<long long>(hour));
         if (minute)
             said += (minute < 10 ? " oh " : " ") + num_cardinal(static_cast<long long>(minute));
         else if (!meridiem && ranged.compare(to, 8, " o'clock") != 0)
             said += hour > 12 ? " hundred" : " o'clock";
         if (meridiem) said += string(" ") + (meridiem == 'a' ? letters.am : "PM");
-        if (m[6].matched && m.length(6)) {  // the last stop of "p.m." also ends the sentence
-            size_t next = to;
-            while (at(ranged, next) == ' ') ++next;
-            if (next == ranged.size() || (ranged[next] >= 'A' && ranged[next] <= 'Z')) said += '.';
-        }
+        // The last stop of "p.m." can also end the sentence.
+        if (m[6].matched && m.length(6) && sentence_ends(ranged, to)) said += '.';
+        if (alpha(at(ranged, to))) said += ' ';  // "14:05h", "12:30GMT"
         return said;
     });
 }
 
-// "10-15", "2-3%", "1914-1918", "$100-$200": the dash is "to". Dates and longer codes keep their dashes.
+// "10-15", "2-3%", "1914-1918", "$100-$200": between rising numbers the dash is "to". "3080-12GB", dates and longer
+// codes keep their dashes.
 string ranges(const string& s) {
+    // The first number is bounded: an open "\\d+" is tried from every digit of a long run, which is quadratic.
     static const std::regex range(
-        "(\\d+(?:,\\d{3})*(?:\\.\\d+)?%?)(?:-|\xe2\x80\x93| \xe2\x80\x93 )"
-        "(?=(?:\\$|\xc2\xa3|\xe2\x82\xac)?\\d+(?:,\\d{3})*(?:\\.\\d+)?(?![\\d]|[-/:.,]\\d))");
+        "(\\d{1,15}(?:,\\d{3}){0,5}(?:\\.\\d{1,15})?)(%?)(?:-|\xe2\x80\x93)"
+        "(?=(?:\\$|\xc2\xa3|\xe2\x82\xac)?(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(?![\\d]|[-/:.,]\\d))");
+    const auto value = [](string digits) {
+        digits.erase(std::remove(digits.begin(), digits.end(), ','), digits.end());
+        return std::strtod(digits.c_str(), nullptr);
+    };
     return rewrite(s, range, [&](const std::smatch& m, size_t from, size_t) {
-        return joined(s, from, ".,-:/_+") ? m.str(0) : m.str(1) + " to ";
+        if (joined(s, from, ".,-:/_+") || !(value(m.str(1)) < value(m.str(3)))) return m.str(0);
+        return m.str(1) + m.str(2) + " to ";
     });
 }
 
@@ -176,19 +224,31 @@ string minus_signs(const string& s) {
     });
 }
 
-// House, flat, seat and gate numbers: "221B", "4a". A whole number with a B is the letter; "$2B" and "1.5B" are money
-// or billions and are left to the front end.
+// "flat 4B" or "221B Baker Street": anywhere else a number with a B is billions.
+bool address(const string& s, size_t from, size_t to) {
+    static const std::regex before(
+        "(?:\\b(?:flats?|rooms?|seats?|gates?|units?|apartments?|apt|suite|door|house|building|block|platform|stand|bay|"
+        "class|grade|bus|route|exit|terminal|pier|desk|locker|section|question|exhibit|appendix|figure|table|item|"
+        "live[sd]? at|living at|address)\\.?:?|\\bno\\.) ?#?$",
+        std::regex::icase);
+    static const std::regex street(
+        ",? (?:[A-Z][A-Za-z']* ){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Drive|Way|Close|Court|Place|Square|Terrace|"
+        "Crescent|Boulevard|Blvd|Gardens|Grove|Walk|Mews|Parade|Quay)\\b");
+    return preceded(s, from, before) ||
+           std::regex_search(s.begin() + to, s.begin() + std::min(s.size(), to + 60), street,
+                             std::regex_constants::match_continuous);
+}
+
+// House, flat, seat and gate numbers: "221B", "4a". "$2B", "1.5B" and, away from an address, "175B" are left to the
+// front end as money or billions.
 string letter_suffixes(const string& s, const Letters& letters) {
     static const std::regex suffix("(\\d{1,4})([A-Ha-cef])(?![A-Za-z0-9_'])");
     return rewrite(s, suffix, [&](const std::smatch& m, size_t from, size_t to) {
-        size_t before = from;
-        if (before && s[before - 1] == ' ') --before;
-        if (joined(s, from, ".,_") || ends_with(s, before, "$") || ends_with(s, before, "\xc2\xa3") ||
-            ends_with(s, before, "\xe2\x82\xac"))
-            return m.str(0);
+        if (joined(s, from, ".,_") || priced(s, from)) return m.str(0);
         for (const char* money : {" dollar", " pound", " euro"})
             if (s.compare(to, std::string(money).size(), money) == 0) return m.str(0);
         const char letter = m.str(2)[0];
+        if (letter == 'B' && !address(s, from, to)) return m.str(0);
         if ((letter | 0x20) == 'e' && (at(s, to) == '+' || at(s, to) == '-') && digit(at(s, to + 1)))
             return m.str(0);  // 1e-5
         return num_cardinal(m.str(1)) + " " +
@@ -199,8 +259,11 @@ string letter_suffixes(const string& s, const Letters& letters) {
 // Pounds, euros and "$1.5 billion". Both front ends already say the other dollar amounts.
 string money(const string& s) {
     static const std::regex amount(
-        "(\\$|\xc2\xa3|\xe2\x82\xac) ?(\\d{1,3}(?:,\\d{3}){1,6}(?!\\d)|\\d{1,18})(?:\\.(\\d{1,18}))?"
-        "(?: ?([Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn|mn|tn|[KkMmBb])(?![A-Za-z0-9]))?");
+        "(\\$|\xc2\xa3|\xe2\x82\xac) ?"
+        "(\\d{1,2}(?:,\\d{2}){1,6},\\d{3}(?!\\d)|\\d{1,3}(?:,\\d{3}){1,6}(?!\\d)|\\d{1,18})(?:\\.(\\d{1,18}))?"
+        // A lone letter is a scale only when attached: not "5 k-pop", "10 M&S" or "30 m" and a superscript 2.
+        "(?: ?([Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn|mn|tn)(?![A-Za-z0-9])|"
+        "([KkMmBb])(?![A-Za-z0-9]|\xc2[\xb2\xb3]))?");
     return rewrite(s, amount, [&](const std::smatch& m, size_t, size_t to) {
         if (alnum(at(s, to))) return m.str(0);
         const bool pound = m.str(1) == "\xc2\xa3", dollar = m.str(1) == "$";
@@ -214,8 +277,8 @@ string money(const string& s) {
             if (!cents.empty()) said += " point " + one_by_one(cents);
             return said;
         };
-        if (m[4].matched) {
-            string size = m.str(4);
+        if (m[4].matched || m[5].matched) {
+            string size = m[4].matched ? m.str(4) : m.str(5);
             for (char& c : size) c = static_cast<char>(c | 0x20);
             const char* scale = size == "k" || size == "thousand"               ? "thousand"
                                 : size[0] == 'm'                               ? "million"
@@ -234,14 +297,19 @@ string money(const string& s) {
     });
 }
 
-// "007", "0800": digit by digit, so the zeros are not dropped.
+// "007", "0800": digit by digit, so the zeros are not dropped. "0900" is "oh nine hundred".
 string leading_zeros(const string& s) {
     static const std::regex zeros("0\\d{2,}");
     return rewrite(s, zeros, [&](const std::smatch& m, size_t from, size_t to) {
         const char after = at(s, to);
-        const bool part = joined(s, from, ".,:/-$_") || alpha(after) || after == ':' || after == '/' || after == '-' ||
-                          (after == '.' && digit(at(s, to + 1)));
-        return part ? m.str(0) : one_by_one(m.str(0));
+        const bool spaced = from >= 2 && s[from - 1] == ' ' && digit(s[from - 2]);  // "1 000 000"
+        const bool part = spaced || joined(s, from, ".,:/-$_") || alpha(after) || after == ':' || after == '/' ||
+                          after == '-' || (after == '.' && digit(at(s, to + 1)));
+        if (part) return m.str(0);
+        const string digits = m.str(0);
+        if (digits.size() == 4 && digits[1] != '0' && digits.compare(2, 2, "00") == 0)
+            return "oh " + num_cardinal(string(1, digits[1])) + " hundred";
+        return one_by_one(digits);
     });
 }
 
