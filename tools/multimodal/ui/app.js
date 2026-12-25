@@ -28,6 +28,7 @@ const S = {
   page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", saved: [], files: [],
   takes: [], shown: 50, after: null, asking: null, editing: null, find: "", filter: "all", view: "Command", menu: null,
   runOn: {}, // the models that have a device of their own
+  before: {}, // by model, the size from before a picture set another
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
 const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b"};
@@ -215,7 +216,7 @@ async function remove(key) {
 const problem = error => `<p class="problem"><b>${esc(error.message)}</b>${esc(error.hint ?? "")}</p>`;
 
 // Settings of the chosen model. They stay for the next visit, so some may no longer fit after an update.
-try { [S.values, S.format, S.picked = {}, S.runOn = {}] = JSON.parse(store.get("settings")) ?? [{}, "wav"]; } catch { /* first visit */ }
+try { [S.values, S.format, S.picked = {}, S.runOn = {}, S.before = {}] = JSON.parse(store.get("settings")) ?? [{}, "wav"]; } catch { /* first visit */ }
 function tidy(m) {
   for (const [name, set] of Object.entries(S.values[m.id] ?? {})) {
     const p = m.params[name];
@@ -1056,7 +1057,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return follow();
   events?.close();
   events = null;
-  store.set("settings", JSON.stringify([S.values, S.format, S.picked, S.runOn]));
+  store.set("settings", JSON.stringify([S.values, S.format, S.picked, S.runOn, S.before]));
 });
 
 theme();
