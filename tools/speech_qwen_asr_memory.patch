@@ -1,0 +1,139 @@
+diff --git a/src/common/model-file.cpp b/src/common/model-file.cpp
+index 635429f..c4f9363 100644
+--- a/src/common/model-file.cpp
++++ b/src/common/model-file.cpp
+@@ -149,21 +149,21 @@ std::string gguf_architecture(const std::string & path) {
+ 
+ ModelFile::ModelFile(const std::string & path, ggml_backend_t backend, const Layout & layout,
+                      const std::function<bool(const std::string & name)> & keep)
+-    : path_(path), architecture_(layout.architecture), remedy_(layout.remedy) {
++    : path_(path), architecture_(layout.architecture), remedy_(layout.remedy), widened_(layout.widened ? layout.widened : "") {
+     open(layout);
+     allocate([&](const std::string & name) { return !keep || keep(name) ? backend : nullptr; });
+     load();
+ }
+ 
+ ModelFile::ModelFile(const std::string & path, const Layout & layout, const std::function<ggml_backend_t(const std::string & name)> & place)
+-    : path_(path), architecture_(layout.architecture), remedy_(layout.remedy) {
++    : path_(path), architecture_(layout.architecture), remedy_(layout.remedy), widened_(layout.widened ? layout.widened : "") {
+     open(layout);
+     allocate(place);
+     load();
+ }
+ 
+ ModelFile::ModelFile(const std::string & path, const Layout & layout)
+-    : path_(path), architecture_(layout.architecture), remedy_(layout.remedy) {
++    : path_(path), architecture_(layout.architecture), remedy_(layout.remedy), widened_(layout.widened ? layout.widened : "") {
+     open(layout);
+ }
+ 
+@@ -250,7 +250,10 @@ void ModelFile::allocate(const std::function<ggml_backend_t(const std::string &
+             if (!kept_.back()) throw Error(Fault::OutOfMemory, "cannot create a ggml context for the tensors of " + path_);
+             backends.push_back(backend);
+         }
+-        ggml_tensor * t = ggml_dup_tensor(kept_[at].get(), ggml_get_tensor(ctx_.get(), name));
++        const ggml_tensor * stored = ggml_get_tensor(ctx_.get(), name);
++        const bool halve = widened_ == name && stored->type == GGML_TYPE_F32 && u32("general.file_type") != 0 &&
++                           ggml_backend_dev_type(ggml_backend_get_device(backend)) != GGML_BACKEND_DEVICE_TYPE_CPU;
++        ggml_tensor * t = ggml_new_tensor(kept_[at].get(), halve ? GGML_TYPE_BF16 : stored->type, GGML_MAX_DIMS, stored->ne);
+         ggml_set_name(t, name);
+         by_name_.emplace(name, t);
+     }
+@@ -271,13 +274,20 @@ void ModelFile::load() {
+         const auto it = by_name_.find(name);
+         if (it == by_name_.end()) continue;
+         ggml_tensor * t = it->second;
+-        const size_t size = ggml_nbytes(t);
++        const size_t size = gguf_get_tensor_size(gguf_.get(), i);
++        const bool halve = t->type != gguf_get_tensor_type(gguf_.get(), i);
+         bool read = seek_file(f.get(), data_offset + gguf_get_tensor_offset(gguf_.get(), i));
+         for (size_t done = 0; read && done < size;) {
+             const size_t n = std::min(kReadPiece, size - done);
+             piece.resize(std::max(piece.size(), n));
+             read = std::fread(piece.data(), 1, n, f.get()) == n;
+-            if (read) ggml_backend_tensor_set(t, piece.data(), done, n);
++            if (read && halve) {
++                std::vector<ggml_bf16_t> half(n / sizeof(float));
++                ggml_fp32_to_bf16_row((const float *) piece.data(), half.data(), (int64_t) half.size());
++                ggml_backend_tensor_set(t, half.data(), done / 2, n / 2);
++            } else if (read) {
++                ggml_backend_tensor_set(t, piece.data(), done, n);
++            }
+             done += n;
+         }
+         if (!read) throw file_error(std::string("cannot read the tensor ") + name + " of " + path_ + "; the file is shorter than its header says");
+diff --git a/src/common/model-file.h b/src/common/model-file.h
+index 6b4373e..3300537 100644
+--- a/src/common/model-file.h
++++ b/src/common/model-file.h
+@@ -37,6 +37,11 @@ struct Layout {
+      * other.
+      */
+     std::function<void(ModelFile & file)> upgrade = {};
++    /**
++     * A matrix that a file of 16 bits or fewer stores in F32 though its checkpoint has it in BF16, or null: a GPU keeps
++     * it in BF16, the same values in half the memory.
++     */
++    const char * widened = nullptr;
+ };
+ 
+ /** The bytes of one value of a GGUF type that is neither a string nor an array. */
+@@ -170,7 +175,7 @@ private:
+     /** Reads the values of the allocated tensors from the file. */
+     void load();
+ 
+-    std::string path_, architecture_, remedy_;
++    std::string path_, architecture_, remedy_, widened_;
+     uint32_t version_ = 0;
+     std::shared_ptr<gguf_context> gguf_;
+     /** The shapes and types of every tensor of the file, which ggml reads with its metadata. */
+diff --git a/src/families/qwen3-asr/encoder.cpp b/src/families/qwen3-asr/encoder.cpp
+index efbfb35..c326a1f 100644
+--- a/src/families/qwen3-asr/encoder.cpp
++++ b/src/families/qwen3-asr/encoder.cpp
+@@ -146,16 +146,24 @@ ggml_tensor * Encoder::build(Graph & g, const std::vector<float> & features, con
+             for (int m = 0; m < mels_; m++) input[(size_t) (((c * mels_) + m) * chunk_frames_ + t)] = features[(size_t) (frame * mels_ + m)];
+         }
+     }
+-    ggml_tensor * x = g.input(input, chunk_frames_, mels_, 1, chunks);
+-    for (int i = 1; i <= kConvLayers; i++) {
+-        x = convolution(ctx, x, "enc.conv." + std::to_string(i));
+-        if (stages) stages->convolutions.push_back(x);
++    ggml_tensor * seconds = g.input(input, chunk_frames_, mels_, 1, chunks), * x = nullptr;
++    // The convolutions read each chunk by itself and have the encoder's largest activations, so on their way to the
++    // transformer the chunks go through them a window at a time, all in the same memory.
++    const int64_t together = stages ? chunks : window_chunks_;
++    for (int64_t c = 0; c < chunks; c += together) {
++        const int64_t n = std::min(together, chunks - c);
++        ggml_tensor * y = ggml_view_4d(ctx, seconds, chunk_frames_, mels_, 1, n, seconds->nb[1], seconds->nb[2], seconds->nb[3], c * seconds->nb[3]);
++        for (int i = 1; i <= kConvLayers; i++) {
++            y = convolution(ctx, y, "enc.conv." + std::to_string(i));
++            if (stages) stages->convolutions.push_back(y);
++        }
++        // conv_out reads each token's [channels, mels] with the mel axis fastest: [time, mels, channels, chunks] to
++        // [mels, channels, time, chunks].
++        const int64_t mels = y->ne[1];
++        y = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_permute(ctx, y, 2, 0, 1, 3)), mels * channels_, chunk_tokens_ * n);
++        y = mul_mat(ctx, m_.tensor("enc.conv_out.weight"), y);
++        x = x ? ggml_concat(ctx, x, y, 1) : y;
+     }
+-    // conv_out reads each token's [channels, mels] with the mel axis fastest: [time, mels, channels, chunks] to
+-    // [mels, channels, time, chunks].
+-    const int64_t mels = x->ne[1];
+-    x = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_permute(ctx, x, 2, 0, 1, 3)), mels * channels_, chunk_tokens_ * chunks);
+-    x = mul_mat(ctx, m_.tensor("enc.conv_out.weight"), x);
+     x = ggml_add(ctx, ggml_reshape_3d(ctx, x, d_model_, chunk_tokens_, chunks), g.input(positions_, d_model_, chunk_tokens_));
+     // The tokens of the padding of the utterance's last chunk end the last window, and are dropped.
+     x = ggml_view_2d(ctx, x, d_model_, tokens, x->nb[1], 0);
+diff --git a/src/families/qwen3-asr/layout.cpp b/src/families/qwen3-asr/layout.cpp
+index c803686..f6646d9 100644
+--- a/src/families/qwen3-asr/layout.cpp
++++ b/src/families/qwen3-asr/layout.cpp
+@@ -148,6 +148,6 @@ std::vector<TensorSpec> tensors(const ModelFile & m) {
+ const Layout layout = {"qwen3-asr", 1,
+                        "convert it again with reference/qwen3-asr/convert.py, or download it again from its Hugging Face "
+                        "repository",
+-                       tensors};
++                       tensors, {}, "dec.token_embd"};
+ 
+ }  // namespace qwen3_asr
