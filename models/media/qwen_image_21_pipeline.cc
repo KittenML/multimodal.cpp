@@ -1163,11 +1163,7 @@ struct QwenImage21Pipeline::Model {
       stream->prefetch(transformer.block_sources(0));
     }
     // shortcut: the cached-prefix graph always runs on the plain CPU backend (cpu_blas is not used for it).
-    if (cached) {
-      if (!cached_workspace_) cached_workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
-      if (!cached_workspace_ || !ggml_gallocr_alloc_graph(cached_workspace_.get(), cached))
-        throw std::runtime_error("Qwen Image graph workspace allocation failed");
-    }
+    if (cached) workspace_for(cached_workspace_, cached);  // CPU only, so the slot keeps the memory
     upload_denoise_input(positive_input, positive);
     if (negative) upload_denoise_input(negative_input, *negative);
     const auto bf16 = [&](float value) { return bf16_arithmetic ? ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)) : value; };
