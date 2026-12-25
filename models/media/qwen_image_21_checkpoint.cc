@@ -361,13 +361,23 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     if (pinned) {
       storage_->scales_buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(storage_->scales.get(), pinned));
       const auto host = locations.begin() + resident;
-      if (std::all_of(host, locations.end(), [&](const auto& location) { return !matrix(location) || as_stored(location); })) {
+      // An F32 matrix that pinned memory holds as BF16 is narrowed by the same threads that read it.
+      const auto narrowed = [&](const WeightLocation& location) {
+        return narrow_streamed && location.stored == GGML_TYPE_F32 && location.tensor->type == GGML_TYPE_BF16;
+      };
+      if (std::all_of(host, locations.end(), [&](const auto& location) {
+            return !matrix(location) || as_stored(location) || narrowed(location);
+          })) {
         // Threads read the file into ordinary memory and lock it once: the driver's allocator took 9 s for these 13 GiB.
         const auto path = gguf ? transformer : transformer / "diffusion_pytorch_model.safetensors.index.json";
         storage_->pinned = std::make_unique<MiniMaxH3Weights>(path);
         storage_->pinned->pin(pinned, [](std::string_view name) {
           return name.starts_with("transformer_blocks.") && name.find(".norm_") == std::string_view::npos;
-        }, false);
+        }, false, narrow_streamed);
+        // BF16, F16 and quantised files have nothing to narrow: they load as before and say nothing.
+        if (std::any_of(host, locations.end(), [&](const auto& location) { return matrix(location) && narrowed(location); }))
+          std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"streamed transformer "
+                               "blocks are held as exact BF16 in pinned host memory and widened to F32 on the device\"}\n");
         for (auto at = host; at != locations.end(); ++at)
           if (matrix(*at)) at->tensor->data = const_cast<uint8_t*>(storage_->pinned->at(at->tensor->name).data);
         locations.erase(std::remove_if(host, locations.end(), matrix), locations.end());

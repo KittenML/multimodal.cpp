@@ -71,7 +71,9 @@ class MiniMaxH3Weights {
   // Reads the tensors that `selected` names into page-locked memory, like the constructor. Before their data is used.
   // huge_pages false: the kernel stalls to make room for them where memory holds many file pages (17 s for 13 GiB on a
   // Linux server with defrag=madvise, 1 s without).
-  void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true);
+  // narrow: the copy of an F32 tensor holds BF16 (half the bytes); throws unless every value is exactly BF16.
+  void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
+           bool narrow = false);
   // Whether the tensor's bytes are those of the mapped file, not a page-locked copy.
   bool mapped(const MiniMaxH3Weight& source) const;
   bool release_after_upload() const noexcept { return release_pages_; }
