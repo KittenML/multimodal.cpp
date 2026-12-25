@@ -24,6 +24,9 @@ SENTENCES = {"vieneu-v3-turbo": ("Xin chào, hôm nay trời rất đẹp. Chún
 HINDI_URL = ("https://raw.githubusercontent.com/rockerritesh/omnivoice-tts.cpp/"
              "5f69b9cfccdd7b4ebb0a44c91552f623230afa6a/samples/hi.wav")  # as docs/models/indicconformer.md
 HINDI_TEXT = "नमस्ते यह पूरी तरह से C++ में चलने वाला बहुभाषी वाक संश्लेषण है"
+RUSSIAN_URL = "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/example.wav"  # as docs/models/gigaam.md
+RUSSIAN_TEXT = ("ничьих не требуя похвал счастлив уж я надеждой сладкой что дева с трепетом любви посмотрит может быть украдкой "
+                "на песни грешные мои у лукоморья дуб зеленый")
 
 
 # ---- the judgements: pure, so --selftest can show they refuse wrong answers ----
@@ -170,10 +173,10 @@ class Checker:
             self.run("kokoro", [text, "-o", str(path)] + (["--voice", voice] if voice else []), "cpu")
         return path
 
-    def hindi(self):
-        path = self.work / "hindi.wav"
+    def recording(self, name, url):
+        path = self.work / f"{name}.wav"
         if not path.exists():
-            urllib.request.urlretrieve(HINDI_URL, path)
+            urllib.request.urlretrieve(url, path)
         return path
 
     def heard(self, path, language):
@@ -225,7 +228,11 @@ class Checker:
                 lambda r: ("speech" in r.get("text", "").lower().split(";")[0], f"tags: {r.get('text', '')[:80]!r}")
         elif "transcribe" in tasks:
             if manifest.get("params", {}).get("language", {}).get("values") == ["hi"]:
-                yield "transcribe", [str(self.hindi())], lambda r: judge_words(HINDI_TEXT, r.get("text", ""), 0.4)
+                yield "transcribe", [str(self.recording("hindi", HINDI_URL))], \
+                    lambda r: judge_words(HINDI_TEXT, r.get("text", ""), 0.4)
+            elif mid.startswith("gigaam-"):
+                yield "transcribe", [str(self.recording("russian", RUSSIAN_URL))], \
+                    lambda r: judge_words(RUSSIAN_TEXT, r.get("text", ""), 0.15)
             else:
                 yield "transcribe", [str(self.speech("english", SENTENCE))], \
                     lambda r: judge_words(SENTENCE, r.get("text", ""), 0.15)

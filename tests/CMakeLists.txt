@@ -53,6 +53,11 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_gigaam_asr)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_gigaam_test SOURCES gigaam_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
@@ -73,6 +78,15 @@ if(TARGET mm_model_cohere_asr)
   mm_add_test(mm_cohere_word_timing_test
     SOURCES cohere_word_timing_test.cc ../models/cohere_asr/word_timing.cc
     LIBS nlohmann_json::nlohmann_json LABELS cpu)
+endif()
+if(APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_metal_report_failure.patch.
+  mm_add_test(mm_ggml_metal_failure_test SOURCES ggml_metal_failure_test.cc
+    LIBS ggml::ggml ggml::ggml-base mm_core_iface "-framework Metal" objc LABELS cpu)
+  add_test(NAME mm_ggml_metal_failure_private_test COMMAND mm_ggml_metal_failure_test)
+  set_tests_properties(mm_ggml_metal_failure_private_test PROPERTIES LABELS cpu TIMEOUT 300
+    ENVIRONMENT "GGML_METAL_SHARED_BUFFERS_DISABLE=1")
+  set_tests_properties(mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)

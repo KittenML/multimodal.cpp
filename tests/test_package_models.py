@@ -12,17 +12,20 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 # Known gaps. Take a name out when the model runs there; the test fails until you do.
 NOT_X86_LINUX = {"ast-audioset", "nemotron-3.5-asr-streaming", "chatterbox-turbo-clone", "indic-conformer-nemo-hi",
                  "qwen-image-2.1-turbo", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium",
-                 "z-image-turbo", "nemotron-3-diarization", "wespeaker-resnet34-lm", "flux-2-klein-4b"}
+                 "z-image-turbo", "nemotron-3-diarization", "wespeaker-resnet34-lm", "flux-2-klein-4b",
+                 "gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-ctc", "gigaam-v3-rnnt", "gigaam-v3-ctc", "gigaam-v4-rnnt",
+                 "gigaam-v4-ctc", "gigaam-multilingual-v2-rnnt"}
 ARM = NOT_X86_LINUX | {"kyutai", "vieneu-v3-turbo"}
-WINDOWS = NOT_X86_LINUX | {"ltx-2.5-dev", "qwen3-tts-base", "qwen3-tts-custom", "wan2.2-ti2v-5b"}
+WINDOWS = NOT_X86_LINUX - {"gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-ctc", "gigaam-v3-rnnt", "gigaam-v3-ctc"} | {"ltx-2.5-dev", "qwen3-tts-base", "qwen3-tts-custom", "wan2.2-ti2v-5b"}
 GAPS = {
     "linux-x64-cpu": set(), "linux-x64-cuda": set(), "linux-x64-rocm": set(),
     "linux-arm64-cpu": ARM | {"parakeet", "qwen3-asr"},
-    "macos-arm64-metal": ARM - {"ast-audioset", "nemotron-3.5-asr-streaming"},
+    "macos-arm64-metal": ARM - {"ast-audioset", "nemotron-3.5-asr-streaming", "gigaam-v3-e2e-rnnt"},
     "macos-arm64-cpu": ARM | {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"},
     "windows-x64-cpu": WINDOWS,
     "windows-x64-cuda": WINDOWS | {"ltx-2.5-distilled"},
-    "android-arm64": ARM - {"indic-conformer-nemo-hi", "ast-audioset", "nemotron-3.5-asr-streaming"} | {"mithi"},
+    "android-arm64": ARM - {"indic-conformer-nemo-hi", "ast-audioset", "nemotron-3.5-asr-streaming",
+                             "gigaam-v3-e2e-rnnt"} | {"mithi"},
 }
 
 

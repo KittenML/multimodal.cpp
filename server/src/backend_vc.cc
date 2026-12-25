@@ -472,10 +472,10 @@ class VcBackend final : public Backend {
       route(*req, silent);
       return {};
     }
-    // Cohere, KittenASR, Nemotron and Moonshine copy PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere, KittenASR, Nemotron, Moonshine and GigaAM copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
     const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-") ||
-                            plugin_.starts_with("moonshine-");
+                            plugin_.starts_with("moonshine-") || plugin_.starts_with("gigaam-");
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;

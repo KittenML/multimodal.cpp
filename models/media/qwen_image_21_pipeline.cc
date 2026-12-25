@@ -12,6 +12,7 @@
 #include "qwen_image_21_preprocess.h"
 #include "qwen_image_21_vae.h"
 #include "qwen_image_tokenizer.h"
+#include "vc/ggml_finish.h"
 #include "weight_ring.h"
 
 #include <ggml-alloc.h>
@@ -1254,6 +1255,10 @@ struct QwenImage21Pipeline::Model {
     std::array<Event, 2> queued{Event{nullptr, &ggml_backend_event_free}, Event{nullptr, &ggml_backend_event_free}};
     if (text.copy_queue())
       for (auto& event : queued) event.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
+    struct Drain {  // an exception leaves no queued work, and takes its failure along: the next image does not report it
+      ggml_backend_t backend;
+      ~Drain() { vc::ggml_finish(backend); }
+    } drain{backend};
     size_t taken = 0;
     for (int step = 0; step < steps; ++step) {
       check_cancel();
@@ -1287,7 +1292,7 @@ struct QwenImage21Pipeline::Model {
         }
       }
       submit(end);
-      ggml_backend_synchronize(backend);
+      if (!vc::ggml_finish(backend)) throw std::runtime_error("Qwen Image graph compute failed");
       if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);
