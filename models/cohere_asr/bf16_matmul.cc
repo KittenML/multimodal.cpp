@@ -25,6 +25,9 @@
 #define MM_COHERE_ARM_BF16 1
 #if defined(__clang__)
 #define MM_COHERE_BF16_TARGET __attribute__((target("bf16")))
+#elif __GNUC__ < 14
+// Older GCC (12 on Debian 12 and Raspberry Pi OS 12) declares these intrinsics for Armv8.2 and will not inline them below it.
+#define MM_COHERE_BF16_TARGET __attribute__((target("arch=armv8.2-a+bf16")))
 #else
 #define MM_COHERE_BF16_TARGET __attribute__((target("+bf16")))
 #endif

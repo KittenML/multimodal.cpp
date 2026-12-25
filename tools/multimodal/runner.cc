@@ -296,6 +296,8 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
                (mentions(text, ".gguf") && (mentions(text, "invalid") || mentions(text, "could not open") ||
                                            mentions(text, "no such file")))) {
         hint = "verify that the model files match this catalog revision with multimodal pull " + std::string(model);
+    } else if (mentions(text, "nvidia driver r570 or newer")) {  // the KittenTTS GPU engine; its models all run on a CPU
+        hint = "to run it on the processor, choose Run on: Processor in Settings, or add --device cpu in a terminal";
     } else if (mentions(text, "compute capability") || mentions(text, "requires gfx") ||
                mentions(text, "unsupported gpu") || mentions(text, "no kernel image") ||
                mentions(text, "invalid kernel file")) {

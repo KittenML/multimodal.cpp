@@ -6,16 +6,19 @@ from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
-from package_release import KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, package, prune_catalog
+from package_runtime import prepare_runtimes
+from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, package, package_models,
+                             prune_catalog)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
 kitten = {path.stem for path in (ROOT / "models/catalog").glob("kitten-*.json")}
-# The full-size Kitten TTS 2 runs on the CPU through a runner that serves other models too, so a CPU package lacks it.
-for platform, absent in (("linux-x64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-cuda", set())):
+# On an ARM64 CPU the full-size Kitten TTS 2 runs only through a runner that serves other models too.
+for platform, absent in (("linux-arm64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-cpu", set()), ("linux-x64-cuda", set())):
     runners = [(name, recipe, "cpu") for name, recipe in platforms[platform].items() if name in KITTEN_RUNNERS]
     with TemporaryDirectory(prefix="mm-kitten-package-") as tmp:
         catalog = Path(tmp) / "share/multimodal/catalog"
@@ -112,9 +115,43 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
     prune_catalog(Path(tmp), kokoro)
     assert [path.stem for path in catalog.glob("*.json")] == ["kokoro"]
 
-for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2")):
-    message = refusal("linux-x64-cpu", only)
-    assert message.startswith(f"unknown runner {unknown} for linux-x64-cpu\nhint: choose from kokoro, "), message
+for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2"), ("kokoro:int3", "kokoro:int3")):
+    message = refusal("linux-arm64-cpu", only)
+    assert message.startswith(f"unknown runner or model {unknown} for linux-arm64-cpu\nhint: choose from kokoro, "), message
+    assert "\nor a model: " in message and "kitten-tts-nano-0.8" in message, message
+
+
+def chosen(key, only, runners=None):
+    return [name for name, _, _ in only_runners(runners or package_runners(key), only, key)]
+
+
+# A model, an alias or name:precision stands for the runners the package uses for it; a runner name stays a runner.
+assert chosen("linux-x64-cpu", "kitten-tts-nano-0.8") == ["kitten-tts"]
+assert chosen("linux-x64-cpu", "kitten-tts-nano-0.8-int8") == ["kitten-tts"]  # a precision's alias
+assert chosen("linux-x64-cpu", "whisper-1") == ["whisper"]  # a model's alias
+assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:ternary") == ["kitten2", "kitten2-cpu"]
+assert chosen("linux-x64-cuda", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2", "ggml-tts-cpu", "kitten2-cpu"]
+assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:q8_0") == ["ggml-tts", "ggml-tts-cpu"]
+assert chosen("linux-x64-cpu", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2"]
+assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
+assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
+phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
+assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
+# Ternary KittenTTS 2 runs only on x86-64 Linux; a precision limited to other platforms, and a model that a platform's
+# recipe leaves out, are not offered there.
+for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
+                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
+    assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
+assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
+# The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
+mac = (platforms["macos-arm64-metal"], platforms["macos-arm64-cpu"])
+iphone = [(name, mac[0].get(name, mac[1].get(name)), "metal" if name in mac[0] else "cpu") for name in {**mac[0], **mac[1]}]
+assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
+# Every model the CLI runs from a package can be asked for by name there (test_package_models.py lists the gaps).
+for key in platforms:
+    runners = phone if key == "android-arm64" else package_runners(key)
+    for model in package_models(runners, key)[0]:
+        assert only_runners(runners, model, key), (key, model)
 # Every runner can be named alone: its SDK recipe is its own or its sdk_owner's, never a path into another runner's cache.
 for key, profile in platforms.items():
     for name, recipe in profile.items():
@@ -137,3 +174,12 @@ for option in ("assemble", "export_runners"):
 page = (ROOT / "docs/build.md").read_text(encoding="utf-8")
 missing = sorted({name for runners in platforms.values() for name in runners if f"| `{name}` |" not in page})
 assert not missing, f"docs/build.md, Smaller builds, lacks {missing}"
+
+# On Windows the packager needs the folders release_windows_deps.ps1 prepares, and says so.
+with mock.patch("platform.system", return_value="Windows"):
+    try:
+        prepare_runtimes(Path("cache"), Path("stage"), None, {}, None)
+    except ValueError as error:
+        assert "release_windows_deps.ps1 -RuntimeFiles" in str(error), error
+    else:
+        raise AssertionError("missing runtime folders were accepted")

@@ -1030,9 +1030,9 @@ void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
 }
 
 json proxy_json(const httplib::Request& request) {
-    auto body = json::parse(request.body, nullptr, false);
+    auto body = vc::parse_client_json(request.body);
     if (!body.is_object())
-        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json");
+        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json and at most 64 nested levels");
     return body;
 }
 
@@ -1140,7 +1140,7 @@ json image_form(const httplib::Request& request) {
         } else if (!field.filename.empty()) {
             invalid_proxy_input("unexpected file field '" + name + "'", "send images in the image field");
         } else if (std::find(std::begin(typed), std::end(typed), name) != std::end(typed)) {
-            auto value = json::parse(field.content, nullptr, false);
+            auto value = vc::parse_client_json(field.content);
             body[name] = value.is_discarded() ? json(field.content) : std::move(value);
         } else {
             body[name] = field.content;
@@ -1307,16 +1307,16 @@ std::string fetch_input_reference(std::string_view url, size_t limit) {
     client.set_connection_timeout(4);
     client.set_read_timeout(6);
     client.set_decompress(false);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    ConnectionDeadline deadline(client, 10s);
     std::string result;
     const auto response = client.Get(target, httplib::Headers{},
         [](const httplib::Response& head) { return head.status >= 200 && head.status < 300; },
         [&](const char* data, size_t size) {
-            if (size > limit - result.size() || std::chrono::steady_clock::now() > deadline) return false;
+            if (deadline.passed() || size > limit - result.size()) return false;
             result.append(data, size);
             return true;
         });
-    if (!response || result.empty())
+    if (!response || deadline.passed() || result.empty())
         invalid_proxy_input("could not download URL input", "use a direct public URL or send base64");
     return result;
 }
@@ -1770,7 +1770,7 @@ public:
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
-    bool unread_body = false;  // the request was rejected before its body was read
+    bool unread_body = false;  // the client may still send bytes that nothing reads
     time_t upload_pause = 0;  // set while an upload is read; 0 keeps cpp-httplib's read timeout
     bool upload_stalled = false;
     httplib::Server::Handler deferred;
@@ -2039,7 +2039,8 @@ private:
             stream->begin_http_request();
             handled = process_request(*stream, remote, remote_port, local, local_port,
                                       remaining == 1, closed, nullptr);
-            if (!handled || closed || stream->close_after_response) break;
+            // At the size limit the end of the request may be unread, and it is not the next request.
+            if (!handled || closed || stream->close_after_response || stream->exceeded_budget()) break;
         }
         return handled;
     }
@@ -2604,6 +2605,9 @@ void websocket_error(ProxyStream& client, const httplib::Response& error) {
         event["error"]["type"] = error.status >= 500 ? "server_error" : "invalid_request_error";
     const std::string close = error.status >= 500 ? "\x03\xf3" : "\x03\xf0";
     if (write_websocket_frame(client, 1, event.dump())) write_websocket_frame(client, 8, close);
+    // The client's close frame is still on its way. Closing before reading it resets the connection, and the client can
+    // lose the error.
+    client.unread_body = true;
 }
 
 // An OpenAI Realtime API transcription session. Its events are in the runner; only the model is chosen here.
@@ -2623,7 +2627,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     FrameMask mask{};
     const auto first = read_websocket_text(client, true, text, mask);
     if (first == WebsocketRead::closed) return;
-    auto message = json::parse(text, nullptr, false);
+    auto message = vc::parse_client_json(text);
     json* options = nullptr;
     json named;  // of a Realtime session: the model in its settings, or in the URL
     if (realtime && first == WebsocketRead::complete) {
@@ -3088,6 +3092,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
           entry["download_bytes"] = bytes;
           entry["missing_bytes"] = download_size(missing);
+          if (!cached(precision, files_dir))
+            if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
+              entry["partial_bytes"] = left;
         }
         if (const auto memory = memory_gb(precision, device.backend); memory > 0) {
           entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
