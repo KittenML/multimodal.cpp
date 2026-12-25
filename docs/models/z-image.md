@@ -1,7 +1,7 @@
 # Z-Image Turbo
 
-Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
-and on x86-64 CPUs. The release packages include it for x86-64 Linux.
+Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB,
+on x86-64 CPUs and on an Apple M6 Mac with 16 GB. The release packages include it for x86-64 Linux and macOS.
 
 ## Run it
 
@@ -60,6 +60,10 @@ The pictures are the same. At 1024x1024 `bf16` and `f16` then peak at about 12.7
 4.9 GiB on NVIDIA (on AMD: `bf16` and `f16` 12.9 GiB, `q8_0` 8.7 GiB). It costs time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead
 of 0.8 s), on an RX 7900 XTX about 10.9 s instead of 7.8 s (512x512: 5.2 s instead of 2.0 s).
 
+On a Mac with 16 GB, Metal runs `q8_0`, the default there, and `q4_k`: a 1024x1024 picture takes about 1.5 minutes on an
+M6, with the text encoder streamed from the model file (`--offload` is on by itself there). `bf16`, `f16` and `f32` need
+more memory than Metal allows; run them on the CPU with `--device cpu`.
+
 A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
 than the size, the server says so in its log. On a CPU the option does nothing.
 
@@ -74,4 +78,4 @@ than the size, the server says so in its log. On a CPU the option does nothing.
   and `q4_k` (14 GiB) leave room for other programs.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
 - `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
-- macOS, Arm Linux and Windows packages do not include it yet.
+- Arm Linux and Windows packages do not include it yet.

@@ -177,7 +177,8 @@
       "default_on": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "cpu_platforms": [
         "linux-x86_64",
