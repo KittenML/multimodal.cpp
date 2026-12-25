@@ -931,6 +931,24 @@ class Instance final : public vc::ModelInstance {
     return request;
   }
 
+  // The transcript of a request that has run, with its segments, language fields and the times of its words.
+  std::string text_of(const Job& job, const speech_request* request, std::vector<vc::EventRecord>& segments,
+                      std::string& fields, Moments& words) const {
+    const speech_result* result = speech_request_result(request);
+    const char* text = result ? speech_result_text(result) : nullptr;
+    if (!text) throw std::runtime_error("speech.cpp returned no transcript");
+    if (job.timestamps != MM_TIMESTAMPS_NONE)
+      segments = speech_parakeet_segments(result, job.timestamps == MM_TIMESTAMPS_WORD, job.recording);
+    for (size_t i = 0; !qwen_ && i < speech_result_token_count(result); ++i) {
+      const char* piece = nullptr;
+      double start = 0, end = 0;
+      check_speech(speech_result_token(result, i, &start, &end, &piece));
+      words.emplace_back(job.recording.at(start), job.recording.at(end));
+    }
+    if (qwen_) fields = language_fields(result);
+    return text;
+  }
+
   static std::string language_fields(const speech_result* result) {
     std::string languages;
     std::string first_language;
@@ -951,19 +969,36 @@ class Instance final : public vc::ModelInstance {
   struct Running {
     Job job;
     SpeechRequest request;
+    int64_t began;
+    vc::EventRecord transcript{};
+    std::vector<vc::EventRecord> segments{};
+    Moments words{};
   };
 
-  // Qwen3-ASR decodes the recordings that wait together, and those that arrive meanwhile join them.
+  // The recordings that wait are decoded together, and those that arrive meanwhile join them.
   void run_queue() {
     const speech_status status = speech_transcribe_queue(
         speech_.get(), [](void* self, int) { return static_cast<Instance*>(self)->next_request(); },
         [](void* self, speech_request* request, speech_status done) { static_cast<Instance*>(self)->request_done(request, done); },
         this);
+    for (speech_request* request : std::exchange(retries_, {})) {
+      std::unique_lock lock(mutex_);
+      auto node = running_.extract(request);
+      Running& again = node.mapped();
+      active_ = &again.job;
+      lock.unlock();
+      find_missed_speech(again.job, again.transcript.text, again.segments, again.words, vc::monotonic_ns() - again.began);
+      lock.lock();
+      active_ = nullptr;
+      const int cancelled = again.job.cancellation;
+      lock.unlock();
+      finish(again.job, cancelled, Status::Ok(), std::move(again.transcript), std::move(again.segments));
+    }
     if (status == SPEECH_OK) return;
     // It took nothing: the recordings stay queued and run one at a time from here on.
     batches_ = false;
-    std::fprintf(stderr, "{\"event\":\"batch_off\",\"model\":\"qwen3-asr\",\"detail\":%s}\n",
-                 vc::json::quote(speech_last_error()).c_str());
+    std::fprintf(stderr, "{\"event\":\"batch_off\",\"model\":\"%s\",\"detail\":%s}\n",
+                 qwen_ ? "qwen3-asr" : "parakeet", vc::json::quote(speech_last_error()).c_str());
   }
 
   speech_request* next_request() {
@@ -971,7 +1006,7 @@ class Instance final : public vc::ModelInstance {
       Job job{};
       {
         std::lock_guard lock(mutex_);
-        if (stopping_ || queue_.empty()) return nullptr;
+        if (stopping_ || queue_.empty() || !retries_.empty()) return nullptr;
         job = std::move(queue_.front());
         queue_.pop_front();
         active_ = &job;  // cancel() and shutdown() reach it here until it joins running_
@@ -983,7 +1018,7 @@ class Instance final : public vc::ModelInstance {
         active_ = nullptr;
         if (job.cancellation == MM_OK && !(job.deadline > 0 && vc::monotonic_ns() >= job.deadline)) {
           speech_request* raw = request.get();
-          running_.emplace(raw, Running{std::move(job), std::move(request)});
+          running_.emplace(raw, Running{std::move(job), std::move(request), vc::monotonic_ns()});
           return raw;
         }
         lock.unlock();
@@ -1000,25 +1035,29 @@ class Instance final : public vc::ModelInstance {
 
   void request_done(speech_request* request, speech_status done) {
     std::unique_lock lock(mutex_);
-    auto node = running_.extract(request);
-    lock.unlock();
-    if (!node) return;
-    const Job& job = node.mapped().job;
+    auto found = running_.find(request);
+    if (found == running_.end()) return;
+    lock.unlock();  // only this thread changes running_
+    Running& ran = found->second;
     Status status;
-    vc::EventRecord transcript;
     if (done == SPEECH_OK) {
-      const speech_result* result = speech_request_result(request);
-      const char* text = result ? speech_result_text(result) : nullptr;
-      if (text) {
-        transcript.text = text;
-        transcript.fields_json = language_fields(result);
-      } else {
-        status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "speech.cpp returned no transcript");
+      try {
+        ran.transcript.text = text_of(ran.job, request, ran.segments, ran.transcript.fields_json, ran.words);
+        if (!qwen_ && missed_speech(ran.job.pcm, ran.job.rate, ran.words) > 1) {
+          retries_.push_back(request);  // run_queue() tries it again once the model is free
+          return;
+        }
+      } catch (const std::exception& error) {
+        status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
     } else if (done != SPEECH_CANCELLED) {
       status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, speech_last_error());
     }
-    finish(job, job.cancellation, status, std::move(transcript), {});
+    lock.lock();
+    auto node = running_.extract(found);
+    lock.unlock();
+    Running& last = node.mapped();
+    finish(last.job, last.job.cancellation, status, std::move(last.transcript), std::move(last.segments));
   }
 #endif
 
@@ -1037,19 +1076,7 @@ class Instance final : public vc::ModelInstance {
         active_speech_ = nullptr;
       }
       check_speech(status);
-      const speech_result* result = speech_request_result(request.get());
-      const char* text = result ? speech_result_text(result) : nullptr;
-      if (!text) throw std::runtime_error("speech.cpp returned no transcript");
-      if (job.timestamps != MM_TIMESTAMPS_NONE)
-        segments = speech_parakeet_segments(result, job.timestamps == MM_TIMESTAMPS_WORD, job.recording);
-      for (size_t i = 0; !qwen_ && i < speech_result_token_count(result); ++i) {
-        const char* piece = nullptr;
-        double start = 0, end = 0;
-        check_speech(speech_result_token(result, i, &start, &end, &piece));
-        words.emplace_back(job.recording.at(start), job.recording.at(end));
-      }
-      if (qwen_) fields = language_fields(result);
-      return text;
+      return text_of(job, request.get(), segments, fields, words);
     }
 #else
     (void)fields;
@@ -1249,7 +1276,13 @@ class Instance final : public vc::ModelInstance {
   speech_request* active_speech_ = nullptr;
 #if defined(SPEECH_HAS_TRANSCRIBE_QUEUE)
   std::unordered_map<speech_request*, Running> running_;
+  std::vector<speech_request*> retries_;  // of running_, with a second or more of sound without words
+#if defined(SPEECH_HAS_TDT_QUEUE) && !defined(MM_PARAKEET_STREAM)
+  // shortcut: Parakeet has no batches in a build with its streams, whose audio run_queue() would have to skip
+  bool batches_ = true;  // the worker's own; false once the library refuses
+#else
   bool batches_ = qwen_;  // the worker's own; false once the library refuses
+#endif
 #endif
 #endif
 #if defined(MM_QWEN_ROCM)
