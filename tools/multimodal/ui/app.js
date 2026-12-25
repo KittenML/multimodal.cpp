@@ -388,7 +388,7 @@ const soundOf = async take => unsaved.get(take.id) ?? await records("readonly", 
 const audio = new Audio();
 const live = {ctx: null, nodes: new Set(), take: null, next: 0, start: 0};
 const now = {take: null, url: ""};
-// How fast to listen, kept for the next visit. A take that plays while it is still being made keeps its own speed.
+// How fast to listen, kept for the next visit. Sound that is being made plays as it is, and goes on at this speed once done.
 const SPEEDS = [.75, 1, 1.25, 1.5, 2];
 audio.defaultPlaybackRate = audio.playbackRate = SPEEDS.find(speed => String(speed) === store.get("speed")) ?? 1;
 function openLive(rate) {
@@ -418,7 +418,7 @@ function hear(take, samples, at) { // `at`: seconds already received
 }
 const position = take => live.take === take ? Math.min(take.seconds, Math.max(0, live.ctx.currentTime - live.start)) : now.take === take ? audio.currentTime : 0;
 const playing = take => live.take === take ? live.ctx.state === "running" : now.take === take && !audio.paused;
-async function play(take, at = 0) {
+async function play(take, at = 0, paused = false) {
   if (micOpen()) return note("Stop the recording first, then play it.");
   endLive();
   quiet();
@@ -432,7 +432,15 @@ async function play(take, at = 0) {
     if (last) mark(last);
   }
   if (at !== audio.currentTime) audio.currentTime = at;
+  if (paused) return mark(take);
   audio.play().catch(error => { if (error.name === "NotSupportedError") note(`This browser cannot play ${take.format.toUpperCase()}. Save the file instead.`); });
+}
+// The pieces of a stream play only as they are. For another speed a finished result goes on from its file, paused or not.
+async function handOver() {
+  const {take} = live;
+  if (!take?.done || audio.defaultPlaybackRate === 1) return;
+  const at = position(take);
+  if (at < take.seconds - .1) await play(take, at, live.ctx.state !== "running"); // at its very end it would start again
 }
 function toggle(take) {
   if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
@@ -541,7 +549,7 @@ async function speak(text = $("#text").value.trim()) {
     take.took = performance.now() - began;
     take.done = true;
     await keep(take, sound);
-    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive();
+    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive(); else await handOver();
   } catch (error) {
     endLive();
     drop(take);
@@ -1002,7 +1010,7 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) useFiles([...el.files]);
   else if (el.id === "format") S.format = el.value;
-  else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); } // the default one stays for the next take
+  else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
