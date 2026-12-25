@@ -137,8 +137,9 @@
           ["git", "-C", "${downloads}/speech-source", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/speech-source", "submodule", "update", "--init", "--recursive", "--depth", "1"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_asr_bf16_sdk.patch"],
+          ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_cpu_variants.patch"],
           ["git", "-C", "${downloads}/speech-source/ggml", "apply", "${root}/tools/speech_ggml_x86_tiled_matmul.patch"],
-          ["cmake", "-S", "${downloads}/speech-source/ggml", "-B", "${downloads}/ggml-build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DCMAKE_INSTALL_PREFIX=${downloads}/ggml"],
+          ["cmake", "-S", "${downloads}/speech-source/ggml", "-B", "${downloads}/ggml-build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DCMAKE_INSTALL_PREFIX=${downloads}/ggml"],
           ["cmake", "--build", "${downloads}/ggml-build", "--parallel", "${jobs}"],
           ["cmake", "--install", "${downloads}/ggml-build"],
           ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DSPEECH_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${downloads}/ggml"],
@@ -146,6 +147,7 @@
           ["cmake", "-E", "make_directory", "${sdk}/speech/include", "${sdk}/speech/lib"],
           ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/speech/include/"],
           ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech.so* \"${sdk}/speech/lib/\""],
+          ["bash", "-euo", "pipefail", "-c", "cp -P \"${downloads}/ggml/lib/\"libggml*.so* \"${downloads}/ggml/bin/\"libggml-cpu-*.so \"${sdk}/speech/lib/\""],
           ["cmake", "-E", "make_directory", "${sdk}/speech/share/licenses/speech.cpp"],
           ["cmake", "-E", "copy", "${root}/packaging/licenses/speech.cpp-v0.11.3.txt", "${sdk}/speech/share/licenses/speech.cpp/LICENSE"]
         ],
