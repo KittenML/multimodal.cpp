@@ -11,7 +11,7 @@ multimodal serve --device cpu
 
 ### Text to speech
 
-Send a complete prompt to the CPU pack, on Linux x86-64 or an Android phone.
+Send a complete prompt to the CPU pack, on Linux x86-64 or ARM64, or an Android phone.
 
 ```sh
 multimodal run kyutai 'Hello there.' -o speech.wav

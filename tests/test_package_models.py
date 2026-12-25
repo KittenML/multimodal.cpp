@@ -90,7 +90,6 @@ GAPS = {
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("linux-arm64-cpu", "kyutai", "bf16"),
 
     ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
