@@ -2,7 +2,7 @@
 
 WeSpeaker turns a recording of one speaker into a speaker embedding: 256 numbers that are close for the same voice and far apart for different voices.
 
-Feature support is partial: the publisher's optional voice activity detection (`--vad`) and speaker diarization are not provided. Trim long silences before you send a recording. The server refuses `vad=true`, `stream` and live sessions for this model.
+Feature support is partial: the publisher's speaker diarization is not provided. The server refuses `stream` and live sessions for this model.
 
 ## Run it
 
@@ -35,7 +35,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 A recording needs at least 105 milliseconds of audio and takes at most 10 minutes. Mixed-down mono is used for multi-channel files.
 
-`multimodal serve` works on up to eight requests at once, on a CPU or an NVIDIA GPU; more wait in line.
+### Leave out silence
+
+With `vad`, Silero VAD finds the speech, and the speech alone, joined together, gives the embedding. This is the publisher's `--vad`, as it runs with torchaudio 2.8 and older: a 16-bit WAV or FLAC file reaches the detector as 16-bit values, which counts more of a quiet voice as speech. A recording with no speech is refused.
+
+```sh
+multimodal run wespeaker-resnet34-lm speech.wav --set vad=true
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=wespeaker-resnet34-lm -F file=@speech.wav -F vad=true
+```
+
+`multimodal serve` works on up to eight requests at once, on a CPU or a GPU; more wait in line.
 
 ### Compare and recognise speakers
 
@@ -55,11 +68,11 @@ Without `similarity`, several files return one embedding each, in the order give
 
 ## Precisions and memory
 
-| Precision | Download | On a CPU | With CUDA |
-|---|---|---|---|
-| `f32` (default) | 27 MB | FP32 | FP32 |
-| `f16` | 13 MB | FP16 weights, FP32 arithmetic | FP16 weights and products, FP32 feature maps |
-| `bf16` | 13 MB | BF16 weights; BF16 products in most convolutions with AVX-512 BF16 (AMD Zen 4, Intel Cooper Lake or newer), else FP32 arithmetic | BF16 weights and products, FP32 feature maps; needs an Ampere or newer GPU |
+| Precision | Download | On a CPU | With CUDA | With ROCm |
+|---|---|---|---|---|
+| `f32` (default) | 27 MB | FP32 | FP32 | FP32 weights, FP16 convolution products, FP32 feature maps |
+| `f16` | 13 MB | FP16 weights, FP32 arithmetic | FP16 weights and products, FP32 feature maps | the same |
+| `bf16` | 13 MB | BF16 weights; BF16 products in most convolutions with AVX-512 BF16 (AMD Zen 4, Intel Cooper Lake or newer), else FP32 arithmetic | BF16 weights and products, FP32 feature maps; needs an Ampere or newer GPU | BF16 weights held as FP16, FP16 products, FP32 feature maps |
 
 Choose one with `multimodal pull wespeaker-resnet34-lm:bf16`. It runs on Linux x86-64. On a CPU it uses one thread per physical core; set the load option `threads` in the model's server `options`, or `--threads` with the CLI, to change that.
 

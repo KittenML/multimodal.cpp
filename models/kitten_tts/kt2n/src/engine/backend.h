@@ -179,7 +179,8 @@ std::unique_ptr<RenderBackend> make_l7_standin_render(int device, int slots, int
 // cannot be built (or the library was built without the decoder's flow target).
 struct L7RenderOptions {
   std::string s3gen_path;
-  int device = 0;
+  int device = 0;             // GPU number; ggml builds: -1 = the CPU
+  int threads = 0;            // ggml builds: CPU threads (0 = half of the logical CPUs)
   int slots = 16;             // render-state slots (rows open at once)
   int pool_pages = 256;       // 64-frame K/V pages, 16.5 MB each
   int voices = 64;            // voice table rows (catalogue + loaded / built voices)

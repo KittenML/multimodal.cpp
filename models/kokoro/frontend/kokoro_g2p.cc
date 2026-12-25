@@ -32,6 +32,7 @@
 
 #include "../../../core/src/registry/json_lite.h"
 #include "../gguf_pack.h"
+#include "../spoken_text.h"
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
 #include "phonemes.h"
 
@@ -235,7 +236,11 @@ int main(int argc, char** argv) {
         const std::u32string t = trim(u32(para));
         para.clear();
         if (!t.empty())
-          chunk(u32(mm_kokoro::phonemize(u8(t), lang, vocab, [&](const std::string& part) { return g2p.phonemize(part, lang); })),
+          chunk(u32(mm_kokoro::phonemize(u8(t), lang, vocab,
+                                      [&](const std::string& part) {
+                                        const bool english = lang == "a" || lang == "b";
+                                        return g2p.phonemize(english ? mm_kokoro::spoken_english(part) : part, lang);
+                                      })),
                 &chunks);
       };
       for (size_t i = 0; i < text.size(); ++i) {  // paragraphs: split on runs of newlines

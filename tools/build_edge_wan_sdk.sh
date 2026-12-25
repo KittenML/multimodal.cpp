@@ -4,6 +4,7 @@ set -euo pipefail
 
 prefix=${1:?usage: build_edge_wan_sdk.sh PREFIX [GPU_ARCH [CUDNN_ROOT]]}
 gpu=${MM_EDGE_GPU:-cuda}
+windows=0; [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] && windows=1  # Git Bash
 case "$gpu" in
     cpu)
         blas=OpenBLAS; [[ $(uname -s) == Darwin ]] && blas=Apple  # Accelerate on macOS
@@ -14,6 +15,9 @@ case "$gpu" in
         # Linux: llamafile, plus large-batch matmuls and attention as per-thread OpenBLAS SGEMMs (edge_ltx_cpu_sgemm.patch).
         # macOS uses Accelerate SGEMM instead (edge_wan_apple_cpu_*.patch).
         [[ $(uname -s) == Darwin ]] || gpu_flags+=(-DGGML_LLAMAFILE=ON -DGGML_CPU_SGEMM_BLAS=ON)
+        # Windows needs only the OpenBLAS SGEMM. Clang: the kernels use vector extensions that cl does not have. OpenMP: ggml's
+        # own threads spin, and with more threads than free cores they hardly get on.
+        [[ $windows == 0 ]] || gpu_flags+=(-DGGML_BLAS=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
         ;;
     cuda)
         # 90 -> 90a: the LTX denoiser's WGMMA attention needs sm_90a. Unlike 90, it does not run on newer cards: list those too.
@@ -76,11 +80,15 @@ edge_revision=fb064ff05cab769707c11741e11fb69226635b39
 ggml_revision=f270346d688c7bec7c56bae2ae73343aba6817ad
 source_dir=$(mktemp -d)
 trap 'rm -rf -- "$source_dir"' EXIT
+if [[ $windows == 1 ]]; then  # paths that CMake and git understand
+    prefix=$(cygpath -m "$prefix") tools=$(cygpath -m "$tools") source_dir=$(cygpath -m "$source_dir")
+fi
 
 git -C "$source_dir" init -q
 git -C "$source_dir" fetch -q --depth=1 https://github.com/THU-MIG/edge-dit.cpp.git "$edge_revision"
+git -C "$source_dir" config core.autocrlf false
 git -C "$source_dir" checkout -q --detach FETCH_HEAD
-git -C "$source_dir" submodule update --init --depth=1 third_party/ggml
+git -C "$source_dir" -c core.autocrlf=false submodule update --init --depth=1 third_party/ggml
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$edge_revision"
 test "$(git -C "$source_dir/third_party/ggml" rev-parse HEAD)" = "$ggml_revision"
 patches=(edge_wan_sdk.patch edge_ltx_sdk.patch edge_ltx_av_timestep_scale.patch edge_ltx_audio_stft_channels.patch edge_wan_cli.patch)
@@ -443,6 +451,10 @@ patches+=(edge_wan_unipc.patch)
 # A transformer that fits the card only while nothing else is on it (Wan2.2 TI2V-5B on 12 GB) is uploaded once for the
 # sampling passes, not streamed in segments on every pass. ED_WAN_KEEP_DIT=0 streams it.
 [[ $gpu != cuda ]] || patches+=(edge_wan_sampling_resident.patch)
+if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windows_files.h
+    patches+=(edge_windows.patch "edge_windows_$gpu.patch")
+    [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
+fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"
@@ -464,8 +476,55 @@ if [[ $gpu == ios ]]; then
     mkdir -p "$prefix/include" "$prefix/lib" "$prefix/share/licenses/edge-dit" "$prefix/share/licenses/ggml"
     install -m 0644 "$source_dir/include/edge-dit.h" "$prefix/include/edge-dit.h"
     find "$build" -name '*.a' -exec install -m 0644 {} "$prefix/lib/" \;
-    install -m 0644 "$source_dir/LICENSE" "$prefix/share/licenses/edge-dit/LICENSE"
+    install -m 0644 "$source_dir/LICENSE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
     install -m 0644 "$source_dir/third_party/ggml/LICENSE" "$prefix/share/licenses/ggml/LICENSE"
+    printf 'edge_dit %s\nggml %s\n' "$edge_revision" "$ggml_revision" >"$prefix/share/licenses/edge-dit/revisions.txt"
+    exit 0
+fi
+if [[ $windows == 1 ]]; then
+    if [[ $gpu == cpu ]]; then
+        openblas=0.3.34
+        curl -fsSL --retry 3 -o "$source_dir/openblas.zip" \
+          "https://github.com/OpenMathLib/OpenBLAS/releases/download/v$openblas/OpenBLAS-$openblas-x64.zip"
+        sha256sum -c - <<<"e9cb6134541f36c27346d5fc5995652f060fba227cebbbabcbda5a5a44d7c76b *$source_dir/openblas.zip"
+        mkdir "$source_dir/openblas"
+        (cd "$source_dir/openblas" && cmake -E tar xf ../openblas.zip)
+        llvm=$(cygpath -m "$(dirname "$(command -v clang)")/..")
+        # Name LLVM's libomp: CMake finds Visual Studio's first, whose DLL is only on build machines.
+        generator=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DOpenMP_libomp_LIBRARY=$llvm/lib/libomp.lib"
+            "-DBLAS_LIBRARIES=$source_dir/openblas/lib/libopenblas.lib" "-DGGML_CPU_CBLAS_INCLUDE=$source_dir/openblas/include")
+    else
+        generator=(-G "Visual Studio 17 2022" -A x64)
+    fi
+    cmake -S "$source_dir" -B "$build" "${generator[@]}" "${gpu_flags[@]}" -DED_BUILD_SHARED_LIBS=ON -DBUILD_SHARED_LIBS=OFF \
+      -DED_BUILD_EXAMPLES=OFF "${cudnn_flags[@]}" ${MM_EDGE_EXTRA_CMAKE:-}
+    cmake --build "$build" --config Release --target edgedit --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+    mkdir -p "$prefix/include" "$prefix/lib" "$prefix/bin" "$prefix/share/licenses/edge-dit" "$prefix/share/licenses/ggml"
+    cp "$source_dir/include/edge-dit.h" "$prefix/include/"
+    find "$build/bin" -name edgedit.dll -exec cp {} "$prefix/bin/" \;
+    find "$build/lib" -name edgedit.lib -exec cp {} "$prefix/lib/" \;
+    test -f "$prefix/bin/edgedit.dll" -a -f "$prefix/lib/edgedit.lib"
+    cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
+    cp "$source_dir/third_party/ggml/LICENSE" "$prefix/share/licenses/ggml/LICENSE"
+    if [[ $gpu == cpu ]]; then
+        cp "$source_dir/openblas/bin/libopenblas.dll" "$llvm/bin/libomp.dll" "$prefix/bin/"
+        grep -q 'libomp\.dll' "$prefix/bin/edgedit.dll"
+        # libopenblas.dll holds LAPACK, GCC 9.3's Fortran runtime with libquadmath, and mingw-w64's runtime.
+        notice() {  # notice COMPONENT/FILE REPOSITORY/TAG/PATH
+            curl -fsSL --retry 3 --create-dirs -o "$prefix/share/licenses/$1" "https://raw.githubusercontent.com/$2"
+        }
+        notice openblas/LICENSE "OpenMathLib/OpenBLAS/v$openblas/LICENSE"
+        notice openblas/LICENSE-LAPACK "OpenMathLib/OpenBLAS/v$openblas/lapack-netlib/LICENSE"
+        notice openblas/COPYING3-GCC gcc-mirror/gcc/releases/gcc-9.3.0/COPYING3
+        notice openblas/COPYING.RUNTIME-GCC gcc-mirror/gcc/releases/gcc-9.3.0/COPYING.RUNTIME
+        notice openblas/COPYING.LIB-libquadmath gcc-mirror/gcc/releases/gcc-9.3.0/libquadmath/COPYING.LIB
+        notice openblas/COPYING-mingw-w64 mingw-w64/mingw-w64/v8.0.0/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt
+        notice openblas/COPYING-winpthreads mingw-w64/mingw-w64/v8.0.0/mingw-w64-libraries/winpthreads/COPYING
+        printf '%s\n' "https://github.com/OpenMathLib/OpenBLAS/tree/v$openblas" \
+          https://github.com/gcc-mirror/gcc/tree/releases/gcc-9.3.0 https://github.com/mingw-w64/mingw-w64/tree/v8.0.0 \
+          >"$prefix/share/licenses/openblas/source.txt"
+        notice llvm-openmp/LICENSE "llvm/llvm-project/llvmorg-$(clang -dumpversion)/openmp/LICENSE.TXT"
+    fi
     printf 'edge_dit %s\nggml %s\n' "$edge_revision" "$ggml_revision" >"$prefix/share/licenses/edge-dit/revisions.txt"
     exit 0
 fi
@@ -492,7 +551,7 @@ cmake --build "$build" --target edgedit ed-convert ed-cli --parallel "${CMAKE_BU
 
 mkdir -p "$prefix/include" "$prefix/share/licenses/edge-dit" "$prefix/share/licenses/ggml" "$prefix/lib" "$prefix/bin"
 install -m 0644 "$source_dir/include/edge-dit.h" "$prefix/include/edge-dit.h"
-install -m 0644 "$source_dir/LICENSE" "$prefix/share/licenses/edge-dit/LICENSE"
+install -m 0644 "$source_dir/LICENSE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
 if [[ -f "$source_dir/NOTICE" ]]; then
   install -m644 "$source_dir/NOTICE" "$prefix/share/licenses/edge-dit/NOTICE"
 fi
