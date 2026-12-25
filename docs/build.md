@@ -68,6 +68,9 @@ bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
 
 # Android (on Ubuntu 24.04, after the NDK setup under "Android")
 bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
+
+# iPhone (on a Mac with Xcode, after the Homebrew setup under "iPhone")
+bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 ```
 
 Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
@@ -91,7 +94,7 @@ $env:PATH = "$PWD\multimodal-local\bin;$env:PATH"
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also writes a `-runtime` archive with the CUDA libraries: if your computer doesn't have them, unpack it into the same folder (on Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`). Android packages run on the phone ([Android guide](hardware/android.md)). There's no smaller build for iPhone.
+For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also writes a `-runtime` archive with the CUDA libraries: if your computer doesn't have them, unpack it into the same folder (on Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`). Android packages run on the phone ([Android guide](hardware/android.md)), and so does the iPhone app ([iPhone guide](hardware/iphone.md#build-the-runner-app)).
 
 | Runner | Models |
 |---|---|
@@ -113,7 +116,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
-Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
+Add `--only` to any desktop, Android or iPhone package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
 `--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows CUDA. Its archive name ends in `-kitten`.
 
@@ -181,10 +184,10 @@ Use a Mac with Xcode and Homebrew. The build includes all iPhone runner framewor
 
 ```sh
 brew install bash cmake ninja llvm@19 lld@19 boost nlohmann-json
-bash tools/package_ios_release.sh build/ios-app
+bash tools/package_release.sh local ios-arm64 metal dist
 ```
 
-See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
+This writes `dist/multimodal-local-ios-arm64.ipa` and, beside it, `multimodal-local-ios-arm64.json`. Add `--only` for a smaller app with just the runners you name, such as `--only whisper`; its file name ends in `-whisper`. See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
 
 ## Run the build
 
