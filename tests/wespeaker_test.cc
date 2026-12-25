@@ -198,6 +198,20 @@ TEST(cpu_kernels_match_ggml) {
         CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < (f32 ? 1e-3 : 2e-2) * std::sqrt(bb));
       }
     }
+    // Diarization embeds several windows in one graph.
+    std::vector<float> three(size_t{3} * 150 * mm_wespeaker::kMels);
+    for (auto& v : three) v = 3 * random();
+    for (const auto& reference : references) {
+      const auto together = reference->embed(three, 3);
+      CHECK(together.size() == size_t{3} * mm_wespeaker::kEmbedding);
+      for (size_t w = 0; w < 3; ++w) {
+        const auto first = three.begin() + static_cast<ptrdiff_t>(w * 150 * mm_wespeaker::kMels);
+        const auto alone = reference->embed(std::vector<float>(first, first + 150 * mm_wespeaker::kMels));
+        for (size_t i = 0; i < alone.size(); ++i) {
+          CHECK(std::fabs(together[w * mm_wespeaker::kEmbedding + i] - alone[i]) < 1e-3f * (1 + std::fabs(alone[i])));
+        }
+      }
+    }
   }
   std::filesystem::remove(path);
 }
