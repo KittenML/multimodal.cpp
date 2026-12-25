@@ -83,6 +83,28 @@ public:
     }
 };
 
+/// A full stop or comma inside a number or a name, which eSpeak reads as a whole: "2.5", "1,000,000",
+/// "example.com", "U.S.A". `decimal_comma` is for languages that write "3,14".
+bool inside_word(const U & text, std::size_t i, bool decimal_comma) {
+    const auto digit = [&](std::size_t at) { return at < text.size() && text[at] >= U'0' && text[at] <= U'9'; };
+    const auto lower = [&](std::size_t at) { return at < text.size() && text[at] >= U'a' && text[at] <= U'z'; };
+    const auto letter = [&](std::size_t at) { return lower(at) || (at < text.size() && text[at] >= U'A' && text[at] <= U'Z'); };
+    if (i == 0 || i + 1 >= text.size()) return false;
+    if (text[i] == U',') {
+        if (!digit(i - 1) || !digit(i + 1)) return false;
+        if (!decimal_comma) return digit(i + 2) && digit(i + 3) && !digit(i + 4);  // thousands
+        std::size_t first = i - 1, last = i + 1;  // "1,2,3" is a list, not a number
+        while (first > 0 && digit(first - 1)) --first;
+        while (digit(last + 1)) ++last;
+        return !(first >= 2 && text[first - 1] == U',' && digit(first - 2)) &&
+               !(last + 2 < text.size() && text[last + 1] == U',' && digit(last + 2));
+    }
+    if (text[i] != U'.') return false;
+    if (digit(i - 1) && (digit(i + 1) || lower(i + 1))) return true;
+    if (letter(i - 1) && lower(i + 1)) return true;
+    return letter(i - 1) && letter(i + 1) && (i < 2 || !letter(i - 2));  // initials
+}
+
 /// Phonemizes through eSpeak and returns its output WITH the tie characters intact, so that a
 /// caller can still see `a^ɪ` and `ə^l` as units. The two mapping arms below both need that:
 /// upstream applies its tables to eSpeak's raw output, not to an already-collapsed string.
@@ -117,8 +139,11 @@ std::string espeak_raw(const std::string & text, const std::string & language, c
         out += ps;
         chunk.clear();
     };
-    for (char32_t c : decode(source)) {
-        if (punctuation.find(c) != U::npos) {
+    const U characters = decode(source);
+    const bool decimal_comma = language == "es" || language == "fr-fr" || language == "it" || language == "pt-br";
+    for (std::size_t i = 0; i < characters.size(); ++i) {
+        const char32_t c = characters[i];
+        if (punctuation.find(c) != U::npos && !inside_word(characters, i, decimal_comma)) {
             const bool spaced = !chunk.empty() && chunk.back() == ' ';
             flush(); if (spaced && !out.empty() && out.back() != ' ') out += ' ';
             out += encode(U(1, c));

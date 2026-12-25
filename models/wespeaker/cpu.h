@@ -1,6 +1,7 @@
-// The CPU kernels (x86-64, and NEON on Android and Linux arm64): convolutions written straight from a blocked layout, with bias, shortcut and ReLU done on the
-// accumulators before they reach memory, and the mean and deviation over time. Stride-1 3x3 convolutions use
-// Winograd's F(2x2, 3x3): four outputs from 16 multiplications per pair of channels instead of 36.
+// The CPU kernels (x86-64, and NEON on Android, macOS and Linux arm64): convolutions written straight from a blocked layout,
+// with bias, shortcut and ReLU done on the accumulators before they reach memory, and the mean and deviation over time.
+// Stride-1 3x3 convolutions use Winograd's F(2x2, 3x3): four outputs from 16 multiplications per pair of channels
+// instead of 36.
 #pragma once
 
 #include <cstddef>
@@ -50,8 +51,9 @@ struct Kernels {
   int step;  // input channels per multiply-accumulate in winograd(): 1, or 2 in BF16
 };
 
-// nullptr unless this CPU has AVX-512 or AVX2 with FMA, or the build has the NEON form (MM_WESPEAKER_NEON). `bf16` asks for BF16 products, which this CPU may not have:
-// the F32 kernels then compute, and Kernels::step says which were returned.
+// nullptr unless this CPU has AVX-512 or AVX2 with FMA, or the build has the NEON form (MM_WESPEAKER_NEON). `bf16`
+// asks for BF16 products, which this CPU may not have: the F32 kernels then compute, and Kernels::step says which were
+// returned.
 const Kernels* cpu_kernels(bool bf16 = false);
 
 const Kernels& avx512_kernels();

@@ -215,6 +215,7 @@ jobs:
           git init -q build/ggml-source
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
+          git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch"
           if [[ $RUNNER_OS == macOS ]]; then git -C build/ggml-source apply "$PWD/tools/ggml_metal_report_failure.patch"; fi
           cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
@@ -224,7 +225,7 @@ jobs:
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
           models='stub;cohere_asr;moonshine_asr'; if [[ $RUNNER_OS != Windows ]]; then models+=';ast_audioset;nemotron_asr'; fi
-          if [[ $RUNNER_OS == Linux ]]; then models+=';wespeaker;nemotron_diar'; fi
+          if [[ $RUNNER_OS != Windows ]]; then models+=';wespeaker;nemotron_diar'; fi
           cmake --preset "$preset" -B build/cohere -DMM_MODELS="$models" -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
@@ -238,6 +239,13 @@ jobs:
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
           ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|wespeaker' --no-tests=error --output-on-failure
+      - name: Compile the KittenTTS 2 engine on this ggml
+        if: matrix.name == 'linux-x64'
+        run: |
+          tools/build_kt2n_text_deps.sh "$PWD/build/kt2n-text"
+          cmake --preset cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
+            -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
+          cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server
 
   gpu-compile:
     runs-on: ubuntu-24.04
