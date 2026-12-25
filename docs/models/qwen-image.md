@@ -46,16 +46,16 @@ jq -n --rawfile ref1 <(base64 < kite.png | tr -d '\n') \
 
 ### Transparency
 
-The Linux CPU image server writes PNGs with an alpha channel. Ask for a transparent background in the prompt.
+The generated PNGs have an alpha channel. For a transparent background, write the prompt in the form the publisher recommends: `This is an RGBA image with transparency. <your description>. The image has alpha channel and the background is transparent.` A shorter request, such as "a red kite on a transparent background", gives an opaque white background, here and in the publisher's own pipeline. Turbo takes the same prompt.
 
 ```sh
-multimodal run qwen-image-2.1 'A red kite on a transparent background' --size 128x128 --steps 4 --seed 42 -o transparent.png
+multimodal run qwen-image-2.1 'This is an RGBA image with transparency. A red paper kite. The image has alpha channel and the background is transparent.' --size 256x256 --seed 42 -o transparent.png
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen-image-2.1","prompt":"A red kite on a transparent background","size":"128x128","steps":4,"seed":42}' \
+  -d '{"model":"qwen-image-2.1","prompt":"This is an RGBA image with transparency. A red paper kite. The image has alpha channel and the background is transparent.","size":"256x256","seed":42}' \
   | jq -er .image_b64 | base64 -d > transparent.png
 ```
 
