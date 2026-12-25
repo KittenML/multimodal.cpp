@@ -698,7 +698,9 @@ def remove_downloaded(home, before, model, precision, files, keep):
     records = (f"/.refs/{model}--{precision}.json", f"/.refs/{model}--{precision}.unfinished")
     wanted = [f for f in files if f not in keep]
     ends = tuple(f"/{f}{tail}" for f in wanted for tail in ("", ".part", ".sha256", ".d.lock"))
-    for path in store_files(home) - before:
+    # A download the user had half finished stays the user's once the pull completes it.
+    had = before | {path.with_suffix("") for path in before if path.suffix == ".part"}
+    for path in store_files(home) - had:
         name = "/" + path.relative_to(Path(home) / "models").as_posix()
         if name.endswith(records + ends) or any(f"/{f}.d/" in name for f in wanted):  # .d: an unpacked .tar
             path.unlink(missing_ok=True)

@@ -494,6 +494,13 @@ class WholeRuns(unittest.TestCase):
         self.run_check(models, "--delete-weights", "--default-precision-only", meanwhile=meanwhile)
         self.assertEqual(self.cache(), {"G/b.gguf", ".verified/G/b.gguf", ".refs/b--q8.json"})
 
+    def test_delete_weights_keeps_a_download_the_user_had_started(self):
+        started = self.home / "models/org/repo/rev/G/a.gguf.part"
+        started.parent.mkdir(parents=True)
+        started.write_text("half")
+        self.run_check({"a": listed_model(q8=["G/a.gguf"])}, "--delete-weights", "--default-precision-only")
+        self.assertIn("G/a.gguf", self.cache())
+
     def test_a_broken_download_fails_the_run(self):
         code, rows = self.run_check({"m": listed_model(q8=["G/m.gguf"])}, pull_code=3)
         self.assertEqual((code, [row["result"] for row in rows]), (1, ["FAIL"]))
