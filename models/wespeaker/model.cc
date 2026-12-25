@@ -357,6 +357,8 @@ struct Model::Net {
   void prepare_ggml() {
     weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
     std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
+    // Metal has no BF16 convolution: there a BF16 pack's weights are held as F16, which has their values.
+    if (type == GGML_TYPE_BF16 && std::string_view(ggml_backend_name(backend)).starts_with("MTL")) type = GGML_TYPE_F16;
     each_layer([&](Layer& l) {
       l.w = ggml_new_tensor_4d(weights_context, type, l.k, l.k, l.in, l.out);
       l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
