@@ -466,12 +466,12 @@ int main(int argc, char** argv) {
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
-                !cpu_here("linux-arm64", "kyutai", "bf16") && cpu_here("darwin-arm64", "kyutai", "bf16"),
-            "Kyutai should run on the CPU on Linux x86-64, Windows and the Mac, and not on Arm Linux");
+                cpu_here("linux-arm64", "kyutai", "bf16") && cpu_here("darwin-arm64", "kyutai", "bf16"),
+            "Kyutai should run on the CPU on Linux, Windows and the Mac");
     require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
                 cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
             "Mithi should keep the CPU on the desktop packages that build it");
-    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows, android-arm64, darwin-arm64 only") != std::string::npos,
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, linux-arm64, windows, android-arm64, darwin-arm64 only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
     // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
     // not carry it.

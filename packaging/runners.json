@@ -79,6 +79,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_encoder_threads.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
@@ -98,7 +99,7 @@
         ]
       },
       "video": {
-        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
+        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DMM_EDGE_WAN_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -241,6 +242,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_cuda_tail_logits.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_encoder_attention_f32.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
@@ -387,6 +389,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_greedy_probability.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
@@ -413,7 +416,7 @@
         ]
       },
       "video": {
-        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
+        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DMM_EDGE_WAN_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -515,6 +518,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
@@ -572,6 +576,11 @@
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]
         ],
         "sdk_dirs": ["${sdk}/lite"]
+      },
+      "kyutai": {
+        "models": ["kyutai"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DMM_CPU_ISA=NEON"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
@@ -647,6 +656,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_METAL"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
@@ -766,6 +776,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_encoder_kq_blas.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
@@ -960,6 +971,7 @@
           ["git", "-C", "${downloads}/whisper.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--config", "Release"],
@@ -1065,7 +1077,7 @@
         "sdk_dirs": ["${ggml}"]
       },
       "indic": {
-        "models": ["indic-conformer"],
+        "models": ["indic-conformer", "indic-conformer-nemo-hi"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_CPU=OFF", "-DMM_INDIC_PHONE=ON", "-DMM_INDIC_GGML=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_dirs": ["${ggml}"],
@@ -1104,6 +1116,7 @@
           ["git", "-C", "${downloads}/whisper.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_encoder_attention_f32.patch"],
           ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
@@ -1263,6 +1276,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_reuse_language_encoding.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
