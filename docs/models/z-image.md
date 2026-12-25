@@ -64,13 +64,23 @@ By default the whole model stays on the card. Peak at 1024x1024:
 `--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free memory; a
 size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in system
 memory and passes through the card one layer at a time. The last layers of the transformer are copied in for each picture; on
-Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead. The pictures are the same. It costs
+Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead, or up to 15
+when the size or the free memory needs it. The pictures are the same. It costs
 time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
-RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). It also takes system memory: up to 9.6 GiB on AMD
-instead of 1 GiB.
+RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). It also takes system memory: on AMD
+9.6 GiB instead of 1 GiB, and more when more layers take turns.
 
-A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
-than the size, the server says so in its log. On a CPU the option does nothing.
+The size is not a hard limit: when what stays on the card is more than the size, the server says so in its log. On those
+Radeon cards a smaller size makes more layers take turns, which saves card memory and costs system memory and time; on other
+cards the size decides only whether to offload. On a CPU the option does nothing. On an RX 7900 XTX:
+
+| | Card | System memory | 1024x1024 | 512x512 |
+| --- | --- | --- | --- | --- |
+| `f32`, `--offload auto` | 21.2 GiB | 11.0 GiB | 18.8 s | 5.8 s |
+| `f32`, `--offload 20GB` | 17.8 GiB | 14.4 GiB | 18.9 s | 7.9 s |
+| `f32`, `--offload 16GB` | 15.1 GiB | 17.1 GiB | 19.3 s | 10.4 s |
+| `bf16`, `--offload 12GB` | 10.5 GiB | 10.3 GiB | 7.9 s | 3.4 s |
+| `bf16`, `--offload 8GB` | 8.5 GiB | 12.2 GiB | 8.3 s | 5.1 s |
 
 ## Limits
 
@@ -81,5 +91,6 @@ than the size, the server says so in its log. On a CPU the option does nothing.
   pipeline with everything on the card runs out of memory there too).
 - `bf16` and `f16` do not fit a 16 GB AMD card by default; with `--offload auto` they do.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
-- `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
+- `f32` needs more than 24 GB of GPU memory. On a Radeon RX 7000 or 9000 card with 24 GB it runs with `--offload auto` or a size
+  such as `--offload 16GB`. It also runs on a CPU.
 - macOS, Arm Linux and Windows packages do not include it yet.

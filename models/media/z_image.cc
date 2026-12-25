@@ -43,7 +43,7 @@ constexpr std::array<int, 3> kAxes{32, 48, 48};
 constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
 // With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
 // request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's FP32 decode needs more room. On the AMD cards of radeon.h
-// some layers take turns in one place instead (shared_layers.h).
+// some layers take turns in one place instead (shared_layers.h): kSharedLayers, or more when the rest would not fit.
 constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8, kSharedLayers = 6;
 using Axes = std::array<ggml_tensor*, 3>;
 constexpr double kRopeTheta = 256.0, kTextRopeTheta = 1e6;
@@ -453,6 +453,7 @@ struct ZImage::Impl {
     // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
     auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
     const size_t workspace = hip && !is_recent_radeon(ggml_backend_get_device(device)) ? kWorkspaceHip : kWorkspace;
+    size_t room = 0;  // what the card may hold, with offload
     if (offload_budget_mib >= 0 && host &&
         ggml_backend_dev_type(ggml_backend_get_device(device)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
       size_t free = 0, total = 0;
@@ -463,6 +464,7 @@ struct ZImage::Impl {
                              kTextLayers / (kTextLayers + 1);
       const size_t resident = std::filesystem::file_size(transformer) + encoder + std::filesystem::file_size(vae_path) +
                               workspace;
+      room = budget;
       if (resident > budget) {
         uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
         if (uploads && !create_queue(uploads.get())) uploads.reset();
@@ -473,7 +475,18 @@ struct ZImage::Impl {
       host = nullptr;
     }
     streamed_text = host != nullptr;
-    if (streamed_text && SharedLayers::supported(device)) turns = SharedLayers::positions(kSharedLayers, kLayers);
+    if (streamed_text && SharedLayers::supported(device)) {
+      // Each further layer that takes turns takes its bytes off the card. Every second layer at most: the next one is copied
+      // in while the layer between them computes.
+      size_t layer = 0;
+      for (const char* part : {"attention.to_q", "attention.to_k", "attention.to_v", "attention.to_out.0", "feed_forward.w1",
+                               "feed_forward.w2", "feed_forward.w3", "adaLN_modulation.0"})
+        layer += denoiser.source("layers.0." + std::string(part) + ".weight").bytes;
+      const size_t whole = std::filesystem::file_size(transformer) + std::filesystem::file_size(vae_path) + workspace;
+      int count = kSharedLayers;
+      while (count < kLayers / 2 && whole > room + size_t(count - 1) * layer) ++count;
+      turns = SharedLayers::positions(count, kLayers);
+    }
     offloaded = !streamed_text || !turns.empty() ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
