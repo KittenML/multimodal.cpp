@@ -9,8 +9,8 @@ target_link_libraries(mm_model_sherpa PUBLIC mm_core_iface)
 mm_target(mm_model_sherpa)
 if(MM_SPEECH_CPP_ROOT)
   if(NOT MM_GPU STREQUAL "CUDA" AND NOT MM_GPU STREQUAL "HIP" AND NOT APPLE AND NOT ANDROID AND NOT WIN32
-     AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"))
-    message(FATAL_ERROR "MM_SPEECH_CPP_ROOT requires Linux x86-64, CUDA, ROCm, Android arm64, Apple or Windows")
+     AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$"))
+    message(FATAL_ERROR "MM_SPEECH_CPP_ROOT requires Linux x86-64 or arm64, CUDA, ROCm, Android arm64, Apple or Windows")
   endif()
   find_path(MM_SPEECH_CPP_INCLUDE speech.h PATHS "${MM_SPEECH_CPP_ROOT}/include"
     NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
