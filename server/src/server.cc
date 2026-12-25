@@ -212,6 +212,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool want_words_ = false, want_segments_ = false;
   // Speaker turns that came with a recording: the transcript says who said what.
   bool labelled_ = false, label_words_ = false;  // label_words_: the model times words, so use them
+  bool speaker_ = false;  // the model is WeSpeaker, whose vad follows its own publisher
   std::vector<vc::SpeakerTurn> turns_;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
@@ -970,6 +971,14 @@ void HttpSession::speech() {
   start_deadline(p.deadline_ns);
 }
 
+// Whether the model is a WeSpeaker speaker model.
+bool speaker_model(const vc::Host& host, const std::string& id) {
+  const json models = host.models_json();
+  return std::any_of(models.begin(), models.end(), [&](const json& m) {
+    return m.value("id", "") == id && m.value("plugin", "").starts_with("wespeaker-");
+  });
+}
+
 // A 16 kHz WAV of at most two minutes or so: read in milliseconds, without ffmpeg.
 bool quick_wav(std::string_view d) {
   return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(8, 8) == "WAVEfmt " &&
@@ -996,6 +1005,7 @@ void HttpSession::transcriptions() {
   want_words_ = false;
   want_segments_ = false;
   labelled_ = label_words_ = false;
+  speaker_ = false;
   turns_.clear();
   for (auto& part : parts) {
     if (part.name == "file") files.push_back(std::move(part));
@@ -1074,6 +1084,10 @@ void HttpSession::transcriptions() {
   if (labelled_ && (asr_stream_ || files.size() > 1))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speaker labels need one whole recording, without stream", "speaker_turns"));
+  speaker_ = speaker_model(*srv_.host, p.model);
+  if (speaker_ && p.control.contains("speech"))
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                      "speech is not a control: the server finds the speech with vad", "control"));
   if (files.size() > 1) {
     if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -1092,10 +1106,7 @@ void HttpSession::transcriptions() {
       similarity_ = it->get<bool>();
       p.control.erase("similarity");  // the models do not see it: each embeds one file
       if (similarity_) {  // refused here, before any file is decoded or transcribed
-        const json models = srv_.host->models_json();
-        if (std::none_of(models.begin(), models.end(), [&](const json& m) {
-              return m.value("id", "") == p.model && m.value("plugin", "").starts_with("wespeaker-");
-            }))
+        if (!speaker_model(*srv_.host, p.model))
           return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                             "similarity needs a speaker embedding model", "control"));
       }
@@ -1175,7 +1186,8 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   auto* source_s = &p->source_duration_s;  // the upload's own duration
   int rate = 0;
   std::string err;
-  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
+  bool pcm16 = false;
+  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err, nullptr, &pcm16);
   if (is_wav && !err.empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file");
   if (is_wav) *source_s = double(pcm->size()) / rate;
   if (is_wav && *source_s > vc::kMaxDecodeSeconds)
@@ -1196,7 +1208,18 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
   if (p->vad.value_or(false)) {
     if (vc::Error e = need_detector(srv_.opt, p)) return e;
-    p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+    if (speaker_) {
+      // WeSpeaker's --vad: the model hears the stretches with speech, joined, and takes their times as a control. Its
+      // publisher hands Silero the samples as torchaudio loads them: the 16-bit values of a 16-bit WAV (torchaudio 2.8
+      // and older), values in [-1, 1] otherwise.
+      json speech = json::array();
+      for (const auto& [from, to] : p->detector->timestamps(*pcm, pcm16 ? 32768.f : 1.f)) speech.push_back({from, to});
+      if (speech.empty())
+        return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no speech found in the recording", "file");
+      p->control["speech"] = std::move(speech);
+    } else {
+      p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+    }
   } else if (const auto& detector = voice_detector(srv_.opt); detector && !asr_stream_ && (asr_format_ == "srt" || asr_format_ == "vtt")) {
     detector->speech(*pcm, &asr_pauses_);
   }

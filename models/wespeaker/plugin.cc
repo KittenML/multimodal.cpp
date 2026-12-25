@@ -23,6 +23,7 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,6 +43,42 @@ bool load_module(const char* name) {
   const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);  // Linux; elsewhere an error
   const auto module = executable.parent_path() / name;
   return !error && std::filesystem::exists(module) && ggml_backend_load(module.string().c_str());
+}
+
+// The controls: similarity, false (`multimodal run` sends the default; the server takes true off a several-file
+// request), and with vad the speech times, which the server finds.
+bool read_controls(const char* json, std::vector<std::pair<double, double>>* speech) {
+  vc::json::Value control;
+  std::string error;
+  if (!vc::json::parse(json, &control, &error) || !control.is_object()) return false;
+  const auto* similarity = control.get("similarity");
+  const auto* times = control.get("speech");
+  if (control.obj.size() != size_t(similarity != nullptr) + size_t(times != nullptr) ||
+      (similarity && (!similarity->is_bool() || similarity->b)) || (times && !times->is_array())) {
+    return false;
+  }
+  double latest = 0;
+  for (size_t i = 0; times && i < times->arr.size(); ++i) {
+    const auto& pair = times->arr[i];
+    if (!pair.is_array() || pair.arr.size() != 2 || !pair.arr[0].is_number() || !pair.arr[1].is_number() ||
+        pair.arr[0].num < latest || pair.arr[1].num < pair.arr[0].num) {
+      return false;
+    }
+    latest = pair.arr[1].num;
+    speech->emplace_back(pair.arr[0].num, pair.arr[1].num);
+  }
+  return true;
+}
+
+// The stretches with speech, joined into one recording (the publisher's --vad).
+std::vector<float> spoken(const std::vector<float>& pcm, const std::vector<std::pair<double, double>>& speech) {
+  std::vector<float> joined;
+  for (const auto& [from, to] : speech) {
+    const size_t first = std::min(pcm.size(), static_cast<size_t>(from * kSampleRate));
+    const size_t last = std::min(pcm.size(), static_cast<size_t>(to * kSampleRate));
+    joined.insert(joined.end(), pcm.begin() + static_cast<ptrdiff_t>(first), pcm.begin() + static_cast<ptrdiff_t>(last));
+  }
+  return joined;
 }
 
 class Instance final : public vc::ModelInstance {
@@ -67,17 +104,10 @@ class Instance final : public vc::ModelInstance {
         params.timestamps == MM_TIMESTAMPS_WORD) {
       return unsupported("Speaker embedding with a language, prompt, temperature, beam, streaming or word times");
     }
-    if (params.control_json && *params.control_json) {
-      vc::json::Value control;
-      std::string error;
-      const bool parsed = vc::json::parse(params.control_json, &control, &error) && control.is_object();
-      // `multimodal run` sends the default, similarity false. The server takes `true` off a several-file request.
-      const auto* similarity = parsed ? control.get("similarity") : nullptr;
-      if (!parsed || control.obj.size() != (similarity ? 1u : 0u) ||
-          (similarity && (!similarity->is_bool() || similarity->b))) {
-        return Status::Error(MM_ERR_INVALID_REQUEST,
-                             "WeSpeaker accepts no controls; similarity compares two or more files", "control");
-      }
+    std::vector<std::pair<double, double>> speech;  // with vad: the [begin, end] seconds with speech
+    if (params.control_json && *params.control_json && !read_controls(params.control_json, &speech)) {
+      return Status::Error(MM_ERR_INVALID_REQUEST,
+                           "WeSpeaker accepts no controls; similarity compares two or more files", "control");
     }
     std::vector<float> pcm;
     int rate = params.sample_rate;
@@ -116,6 +146,7 @@ class Instance final : public vc::ModelInstance {
     Request job{handle.id, params.deadline_ns};
     job.duration_ms = static_cast<int64_t>(pcm.size()) * 1000 / rate;
     job.pcm = rate == kSampleRate ? std::move(pcm) : vc::resample(pcm, rate, kSampleRate);
+    if (!speech.empty()) job.pcm = spoken(job.pcm, speech);
     if (mm_wespeaker::frame_count(job.pcm.size()) < mm_wespeaker::kMinFrames) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker needs at least 105 milliseconds of audio", "audio");
     }
