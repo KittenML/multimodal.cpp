@@ -1,0 +1,260 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1379cd7..efffece 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -154,4 +154,6 @@ endif()
+ 
++if(WIN32)
++    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES NOMINMAX WIN32_LEAN_AND_MEAN)
++endif()
+ if(MSVC)
+-    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+     add_compile_options(
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index ef525a6..26a06d2 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -29,2 +29,5 @@
+ 
++#if defined(_WIN32)
++#include "utils/windows_files.h"
++#else
+ #include <fcntl.h>
+@@ -33,2 +36,3 @@
+ #include <unistd.h>
++#endif
+ #include "ggml-alloc.h"
+@@ -2864,2 +2868,11 @@ public:
+         for (auto& [file_index, list] : by_file) {
++#if defined(_WIN32)
++            size_t size  = 0;
++            const int fd = ed_win::open_file(files[file_index], &size);
++            void* base   = fd < 0 ? nullptr : ed_win::map(fd, false);
++            ed_win::close_file(fd);
++            if (base == nullptr) {
++                continue;
++            }
++#else
+             const int fd = open(files[file_index].c_str(), O_RDONLY);
+@@ -2876,2 +2889,3 @@ public:
+             }
++#endif
+             size_t max_tensor = 0;
+@@ -2882,3 +2896,3 @@ public:
+             if (buffer == nullptr) {
+-                munmap(base, size);
++                unmap_file(base, size);
+                 continue;
+@@ -2908,2 +2922,11 @@ public:
+ 
++    static void unmap_file(void* base, size_t size) {
++#if defined(_WIN32)
++        (void)size;
++        ed_win::unmap(base);
++#else
++        munmap(base, size);
++#endif
++    }
++
+     void unmap_params() {
+@@ -2911,3 +2934,3 @@ public:
+             ggml_backend_buffer_free(m.buffer);
+-            munmap(m.base, m.size);
++            unmap_file(m.base, m.size);
+         }
+diff --git a/src/dit_models/components/autoencoders/minimax_h3_vae.hpp b/src/dit_models/components/autoencoders/minimax_h3_vae.hpp
+index 35d6b35..527af1a 100644
+--- a/src/dit_models/components/autoencoders/minimax_h3_vae.hpp
++++ b/src/dit_models/components/autoencoders/minimax_h3_vae.hpp
+@@ -3,2 +3,5 @@
+ 
++#if defined(_WIN32)
++#include "utils/windows_files.h"
++#endif
+ #include <algorithm>
+diff --git a/src/dit_models/pipelines/minimax_h3_pipeline.cpp b/src/dit_models/pipelines/minimax_h3_pipeline.cpp
+index 8cfa6da..f1ecf3e 100644
+--- a/src/dit_models/pipelines/minimax_h3_pipeline.cpp
++++ b/src/dit_models/pipelines/minimax_h3_pipeline.cpp
+@@ -2,2 +2,5 @@
+ 
++#if defined(_WIN32)
++#include "utils/windows_files.h"
++#endif
+ #include <cstdlib>
+diff --git a/src/utils/windows_files.cpp b/src/utils/windows_files.cpp
+new file mode 100644
+index 0000000..7f2d706
+--- /dev/null
++++ b/src/utils/windows_files.cpp
+@@ -0,0 +1,137 @@
++#include "utils/windows_files.h"
++
++#include <algorithm>
++
++#include <fcntl.h>
++#include <io.h>
++#include <windows.h>
++
++namespace ed_win {
++namespace {
++
++std::wstring wide(const std::string& path) {
++    for (const auto& [page, flags] : {std::pair<UINT, DWORD>{CP_UTF8, MB_ERR_INVALID_CHARS}, {CP_ACP, 0}}) {
++        const int n = MultiByteToWideChar(page, flags, path.c_str(), -1, nullptr, 0);
++        if (n > 0) {
++            std::wstring name(static_cast<size_t>(n), L'\0');
++            MultiByteToWideChar(page, flags, path.c_str(), -1, name.data(), n);
++            name.pop_back();
++            return name;
++        }
++    }
++    return {};
++}
++
++HANDLE handle(int file) { return reinterpret_cast<HANDLE>(_get_osfhandle(file)); }
++
++// The files are opened for overlapped I/O: with an ordinary handle Windows lets only one thread read at a time.
++template <typename Transfer>
++bool transfer(int file, size_t n, uint64_t offset, Transfer start) {
++    struct Event {
++        HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++        ~Event() { CloseHandle(h); }
++    };
++    thread_local const Event event;
++    for (size_t done = 0; done < n;) {
++        OVERLAPPED at{};
++        at.Offset     = static_cast<DWORD>(offset + done);
++        at.OffsetHigh = static_cast<DWORD>((offset + done) >> 32);
++        at.hEvent     = event.h;
++        DWORD moved = 0;
++        if (!start(handle(file), done, static_cast<DWORD>(std::min<size_t>(n - done, size_t{1} << 30)), &at) &&
++            GetLastError() != ERROR_IO_PENDING) {
++            return false;
++        }
++        if (!GetOverlappedResult(handle(file), &at, &moved, TRUE) || moved == 0) {
++            return false;
++        }
++        done += moved;
++    }
++    return true;
++}
++
++}  // namespace
++
++int open_file(const std::string& path, size_t* size) {
++    const HANDLE h = CreateFileW(wide(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                                 nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
++    LARGE_INTEGER bytes{};
++    if (h == INVALID_HANDLE_VALUE) {
++        return -1;
++    }
++    if (!GetFileSizeEx(h, &bytes) || bytes.QuadPart <= 0) {
++        CloseHandle(h);
++        return -1;
++    }
++    *size = static_cast<size_t>(bytes.QuadPart);
++    return _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
++}
++
++int open_scratch(size_t size) {
++    wchar_t folder[MAX_PATH + 1], path[MAX_PATH + 1];
++    if (const char* chosen = std::getenv("ED_MAPPED_SCRATCH_DIR"); chosen != nullptr && chosen[0] != '\0') {
++        const std::wstring name = wide(chosen);
++        if (name.size() > MAX_PATH) return -1;
++        std::copy_n(name.c_str(), name.size() + 1, folder);
++    } else if (GetTempPathW(MAX_PATH + 1, folder) == 0) {
++        return -1;
++    }
++    if (GetTempFileNameW(folder, L"edw", 0, path) == 0) {
++        return -1;
++    }
++    // TEMPORARY: written to the disk only when the memory is needed.
++    const HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
++                                 CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OVERLAPPED, nullptr);
++    if (h == INVALID_HANDLE_VALUE) {
++        DeleteFileW(path);
++        return -1;
++    }
++    FILE_END_OF_FILE_INFO end{};
++    end.EndOfFile.QuadPart = static_cast<LONGLONG>(size);
++    if (!SetFileInformationByHandle(h, FileEndOfFileInfo, &end, sizeof(end))) {
++        CloseHandle(h);
++        return -1;
++    }
++    return _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDWR | _O_BINARY);
++}
++
++void close_file(int file) {
++    if (file >= 0) {
++        _close(file);
++    }
++}
++
++bool read_at(int file, void* data, size_t n, uint64_t offset) {
++    return transfer(file, n, offset, [data](HANDLE h, size_t done, DWORD part, OVERLAPPED* at) {
++        return ReadFile(h, static_cast<char*>(data) + done, part, nullptr, at) != 0;
++    });
++}
++
++bool write_at(int file, const void* data, size_t n, uint64_t offset) {
++    return transfer(file, n, offset, [data](HANDLE h, size_t done, DWORD part, OVERLAPPED* at) {
++        return WriteFile(h, static_cast<const char*>(data) + done, part, nullptr, at) != 0;
++    });
++}
++
++void* map(int file, bool write) {
++    const HANDLE section = CreateFileMappingW(handle(file), nullptr, write ? PAGE_READWRITE : PAGE_READONLY, 0, 0, nullptr);
++    if (section == nullptr) {
++        return nullptr;
++    }
++    void* base = MapViewOfFile(section, write ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, 0);
++    CloseHandle(section);  // the view keeps it
++    return base;
++}
++
++void unmap(void* base) { UnmapViewOfFile(base); }
++
++void drop_pages(const void* data, size_t n) {
++    // For pages that are not locked it fails, after it has removed them from the working set.
++    VirtualUnlock(const_cast<void*>(data), n);
++}
++
++void* reserve(size_t n) { return VirtualAlloc(nullptr, n, MEM_RESERVE, PAGE_READWRITE); }
++
++bool commit(void* data, size_t n) { return VirtualAlloc(data, n, MEM_COMMIT, PAGE_READWRITE) != nullptr; }
++
++}  // namespace ed_win
+diff --git a/src/utils/windows_files.h b/src/utils/windows_files.h
+new file mode 100644
+index 0000000..8519bb5
+--- /dev/null
++++ b/src/utils/windows_files.h
+@@ -0,0 +1,27 @@
++// What edge-dit.cpp takes from <sys/mman.h>, <unistd.h> and <stdlib.h> elsewhere, for Windows: file mappings, reads and
++// writes at a position, setenv.
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++
++namespace ed_win {
++// Files are numbers as with open(); -1 is an error. Several threads can read one file at the same time.
++int open_file(const std::string& path, size_t* size);  // for reading
++int open_scratch(size_t size);                         // a file in the temporary directory that goes with its last handle
++void close_file(int file);
++bool read_at(int file, void* data, size_t n, uint64_t offset);
++bool write_at(int file, const void* data, size_t n, uint64_t offset);
++void* map(int file, bool write);  // the whole file, or nullptr
++void unmap(void* base);
++// Takes the pages out of this process's working set. The system keeps them as file cache for as long as it can.
++void drop_pages(const void* data, size_t n);
++void* reserve(size_t n);            // addresses without memory, or nullptr
++bool commit(void* data, size_t n);  // gives a part of them memory
++}  // namespace ed_win
++
++inline int setenv(const char* name, const char* value, int overwrite) {
++    return !overwrite && std::getenv(name) != nullptr ? 0 : _putenv_s(name, value);
++}
++inline int unsetenv(const char* name) { return _putenv_s(name, ""); }

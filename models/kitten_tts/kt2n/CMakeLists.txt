@@ -10,6 +10,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 include(Kt2nOptions)
 include(Kt2nWarnings)
+option(KT2N_GGML "Build the engine on the shared ggml (CPU or Metal, src/ggml) instead of CUDA or HIP" OFF)
 include(Kt2nCuda)
 include(Kt2nDeps)
 include(Kt2nTextPlan)  # text planning: segmentation, budgets, tokenizer (cmake/Kt2nTextPlan.cmake)
@@ -23,7 +24,8 @@ add_library(kt2n_core STATIC
   src/core/platform.cc
   src/core/ref_kernels.cc
   src/core/sha256.cc
-  src/core/verify.cc)
+  src/core/verify.cc
+  src/lm/sampler_settings.cc)
 add_library(kt2n::core ALIAS kt2n_core)
 target_include_directories(kt2n_core
   PUBLIC "${PROJECT_SOURCE_DIR}/include"
