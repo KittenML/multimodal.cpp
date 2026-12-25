@@ -59,7 +59,11 @@ class Placement {
     // shortcut: resident need = the whole transformer file + the measured rest of the largest 1024x1024 phase: 8,017 MiB for
     // an edit on an RX 7900 XTX with the direct VAE convolution; without it the im2col buffer needs the 16,204 MiB streamed
     // peak of an RTX 4090 + 2 GiB for edit references. Re-measure if the pack changes.
-    const size_t rest_mib = options.value("direct_vae_convolution", false) ? 8'192 : 16'204 + 2'048;
+    // Metal keeps the larger figure, which streams the blocks on the same Macs as before the direct VAE convolution: the
+    // smaller one was measured on ROCm with flash attention, and Metal computes the attention scores in parts only for
+    // streamed blocks.
+    const bool direct_vae = options.value("direct_vae_convolution", false) && !device.starts_with("MTL");
+    const size_t rest_mib = direct_vae ? 8'192 : 16'204 + 2'048;
     transformer_ = missing ? size_t(15) << 30 : size_t(gguf);
     resident_ = (rest_mib << 20) + transformer_;
   }

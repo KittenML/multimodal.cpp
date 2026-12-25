@@ -105,7 +105,7 @@ BF16 is the default and uses about 34 GB of disk. The ready precisions share a t
 
 For NVIDIA and AMD GPUs with less memory there are `qwen-image-2.1:q8_0` and `qwen-image-2.1:q4_k`. When everything fits, a 1024x1024 image takes about 12 GB of GPU memory with Q8_0 and 8 GB with Q4_K, and editing one image about 16 GB and 13 GB. With less free memory, down to about 8 GB on NVIDIA GPUs and 9 GB on AMD GPUs, they stream a part of the transformer from system memory (about 10 GB of it with Q8_0 and 6 GB with Q4_K). Q8_0 images look like BF16 images; Q4_K changes details. On AMD GPUs, BF16 is faster when it fits.
 
-On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough, at 1024x1024 too. Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#development-builds).
+On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough, at 1024x1024 too (edits were checked with one reference picture). Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#development-builds).
 
 ## Turbo
 
