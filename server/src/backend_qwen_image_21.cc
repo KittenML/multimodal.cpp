@@ -184,6 +184,7 @@ class QwenImageBackend final : public Backend {
         return invalid(key, "this Qwen Image backend does not accept this setting");
       }
     }
+    if (auto error = check_resolution(settings)) return error;  // the references are scaled by it
     if (!request.reference.empty()) request.image_references.push_back(std::move(request.reference));
     if (request.image_references.size() > 10) return invalid("image", "Qwen Image accepts up to ten references");
     std::vector<media::QwenImage21Reference> references;
@@ -273,6 +274,14 @@ class QwenImageBackend final : public Backend {
     return limits_.side == media::kQwenImage21FullLimits.side ? "" : " (larger requests need an NVIDIA GPU under Linux x86-64)";
   }
 
+  Error check_resolution(const json& settings) const {
+    const auto& resolution = settings.at("output_resolution");
+    if (!resolution.is_number_integer() || resolution < 32 || resolution > limits_.output_resolution)
+      return invalid("output_resolution", "expected an integer between 32 and " + std::to_string(limits_.output_resolution) +
+                                              beyond_base_limits());
+    return {};
+  }
+
   Error check(const json& settings) const {
     for (const char* axis : {"width", "height"}) {
       const auto& value = settings.at(axis);
@@ -289,10 +298,7 @@ class QwenImageBackend final : public Backend {
       return invalid("guidance_scale", "expected a positive number no greater than 100");
     const auto& negative = settings.at("negative_prompt");
     if (!negative.is_null() && !negative.is_string()) return invalid("negative_prompt", "expected a text value");
-    const auto& resolution = settings.at("output_resolution");
-    if (!resolution.is_number_integer() || resolution < 32 || resolution > limits_.output_resolution)
-      return invalid("output_resolution", "expected an integer between 32 and " + std::to_string(limits_.output_resolution) +
-                                              beyond_base_limits());
+    if (auto error = check_resolution(settings)) return error;
     if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
       bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
       float previous = 1.0f;
