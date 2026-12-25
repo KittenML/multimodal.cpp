@@ -174,6 +174,7 @@ function add(what) {
   if (open) $("#tiles").prepend(tile(take));
   if (now?.take.kind !== take.kind || current()?.done) select(take);
   if (open && matchMedia("(max-width:720px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
+  drawQueue();
   drawEmpty();
   drawBox();
   work();
@@ -218,6 +219,7 @@ async function work() {
   }
   clearInterval(watch);
   now = null;
+  drawQueue();
   if (take.done) redraw(take, true);
   if (S.kind === take.kind) drawBox();
   work();
@@ -270,7 +272,17 @@ function tile(take) {
   if (take.id === S.on) el.setAttribute("aria-current", "true");
   return el;
 }
-export const drawTiles = () => $("#tiles").replaceChildren(...listed(S.kind).map(tile));
+export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
+// One press for the whole queue of the screen on show, once there is more than one.
+function drawQueue() {
+  const n = [...now ? [now.take] : [], ...queue].filter(take => take.kind === S.kind).length, button = $("#cancel-all");
+  button.hidden = n < 2;
+  button.textContent = `Cancel all ${n}`;
+}
+export function cancelAll() {
+  for (const take of queue.filter(take => take.kind === S.kind)) usePicture(take, "cancel"); // first, so that none of them starts
+  if (now?.take.kind === S.kind) usePicture(now.take, "cancel");
+}
 export function retile(take) {
   const old = document.getElementById("t-" + take.id), focus = old?.contains(document.activeElement);
   old?.replaceWith(tile(take));
@@ -312,7 +324,7 @@ const start = (kind, blob, name) => { // from a result
 };
 export function usePicture(take, name) {
   if (name === "cancel") {
-    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); }
+    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
     if (!S.models.has(take.model) || !has(take.model, take.key.split(":")[1])) note("Download that model again first."); else add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}});
   } else if (name === "edit") edit(take);

@@ -17,7 +17,7 @@ Object.assign(globalThis, {
   grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, create, drawRefs, drawStage, pickModel, pickSize, unref} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawStage, pickModel, pickSize, unref} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -76,3 +76,14 @@ element.value = "a kite";
 await create();
 await drawStage();
 assert.match(stage.innerHTML, /Waiting for the video to finish/);
+
+// "Cancel all" ends the pictures that wait and leaves the video that runs: it belongs to the other screen.
+globalThis.drop = take => { S.takes = S.takes.filter(t => t !== take); };
+globalThis.giveBack = () => {};
+element.value = "a kite";
+await create();
+assert.equal(element.textContent, "Cancel all 2");
+assert.equal(element.hidden, false);
+cancelAll();
+assert.deepEqual(S.takes.map(t => t.kind), ["video"]);
+assert.equal(element.hidden, true);
