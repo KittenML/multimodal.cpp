@@ -99,6 +99,8 @@ On NVIDIA GPUs, `--offload none` keeps the text encoder on the card. Without it,
 multimodal serve --models flux --offload none
 ```
 
+Give `multimodal run` the same `--offload none` to use this server. Without it, `run` loads a second copy of the model, which can run out of GPU memory.
+
 | BF16, new prompt | Default | `--offload none` |
 | --- | --- | --- |
 | RTX 4090, 512×512 | 1.42 s | **1.19 s** |
