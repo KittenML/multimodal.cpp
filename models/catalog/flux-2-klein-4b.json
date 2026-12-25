@@ -746,7 +746,8 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -754,6 +755,9 @@
         "darwin-arm64"
       ],
       "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ],
         "cuda": [
           "linux-x86_64"
         ]
@@ -784,6 +788,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -819,7 +824,8 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -827,6 +833,9 @@
         "darwin-arm64"
       ],
       "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ],
         "cuda": [
           "linux-x86_64"
         ]
@@ -857,6 +866,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -971,7 +981,8 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -979,6 +990,9 @@
         "darwin-arm64"
       ],
       "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ],
         "cuda": [
           "linux-x86_64"
         ]
@@ -1009,6 +1023,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -1044,13 +1059,18 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ],
         "cuda": [
           "linux-x86_64"
         ]
@@ -1081,6 +1101,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -1116,13 +1137,18 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ],
         "cuda": [
           "linux-x86_64"
         ]
@@ -1153,6 +1179,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
@@ -1188,13 +1215,18 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ],
         "cuda": [
           "linux-x86_64"
         ]
@@ -1225,6 +1257,7 @@
           "threads": 6
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "rocm": {
             "options": {
               "device": "ROCm0"
