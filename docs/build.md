@@ -37,7 +37,7 @@ git clone https://github.com/KittenML/multimodal.cpp.git
 cd multimodal.cpp
 ```
 
-Then run the command for your hardware. `kokoro` can be any name from the table below.
+Then run the command for your hardware. `kokoro` can be any runner from the table below or any model name.
 
 ```sh
 # Linux CPU (Ubuntu 24.04 or Debian 13)
@@ -100,7 +100,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
-Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. Not every platform has every runner: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless you name `kokoro` or `sano`. The archive name ends in the runner names, such as `-kokoro`.
+Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
 `--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux CUDA and ROCm. Its archive name ends in `-kitten`.
 
