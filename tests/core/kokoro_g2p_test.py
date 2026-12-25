@@ -28,6 +28,17 @@ with tempfile.TemporaryDirectory() as directory:
             phonemes = answer["phonemes"].replace("ː", "")
             assert answer["error"] is None and phonemes.count("sə wik k") == 3, (language, answer)
             assert phonemes.count("(") == 1, (language, answer)  # the bracket of the text itself stays
+        def said(language, text):
+            request = json.dumps({"id": 3, "lang": language, "text": text}).encode()
+            process.stdin.write(struct.pack("<I", len(request)) + request)
+            process.stdin.flush()
+            return receive()["phonemes"]
+
+        # A number or a name is asked for whole; a list and a sentence are still cut.
+        assert said("f", "3,14 et 2.5, puis 1.000.000.") == "{3,14 et 2.5}, { puis 1.000.000}."
+        assert said("b", "1,000 and 2.5, 1,2,3") == "{1,000 and 2.5}, { 1}, {2}, {3}"
+        assert said("f", "1,2,3") == "{1}, {2}, {3}"
+        assert said("f", "2 No.5 of v1.2 in U.S.A") == "{2 No}. {5 of v1.2 in U.S.A}"
         def japanese():
             request = json.dumps({"id": 2, "lang": "j", "text": "\u3042"}).encode()
             process.stdin.write(struct.pack("<I", len(request)) + request)

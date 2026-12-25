@@ -18,7 +18,7 @@ __device__ __forceinline__ float block_sum(float v, float* sh) {
   const int w = threadIdx.x >> 5, l = threadIdx.x & 31;
   if (l == 0) sh[w] = v;
   __syncthreads();
-  float r = l < kNT / 32 ? sh[l] : 0.f;
+  float r = w == 0 && l < kNT / 32 ? sh[l] : 0.f;  // other warps must not read: thread 0 writes sh[0] below
   if (w == 0)
     for (int o = 16; o > 0; o >>= 1) r += VCK_SHFL_XOR(r, o);
   if (threadIdx.x == 0) sh[0] = r;

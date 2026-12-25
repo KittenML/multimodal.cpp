@@ -25,6 +25,9 @@
 #include <system_error>
 #include <thread>
 #include <vector>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace mm_diar {
 namespace {
@@ -34,6 +37,16 @@ constexpr int kHead = 192;  // width of the speaker head
 constexpr float kEps = 1e-5f;
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("Nemotron diarization pack: " + what); }
+
+// Arm CPUs other than an iPhone's or iPad's hold the BF16 weights as F16. ggml has a NEON kernel for F16 x F32 products
+// but no Arm kernel for BF16 at any chip level, so those matmuls ran on a scalar loop: about 12 times slower on Android,
+// and 14 times slower on a Mac's CPU (Apple M6: 11.2 s as BF16, 0.80 s as F16). F16 holds every BF16 value of magnitude
+// from 6.1e-5 to 65504 exactly. iOS is left as it was: this has not been measured on an iPhone.
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !(defined(__APPLE__) && !TARGET_OS_OSX)
+constexpr bool kBf16AsF16 = true;
+#else
+constexpr bool kBf16AsF16 = false;
+#endif
 
 struct Norm { ggml_tensor *w, *b; };
 // A weight matrix repacked for the repo's CPU GEMM.
@@ -161,7 +174,11 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
                         data + gguf_get_tensor_offset(gguf.p, i)});
     }
     std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
-    weights_buffer_ = mm_cohere_asr::place_weights(*pack_, placed, weights_context_, backend_);
+    const bool f16 = kBf16AsF16 &&
+                     ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+    weights_buffer_ =
+        f16 ? mm_cohere_asr::place_weights_bf16_as_f16(*pack_, placed, weights_context_, backend_, half_buffer_)
+            : mm_cohere_asr::place_weights(*pack_, placed, weights_context_, backend_);
     ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
     auto* device = ggml_backend_get_device(backend_);
@@ -238,6 +255,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
     allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
   } catch (...) {
     if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
+    if (half_buffer_) ggml_backend_buffer_free(half_buffer_);
     if (weights_context_) ggml_free(weights_context_);
     ggml_backend_free(backend_);
     throw;
@@ -247,6 +265,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
 Model::~Model() {
   if (allocator_) ggml_gallocr_free(allocator_);
   if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
+  if (half_buffer_) ggml_backend_buffer_free(half_buffer_);
   if (weights_context_) ggml_free(weights_context_);
   ggml_backend_free(backend_);
 }

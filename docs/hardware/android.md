@@ -7,6 +7,8 @@
   - [Termux](https://termux.dev) on the phone.
   - `adb` from Android Platform Tools on a computer, with USB debugging turned on.
 
+An Android emulator on an x86-64 computer can't run these packages: its ARM translation has no dot-product instructions.
+
 The Android package runs every model on the phone's CPU, so no driver is needed. It includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
 
 ## Install with Termux
@@ -28,6 +30,8 @@ gh release download --repo KittenML/multimodal.cpp --pattern '*-android-arm64.ta
 adb push multimodal-*-android-arm64.tar.gz /data/local/tmp/multimodal.tar.gz
 adb shell 'mkdir -p /data/local/tmp/multimodal && tar xzf /data/local/tmp/multimodal.tar.gz -C /data/local/tmp/multimodal'
 ```
+
+A [smaller build](../build.md#smaller-builds) of your own has the engine name in its file name. Push that file instead of the download, for example `adb push dist/multimodal-local-android-arm64-kokoro.tar.gz /data/local/tmp/multimodal.tar.gz`.
 
 Run the CLI from `adb shell`. Models are cached in `/data/local/tmp/multimodal/cache`.
 
@@ -72,13 +76,15 @@ Run the command on the computer, then copy the folder it prints to the path in t
 
 ## Models
 
-Every catalog model runs on the phone's CPU except Kyutai TTS, Mithi V1 Flash, VieNeu V3 Turbo, Nemotron 3 Diarization (`nemotron-3-diarization`) and WeSpeaker (`wespeaker-resnet34-lm`). `multimodal` refuses these before it downloads anything.
+Every catalog model runs on the phone's CPU except Mithi V1 Flash, VieNeu V3 Turbo, FLUX.2 Klein 4B, Qwen Image 2.1 Turbo, Z-Image Turbo and the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses these before it downloads anything.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
-| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
+| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Speaker diarization | Nemotron 3 Diarization |
 | Sound classification | AST AudioSet |
+| Speaker embedding | WeSpeaker ResNet34-LM |
 | Image | FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 

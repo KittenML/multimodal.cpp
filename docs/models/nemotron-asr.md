@@ -115,7 +115,7 @@ A long recording can differ in a few words when others run beside it.
 
 ## Precisions and memory
 
-Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: `f32` and `f16` on a CPU, with CUDA or with ROCm, `bf16` with CUDA or ROCm, and `q8_0` on a CPU, with CUDA or with ROCm. On Apple silicon Macs all four run with Metal, and `f32`, `f16` and `q8_0` on the CPU. On an iPhone all four run with Metal: add `--device iphone`. On Android phones all four run, on the CPU.
+Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: all four on a CPU, with CUDA or with ROCm. On Apple silicon Macs all four run, on the CPU or with Metal. On an iPhone all four run with Metal: add `--device iphone`. On Android phones all four run, on the CPU.
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav
