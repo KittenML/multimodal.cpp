@@ -230,7 +230,9 @@ struct Model::Impl {
   void load(const std::filesystem::path& path, int threads, const std::function<void()>& warm_up);
   void grow(int length, int states, int count);
   void build_encoder(int batch, int states);
-  void build_step(int batch, int length, int states);
+  // `rows` rows are computed, reading `slots` cache slots; rows past the last slot repeat slot 0.
+  void build_step(int rows, int slots, int length, int states);
+  int step_slots = 0;
   void compute(Graph& g) {
     if (ggml_backend_graph_compute(backend, g.graph) != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("Moonshine graph failed");
@@ -605,10 +607,11 @@ void Model::Impl::build_encoder(int batch, int states) {
   g.shape[1] = states;
 }
 
-void Model::Impl::build_step(int batch, int length, int states) {
+void Model::Impl::build_step(int batch, int slots, int length, int states) {
   Graph& g = step_graph;
   ggml_context* c = g.reset(backend);
   const int64_t D = dec.width, H = dec.head, N = dec.heads, B = batch;
+  step_slots = slots;
   const auto input = [](ggml_tensor* t) {
     ggml_set_input(t);
     return t;
@@ -627,9 +630,10 @@ void Model::Impl::build_step(int batch, int length, int states) {
     return ggml_rope_ext(c, ggml_reshape_3d(c, t, H, N, B), g.in[1], nullptr, rope_dims, GGML_ROPE_TYPE_NORMAL, 0,
                          rope_base, 1.f, 0.f, 1.f, 0.f, 0.f);
   };
-  // The part of a cache the step reads, [head, length, heads, batch].
+  // The part of a cache the step reads, [head, length, heads, batch]. With one slot and two rows the batch stride is
+  // zero, so both rows read slot 0 in place, without a copy.
   const auto part = [&](ggml_tensor* rows, ggml_tensor* table, int64_t count) {
-    return ggml_view_4d(c, rows, H, count, N, B, table->nb[1], table->nb[2], table->nb[2] * N, 0);
+    return ggml_view_4d(c, rows, H, count, N, B, table->nb[1], table->nb[2], slots == B ? table->nb[2] * N : 0, 0);
   };
   const auto attend = [&](ggml_tensor* q, ggml_tensor* k, ggml_tensor* v, ggml_tensor* mask) {
     auto* a = ggml_flash_attn_ext(c, ggml_reshape_4d(c, q, H, 1, N, B), k, v, mask, scale, 0.f, 0.f);
@@ -772,19 +776,22 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
     states = std::max(states, p.slots[s].states);
   }
   if (position >= p.max_positions) throw std::runtime_error("Moonshine transcript is too long");
-  int batch = highest + 1;
+  p.grow(position + 1, states, highest + 1);
+  const int slots = std::min(power_of_two(highest + 1), p.slot_cap);
+  int B = slots;
 #ifdef __ANDROID__
   // ggml's CPU backend runs one row and several rows through different code (llamafile is skipped below two rows, and
   // flash attention splits one query's keys across threads), which round differently. With quantised weights that can
-  // flip a near-tied token, so a recording's words depended on what else was being decoded. Never decode one row.
-  if (ggml_is_quantized(p.decoder.front().q->type)) batch = std::max(batch, 2);
+  // flip a near-tied token, so a recording's words depended on what else was being decoded. Never compute one row: a
+  // lone recording is computed twice, reading and writing its one cache slot (a second slot would cost its memory).
+  if (B == 1 && ggml_is_quantized(p.decoder.front().q->type)) B = 2;
 #endif
-  p.grow(position + 1, states, batch);
-  const int B = std::min(power_of_two(batch), p.slot_cap);
   const int length = std::min(round_up(position + 1, 32), p.length_cap);
   const int T = std::min(round_up(states, 64), p.states_cap);
   Graph& g = p.step_graph;
-  if (g.shape[0] != B || g.shape[1] != length || g.shape[2] != T) p.build_step(B, length, T);
+  if (g.shape[0] != B || p.step_slots != slots || g.shape[1] != length || g.shape[2] != T) {
+    p.build_step(B, slots, length, T);
+  }
 
   std::vector<int32_t> pos(B, 0), rows(static_cast<size_t>(p.dec.heads) * B), out(B);
   std::vector<float> embedded(static_cast<size_t>(p.dec.width) * B, 0.f);
@@ -799,8 +806,15 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
     std::fill_n(self.begin() + static_cast<size_t>(s) * length, pos[s] + 1, uint16_t{0});
     std::fill_n(cross.begin() + static_cast<size_t>(s) * T, p.slots[s].states, uint16_t{0});
   }
+  for (int b = slots; b < B; ++b) {  // the repeated row: the same inputs as slot 0
+    std::copy_n(embedded.begin(), p.dec.width, embedded.begin() + static_cast<size_t>(p.dec.width) * b);
+    std::copy_n(self.begin(), length, self.begin() + static_cast<size_t>(length) * b);
+    std::copy_n(cross.begin(), T, cross.begin() + static_cast<size_t>(T) * b);
+    pos[b] = pos[0];
+  }
   for (int b = 0; b < B; ++b) {
-    for (int h = 0; h < p.dec.heads; ++h) rows[b * p.dec.heads + h] = pos[b] + p.length_cap * (h + p.dec.heads * b);
+    const int slot = b < slots ? b : 0;  // a repeated row writes the same keys into slot 0 again
+    for (int h = 0; h < p.dec.heads; ++h) rows[b * p.dec.heads + h] = pos[b] + p.length_cap * (h + p.dec.heads * slot);
   }
   const auto set = [](ggml_tensor* t, const auto& data) {
     ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(data[0]));
