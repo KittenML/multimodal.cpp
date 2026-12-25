@@ -76,7 +76,7 @@ Run the command on the computer, then copy the folder it prints to the path in t
 
 ## Models
 
-Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Mithi V1 Flash, VieNeu V3 Turbo and the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses these before it downloads anything.
+Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Mithi V1 Flash, VieNeu V3 Turbo, FLUX.2 Klein 4B, Qwen Image 2.1 Turbo, Z-Image Turbo and the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses these before it downloads anything.
 
 | Kind | Models |
 |---|---|
