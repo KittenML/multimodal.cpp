@@ -155,12 +155,13 @@ string phones(const string& s) {
 
 // After "p.m." a capital ends the sentence only in a word that starts one: not in "5 p.m. Monday" or "9 a.m. GMT".
 bool sentence_ends(const string& s, size_t i) {
-    static const std::regex starter(
-        "(?:The|A|An|I|We|He|She|It|They|You|This|That|These|Those|Then|There|Please|And|But|So|If|When|After|Before|In|On|At|"
-        "My|Our|Your|His|Her|Its|Their|Call|Do|Is|Are|Can|What|Where|How)\\b");
+    static const std::regex goes_on(
+        "(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July|August|September|"
+        "October|November|December|GMT|UTC|BST|CET|IST|ET|CT|PT|EST|EDT|CST|CDT|PST|PDT|Eastern|Central|Pacific)\\b");
     while (at(s, i) == ' ') ++i;
-    return i == s.size() || s[i] == '\n' ||
-           std::regex_search(s.begin() + i, s.end(), starter, std::regex_constants::match_continuous);
+    if (i == s.size() || s[i] == '\n') return true;
+    return s[i] >= 'A' && s[i] <= 'Z' &&
+           !std::regex_search(s.begin() + i, s.end(), goes_on, std::regex_constants::match_continuous);
 }
 
 // "9am", "9.30 p.m.", "14:05", and ranges of them ("9am-5pm"). Only an unspaced dash makes a range: "July 4 - 6pm"
@@ -263,7 +264,7 @@ string money(const string& s) {
         "(\\d{1,2}(?:,\\d{2}){1,6},\\d{3}(?!\\d)|\\d{1,3}(?:,\\d{3}){1,6}(?!\\d)|\\d{1,18})(?:\\.(\\d{1,18}))?"
         // A lone letter is a scale only when attached: not "5 k-pop", "10 M&S" or "30 m" and a superscript 2.
         "(?: ?([Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn|mn|tn)(?![A-Za-z0-9])|"
-        "([KkMmBb])(?![A-Za-z0-9]|\xc2[\xb2\xb3]))?");
+        "((?: (?=[KMB]))?[KkMmBb])(?![A-Za-z0-9&\x27-]|\xc2[\xb2\xb3]))?");
     return rewrite(s, amount, [&](const std::smatch& m, size_t, size_t to) {
         if (alnum(at(s, to))) return m.str(0);
         const bool pound = m.str(1) == "\xc2\xa3", dollar = m.str(1) == "$";
@@ -279,6 +280,7 @@ string money(const string& s) {
         };
         if (m[4].matched || m[5].matched) {
             string size = m[4].matched ? m.str(4) : m.str(5);
+            if (size[0] == ' ') size.erase(0, 1);
             for (char& c : size) c = static_cast<char>(c | 0x20);
             const char* scale = size == "k" || size == "thousand"               ? "thousand"
                                 : size[0] == 'm'                               ? "million"

@@ -95,6 +95,15 @@ int main() {
       {"In 2024 \xe2\x80\x93 3 years later",
        "in twenty twenty-four \xe2\x80\x93 three years later",
        nullptr},
+      // A scale letter may stand apart after a price.
+      {"Raised \xc2\xa3""5 M.", "raised five million pounds.", "Raised five million pounds."},
+      {"\xc2\xa3""1.5 B, \xc2\xa3""250 K, \xe2\x82\xac"" 2 M",
+       "one point five billion pounds, two hundred and fifty thousand pounds, two million euros",
+       "one point five billion pounds, two hundred and fifty thousand pounds, two million euros"},
+      // The stop of "p.m." and "a.m." still ends a sentence.
+      {"We close at 6 p.m. Tickets are \xc2\xa3""5.", "we close at six pm. tickets are five pounds.",
+       "We close at six PM. Tickets are five pounds."},
+      {"Come at 10 a.m. Lunch is at noon.", "come at ten eh em. lunch is at noon.", "Come at ten AM. Lunch is at noon."},
       // Signed numbers, lists and prices that are not telephone numbers, millions or ranges.
       {"+12500000 and +0.00012345",
        "+twelve million five hundred thousand and +zero point zero zero zero one two three four five",
