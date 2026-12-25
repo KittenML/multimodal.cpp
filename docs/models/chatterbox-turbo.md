@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-The clone pack runs on Linux x86-64 CPU. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. The server refuses speech requests over 1 MiB, about 16 seconds of 24 kHz 16-bit audio as base64; raise `--max-speech-body-mb` for a longer reference.
+The clone pack runs on Linux x86-64 CPU. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav

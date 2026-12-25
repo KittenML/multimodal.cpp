@@ -42,7 +42,7 @@ Pictures need a GPU; see [FLUX memory](models/flux.md#precision-and-memory). Lea
 
 ### Open WebUI in Docker
 
-Run `multimodal serve` on your computer as usual; only Open WebUI runs in Docker. These steps have not been tried with real Docker yet.
+Run `multimodal serve` on your computer as usual; only Open WebUI runs in Docker. Speech and transcription were tried with Docker on Linux, not yet with Docker Desktop.
 
 With Docker Desktop on Mac or Windows (needs Multimodal.cpp 0.1.5 or later), this starts Open WebUI with speech:
 

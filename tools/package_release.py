@@ -31,6 +31,9 @@ KITTEN_ENGINES = {
 KITTEN_RUNNERS = ("kitten-tts", "kitten-asr", "kitten2")
 # The runners that load eSpeak NG from the package. Kitten TTS brings its own pronunciation data and loads no library.
 ESPEAK_RUNNERS = ("kokoro", "sano")
+# The names catalog entries use in cpu_platforms and backend_platforms, by the start of the package's name.
+CATALOG_PLATFORMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm64": "darwin-arm64",
+                     "windows-x64": "windows", "android-arm64": "android-arm64", "ios-arm64": "ios-arm64"}
 KILLED = re.compile(r"\bKilled\b|\bsignal\s*:?\s*9\b|\bSIGKILL\b", re.IGNORECASE)
 
 
@@ -78,7 +81,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
-        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_tiled_float.patch")]
+        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
+        "ggml_arm_tiled_float.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -91,7 +95,13 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
             # Linux ships that model.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
+    if variables["backend"] == "metal":
+        # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+        patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
     flags = [expand(flag, variables) for flag in profile]
+    if not shutil.which("g++-14", path=env.get("PATH")):
+        # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
+        flags = [flag for flag in flags if not flag.endswith(("_COMPILER=gcc-14", "_COMPILER=g++-14"))]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
         "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
@@ -126,6 +136,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         license_dir = staged / "share" / "licenses" / "ggml"
         license_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / "LICENSE", license_dir)
+        openmp = staged / "bin" / "LICENSE-LLVM-OpenMP"  # installed beside libomp.dll
+        if openmp.is_file():
+            shutil.copy2(openmp, license_dir)
         (staged / stamp.name).write_text(version)
         try:
             staged.rename(prefix)
@@ -299,15 +312,60 @@ def prune_catalog(stage, runners):
             path.write_text(json.dumps(model, indent=1) + "\n", encoding="utf-8")
 
 
+def package_models(runners, key):
+    """What this package can run, as {model: {precision: runner}}, and each catalog name and alias as (model, precision)."""
+    system = next(name for start, name in CATALOG_PLATFORMS.items() if key.startswith(start))
+    served, backends = {}, {}
+    for name, recipe, backend in runners:
+        name = name.removesuffix("-cpu")
+        served.setdefault(name, set()).update(recipe.get("models", ()))
+        backends.setdefault(name, {"cpu"}).add(backend)  # a GPU build of a runner also runs on the processor
+    if key.startswith("ios-"):  # the app is made from the Mac release's two sets of recipes, one recipe for each name
+        platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
+        for part in ("macos-arm64-metal", "macos-arm64-cpu"):
+            for name in served.keys() & platforms[part].keys():
+                served[name].update(platforms[part][name].get("models", ()))
+    models, names = {}, {}
+    for path in sorted((ROOT / "models" / "catalog").glob("*.json")):
+        model = json.loads(path.read_text(encoding="utf-8"))
+        identity = model["id"]
+        names.update({alias: (identity, "") for alias in [identity, *model.get("aliases", [])]})
+        for tag, entry in model["precisions"].items():
+            names.update({alias: (identity, tag) for alias in entry.get("aliases", [])})
+            runner = entry.get("runner", model["runner"])
+            limits = dict(entry.get("backend_platforms", {}), cpu=entry.get("cpu_platforms"))
+            if identity in served.get(runner, ()) and any(
+                    not limits.get(backend) or system in limits[backend]
+                    for backend in backends[runner] & set(entry["backends"])):
+                models.setdefault(identity, {})[tag] = runner
+    return models, names
+
+
 def only_runners(runners, only, key):
-    """The runners named by --only, each with its CPU fallback."""
+    """The runners named by --only, each with its CPU fallback. A name is a runner; otherwise it is a catalog model, an
+    alias or name:precision, and stands for the runners this package uses for it."""
     wanted = {name.strip() for name in only.split(",")} - {""}
     choices = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
-    unknown = sorted(wanted - choices.keys())
+    models, names = package_models(runners, key)
+    chosen, unknown, held_there = set(), [], []
+    for name in sorted(wanted):
+        if name in choices:
+            chosen.add(name)
+            continue
+        model, _, precision = name.partition(":")
+        model, implied = names.get(model, (model, ""))
+        precision = precision or implied
+        held = models.get(model, {})
+        found = {held[tag] for tag in held if tag == precision or not precision}
+        if not found:
+            unknown.append(name)
+            if held:
+                held_there.append(f"\n{model} has these precisions there: {', '.join(held)}")
+        chosen |= found
     if not wanted or unknown:
-        raise ValueError(f"unknown runner {', '.join(unknown) or '(none)'} for {key}\n"
-                         f"hint: choose from {', '.join(choices)}")
-    return [runner for runner in runners if runner[0].removesuffix("-cpu") in wanted]
+        raise ValueError(f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}\n"
+                         f"hint: choose from {', '.join(choices)}\nor a model: {', '.join(models)}{''.join(held_there)}")
+    return [runner for runner in runners if runner[0].removesuffix("-cpu") in chosen]
 
 
 def needs_espeak(runners):
@@ -870,7 +928,8 @@ if __name__ == "__main__":
     smaller.add_argument("--kitten", action="store_true",
                          help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG")
     smaller.add_argument("--only", metavar="NAME,NAME",
-                         help="package only these runners, their CPU fallbacks and their models (see docs/build.md)")
+                         help="package only these runners or the runners of these models (a name, alias or "
+                              "name:precision), with their CPU fallbacks and catalog entries (see docs/build.md)")
     parser.add_argument("--glibc-floor", metavar="VERSION",
                         help="fail if a Linux file needs a newer glibc, or a library the package does not bundle")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")

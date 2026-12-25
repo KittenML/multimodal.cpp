@@ -16,6 +16,7 @@ mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static L
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_kokoro_spoken_text_test SOURCES core/kokoro_spoken_text_test.cc LABELS cpu)
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
@@ -73,6 +74,15 @@ if(TARGET mm_model_cohere_asr)
   mm_add_test(mm_cohere_word_timing_test
     SOURCES cohere_word_timing_test.cc ../models/cohere_asr/word_timing.cc
     LIBS nlohmann_json::nlohmann_json LABELS cpu)
+endif()
+if(APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_metal_report_failure.patch.
+  mm_add_test(mm_ggml_metal_failure_test SOURCES ggml_metal_failure_test.cc
+    LIBS ggml::ggml ggml::ggml-base mm_core_iface "-framework Metal" objc LABELS cpu)
+  add_test(NAME mm_ggml_metal_failure_private_test COMMAND mm_ggml_metal_failure_test)
+  set_tests_properties(mm_ggml_metal_failure_private_test PROPERTIES LABELS cpu TIMEOUT 300
+    ENVIRONMENT "GGML_METAL_SHARED_BUFFERS_DISABLE=1")
+  set_tests_properties(mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
