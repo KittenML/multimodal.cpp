@@ -127,9 +127,9 @@ def package_runners(key):
     return runners
 
 
-def refusal(key, only):
+def refusal(key, only, runners=None):
     try:
-        only_runners(package_runners(key), only, key)
+        only_runners(runners or package_runners(key), only, key)
     except ValueError as error:
         return str(error)
     raise AssertionError(f"--only {only} was accepted for {key}")
@@ -183,7 +183,10 @@ assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
 # A precision limited to other platforms, and a model that a platform's recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "ast-audioset"), ("linux-arm64-cpu", "vieneu-v3-turbo:int8")):
     assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
-assert "\nflux-2-klein-4b has these precisions there: " in refusal("linux-x64-rocm", "flux-2-klein-4b:nvfp4")  # NVIDIA only
+# A package without the runner of one precision names the ones it has.
+only_kitten = [entry for entry in package_runners("linux-arm64-cpu") if entry[0] in KITTEN_RUNNERS]
+assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:q8_0", only_kitten).endswith(
+    "\nkitten-tts-2-gguf has these precisions there: ternary")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
 iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
