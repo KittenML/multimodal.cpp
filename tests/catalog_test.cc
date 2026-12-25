@@ -439,8 +439,8 @@ int main(int argc, char** argv) {
     require(mm::render_show(kitten2).find("ggml-tts, kitten2") != std::string::npos,
             "KittenTTS 2 show should list both runners");
 
-    // Kyutai and Mithi runners ship only in some packages. A phone package refuses them before any download, and
-    // Mithi stays on desktop Arm, where its runner ships.
+    // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
+    // download: the iPhone app has neither.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -452,7 +452,8 @@ int main(int argc, char** argv) {
     };
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
       require(!cpu_here(phone, "kyutai", "bf16"), std::string("Kyutai should be refused on ") + phone);
-      require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
+      require(cpu_here(phone, "mithi", "f32") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should run Mithi: ") + phone);
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
@@ -575,6 +576,16 @@ int main(int argc, char** argv) {
       }
       require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
               "Mithi show printed a placeholder");
+    }
+    // Android's Mithi reads its own pack: the printed command builds that one, with no Python environment to copy.
+    {
+      mm::override_cpu_platform("android-arm64");
+      const auto there = mm::Catalog::load(argv[1]);
+      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
+      mm::override_cpu_platform("");
+      require(hint.find("get_model.py mithi --backend android;") != std::string::npos &&
+                  hint.find("mithi-cpu-runtime") == std::string::npos,
+              "Mithi's setup command does not match Android");
     }
     // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
     // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.

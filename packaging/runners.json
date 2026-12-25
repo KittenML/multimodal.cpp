@@ -1144,6 +1144,15 @@
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;sano", "-DMM_GPL=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
+      "mithi": {
+        "models": ["mithi"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;mithi", "-DMM_MITHI_NO_CPU=ON", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-E", "env", "TP=${sdk}/src", "bash", "models/mithi/phone/third_party/fetch.sh"],
+          ["bash", "-euo", "pipefail", "-c", "L=\"$1/share/licenses\"; S=\"$1/src\"; mkdir -p \"$L/espeak-ng\" \"$L/utf8proc\" \"$L/pcre2\" \"$L/sentencepiece\"; cp \"$S/espeak-ng-1.52.0/\"COPYING* \"$L/espeak-ng/\"; echo \"Corresponding source: https://github.com/espeak-ng/espeak-ng/tree/1.52.0, and models/mithi/phone/gpl_g2p in https://github.com/KittenML/multimodal.cpp\" > \"$L/espeak-ng/SOURCE\"; cp \"$S/utf8proc-2.8.0/LICENSE.md\" \"$L/utf8proc/\"; cp \"$S/pcre2-10.42/LICENCE\" \"$L/pcre2/\"; cp \"$S/sentencepiece-0.2.0/LICENSE\" \"$L/sentencepiece/\"; for part in absl darts_clone esaxx protobuf-lite; do cp \"$S/sentencepiece-0.2.0/third_party/$part/LICENSE\" \"$L/sentencepiece/LICENSE.$part\"; done", "sdk", "${sdk}"]
+        ]
+      },
       "qwen-tts": {
         "models": ["qwen3-tts-base", "qwen3-tts-custom"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;qwen_native", "-DMM_QWEN_NATIVE_SDK=${sdk}"],

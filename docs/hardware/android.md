@@ -72,11 +72,11 @@ Run the command on the computer, then copy the folder it prints to the path in t
 
 ## Models
 
-Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Mithi V1 Flash, VieNeu V3 Turbo, Nemotron 3 Diarization (`nemotron-3-diarization`) and WeSpeaker (`wespeaker-resnet34-lm`). `multimodal` refuses these six before it downloads anything.
+Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, VieNeu V3 Turbo, Nemotron 3 Diarization (`nemotron-3-diarization`) and WeSpeaker (`wespeaker-resnet34-lm`). `multimodal` refuses these five before it downloads anything.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
+| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Mithi V1 Flash ‡, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Sound classification | AST AudioSet |
 | Image | FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
