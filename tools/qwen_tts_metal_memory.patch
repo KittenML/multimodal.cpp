@@ -83,7 +83,7 @@ index 0857ce4..9f48fe4 100644
  }
  
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
-index ff919ea..93662cd 100644
+index ff919ea..2f84929 100644
 --- a/src/pipeline-tts.cpp
 +++ b/src/pipeline-tts.cpp
 @@ -164,15 +164,6 @@ bool pipeline_tts_load(PipelineTTS * pt,
@@ -123,6 +123,15 @@ index ff919ea..93662cd 100644
      pt->num_code_groups = (int) gf_get_u32(pt->gguf_talker, "qwen3-tts.num_code_groups");
  
      parse_codec_specials(pt->gguf_talker, pt->codec_specials);
+@@ -796,7 +801,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+             Timer t_spk_load;
+             if (!speaker_encoder_weights_load(&pt->speaker_encoder, pt->gguf_talker, pt->backend) ||
+                 pt->speaker_encoder.weight_buf == NULL) {
+-                pt->has_speaker_encoder = false;
++                // the next request tries again: the GPU may only have been out of memory
+                 qt_set_error("tts_engine_admit: speaker encoder load failed");
+                 qt_log(QT_LOG_ERROR, "[Pipeline] speaker encoder load failed");
+                 return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
 @@ -880,8 +885,17 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
      const char * lang = params->lang ? params->lang : "auto";
  
@@ -178,9 +187,18 @@ index b5380fc..4fc5c5d 100644
      ggml_set_name(out, "prompt_text_projection");
      ggml_set_output(out);
 diff --git a/src/qwen.cpp b/src/qwen.cpp
-index e591fd5..fe07f25 100644
+index e591fd5..6b816d1 100644
 --- a/src/qwen.cpp
 +++ b/src/qwen.cpp
+@@ -290,7 +290,7 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+             Timer t_spk_load;
+             if (!speaker_encoder_weights_load(&q->pt.speaker_encoder, q->pt.gguf_talker, q->pt.backend) ||
+                 q->pt.speaker_encoder.weight_buf == NULL) {
+-                q->pt.has_speaker_encoder = false;
++                // the next request tries again: the GPU may only have been out of memory
+                 qt_set_error("qt_extract_voice_ref: speaker encoder load failed");
+                 return QT_STATUS_GENERATE_FAILED;
+             }
 @@ -370,6 +370,7 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
  // done flag under mu and a cv_done broadcast so the blocked callers
  // wake.
@@ -190,7 +208,7 @@ index e591fd5..fe07f25 100644
      std::vector<TtsJob *>        retired;
      std::unique_lock<std::mutex> lk(q->mu);
 diff --git a/src/weight-ctx.h b/src/weight-ctx.h
-index 5e7cda2..830e995 100644
+index 5e7cda2..072a6fa 100644
 --- a/src/weight-ctx.h
 +++ b/src/weight-ctx.h
 @@ -14,20 +14,28 @@
@@ -295,7 +313,7 @@ index 5e7cda2..830e995 100644
              continue;
          }
          if (ggml_backend_tensor_alloc(buffer, copy.tensor, const_cast<void *>(copy.src)) == GGML_STATUS_SUCCESS) {
-@@ -121,10 +164,38 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+@@ -121,15 +164,40 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
      return mapped;
  }
  
@@ -333,9 +351,15 @@ index 5e7cda2..830e995 100644
 +        wctx->buffer = buft ? ggml_backend_alloc_ctx_tensors_from_buft(wctx->ctx, buft) :
 +                              ggml_backend_alloc_ctx_tensors(wctx->ctx, backend);
          if (!wctx->buffer) {
-             if (wctx->mapped_buffer) {
-                 ggml_backend_buffer_free(wctx->mapped_buffer);
-@@ -145,8 +216,36 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+-            if (wctx->mapped_buffer) {
+-                ggml_backend_buffer_free(wctx->mapped_buffer);
+-                wctx->mapped_buffer = nullptr;
+-            }
++            wctx_free(wctx);
+             qt_log(QT_LOG_ERROR, "[WeightCtx] FATAL: failed to allocate backend buffer");
+             return false;
+         }
+@@ -145,8 +213,36 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
          ggml_backend_tensor_set(pc.tensor, pc.src, pc.offset, pc.nbytes);
          total += pc.nbytes;
      }
