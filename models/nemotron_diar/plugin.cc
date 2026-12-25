@@ -143,7 +143,9 @@ Status read_controls(const char* text, bool stream, Settings* out) {
     for (const Preset& p : kPresets) {
       if (latency->is_string() && latency->str == p.name) preset = &p;
     }
-    if (!preset) return invalid_control("latency must be very_high, low, very_low, ultra_low, asr_la0, asr_la3, asr_la6 or asr_la13");
+    if (!preset) {
+      return invalid_control("latency must be very_high, low, very_low, ultra_low, asr_la0, asr_la3, asr_la6 or asr_la13");
+    }
   }
   mm_diar::Geometry& g = out->geometry;
   g = {preset->chunk, preset->right, preset->fifo, preset->update, g.cache};
