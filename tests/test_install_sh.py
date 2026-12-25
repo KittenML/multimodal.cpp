@@ -348,8 +348,18 @@ tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
             self.assertIn("driver does not answer", result.stderr)
             self.assertFalse((root / "build-inputs/build.log").exists())
 
-            # An integrated AMD GPU the ROCm build does not cover: the CPU package, with a word about it.
+            # An AMD accelerator (PCI class 0x12, an MI350X) with no compute driver: the CPU package, with a word about it.
             (device / "vendor").write_text("0x1002\n")
+            (device / "class").write_text("0x120000\n")
+            result = self.build(root, "--only", "kokoro", system=x86, stubs=broken)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("the AMD GPU here has no compute driver", result.stderr)
+
+            # An integrated AMD GPU the ROCm build does not cover: the CPU package, with a word about it.
+            # As in a container given one GPU of several, the node before it cannot be read.
+            hidden = root / "system/sys/class/kfd/kfd/topology/nodes/0"
+            hidden.mkdir(parents=True)
+            (hidden / "properties").touch(mode=0)
             node = root / "system/sys/class/kfd/kfd/topology/nodes/1"
             node.mkdir(parents=True)
             (node / "properties").write_text("gfx_target_version 100306\n")

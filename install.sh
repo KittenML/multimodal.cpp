@@ -28,11 +28,11 @@ say() { printf '%-12s %s\n' "$1" "$2" >&2; }
 # MULTIMODAL_SYSTEM_ROOT stands in for / in the tests.
 system_root=${MULTIMODAL_SYSTEM_ROOT:-}
 
-# A display device of this PCI vendor is in the computer, with or without a driver.
+# A display or accelerator device of this PCI vendor is in the computer, with or without a driver.
 pci_gpu() {
     for device in "$system_root"/sys/bus/pci/devices/*; do
         [ "$(cat "$device/vendor" 2>/dev/null)" = "$1" ] || continue
-        case $(cat "$device/class" 2>/dev/null) in 0x03*) return 0 ;; esac
+        case $(cat "$device/class" 2>/dev/null) in 0x03*|0x12*) return 0 ;; esac
     done
     return 1
 }
@@ -45,8 +45,9 @@ nvidia_caps() {
 
 # The ROCm name of each AMD GPU the compute driver lists: gfx_target_version 110000 is gfx1100.
 amd_targets() {
-    for version in $(awk '$1 == "gfx_target_version" && $2 > 0 { print $2 }' \
-            "$system_root"/sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null | sort -u); do
+    # cat, not awk on the files: a container cannot read the other GPUs' nodes, and awk stops at the first of those.
+    for version in $(cat "$system_root"/sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null |
+            awk '$1 == "gfx_target_version" && $2 > 0 { print $2 }' | sort -u); do
         printf 'gfx%d%x%x\n' $((version / 10000)) $((version / 100 % 100)) $((version % 100))
     done
 }
