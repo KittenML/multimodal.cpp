@@ -72,6 +72,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -107,6 +110,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -142,6 +148,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
