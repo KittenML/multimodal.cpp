@@ -25,6 +25,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+CustomVoice sometimes keeps speaking after a short sentence (2 of 63 at `q8_0` on a Windows CPU). To end an answer after 20 seconds, add `--set max_tokens=250`, or `"control":{"max_tokens":250}` over HTTP.
+
 ### Voice cloning
 
 Base clones a voice from a reference recording. Save a mono PCM WAV up to 60 seconds long as `reference.wav` and save its exact words as `reference.txt`.
