@@ -221,6 +221,7 @@ struct Options {
   Runtime runtime;
   std::string weights;
   bool decode_on_cpu;
+  bool warmup;  // speech.cpp: run a recognition before the model is ready
 #if defined(__ANDROID__)
   int speech_cpp_group_window_ms = 0;
 #endif
@@ -253,7 +254,9 @@ Options read_options(const vc::LoadContext& ctx, [[maybe_unused]] bool qwen) {
       break;
     }
   }
-  Options result{static_cast<int32_t>(threads), chosen, options.string_or("weights", ""), options.bool_or("decode_on_cpu", true)};
+  // A GPU compiles its kernels in the warm-up. On a CPU it only delays Qwen3-ASR; Parakeet's first request is faster with it.
+  Options result{static_cast<int32_t>(threads), chosen, options.string_or("weights", ""), options.bool_or("decode_on_cpu", true),
+                 options.bool_or("warmup", !qwen || ctx.device_kind != MM_DEVICE_CPU)};
 #if defined(__ANDROID__) && defined(MM_SHERPA_SPEECH_CPP)
   if (!qwen && chosen == Runtime::SpeechCpp && ctx.device_kind == MM_DEVICE_CPU) {
     const auto* enabled = options.get("group_arrivals");
@@ -354,7 +357,7 @@ std::vector<vc::EventRecord> speech_parakeet_segments(const speech_result* resul
   return segments;
 }
 
-SpeechModel open_speech(const vc::LoadContext& ctx, bool qwen, int32_t threads,
+SpeechModel open_speech(const vc::LoadContext& ctx, bool qwen, int32_t threads, bool warmup,
                         std::unordered_set<std::string>& languages, bool& supports_prompt) {
   const char* prefix = ctx.device_kind == MM_DEVICE_METAL ? "MTL" : ctx.device_kind == MM_DEVICE_HIP ? "ROCm" : "CUDA";
   const std::string device = ctx.device_kind == MM_DEVICE_CPU ? "CPU" : prefix + std::to_string(ctx.device);
@@ -378,7 +381,7 @@ SpeechModel open_speech(const vc::LoadContext& ctx, bool qwen, int32_t threads,
   SpeechLoad params(raw_params, speech_load_params_free);
   check_speech(speech_load_params_set_device(params.get(), device.c_str()));
   check_speech(speech_load_params_set_threads(params.get(), threads));
-  check_speech(speech_load_params_set_warmup(params.get(), 1));
+  check_speech(speech_load_params_set_warmup(params.get(), warmup ? 1 : 0));
   speech_model* raw_model = nullptr;
   check_speech(speech_model_load(ctx.desc->pack, params.get(), &raw_model));
   SpeechModel model(raw_model, speech_model_free);
@@ -447,7 +450,7 @@ class Instance final : public vc::ModelInstance {
 #endif
 #if defined(MM_SHERPA_SPEECH_CPP)
         speech_(options.runtime == Runtime::SpeechCpp
-                    ? open_speech(ctx, qwen, options.threads, speech_languages_, speech_supports_prompt_)
+                    ? open_speech(ctx, qwen, options.threads, options.warmup, speech_languages_, speech_supports_prompt_)
                     : SpeechModel(nullptr, speech_model_free)),
 #endif
 #if defined(MM_QWEN_ROCM)

@@ -54,13 +54,13 @@ runs:
         curl.exe --fail --silent --show-error --retry 3 --location $url --output $installer
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         $components = '-s', '-n', 'nvcc_13.0', 'cudart_13.0', 'crt_13.0', 'nvvm_13.0', 'thrust_13.0',
-          'cublas_13.0', 'cublas_dev_13.0', 'cufft_13.0', 'cufft_dev_13.0', 'nvml_dev_13.0', 'visual_studio_integration_13.0'
+          'cublas_13.0', 'cublas_dev_13.0', 'cufft_13.0', 'cufft_dev_13.0', 'curand_13.0', 'curand_dev_13.0', 'nvml_dev_13.0', 'visual_studio_integration_13.0'
         $setup = Start-Process -FilePath $installer -ArgumentList $components -Wait -PassThru
         if ($setup.ExitCode -notin 0, 3010) { throw "CUDA Toolkit installation failed with exit code $($setup.ExitCode)." }
         $cuda = Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit/CUDA/v13.0'
         & "$cuda/bin/nvcc.exe" --version
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        foreach ($file in 'include/cufft.h', 'lib/x64/cufft.lib', 'include/nvml.h') {
+        foreach ($file in 'include/cufft.h', 'lib/x64/cufft.lib', 'include/curand_kernel.h', 'include/nvml.h') {
           if (!(Test-Path "$cuda/$file" -PathType Leaf)) { throw "CUDA Toolkit installation is missing $file." }
         }
         "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
