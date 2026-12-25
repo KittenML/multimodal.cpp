@@ -132,12 +132,12 @@ For a single architecture, pass it to the container as `-e HIPARCHS=gfx1100` for
 
 ## Metal
 
-On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal package includes CPU runners.
+On Apple silicon, install Xcode Command Line Tools and Homebrew. The Metal package includes CPU runners. Homebrew's libraries are built for your Mac's macOS, so a package you build targets that major version or newer.
 
 ```sh
 brew install bash cmake ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm rust
 export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
-export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET=15.0
+export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
 

@@ -473,7 +473,7 @@ if [[ $gpu == ios ]]; then
     mkdir -p "$prefix/include" "$prefix/lib" "$prefix/share/licenses/edge-dit" "$prefix/share/licenses/ggml"
     install -m 0644 "$source_dir/include/edge-dit.h" "$prefix/include/edge-dit.h"
     find "$build" -name '*.a' -exec install -m 0644 {} "$prefix/lib/" \;
-    install -m 0644 "$source_dir/LICENSE" "$prefix/share/licenses/edge-dit/LICENSE"
+    install -m 0644 "$source_dir/LICENSE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
     install -m 0644 "$source_dir/third_party/ggml/LICENSE" "$prefix/share/licenses/ggml/LICENSE"
     printf 'edge_dit %s\nggml %s\n' "$edge_revision" "$ggml_revision" >"$prefix/share/licenses/edge-dit/revisions.txt"
     exit 0
@@ -548,7 +548,7 @@ cmake --build "$build" --target edgedit ed-convert ed-cli --parallel "${CMAKE_BU
 
 mkdir -p "$prefix/include" "$prefix/share/licenses/edge-dit" "$prefix/share/licenses/ggml" "$prefix/lib" "$prefix/bin"
 install -m 0644 "$source_dir/include/edge-dit.h" "$prefix/include/edge-dit.h"
-install -m 0644 "$source_dir/LICENSE" "$prefix/share/licenses/edge-dit/LICENSE"
+install -m 0644 "$source_dir/LICENSE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
 if [[ -f "$source_dir/NOTICE" ]]; then
   install -m644 "$source_dir/NOTICE" "$prefix/share/licenses/edge-dit/NOTICE"
 fi
