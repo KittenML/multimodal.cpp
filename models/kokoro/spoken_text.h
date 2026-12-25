@@ -36,7 +36,7 @@ inline std::string spoken_english(const std::string& text) {
 
   std::string out = spoken::rewrite(text, money, [&](const std::smatch& m, size_t at, size_t) {
     const bool pound = m.str(2) == "\xc2\xa3";
-    const char *unit = pound ? "pound" : m.str(2) == "$" ? "dollar" : "euro", *small = pound ? "penny" : "cent";
+    const char *unit = pound ? "pound" : m.str(2) == "$" ? "dollar" : "euro", *fraction = pound ? "penny" : "cent";
     const std::string whole = m.str(3), decimals = m.str(4);
     std::string said;
     if (m[1].matched) {  // a minus sign, unless it is the dash of a range: "$100-$200"
@@ -54,7 +54,7 @@ inline std::string spoken_english(const std::string& text) {
     } else if (decimals.size() == 3) {  // two decimals are cents
       const int cents = std::stoi(decimals.substr(1));
       const std::string part =
-          std::to_string(cents) + " " + (cents == 1 ? small : pound ? "pence" : "cents");
+          std::to_string(cents) + " " + (cents == 1 ? fraction : pound ? "pence" : "cents");
       said += !cents ? units(whole) : whole == "0" ? part : units(whole) + " and " + part;
     } else {
       said += decimals.empty() ? units(whole) : whole + decimals + " " + unit + "s";
