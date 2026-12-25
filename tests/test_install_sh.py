@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""install.sh links a release only if its program starts, and --kitten takes the Kitten package.
+"""install.sh links a release only if its program starts, --kitten takes the Kitten package, and --only builds one.
 
-Runs offline: curl, uname, getconf, nvidia-smi and gh are stand-ins.
+Runs offline: curl, uname, getconf, nvidia-smi and gh are stand-ins; for --only also the build tools and the sources.
 """
 
 import hashlib
@@ -17,7 +17,7 @@ import unittest
 INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
 STUBS = {
     "gh": "exit 1",
-    "uname": 'case "$1" in -m) echo "${ARCH:-aarch64}" ;; -o) echo GNU/Linux ;; *) echo Linux ;; esac',
+    "uname": 'case "$1" in -m) echo "${ARCH:-aarch64}" ;; -o) echo GNU/Linux ;; *) echo "${SYSTEM:-Linux}" ;; esac',
     "getconf": 'echo "glibc ${GLIBC:-2.39}"',
     "nvidia-smi": 'echo "GPU 0: stand-in"',
     "curl": """
@@ -28,6 +28,39 @@ done
 case "$arg" in
     *'/releases?'*) cat "$RELEASES/releases.json" ;;
     *) cp "$RELEASES/${arg##*/}" "$out" ;;
+esac""",
+}
+
+
+# The stand-in build: one runner for each name, in an archive named as package_release.py names it.
+BUILD = """#!/bin/bash
+echo "$*" >> "$RELEASES/build.log"
+stage=$(mktemp -d)
+mkdir -p "$stage/bin" "$stage/libexec/multimodal/$6" "$4"
+printf '#!/bin/sh\\necho built\\n' > "$stage/bin/multimodal"
+chmod +x "$stage/bin/multimodal"
+: > "$stage/libexec/multimodal/$6/multimodal-server"
+tar -czf "$4/multimodal-$1-$2-$3-$6.tar.gz" -C "$stage" .
+rm -rf "$stage"
+"""
+BUILD_STUBS = {
+    "git": """case " $* " in
+    *' init '*) mkdir -p "$3/.git" ;;
+    *' checkout '*) mkdir -p "$2/tools" && cp "$RELEASES"/tools/* "$2/tools/" ;;
+    *' rev-parse '*) echo 1234abcd ;;
+    *' fetch '*) echo "$*" >> "$RELEASES/fetch.log" ;;
+esac""",
+    "apt-get": "exit 0",
+    "dpkg-query": "echo 'install ok installed'",
+    "cmake": "echo 'cmake version 3.30.0'",
+    "df": "printf 'header\\nx 0 0 %s 0%% /\\n' $((${FREE_GB:-100} * 1048576))",
+    "sw_vers": "echo 15.1",
+    "xcode-select": '[ -z "${NO_XCODE:-}" ]',
+    "sysctl": 'case "$2" in hw.memsize) echo 17179869184 ;; hw.ncpu) echo 8 ;; *) echo 1 ;; esac',
+    "brew": """case "$1" in
+    list) [ "$3" != rust ] ;;
+    install) shift; echo "$*" >> "$RELEASES/brew.log" ;;
+    --prefix) echo "$HOME/brew" ;;
 esac""",
 }
 
@@ -59,6 +92,107 @@ class InstallTest(unittest.TestCase):
         env = {"HOME": str(root), "MULTIMODAL_PREFIX": str(root / "prefix"), "RELEASES": str(releases),
                "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
         return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
+
+    def build(self, root, *options, system=None):
+        """Run install.sh --only with stand-ins for the sources, the build tools and the build."""
+        releases = root / "build-inputs"
+        (releases / "tools").mkdir(parents=True, exist_ok=True)
+        (releases / "tools/package_release.sh").write_text(BUILD)
+        (releases / "tools/release_linux_deps.sh").write_text('[ "$1" = --list ] && exit 0\n')
+        (root / "stubs").mkdir(exist_ok=True)
+        for name, body in {**STUBS, **BUILD_STUBS}.items():
+            stub = root / "stubs" / name
+            stub.write_text(f"#!/bin/sh\n{body}\n")
+            stub.chmod(0o755)
+        env = {"HOME": str(root), "MULTIMODAL_PREFIX": str(root / "prefix"), "RELEASES": str(releases),
+               "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
+        return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
+
+    @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
+    def test_only_builds_the_named_engine_and_installs_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertEqual(self.install(root, "v1", "echo v1").returncode, 0)
+            full = os.readlink(root / "prefix/bin/multimodal")
+            (Path(full).parents[1] / "libexec/multimodal/whisper").mkdir()
+            (Path(full).parents[1] / "libexec/multimodal/whisper/multimodal-server").touch()
+
+            result = self.build(root, "--only", "kokoro")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("installed", result.stdout)
+            self.assertIn("(main-1234abcd, cpu)", result.stdout)
+            self.assertIn("this replaces an install that also had: whisper", result.stderr)
+            self.assertIn("v1-linux-arm64-cpu.", full)
+            installed = os.readlink(root / "prefix/bin/multimodal")
+            self.assertIn("/releases/main-1234abcd-linux-arm64-cpu.", installed)
+            self.assertEqual((root / "build-inputs/build.log").read_text(),
+                             "main-1234abcd linux-arm64 cpu build/only-package --only kokoro\n")
+            # Nothing of the build is left but the sources, and the downloads' own place is not used.
+            self.assertEqual([path.name for path in (root / ".cache/multimodal-build").iterdir()], ["source"])
+            self.assertFalse((root / ".cache/multimodal-build/source/build/only-package").exists())
+
+            result = self.build(root, "--only", "kokoro", "feat/x")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("(feat-x-1234abcd, cpu)", result.stdout)
+            self.assertIn(" feat/x\n", (root / "build-inputs/fetch.log").read_text())
+            self.assertNotIn("this replaces", result.stderr)
+
+    def test_only_on_a_mac_installs_the_missing_formulae(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mac = {"SYSTEM": "Darwin", "ARCH": "arm64"}
+            result = self.build(root, "--only", "kokoro", "v9", system=mac)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("(v9, metal)", result.stdout)
+            self.assertEqual((root / "build-inputs/brew.log").read_text(), "rust\n")
+
+            result = self.build(root, "--only", "kokoro", system={**mac, "NO_XCODE": "1"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("run: xcode-select --install", result.stderr)
+
+    def test_only_stops_before_anything_is_changed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.build(root, "--only", "kokoro", "--kitten")
+            self.assertIn("error: use --kitten or --only, not both", result.stderr)
+            result = self.build(root, "--only")
+            self.assertIn("error: expected engine or model names after --only", result.stderr)
+            result = self.build(root, "--only", "kokoro", system={"PREFIX": "/data/data/com.termux/files/usr"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("a phone cannot build", result.stderr)
+            if Path("/proc/meminfo").exists():
+                result = self.build(root, "--only", "kokoro", system={"FREE_GB": "3"})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("needs about 10 GB free", result.stderr)
+            self.assertFalse((root / "prefix").exists())
+            self.assertFalse((root / "build-inputs/build.log").exists())
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_only_for_a_gpu_needs_docker_or_a_toolkit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "stubs").mkdir()
+            (root / "stubs/docker").write_text("#!/bin/sh\nexit 1\n")  # installed, not usable by this user
+            (root / "stubs/docker").chmod(0o755)
+            none = {"ARCH": "x86_64", "CUDA_PATH": str(root), "ROCM_PATH": str(root)}
+            for options, wanted in (([], "the CUDA 12.8 toolkit"), (["--backend", "rocm"], "ROCm 7.2")):
+                (root / "stubs/nvcc").write_text("#!/bin/sh\necho 'release 11.8'\n")
+                (root / "stubs/nvcc").chmod(0o755)
+                result = self.build(root, "--only", "kokoro", *options, system=none)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"needs Docker or {wanted}", result.stderr)
+                self.assertIn("get.docker.com", result.stderr)
+                self.assertIn("--backend cpu", result.stderr)
+            self.assertFalse((root / "build-inputs/build.log").exists())
+
+    def test_only_names_the_same_images_and_formulae_as_the_build_page(self):
+        script, page = INSTALLER.read_text(), (INSTALLER.parent / "docs/build.md").read_text()
+        for name in ("cuda_image", "rocm_image"):
+            image = script.split(f"\n{name}=")[1].split("\n")[0]
+            self.assertIn(image, page)
+        formulae = script.split("\nmac_formulae='")[1].split("'")[0]
+        self.assertIn(f"brew install {formulae}\n", page)
 
     def test_program_must_start_before_it_replaces_the_installed_one(self):
         with tempfile.TemporaryDirectory() as temporary:

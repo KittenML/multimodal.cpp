@@ -4,6 +4,19 @@ set -euo pipefail
 elevate=()
 if (( EUID != 0 )); then elevate=(sudo); fi
 
+packages=(
+  build-essential cmake ninja-build git curl ca-certificates python3 pkg-config
+  bzip2 unzip xz-utils libboost-dev nlohmann-json3-dev libssl-dev libsoxr-dev
+  libsentencepiece-dev libmp3lame-dev libopus-dev libpulse-dev libasound2-dev nasm
+  libopenblas-dev libpng-dev libicu-dev patchelf
+)
+# --list prints the packages of a CPU build and changes nothing: install.sh says what it will install.
+if [[ ${1:-} == --list ]]; then
+  if [[ $(uname -m) == aarch64 ]] && ! command -v g++-14 >/dev/null; then packages+=(gcc-14 g++-14); fi
+  printf '%s\n' "${packages[@]}"
+  exit
+fi
+
 apt=("${elevate[@]}" apt-get)
 "${apt[@]}" update -qq
 # The Linux CPU packages build on Debian 12, whose CMake (3.25) is older than the project needs.
@@ -14,11 +27,7 @@ if grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
   "${apt[@]}" update -qq
   "${apt[@]}" install -y --no-install-recommends -t bookworm-backports cmake
 fi
-"${apt[@]}" install -y --no-install-recommends \
-  build-essential cmake ninja-build git curl ca-certificates python3 pkg-config \
-  bzip2 unzip xz-utils libboost-dev nlohmann-json3-dev libssl-dev libsoxr-dev \
-  libsentencepiece-dev libmp3lame-dev libopus-dev libpulse-dev libasound2-dev nasm \
-  libopenblas-dev libpng-dev libicu-dev patchelf
+"${apt[@]}" install -y --no-install-recommends "${packages[@]}"
 "${apt[@]}" clean
 # The gcc build image keeps a copy of glibc's pthread.h, made from the headers it was built with. Once apt upgrades
 # libc6-dev (a Debian 12 point release changed pthread_cond_t) that copy is stale and C++ files stop compiling.
