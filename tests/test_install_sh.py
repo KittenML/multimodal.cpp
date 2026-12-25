@@ -93,11 +93,11 @@ class InstallTest(unittest.TestCase):
                "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
         return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
 
-    def build(self, root, *options, system=None, stubs={}):
+    def build(self, root, *options, system=None, stubs={}, build=BUILD):
         """Run install.sh --only with stand-ins for the sources, the build tools and the build."""
         releases = root / "build-inputs"
         (releases / "tools").mkdir(parents=True, exist_ok=True)
-        (releases / "tools/package_release.sh").write_text(BUILD)
+        (releases / "tools/package_release.sh").write_text(build)
         (releases / "tools/release_linux_deps.sh").write_text('[ "$1" = --list ] && exit 0\n')
         # The name check, which refuses the name "nope".
         (releases / "tools/package_release.py").write_text(
@@ -223,6 +223,34 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertIn("the turbo engine also needs cuDNN 9", result.stderr)
             self.assertFalse((root / "build-inputs/build.log").exists())
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_only_for_cuda_unpacks_the_built_libraries_when_the_computer_has_none(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "lib64").mkdir()
+            (root / "lib64/libcublas.so.12").touch()
+            # A build that writes a CUDA package and its -runtime archive; the program finds no CUDA libraries of its own.
+            build = r"""#!/bin/bash
+stage=$(mktemp -d) libraries=$(mktemp -d)
+mkdir -p "$stage/bin" "$stage/libexec/multimodal/kokoro" "$stage/libexec/multimodal/runtime" "$4"
+printf '#!/bin/sh\n[ "$1" != --check-cuda-runtime ]\n' > "$stage/bin/multimodal"
+printf '#!/bin/sh\n[ -e "${0%%/*}/../runtime/libfake" ] || exit 1\necho "usage: multimodal-server "\n' \
+    > "$stage/libexec/multimodal/kokoro/multimodal-server"
+chmod +x "$stage/bin/multimodal" "$stage/libexec/multimodal/kokoro/multimodal-server"
+touch "$stage/libexec/multimodal/runtime/cuda-libraries.txt"
+echo kokoro > "$stage/libexec/multimodal/runtime/cuda-runners.txt"
+mkdir -p "$libraries/libexec/multimodal/runtime" && touch "$libraries/libexec/multimodal/runtime/libfake"
+tar -czf "$4/multimodal-$1-$2-$3-kokoro.tar.gz" -C "$stage" .
+tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
+"""
+            stubs = {"nvcc": "echo 'release 12.8'", "nvidia-smi": 'echo "GPU 0: stand-in"', "docker": "exit 1"}
+            system = {"ARCH": "x86_64", "CUDA_PATH": str(root)}
+            result = self.build(root, "--only", "kokoro", system=system, stubs=stubs, build=build)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed = Path(os.readlink(root / "prefix/bin/multimodal")).parents[1]
+            self.assertTrue((installed / "libexec/multimodal/runtime/libfake").exists(), result.stderr)
 
     def test_only_names_the_same_images_and_formulae_as_the_build_page(self):
         script, page = INSTALLER.read_text(), (INSTALLER.parent / "docs/build.md").read_text()
