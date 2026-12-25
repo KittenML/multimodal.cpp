@@ -47,15 +47,15 @@ inline std::optional<std::vector<Microphone>> avfoundation_microphones(std::stri
   return found;
 }
 
-// The lines of `ffmpeg -sources`: "* name [what people call it] (none)", the default marked with the star. Nothing when
-// FFmpeg could not list them, as when no sound server runs.
+// The lines of `ffmpeg -sources`: "* name [what people call it]", the default marked with the star, with " (none)" at the
+// end from FFmpeg 5 on. Nothing when FFmpeg could not list them, as when no sound server runs.
 inline std::optional<std::vector<Microphone>> ffmpeg_sources(std::string_view said) {
   std::optional<std::vector<Microphone>> found;
   for (const auto& line : said_lines(said)) {
     if (line.starts_with("Auto-detected sources for ")) found.emplace();
     else if (line.starts_with("Cannot list sources")) return std::nullopt;
     else if (found && (line.starts_with("* ") || line.starts_with("  "))) {
-      const auto open = line.find(" [", 2), close = line.rfind("] (");
+      const auto open = line.find(" [", 2), close = line.rfind(']');
       if (open == std::string::npos || close == std::string::npos || close < open) continue;
       found->push_back({line.substr(2, open - 2), line.substr(open + 2, close - open - 2), line.front() == '*'});
     }
@@ -79,6 +79,26 @@ inline std::optional<std::vector<Microphone>> alsa_microphones(std::string_view 
   for (const auto& source : *sources)
     if (source.mic.starts_with("sysdefault:")) found.push_back({"alsa:" + source.mic, ""});
   return found;
+}
+
+// A microphone's name as Windows gives it: it keeps only the first 31 characters, and `cut` says that it may have.
+struct WaveName {
+  std::string name;
+  bool cut = false;
+};
+
+// Which of `names` --mic means on Windows: a name, its number in the list, the start of a name, or, for a name that
+// Windows cut, the whole name as Windows settings shows it.
+inline std::optional<std::size_t> named_microphone(const std::vector<WaveName>& names, std::string_view mic) {
+  for (std::size_t i = 0; i < names.size(); ++i)
+    if (names[i].name == mic) return i;
+  if (!mic.empty() && mic.size() <= 3 && mic.find_first_not_of("0123456789") == std::string_view::npos)
+    if (const std::size_t number = std::stoul(std::string(mic)); number < names.size()) return number;
+  for (std::size_t i = 0; i < names.size(); ++i)
+    if (names[i].name.starts_with(mic)) return i;
+  for (std::size_t i = 0; i < names.size(); ++i)
+    if (names[i].cut && mic.starts_with(names[i].name)) return i;
+  return std::nullopt;
 }
 
 // The list as --list-mics prints it. `numbers`: --mic takes the number in front of a name as well as the name.

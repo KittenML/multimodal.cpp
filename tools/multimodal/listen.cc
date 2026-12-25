@@ -132,6 +132,8 @@ private:
   std::mutex sending_;
 };
 
+constexpr const char* kChooseMic = "choose one with --mic; see: multimodal listen --list-mics";
+
 #ifdef _WIN32
 std::string wave_error(MMRESULT code) {
   wchar_t text[MAXERRORLENGTH] = {};
@@ -140,33 +142,28 @@ std::string wave_error(MMRESULT code) {
   return {utf8.begin(), utf8.end()};
 }
 
-// The names of the microphones, in the order of their device numbers. Windows keeps only the first 31 characters.
-std::vector<std::string> wave_microphones() {
-  std::vector<std::string> names;
+// The names of the microphones, in the order of their device numbers.
+std::vector<WaveName> wave_microphones() {
+  std::vector<WaveName> names;
   for (UINT device = 0; device < waveInGetNumDevs(); ++device) {
     WAVEINCAPSW caps{};
     const auto found = waveInGetDevCapsW(device, &caps, sizeof caps) == MMSYSERR_NOERROR;
-    std::wstring cut = found ? caps.szPname : L"";
+    std::wstring name = found ? caps.szPname : L"";
+    const bool cut = name.size() >= MAXPNAMELEN - 1;
     // The cut can halve an emoji, which has no UTF-8, or leave a space at the end.
-    while (!cut.empty() && (cut.back() == L' ' || (cut.back() >= 0xd800 && cut.back() <= 0xdbff))) cut.pop_back();
-    const auto name = fs::path(cut).u8string();
-    names.emplace_back(name.begin(), name.end());
+    while (!name.empty() && (name.back() == L' ' || (name.back() >= 0xd800 && name.back() <= 0xdbff))) name.pop_back();
+    const auto utf8 = fs::path(name).u8string();
+    names.push_back({{utf8.begin(), utf8.end()}, cut});
   }
   return names;
 }
 
-// The device number for --mic: the default microphone when it is empty, else the one with that number or whose name
-// starts with it.
+// The device number for --mic: the default microphone when it is empty or "default", else the one it names.
 UINT wave_device(const std::string& mic) {
   const auto names = wave_microphones();
   if (names.empty()) throw CliError(5, "no microphone was found", "connect one, then see: multimodal listen --list-mics");
-  if (mic.empty()) return WAVE_MAPPER;
-  for (UINT device = 0; device < names.size(); ++device)
-    if (names[device] == mic) return device;
-  if (mic.size() <= 3 && mic.find_first_not_of("0123456789") == std::string::npos)  // a number from --list-mics
-    if (const auto number = std::stoul(mic); number < names.size()) return static_cast<UINT>(number);
-  for (UINT device = 0; device < names.size(); ++device)  // a whole name copied from Windows settings is longer
-    if (!names[device].empty() && (names[device].starts_with(mic) || mic.starts_with(names[device]))) return device;
+  if (mic.empty() || mic == "default") return WAVE_MAPPER;
+  if (const auto device = named_microphone(names, mic)) return static_cast<UINT>(*device);
   throw CliError(5, "there is no microphone named '" + mic + "'", "see: multimodal listen --list-mics");
 }
 
@@ -177,21 +174,17 @@ public:
     ready_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     const WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
     const auto opened = waveInOpen(&input_, device, &format, reinterpret_cast<DWORD_PTR>(ready_), 0, CALLBACK_EVENT);
-    if (opened != MMSYSERR_NOERROR) {
-      close();
-      // Windows says no more than MMSYSERR_ERROR when its privacy settings keep the microphone from programs.
-      throw CliError(5, "the microphone could not be opened: " + wave_error(opened),
-                     opened == MMSYSERR_ERROR ? "turn on microphone access, also for desktop apps, in Windows Settings "
-                                                "under Privacy & security, Microphone"
-                                              : "choose one with --mic; see: multimodal listen --list-mics");
-    }
+    // Windows says no more than MMSYSERR_ERROR when its privacy settings keep the microphone from programs.
+    require(opened, opened == MMSYSERR_ERROR ? "turn on microphone access, also for desktop apps, in Windows Settings "
+                                               "under Privacy & security, Microphone"
+                                             : kChooseMic);
     for (std::size_t i = 0; i < kBlocks; ++i) {
       headers_[i].lpData = reinterpret_cast<LPSTR>(samples_[i].data());
       headers_[i].dwBufferLength = static_cast<DWORD>(sizeof samples_[i]);
-      check(waveInPrepareHeader(input_, &headers_[i], sizeof(WAVEHDR)));
-      check(waveInAddBuffer(input_, &headers_[i], sizeof(WAVEHDR)));
+      require(waveInPrepareHeader(input_, &headers_[i], sizeof(WAVEHDR)));
+      require(waveInAddBuffer(input_, &headers_[i], sizeof(WAVEHDR)));
     }
-    check(waveInStart(input_));
+    require(waveInStart(input_));
   }
   ~WaveMicrophone() { close(); }
   WaveMicrophone(const WaveMicrophone&) = delete;
@@ -229,6 +222,14 @@ public:
 private:
   static constexpr std::size_t kBlocks = 50;  // five seconds, should the model be slow to take the sound
 
+  // For the steps that open the microphone and start it.
+  void require(MMRESULT code, const char* hint = kChooseMic) {
+    if (code == MMSYSERR_NOERROR) return;
+    const auto why = wave_error(code);
+    close();
+    throw CliError(5, "the microphone could not be opened: " + why, hint);
+  }
+  // While it records: feed_windows says what became of it.
   void check(MMRESULT code) {
     if (code == MMSYSERR_NOERROR) return;
     const auto why = wave_error(code);
@@ -268,11 +269,14 @@ std::string feed_windows(LiveSocket& socket, WaveMicrophone& microphone, bool st
         if (!std::exchange(heard, true) && status) std::cerr << "listening  Ctrl-C to stop\n";
         if (!socket.send(2, {reinterpret_cast<const char*>(sound.data()), sound.size() * sizeof(float)}))
           return "";  // the runner ended the session, and says why
-      } else if (!stopping && std::chrono::steady_clock::now() - last > std::chrono::seconds(10)) {
+        // Only a microphone that has just handed over sound is stopped: where the Windows audio engine is stuck,
+        // waveInStop never returns.
+        if (interrupted() && !std::exchange(stopping, true)) microphone.stop();
+      } else if (!stopping &&
+                 std::chrono::steady_clock::now() - last > std::chrono::seconds(interrupted() ? 1 : 10)) {
         why = "it gave no sound";
         break;
       }
-      if (interrupted() && !std::exchange(stopping, true)) microphone.stop();
     }
   } catch (const std::runtime_error& error) {  // unplugged, or the Windows audio service stopped
     why = error.what();
@@ -407,7 +411,7 @@ struct Words {
 void list_microphones() {
   std::vector<Microphone> found;
 #ifdef _WIN32
-  for (const auto& name : wave_microphones()) found.push_back({std::to_string(found.size()), name});
+  for (const auto& microphone : wave_microphones()) found.push_back({std::to_string(found.size()), microphone.name});
   constexpr bool numbers = true;
 #else
   require_ffmpeg();
@@ -489,7 +493,7 @@ void listen_to_microphone(int port, const json& session, const std::string& mic,
   fs::remove(log, ignored);
   if (!failed.empty()) throw CliError(5, failed, hint);
   if (!broken.empty())
-    throw CliError(5, "the microphone did not work: " + broken, "choose one with --mic; see: multimodal listen --list-mics");
+    throw CliError(5, "the microphone did not work: " + broken, kChooseMic);
   if (!done && !interrupted() && std::cout)
     throw CliError(5, "the model stopped listening", "run it again with -v to see why");
 }

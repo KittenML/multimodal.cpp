@@ -43,7 +43,21 @@ int main() {
          "Microphones, for --mic NAME:\n"
          "  alsa_input.pci-0000_00_1f.3.analog-stereo  Built-in Audio Analog Stereo  (default)\n"
          "  alsa_input.usb-Mic-00.mono-fallback  USB [Desk] Mono\n");
-  assert(!pulse_microphones("Auto-detected sources for pulse:\nCannot list sources: Generic error in an external library\n"));
+  assert(!pulse_microphones(
+      "Auto-detected sources for pulse:\nCannot list sources: Generic error in an external library\n"));
+
+  // FFmpeg 4.4, as on Ubuntu 22.04, ends a line after the description, and its complaint has a full stop.
+  const auto older = pulse_microphones(
+      "Auto-detected sources for pulse:\n"
+      "  alsa_output.pci-0000_00_1f.3.analog-stereo.monitor [Monitor of Built-in Audio Analog Stereo]\n"
+      "* alsa_input.pci-0000_00_1f.3.analog-stereo [Built-in Audio Analog Stereo]\n");
+  assert(older && microphone_list(*older, false) ==
+                      "Microphones, for --mic NAME:\n"
+                      "  alsa_input.pci-0000_00_1f.3.analog-stereo  Built-in Audio Analog Stereo  (default)\n");
+  assert(!pulse_microphones("Auto-detected sources for pulse:\nCannot list sources.\n"));
+  const auto older_alsa =
+      alsa_microphones("Auto-detected sources for alsa:\n  sysdefault:CARD=PCH [Default Audio Device]\n");
+  assert(older_alsa && older_alsa->size() == 1);
 
   // ALSA: one line for each card.
   const auto alsa = alsa_microphones(
@@ -61,4 +75,15 @@ int main() {
       "Auto-detected sources for alsa:\n"
       "  null [Discard all samples (playback) or generate zero samples (capture)] (none)\n");
   assert(no_card && no_card->empty());
+
+  // --mic on Windows. A short name is not meant by a longer one that starts with it; a cut name is.
+  const std::vector<WaveName> windows{{"Line In", false}, {"CABLE Output (VB-Audio Virtual", true}};
+  assert(named_microphone(windows, "Line In") == 0u);
+  assert(named_microphone(windows, "Line") == 0u);
+  assert(!named_microphone(windows, "Line In 2"));
+  assert(named_microphone(windows, "CABLE") == 1u);
+  assert(named_microphone(windows, "CABLE Output (VB-Audio Virtual Cable)") == 1u);
+  assert(named_microphone(windows, "1") == 1u);
+  assert(!named_microphone(windows, "2"));
+  assert(named_microphone({{"Line In", false}, {"Line In 2", false}}, "Line In 2") == 1u);
 }
