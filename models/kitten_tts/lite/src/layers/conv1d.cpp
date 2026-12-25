@@ -118,7 +118,6 @@ static std::atomic<bool> g_conv1d_tiny_hint{false};
 void kitten_conv1d_set_tiny_hint(bool tiny)
 {
     g_conv1d_tiny_hint.store(tiny);
-    kt_x86_isa_set_tiny(tiny);  // x86_64: the int8 weights packed from now on use the AVX-512 + VNNI kernels when the CPU has them
 }
 static std::atomic<bool> g_conv1d_extreme_hint{false};
 void kitten_conv1d_set_extreme_memory_hint(bool extreme) { g_conv1d_extreme_hint.store(extreme); }
