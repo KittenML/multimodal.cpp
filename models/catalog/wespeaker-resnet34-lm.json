@@ -36,6 +36,11 @@
       "type": "bool",
       "default": false,
       "server": "control.similarity"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
     }
   },
   "outputs": {
@@ -157,7 +162,7 @@
     "speaker_embedding": "now",
     "speaker_similarity": "now",
     "batch": "now",
-    "voice_activity_detection": "planned",
+    "voice_activity_detection": "now",
     "speaker_diarization": "planned"
   }
 }

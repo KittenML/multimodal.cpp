@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 
 from check_glibc_floor import check_glibc_floor
+from check_windows_dlls import check_windows_dlls
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
@@ -99,6 +100,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "metal":
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+    # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
+    patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     flags = [expand(flag, variables) for flag in profile]
     if not shutil.which("g++-14", path=env.get("PATH")):
         # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
@@ -945,6 +948,8 @@ def package(args):
         if args.glibc_floor:
             count = check_glibc_floor(stage, args.glibc_floor)
             print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
+        if os.name == "nt":
+            print(f"  windows        {check_windows_dlls(stage)} programs and DLLs need nothing that Windows lacks", flush=True)
         basename = archive_basename(args.version, key, runners, args.kitten, args.only)
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
