@@ -979,6 +979,12 @@ bool speaker_model(const vc::Host& host, const std::string& id) {
   });
 }
 
+// A FLAC stream of 16-bit samples: its STREAMINFO block comes first and gives the sample size.
+bool flac16(std::string_view d) {
+  return d.size() > 21 && d.substr(0, 4) == "fLaC" && !(d[4] & 0x7f) &&
+         (((uint8_t(d[20]) & 1) << 4) | (uint8_t(d[21]) >> 4)) == 15;  // one less than the bits
+}
+
 // A 16 kHz WAV of at most two minutes or so: read in milliseconds, without ffmpeg.
 bool quick_wav(std::string_view d) {
   return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(8, 8) == "WAVEfmt " &&
@@ -1210,10 +1216,11 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
     if (vc::Error e = need_detector(srv_.opt, p)) return e;
     if (speaker_) {
       // WeSpeaker's --vad: the model hears the stretches with speech, joined, and takes their times as a control. Its
-      // publisher hands Silero the samples as torchaudio loads them: the 16-bit values of a 16-bit WAV (torchaudio 2.8
-      // and older), values in [-1, 1] otherwise.
+      // publisher hands Silero the samples as torchaudio 2.8 and older load them: the 16-bit values of a 16-bit WAV or
+      // FLAC, which finds more of a quiet voice, and values in [-1, 1] otherwise.
       json speech = json::array();
-      for (const auto& [from, to] : p->detector->timestamps(*pcm, pcm16 ? 32768.f : 1.f)) speech.push_back({from, to});
+      const float gain = pcm16 || flac16(file.data) ? 32768.f : 1.f;
+      for (const auto& [from, to] : p->detector->timestamps(*pcm, gain)) speech.push_back({from, to});
       if (speech.empty())
         return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no speech found in the recording", "file");
       p->control["speech"] = std::move(speech);

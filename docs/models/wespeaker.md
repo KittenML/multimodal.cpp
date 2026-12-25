@@ -37,7 +37,7 @@ A recording needs at least 105 milliseconds of audio and takes at most 10 minute
 
 ### Leave out silence
 
-With `vad`, Silero VAD finds the speech, and the speech alone, joined together, gives the embedding. This is the publisher's `--vad`. A recording with no speech is refused.
+With `vad`, Silero VAD finds the speech, and the speech alone, joined together, gives the embedding. This is the publisher's `--vad`, as it runs with torchaudio 2.8 and older: a 16-bit WAV or FLAC file reaches the detector as 16-bit values, which counts more of a quiet voice as speech. A recording with no speech is refused.
 
 ```sh
 multimodal run wespeaker-resnet34-lm speech.wav --set vad=true
