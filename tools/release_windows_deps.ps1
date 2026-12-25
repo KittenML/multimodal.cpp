@@ -70,7 +70,7 @@ $data = Get-ChildItem $extracted -Filter espeak-ng-data -Directory -Recurse | Se
 if (!$dll -or !$data -or !(Test-Path "$($data.FullName)/phontab")) { throw 'eSpeak NG library or data is missing from the MSI.' }
 $license = New-Item -ItemType Directory -Force "$espeak/share/licenses/espeak-ng"
 Get-ChildItem $dll.DirectoryName -Filter *.dll | Copy-Item -Destination $espeak
-Copy-Item $data.FullName $espeak -Recurse
+Copy-Item $data.FullName $espeak -Recurse -Force
 foreach ($notice in 'COPYING', 'COPYING.APACHE', 'COPYING.BSD2', 'COPYING.UCD') {
   curl.exe --fail --silent --show-error --retry 3 --location `
     "https://raw.githubusercontent.com/espeak-ng/espeak-ng/1.52.0/$notice" --output "$license/$notice"
