@@ -288,7 +288,8 @@ def prepare_runtimes(cache, stage, run, env, log, toolchain, with_espeak=True):
         raise ValueError(f"the NDK at {ndk} has no arm64 libomp.so")
     shutil.copy2(openmp[-1], common)
     licenses = stage / "share" / "licenses"
-    for component in (ffmpeg, espeak) if with_espeak else (ffmpeg,):
+    # The dependencies are OpenSSL, libpng and ICU, linked statically into the binaries: their notices ship too.
+    for component in (cache / "deps", ffmpeg, espeak) if with_espeak else (cache / "deps", ffmpeg):
         shutil.copytree(component / "share" / "licenses", licenses, dirs_exist_ok=True)
     llvm_notice = licenses / "llvm"
     llvm_notice.mkdir(parents=True, exist_ok=True)
