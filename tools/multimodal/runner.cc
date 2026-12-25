@@ -795,9 +795,11 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
 #endif
     // OpenMP threads spin while they wait for each other. GCC's default spins so long that one busy logical CPU made
     // a transcription several times slower, so CPU runners get a short spin unless the user chose a wait setting.
+#if defined(__linux__) && !defined(__ANDROID__)
     if (options.backend == "cpu" && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
         launch_options.environment.emplace("GOMP_SPINCOUNT", "1000");
     }
+#endif
     launch_options.environment["ED_LTX_STUCK_EXIT"] = std::to_string(runner_stuck_exit);
     if (runner == "gguf-asr" && options.backend == "cuda") {
         launch_options.environment["GGML_CUDA_MMQ_PREC"] = "q8";

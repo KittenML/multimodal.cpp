@@ -46,7 +46,7 @@
         "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
         "dtype": "bf16",
         "quant": "none",
-        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores:8"}}}
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     },
     "q8_0": {
@@ -64,7 +64,7 @@
         "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
         "dtype": "q8_0",
         "quant": "q8_0",
-        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores:8"}}}
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     },
     "q4_k": {
@@ -82,7 +82,7 @@
         "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
         "dtype": "q4_k",
         "quant": "q4_k",
-        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores:8"}}}
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     }
   },
