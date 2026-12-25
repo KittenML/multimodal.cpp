@@ -106,7 +106,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein, Z-Image Turbo and Qwen Image 2.1 Turbo (Linux x86-64 and macOS packages only) |
-| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
+| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux, Windows and Android packages only) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64, and Windows CUDA |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
@@ -154,6 +154,8 @@ export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PAT
 export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
+
+Homebrew libraries are built for the macOS they are installed on, so the package you build needs that macOS version or later. Released packages are built on macOS 15 and need macOS 15 or later.
 
 ## Windows
 

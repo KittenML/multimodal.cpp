@@ -269,8 +269,6 @@ GAPS = {
     ("windows-x64-cpu", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q2_k"),
 
-    ("windows-x64-cpu", "indic-conformer-nemo-hi", "f32"),
-
     ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
@@ -357,8 +355,6 @@ GAPS = {
     ("windows-x64-cuda", "flux-2-klein-4b", "q4_0"),
     ("windows-x64-cuda", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cuda", "flux-2-klein-4b", "q2_k"),
-
-    ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
 
     ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
     ("windows-x64-cuda", "moonshine-streaming-medium", "bf16"),
