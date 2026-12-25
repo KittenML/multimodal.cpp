@@ -1415,22 +1415,14 @@ cudaError_t wide_unavailable() {
     return cudaErrorInvalidConfiguration;
 }
 
-// Cluster launch support (cudaDevAttrClusterLaunch), once per device.
+// Cluster launch support (device_caps().clusters: the GPU's, and this build's kernels for it).
 bool wide_cluster_ok(int dev) {
 #if defined(KT2N_PORTABLE)
     // Portable builds compile the cluster code (DSMEM loads, cluster barrier) out: never launch the cluster kernel.
     (void)dev;
     return false;
 #endif
-    static int ok[64] = {};  // 0 unknown, 1 yes, -1 no (a benign race: every writer stores the same value)
-    if (dev < 0 || dev >= 64) return false;
-    if (!ok[dev]) {
-        int v = 0;
-        const bool yes = cudaDeviceGetAttribute(&v, cudaDevAttrClusterLaunch, dev) == cudaSuccess && v != 0;
-        if (!yes) (void)cudaGetLastError();
-        ok[dev] = yes ? 1 : -1;
-    }
-    return ok[dev] > 0;
+    return kt2n::cuda::device_caps(dev).clusters;
 }
 
 template <int WK, int CPW, int ACC, int H, int NT, int WN, int MT, int EPI, int MINB, bool ONEBUF>
