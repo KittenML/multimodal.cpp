@@ -826,6 +826,7 @@
       },
       "kyutai": {
         "models": ["kyutai"],
+        "iphone": false,
         "sdk": [
           ["git", "init", "-q", "${downloads}/sentencepiece"],
           ["git", "-C", "${downloads}/sentencepiece", "fetch", "--depth", "1", "https://github.com/google/sentencepiece.git", "31646a467d2051eb904e0b45de3a73e91fe1c1e3"],

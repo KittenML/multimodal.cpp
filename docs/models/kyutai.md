@@ -72,6 +72,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 ## Precision and memory
 
 The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length. On a Galaxy S25 with 12 GB, one sentence peaks at about 3.8 GB and takes two to
-three times as long to generate as to play, so streamed playback pauses. Phones with less than 12 GB have not been run. On an Apple M6 Mac it also peaks at about 3.8 GB, and generates faster than it plays.
+three times as long to generate as to play, so streamed playback pauses. Phones with less than 12 GB have not been run. On an Apple M6 Mac with 16 GB it also peaks at about 3.8 GB resident, with a footprint of about 0.4 GB (the mapped weights are not counted), and generates faster than it plays.
 
 [Build from source](../build.md#development-builds).
