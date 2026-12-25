@@ -71,7 +71,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
-          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -120,7 +120,7 @@
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
-      "default_on": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
         "Qwen-Image-2.1-Turbo-GGUF/bf16/transformer.gguf",
@@ -143,7 +143,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
-          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -215,7 +215,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
-          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -263,6 +263,7 @@
     },
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_default_platforms": ["darwin-arm64"],
       "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
@@ -287,7 +288,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
-          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -358,7 +359,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
-          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false}},
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {

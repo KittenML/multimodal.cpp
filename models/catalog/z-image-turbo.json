@@ -299,6 +299,7 @@
       "default_on": [
         "metal"
       ],
+      "cpu_default_platforms": ["darwin-arm64"],
       "cpu_platforms": ["linux-x86_64", "darwin-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [

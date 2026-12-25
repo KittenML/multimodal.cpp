@@ -2,7 +2,8 @@
 
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image and editing with several reference images.
 
-It is offered on x86-64 Linux (NVIDIA, AMD or CPU); Arm, macOS, Windows and Android are not verified.
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU) and on Macs with Apple silicon (Metal or CPU); Arm Linux, Windows
+and Android are not verified.
 
 ## Run it
 
@@ -18,6 +19,11 @@ The HTTP examples use `jq` to extract PNGs.
 On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory; `q8_0` takes less.
 
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB, for about 0.4 s more per image on an NVIDIA L4.
+
+On an Apple M6 Mac with 16 GB, Metal runs `bf16`, the default, `q8_0` and `q4_k`: a 1024x1024 picture takes about 22,
+19 and 19 seconds with a running server, and 34, 28 and 25 seconds with `multimodal run`. On the CPU (`--device cpu`)
+a 512x512 picture takes about 19 minutes in `bf16`, the default there, and about 2 minutes in `q8_0` or `q4_k`: pick one
+of those on the CPU with `flux2:q8_0`.
 
 ### Text to image
 
