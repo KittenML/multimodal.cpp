@@ -19,7 +19,7 @@ STUBS = {
     "gh": "exit 1",
     "uname": 'case "$1" in -m) echo "${ARCH:-aarch64}" ;; -o) echo GNU/Linux ;; *) echo "${SYSTEM:-Linux}" ;; esac',
     "getconf": 'echo "glibc ${GLIBC:-2.39}"',
-    "nvidia-smi": 'echo "GPU 0: stand-in"',
+    "nvidia-smi": 'case "$*" in *compute_cap*) echo "${CAPS:-8.6}" ;; *) echo "GPU 0: stand-in" ;; esac',
     "curl": """
 for arg; do
     if [ "${previous:-}" = -o ]; then out=$arg; fi
@@ -50,8 +50,10 @@ BUILD_STUBS = {
     *' rev-parse '*) echo 1234abcd ;;
     *' fetch '*) echo "$*" >> "$RELEASES/fetch.log" ;;
 esac""",
-    "apt-get": "exit 0",
-    "dpkg-query": "echo 'install ok installed'",
+    "apt-get": 'echo "$*" >> "$RELEASES/apt.log"',
+    "sudo": 'exec "$@"',
+    "dpkg-query": """case "$*" in *"${MISSING:-none}"*) exit 1 ;; esac
+echo 'install ok installed'""",
     "cmake": "echo 'cmake version 3.30.0'",
     "df": "printf 'header\\nx 0 0 %s 0%% /\\n' $((${FREE_GB:-100} * 1048576))",
     "sw_vers": "echo 15.1",
@@ -93,12 +95,13 @@ class InstallTest(unittest.TestCase):
                "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
         return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
 
-    def build(self, root, *options, system=None, stubs={}, build=BUILD):
+    def build(self, root, *options, system=None, stubs={}, build=BUILD, script=INSTALLER):
         """Run install.sh --only with stand-ins for the sources, the build tools and the build."""
         releases = root / "build-inputs"
         (releases / "tools").mkdir(parents=True, exist_ok=True)
         (releases / "tools/package_release.sh").write_text(build)
-        (releases / "tools/release_linux_deps.sh").write_text('[ "$1" = --list ] && exit 0\n')
+        (releases / "tools/release_linux_deps.sh").write_text(
+            '[ "$1" = --list ] && printf "build-essential\\nzlib1g-dev\\n" && exit 0\necho ran >> "$RELEASES/deps.log"\n')
         # The name check, which refuses the name "nope".
         (releases / "tools/package_release.py").write_text(
             'import sys\nnames = sys.argv[sys.argv.index("--only") + 1]\n'
@@ -108,9 +111,15 @@ class InstallTest(unittest.TestCase):
             stub = root / "stubs" / name
             stub.write_text(f"#!/bin/sh\n{body}\n")
             stub.chmod(0o755)
+        # What the script reads of the computer: its release, and its GPUs on the PCI bus and at the AMD driver.
+        fake = root / "system"
+        if not (fake / "etc/os-release").exists():
+            (fake / "etc").mkdir(parents=True, exist_ok=True)
+            (fake / "etc/os-release").write_text("ID=ubuntu\nVERSION_ID=24.04\nUBUNTU_CODENAME=noble\n")
         env = {"HOME": str(root), "MULTIMODAL_PREFIX": str(root / "prefix"), "RELEASES": str(releases),
-               "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
-        return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
+               "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root),
+               "MULTIMODAL_SYSTEM_ROOT": str(fake), **(system or {})}
+        return subprocess.run(["sh", str(script), *options], env=env, capture_output=True, text=True, timeout=60)
 
     @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
     def test_only_builds_the_named_engine_and_installs_it(self):
@@ -183,7 +192,7 @@ class InstallTest(unittest.TestCase):
             if Path("/proc/meminfo").exists():
                 result = self.build(root, "--only", "kokoro", system={"FREE_GB": "3"})
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("needs about 10 GB free", result.stderr)
+                self.assertIn("needs about 11 GB free", result.stderr)
             result = self.build(root, "--only", "nope", system={"SYSTEM": "Darwin", "ARCH": "arm64"})
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("error: unknown runner or model nope", result.stderr)
@@ -200,6 +209,9 @@ class InstallTest(unittest.TestCase):
             (root / "stubs/docker").write_text("#!/bin/sh\nexit 1\n")  # installed, not usable by this user
             (root / "stubs/docker").chmod(0o755)
             none = {"ARCH": "x86_64", "CUDA_PATH": str(root), "ROCM_PATH": str(root)}
+            node = root / "system/sys/class/kfd/kfd/topology/nodes/1"
+            node.mkdir(parents=True)
+            (node / "properties").write_text("gfx_target_version 110000\n")  # an AMD GPU the ROCm build covers
             for options, wanted in (([], "the CUDA 12.8 toolkit"), (["--backend", "rocm"], "ROCm 7.2")):
                 (root / "stubs/nvcc").write_text("#!/bin/sh\necho 'release 11.8'\n")
                 (root / "stubs/nvcc").chmod(0o755)
@@ -214,8 +226,6 @@ class InstallTest(unittest.TestCase):
             if any(Path(f"/usr/include/{sub}cudnn.h").exists() for sub in ("", "x86_64-linux-gnu/")):
                 return
             (root / "stubs/nvcc").write_text("#!/bin/sh\necho 'release 12.8'\n")
-            (root / "stubs/nvidia-smi").write_text("#!/bin/sh\necho 8.6\n")
-            (root / "stubs/nvidia-smi").chmod(0o755)
             (root / "lib64").mkdir()
             (root / "lib64/libcublas.so.12").touch()
             for names in ("turbo", "kokoro,turbo"):
@@ -245,12 +255,163 @@ mkdir -p "$libraries/libexec/multimodal/runtime" && touch "$libraries/libexec/mu
 tar -czf "$4/multimodal-$1-$2-$3-kokoro.tar.gz" -C "$stage" .
 tar -czf "$4/multimodal-$1-$2-$3-kokoro-runtime.tar.gz" -C "$libraries" .
 """
-            stubs = {"nvcc": "echo 'release 12.8'", "nvidia-smi": 'echo "GPU 0: stand-in"', "docker": "exit 1"}
+            stubs = {"nvcc": "echo 'release 12.8'", "docker": "exit 1"}
             system = {"ARCH": "x86_64", "CUDA_PATH": str(root)}
             result = self.build(root, "--only", "kokoro", system=system, stubs=stubs, build=build)
             self.assertEqual(result.returncode, 0, result.stderr)
             installed = Path(os.readlink(root / "prefix/bin/multimodal")).parents[1]
             self.assertTrue((installed / "libexec/multimodal/runtime/libfake").exists(), result.stderr)
+
+    @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
+    def test_only_installs_just_the_missing_packages_and_leaves_the_rest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.build(root, "--only", "kokoro", system={"MISSING": "zlib1g-dev"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("apt-get install", result.stderr)
+            calls = (root / "build-inputs/apt.log").read_text().splitlines()
+            self.assertIn("install -y --no-install-recommends --no-upgrade --no-remove zlib1g-dev", calls)
+            self.assertFalse((root / "build-inputs/deps.log").exists())  # the build images' script never ran
+            # The folder of the install is named for the package, not for the last apt package.
+            self.assertIn("/releases/main-1234abcd-linux-arm64-cpu.", os.readlink(root / "prefix/bin/multimodal"))
+
+    @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
+    def test_only_takes_a_newer_cmake_into_its_folder_when_the_system_has_an_old_one(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "build-inputs").mkdir()
+            program = b"#!/bin/sh\necho 'cmake version 3.31.6'\n"
+            with tarfile.open(root / "build-inputs/cmake-3.31.6-linux-aarch64.tar.gz", "w:gz") as tar:
+                member = tarfile.TarInfo("cmake-3.31.6-linux-aarch64/bin/cmake")
+                member.size, member.mode = len(program), 0o755
+                tar.addfile(member, io.BytesIO(program))
+            old = {"cmake": "echo 'cmake version 3.25.1'"}
+            result = self.build(root, "--only", "kokoro", stubs=old)
+            self.assertEqual(result.returncode, 3, result.stderr)  # not the file of the pinned checksum
+            self.assertIn("could not install CMake", result.stderr)
+            result = self.build(root, "--only", "kokoro", stubs={**old, "sha256sum": "exit 0"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("CMake 3.31.6 into", result.stderr)
+
+    def test_only_takes_names_as_one_list(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for options in (["--only", "kokoro,", "whisper"], ["--only", "kokoro", "--only", "--kitten"]):
+                result = self.build(root, *options)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("with commas", result.stderr)
+            result = self.build(root, "--only", "kokoro", "feat/x;y")
+            self.assertIn("invalid release tag", result.stderr)
+            if Path("/proc/meminfo").exists():
+                result = self.build(root, "--only", "kokoro", "--only", "whisper")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--only kokoro,whisper ", (root / "build-inputs/build.log").read_text())
+
+    def test_only_keeps_to_releases_that_can_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            release = root / "system/etc/os-release"
+            release.parent.mkdir(parents=True)
+            for text in ("ID=ubuntu\nVERSION_ID=22.04\n", "ID=debian\nVERSION_ID=11\n",
+                         "ID=linuxmint\nVERSION_ID=21.3\nUBUNTU_CODENAME=jammy\n"):
+                release.write_text(text)
+                result = self.build(root, "--only", "kokoro")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Ubuntu 24.04 or newer, or Debian 12", result.stderr)
+            self.assertFalse((root / "build-inputs/build.log").exists())
+
+    @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
+    def test_only_leaves_a_folder_it_did_not_make(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            theirs = root / "work/source/notes.txt"
+            theirs.parent.mkdir(parents=True)
+            theirs.write_text("mine")
+            result = self.build(root, "--only", "kokoro", system={"MULTIMODAL_BUILD_DIR": str(root / "work")})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("this installer did not put there", result.stderr)
+            self.assertEqual(theirs.read_text(), "mine")
+            self.assertFalse((root / "build-inputs/fetch.log").exists())
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_only_stops_for_a_gpu_that_cannot_be_used(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            x86 = {"ARCH": "x86_64"}
+            result = self.build(root, "--only", "kokoro", system={**x86, "CAPS": "7.0"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("compute capability 7.5 (Turing); this computer has 70", result.stderr)
+
+            # An NVIDIA GPU on the bus and a driver that does not answer: not a silent CPU build.
+            device = root / "system/sys/bus/pci/devices/0000:01:00.0"
+            device.mkdir(parents=True)
+            (device / "vendor").write_text("0x10de\n")
+            (device / "class").write_text("0x030200\n")
+            broken = {"nvidia-smi": "echo 'NVIDIA-SMI has failed'; exit 9"}
+            result = self.build(root, "--only", "kokoro", system=x86, stubs=broken)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("driver does not answer", result.stderr)
+            self.assertFalse((root / "build-inputs/build.log").exists())
+
+            # An integrated AMD GPU the ROCm build does not cover: the CPU package, with a word about it.
+            (device / "vendor").write_text("0x1002\n")
+            node = root / "system/sys/class/kfd/kfd/topology/nodes/1"
+            node.mkdir(parents=True)
+            (node / "properties").write_text("gfx_target_version 100306\n")
+            (root / "system/dev").mkdir()
+            (root / "system/dev/kfd").touch()
+            result = self.build(root, "--only", "kokoro", "--backend", "rocm", system=x86, stubs=broken)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("does not cover the AMD GPU here (gfx1036)", result.stderr)
+            result = self.build(root, "--only", "kokoro", system=x86, stubs=broken)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("does not cover this AMD GPU (gfx1036): building for the CPU", result.stderr)
+            self.assertIn("linux-x64 cpu ", (root / "build-inputs/build.log").read_text())
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_only_for_cuda_needs_a_toolkit_of_12_8_or_later(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "lib64").mkdir()
+            (root / "lib64/libcublas.so.12").touch()
+            system = {"ARCH": "x86_64", "CUDA_PATH": str(root)}
+            for version, code in (("12.4", 2), ("12.8", 0), ("12.9", 0)):
+                stubs = {"nvcc": f"echo 'Cuda compilation tools, release {version}, V{version}.0'", "docker": "exit 1"}
+                result = self.build(root, "--only", "kokoro", system=system, stubs=stubs)
+                self.assertEqual(result.returncode, code, (version, result.stderr))
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_only_counts_dockers_own_disk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            images = root / "docker-images"
+            images.mkdir()
+            stubs = {"docker": f'case "$1 $2" in "info -f") echo {images} ;; "image inspect") exit 1 ;; esac',
+                     "df": f"""for last; do :; done
+case $last in
+    {images}) printf 'header\\nd 0 0 %s 0%% /images\\n' $((5 * 1048576)) ;;
+    *) printf 'header\\nx 0 0 %s 0%% /\\n' $((500 * 1048576)) ;;
+esac"""}
+            result = self.build(root, "--only", "kokoro", system={"ARCH": "x86_64"}, stubs=stubs)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(f"needs about 25 GB free in {images}, which has 5 GB", result.stderr)
+
+    @unittest.skipUnless(Path("/proc/meminfo").exists(), "the Linux branch reads the real memory size")
+    def test_a_download_cut_short_runs_nothing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lines = INSTALLER.read_text().splitlines(keepends=True)
+            self.assertEqual(lines[-1], 'main "$@"\n')
+            cut = root / "cut.sh"
+            cuts = sorted({len(lines) - 1, len(lines) - 2, *range(5, len(lines), 9)})
+            for end in cuts:
+                cut.write_text("".join(lines[:end]))
+                self.build(root, "--only", "kokoro", script=cut)
+                self.assertFalse((root / "build-inputs/fetch.log").exists(), end)
+                self.assertFalse((root / "prefix").exists(), end)
 
     def test_only_names_the_same_images_and_formulae_as_the_build_page(self):
         script, page = INSTALLER.read_text(), (INSTALLER.parent / "docs/build.md").read_text()

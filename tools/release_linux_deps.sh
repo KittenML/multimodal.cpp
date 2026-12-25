@@ -12,7 +12,9 @@ packages=(
 )
 # --list prints the packages of a CPU build and changes nothing: install.sh says what it will install.
 if [[ ${1:-} == --list ]]; then
-  if [[ $(uname -m) == aarch64 ]] && ! command -v g++-14 >/dev/null; then packages+=(gcc-14 g++-14); fi
+  # Debian 12 and Raspberry Pi OS 12 have no GCC 14 package.
+  if [[ $(uname -m) == aarch64 ]] && ! command -v g++-14 >/dev/null &&
+    ! grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then packages+=(gcc-14 g++-14); fi
   printf '%s\n' "${packages[@]}"
   exit
 fi

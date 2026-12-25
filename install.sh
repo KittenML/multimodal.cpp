@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 
+# All of it is in main, called on the last line, so that a download cut short does nothing.
+main() {
+
 repo=KittenML/multimodal.cpp
 prefix=${MULTIMODAL_PREFIX:-"$HOME/.local"}
 tag=
@@ -19,6 +22,77 @@ stage() {
     if [ -t 2 ]; then printf '%-12s %s\n' "$1" "$2" >&2; fi
 }
 
+say() { printf '%-12s %s\n' "$1" "$2" >&2; }
+
+# --only builds code for the GPUs in this computer, so it looks closer than the download does.
+# MULTIMODAL_SYSTEM_ROOT stands in for / in the tests.
+system_root=${MULTIMODAL_SYSTEM_ROOT:-}
+
+# A display device of this PCI vendor is in the computer, with or without a driver.
+pci_gpu() {
+    for device in "$system_root"/sys/bus/pci/devices/*; do
+        [ "$(cat "$device/vendor" 2>/dev/null)" = "$1" ] || continue
+        case $(cat "$device/class" 2>/dev/null) in 0x03*) return 0 ;; esac
+    done
+    return 1
+}
+
+# The compute capability of each NVIDIA GPU the driver lists: 8.6 is written 86.
+nvidia_caps() {
+    nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null </dev/null | tr -d '. \r' |
+        grep -E '^[0-9]+$' | sort -u
+}
+
+# The ROCm name of each AMD GPU the compute driver lists: gfx_target_version 110000 is gfx1100.
+amd_targets() {
+    for version in $(awk '$1 == "gfx_target_version" && $2 > 0 { print $2 }' \
+            "$system_root"/sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null | sort -u); do
+        printf 'gfx%d%x%x\n' $((version / 10000)) $((version / 100 % 100)) $((version % 100))
+    done
+}
+
+# The AMD GPUs of the release's ROCm packages.
+rocm_covers() {
+    case "$1" in gfx1030|gfx110[0-2]|gfx115[01]|gfx120[01]|gfx942|gfx950) return 0 ;; esac
+    return 1
+}
+
+# Sets $backend for --only, and stops rather than build GPU code that cannot run here or drop a GPU without a word.
+only_backend() {
+    case "$backend" in
+        cpu) return 0 ;;
+        '')
+            if [ -n "$(nvidia_caps)" ]; then
+                backend=cuda
+            elif pci_gpu 0x10de; then
+                die 'this computer has an NVIDIA GPU whose driver does not answer' \
+                    'make nvidia-smi list it (install or repair the driver), or add --backend cpu' 2
+            elif [ -e "$system_root/dev/kfd" ] && [ -n "$(amd_targets)" ]; then
+                backend=rocm
+            else
+                backend=cpu
+                ! pci_gpu 0x1002 || say note 'the AMD GPU here has no compute driver (/dev/kfd): building for the CPU'
+                return 0
+            fi ;;
+    esac
+    if [ "$backend" = cuda ] && [ -z "${CUDAARCHS:-}" ]; then
+        caps=$(nvidia_caps)
+        [ -n "$caps" ] || die 'nvidia-smi finds no NVIDIA GPU' 'install the NVIDIA driver, or add --backend cpu' 2
+        for cap in $caps; do [ "$cap" -lt 75 ] || return 0; done
+        die "the CUDA build starts at compute capability 7.5 (Turing); this computer has $(echo $caps | sed 's/\([0-9]\) /\1, /g')" \
+            'add --backend cpu' 2
+    elif [ "$backend" = rocm ] && [ -z "${HIPARCHS:-}" ]; then
+        targets=$(amd_targets)
+        for target in $targets; do ! rocm_covers "$target" || return 0; done
+        [ -n "$targets" ] ||
+            die 'the AMD compute driver lists no GPU' 'install the amdgpu driver, or add --backend cpu' 2
+        # An integrated GPU is the usual case: build for the CPU unless ROCm was asked for.
+        [ -z "$requested" ] || die "the ROCm build does not cover the AMD GPU here ($(echo $targets))" 'add --backend cpu' 2
+        say note "the ROCm build does not cover this AMD GPU ($(echo $targets)): building for the CPU"
+        backend=cpu
+    fi
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --backend)
@@ -29,7 +103,10 @@ while [ "$#" -gt 0 ]; do
         --kitten) variant=-kitten ;;
         --only)
             [ -n "${2:-}" ] || die 'expected engine or model names after --only' "$usage"
-            only=$2
+            case "$2" in
+                -*|,*|*,) die "write the names as one list with commas, not '$2'" '--only kokoro,whisper' ;;
+            esac
+            only=${only:+$only,}$2
             shift ;;
         -h|--help) printf '%s\n' "$usage"; exit 0 ;;
         -*) die "unknown argument '$1'" "$usage" ;;
@@ -52,7 +129,9 @@ case "$system:$arch" in
         grep -Eq '^[[:space:]]*flags[[:space:]]*:.*[[:space:]]avx2([[:space:]]|$)' /proc/cpuinfo 2>/dev/null ||
             die 'this CPU has no AVX2' 'use an AVX2-capable x86-64 machine or the ARM64 package on ARM64 hardware' 2
         platform=linux-x64
-        if [ -z "$backend" ]; then
+        if [ -n "$only" ]; then
+            only_backend
+        elif [ -z "$backend" ]; then
             if devices=$(nvidia-smi -L 2>/dev/null) && printf '%s\n' "$devices" | grep -q '^GPU [0-9]'; then
                 backend=cuda
             elif [ -c /dev/kfd ] && grep -Fsxq 0x1002 /sys/class/drm/card[0-9]*/device/vendor 2>/dev/null; then
@@ -81,6 +160,8 @@ case "$system:$arch" in
         [ "${backend:-cpu}" = cpu ] || die "Linux ARM64 has no $backend archive" 'pass --backend cpu' 2
         platform=linux-arm64
         backend=cpu
+        [ -z "$only" ] || ! pci_gpu 0x10de ||
+            say note 'the NVIDIA GPU here is not used: Linux ARM64 has CPU builds only'
         ;;
     Darwin:arm64|Darwin:x86_64)
         [ "$arch" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] ||
@@ -120,8 +201,8 @@ if command -v xz >/dev/null || tar --version 2>/dev/null | grep -q 'liblzma/'; t
 
 case "$tag" in
     [!a-zA-Z0-9]*) die 'invalid release tag' 'pass a published release tag' 3 ;;
-    */*) [ -n "$only" ] || die 'invalid release tag' 'pass a published release tag' 3 ;;
     *[!a-zA-Z0-9._+/-]*) die 'invalid release tag' 'pass a published release tag' 3 ;;
+    */*) [ -n "$only" ] || die 'invalid release tag' 'pass a published release tag' 3 ;;
 esac
 
 command -v curl >/dev/null || die 'curl is required' 'install curl and rerun the installer' 3
@@ -307,8 +388,6 @@ cuda_image=nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64e
 rocm_image=rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
 mac_formulae='bash cmake ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm rust'
 
-say() { printf '%-12s %s\n' "$1" "$2" >&2; }
-
 # Sets $apt, or stops: installing packages needs apt-get, as root or through sudo.
 need_apt() {
     command -v apt-get >/dev/null ||
@@ -324,7 +403,7 @@ need_apt() {
 toolkit_ready() {
     if [ "$backend" = cuda ]; then
         nvcc=$(command -v nvcc || printf '%s\n' "${CUDA_PATH:-/usr/local/cuda}/bin/nvcc")
-        [ -x "$nvcc" ] && "$nvcc" --version | grep -q 'release 12\.' || return 1
+        [ -x "$nvcc" ] && "$nvcc" --version | grep -Eq 'release 12\.([89]|[1-9][0-9])' || return 1
         toolkit=$(dirname "$(dirname "$(readlink -f "$nvcc")")")
         set -- "$toolkit"/lib64/libcublas.so.*
         [ -e "$1" ] || return 1
@@ -341,7 +420,7 @@ toolkit_ready() {
 
 choose_gpu_build() {
     if [ "$backend" = cuda ]; then
-        wanted='the CUDA 12.8 toolkit (https://developer.nvidia.com/cuda-12-8-1-download-archive)'
+        wanted='the CUDA 12.8 toolkit or a later 12.x (https://developer.nvidia.com/cuda-12-8-1-download-archive)'
         nvidia-smi -L 2>/dev/null </dev/null | grep -q '^GPU [0-9]' ||
             die 'nvidia-smi finds no NVIDIA GPU' 'install the NVIDIA driver, or add --backend cpu' 2
     else
@@ -365,15 +444,16 @@ local_gpu_targets() {
         found=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null </dev/null | tr -d '. \r' | sort -u) || return 0
         list=
         for target in $found; do
-            case "$target" in 75|80|86|89|90|100|120) list="$list${list:+;}$target" ;; *) return 0 ;; esac
+            case "$target" in
+                75|80|86|89|90|100|120) list="$list${list:+;}$target" ;;
+                *) [ "$target" -lt 75 ] || return 0 ;;
+            esac
         done
         [ -z "$list" ] || export CUDAARCHS="$list"
     elif [ "$backend" = rocm ] && [ -z "${HIPARCHS:-}" ]; then
         list=
-        for version in $(awk '$1 == "gfx_target_version" && $2 > 0 { print $2 }' \
-                /sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null | sort -u); do
-            target=$(printf 'gfx%d%x%x' $((version / 10000)) $((version / 100 % 100)) $((version % 100)))
-            case "$target" in gfx1030|gfx110[0-2]|gfx115[01]|gfx120[01]|gfx942|gfx950) list="$list${list:+;}$target" ;; *) return 0 ;; esac
+        for target in $(amd_targets); do
+            ! rocm_covers "$target" || list="$list${list:+;}$target"
         done
         [ -z "$list" ] || export HIPARCHS="$list"
     fi
@@ -392,6 +472,7 @@ check_machine() {
         memory=$(($(sysctl -n hw.memsize) / 1073741824))
         cpus=$(sysctl -n hw.ncpu)
     else
+        [ "$method" = docker ] || check_release
         [ "$method" = docker ] || command -v apt-get >/dev/null ||
             die 'building from source needs Debian or Ubuntu (apt)' 'see docs/build.md to build on this system' 2
         memory=$(awk '/^(MemTotal|SwapTotal):/ { kb += $2 } END { printf "%d", kb / 1048576 + 0.5 }' /proc/meminfo)
@@ -402,13 +483,7 @@ check_machine() {
         read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max && [ "$quota" != max ] &&
             [ $((quota / period)) -lt "$cpus" ] && cpus=$((quota / period))
     fi
-    # A first build needs this much free space; a later one reuses what is there.
-    need=10
-    [ "$backend" = cpu ] || [ "$backend" = metal ] || need=30
-    free=$(df -Pk "$build_dir" | awk 'NR == 2 { print int($4 / 1048576) }')
-    [ -d "$sources/build" ] || [ "$free" -ge "$need" ] ||
-        die "the build needs about $need GB free in $build_dir, which has $free GB" \
-            'free some space, or set MULTIMODAL_BUILD_DIR to a folder on a larger disk' 2
+    check_disk
     [ "$memory" -ge 6 ] ||
         printf 'note: this computer has %s GB of memory; the build runs one step at a time and can take hours\n' "$memory" >&2
     if [ -z "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
@@ -419,18 +494,77 @@ check_machine() {
     fi
 }
 
+# Older releases have a compiler the build cannot use.
+check_release() {
+    case $(. "$system_root/etc/os-release" 2>/dev/null; echo "${ID:-}:${VERSION_ID:-}:${UBUNTU_CODENAME:-}") in
+        ubuntu:1*|ubuntu:2[0-3].*|*:*:focal|*:*:jammy|debian:[0-9]:*|debian:1[01]:*)
+            die 'building from source needs Ubuntu 24.04 or newer, or Debian 12 or newer' \
+                'install a release package instead: run the installer without --only' 2 ;;
+    esac
+}
+
+# The folder, or the nearest one above it that exists.
+existing() {
+    folder=$1
+    while [ ! -d "$folder" ]; do folder=$(dirname "$folder"); done
+    printf '%s\n' "$folder"
+}
+
+mount_of() { df -Pk "$1" | awk 'NR == 2 { print $NF }'; }
+
+room_for() {  # $1 = folder, $2 = GB it has to take
+    [ "$2" -gt 0 ] || return 0
+    free=$(df -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }')
+    [ "$free" -ge "$2" ] ||
+        die "the build needs about $2 GB free in $1, which has $free GB" \
+            'free some space; MULTIMODAL_BUILD_DIR and MULTIMODAL_PREFIX move the build and the program' 2
+}
+
+# What goes where: the build (less what an earlier one left), Docker's image if it is new, and the program.
+# Folders on the same filesystem add up.
+check_disk() {
+    build_gb=10 program_gb=1 image_gb=0 image_dir=
+    [ "$backend" = cpu ] || [ "$backend" = metal ] || { build_gb=30; program_gb=5; }
+    have=$(du -sk "$build_dir" 2>/dev/null | awk '{ print int($1 / 1048576) }')
+    build_gb=$((build_gb - ${have:-0}))
+    [ "$build_gb" -ge 2 ] || build_gb=2
+    program_dir=$(existing "$prefix")
+    if [ "$method" = docker ]; then
+        image=$cuda_image
+        [ "$backend" = cuda ] || image=$rocm_image
+        image_dir=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null </dev/null) || image_dir=
+        # Docker Desktop keeps its images inside a virtual machine: there is no folder here to measure.
+        if [ -d "$image_dir" ] && ! docker image inspect "$image" >/dev/null 2>&1 </dev/null; then image_gb=25; fi
+    fi
+    if [ "$image_gb" -gt 0 ] && [ "$(mount_of "$image_dir")" = "$(mount_of "$build_dir")" ]; then
+        build_gb=$((build_gb + image_gb)) image_gb=0
+    fi
+    if [ "$(mount_of "$program_dir")" = "$(mount_of "$build_dir")" ]; then
+        build_gb=$((build_gb + program_gb)) program_gb=0
+    fi
+    room_for "$build_dir" "$build_gb"
+    room_for "$image_dir" "$image_gb"
+    room_for "$program_dir" "$program_gb"
+}
+
 fetch_sources() {
     if ! command -v git >/dev/null; then
         need_apt git
-        say installing 'git and ca-certificates with apt'
-        $apt update -qq </dev/null && $apt install -y --no-install-recommends git ca-certificates </dev/null ||
+        say installing "git and ca-certificates with '$apt update' and '$apt install'"
+        $apt update -qq </dev/null &&
+            $apt install -y --no-install-recommends --no-upgrade --no-remove git ca-certificates </dev/null ||
             die 'could not install git' 'install git and rerun the installer' 3
     fi
+    if [ -n "$(ls -A "$sources" 2>/dev/null)" ] && [ ! -e "$sources/.git/multimodal-installer" ]; then
+        die "$sources has files this installer did not put there" 'set MULTIMODAL_BUILD_DIR to another folder' 2
+    fi
     say fetching "$ref from $repository into $sources"
-    [ -d "$sources/.git" ] || git init -q "$sources"
-    git -C "$sources" fetch -q --depth 1 "$repository" "$ref" </dev/null &&
-        git -C "$sources" checkout -q -f --detach FETCH_HEAD ||
-        die "could not fetch $ref from $repository" 'check the connection and the branch, tag or commit' 3
+    [ -d "$sources/.git" ] || { git init -q "$sources" && : >"$sources/.git/multimodal-installer"; }
+    git -C "$sources" fetch -q --depth 1 "$repository" "$ref" </dev/null ||
+        die "could not fetch $ref from $repository" \
+            'check the connection and the branch, tag or commit; several names for --only are separated by commas' 3
+    git -C "$sources" checkout -q --detach FETCH_HEAD ||
+        die "the sources in $sources have changes of their own" 'save them, then remove the folder and rerun' 3
     grep -q -- '--list' "$sources/tools/release_linux_deps.sh" 2>/dev/null ||
         die "$ref is older than install.sh --only" 'leave out the ref to build main' 3
 }
@@ -448,22 +582,47 @@ check_engines() {
     esac
 }
 
+# Only the missing packages, from the apt sources this computer has. Nothing is removed, no source is added and
+# no file is replaced; release_linux_deps.sh does those things, for throwaway build images.
 linux_tools() {
     missing=
-    for package in $(bash "$sources/tools/release_linux_deps.sh" --list); do
-        dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'ok installed' || missing="$missing $package"
+    for dependency in $(bash "$sources/tools/release_linux_deps.sh" --list); do
+        dpkg-query -W -f='${Status}' "$dependency" 2>/dev/null | grep -q 'ok installed' || missing="$missing $dependency"
     done
-    cmake --version 2>/dev/null |
-        awk 'NR == 1 { split($3, v, "."); found = v[1] > 3 || v[1] == 3 && v[2] >= 28 } END { exit !found }' ||
-        case " $missing " in *' cmake '*) ;; *) missing="$missing cmake" ;; esac
-    [ -n "$missing" ] || return 0
-    need_apt the build tools
-    say installing "with apt:$missing"
-    if grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
-        say '' 'CMake comes from bookworm-backports, which is added to the apt sources'
+    if [ -n "$missing" ]; then
+        need_apt the build tools
+        say installing "with '$apt update' and '$apt install':$missing"
+        $apt update -qq </dev/null || die 'could not refresh the package lists' 'see the apt messages above' 3
+        # shellcheck disable=SC2086
+        upgrades=$(apt-get -s install --no-install-recommends --no-upgrade $missing 2>/dev/null </dev/null |
+            awk '$1 == "Inst" && $3 ~ /^\[/ { printf " %s", $2 }')
+        [ -z "$upgrades" ] || say '' "the new packages need newer versions of these, which are upgraded:$upgrades"
+        # shellcheck disable=SC2086
+        $apt install -y --no-install-recommends --no-upgrade --no-remove $missing </dev/null ||
+            die 'could not install the build tools' 'see the apt messages above' 3
     fi
-    bash "$sources/tools/release_linux_deps.sh" </dev/null ||
-        die 'could not install the build tools' 'see the apt messages above' 3
+    new_enough_cmake || kitware_cmake
+}
+
+new_enough_cmake() {
+    cmake --version 2>/dev/null |
+        awk 'NR == 1 { split($3, v, "."); found = v[1] > 3 || v[1] == 3 && v[2] >= 28 } END { exit !found }'
+}
+
+# The system's CMake is too old (Debian 12: 3.25): it stays, and the build uses Kitware's from its own folder.
+kitware_cmake() {
+    case $(uname -m) in
+        aarch64|arm64) machine=aarch64 sum=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e ;;
+        *) machine=x86_64 sum=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf ;;
+    esac
+    name=cmake-3.31.6-linux-$machine
+    export PATH="$build_dir/$name/bin:$PATH"
+    ! new_enough_cmake || return 0
+    say installing "CMake 3.31.6 into $build_dir; the system's own stays"
+    curl -fsSL --retry 3 "https://github.com/Kitware/CMake/releases/download/v3.31.6/$name.tar.gz" -o "$tmp/$name.tar.gz" &&
+        printf '%s  %s\n' "$sum" "$tmp/$name.tar.gz" | sha256sum -c - >/dev/null &&
+        tar -xzf "$tmp/$name.tar.gz" -C "$build_dir" && hash -r && new_enough_cmake ||
+        die 'could not install CMake' 'install CMake 3.28 or newer and rerun the installer' 3
 }
 
 mac_tools() {
@@ -678,3 +837,6 @@ if [ -n "$only" ]; then
         say '' "get everything back with: curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sh"
     fi
 fi
+}
+
+main "$@"
