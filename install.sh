@@ -672,7 +672,7 @@ docker_build() {
     docker run --rm --init -v "$sources:/src" -w /src -e MULTIMODAL_BACKEND="$backend" \
         -e CMAKE_BUILD_PARALLEL_LEVEL -e CUDAARCHS -e HIPARCHS -e MULTIMODAL_ROCM_GFX --entrypoint bash "$image" \
         -c 'o=$(stat -c %u:%g /src); trap "chown -R $o /src" EXIT
-            trap "kill -TERM -1; sleep 2; kill -KILL -1; exit 130" INT TERM
+            trap "kill -TERM -1 2>/dev/null; sleep 2; kill -KILL -1 2>/dev/null; exit 130" INT TERM
             rm -rf "$4"; bash tools/release_gpu_container.sh "$@" & wait $!' build "$@" </dev/null
 }
 
