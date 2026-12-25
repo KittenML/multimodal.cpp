@@ -220,9 +220,12 @@ fallback = manifest['cpu_fallbacks'].get(key)
 if fallback:
     runners += [(name + '-cpu' if name in manifest['platforms'][key] else name, recipe, 'cpu')
                 for name, recipe in manifest['platforms'][fallback].items()]
+sdk = manifest.get('ggml_sdk', {})
 try:
-    for name, _, backend in only_runners(runners, sys.argv[2], key):
-        print(name.removesuffix('-cpu'), backend)
+    for name, recipe, backend in only_runners(runners, sys.argv[2], key):
+        ggml = sdk.get('windows-x64-' + backend) if 'shared_ggml' in recipe else None
+        clang = ['clang'] if 'clang' in json.dumps([recipe, ggml]) else []
+        print(name.removesuffix('-cpu'), backend, *clang)
 except ValueError as error:
     print(error)
     sys.exit(1)
@@ -232,35 +235,54 @@ except ValueError as error:
     if ($LASTEXITCODE) { throw ($lines -join "`n") }
     @{
         Wanted = @($lines | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object -Unique)
-        Cuda = [bool]($lines -match ' cuda$')
+        Cuda = [bool]($lines -match ' cuda\b')
+        Clang = [bool]($lines -match ' clang$')
     }
 }
 
 # vcpkg's FFmpeg does not build under a path with spaces, and a user name can bring those or non-English letters.
+# The build then moves under the drive root, where other accounts can create and rename folders, and it runs what
+# it finds there. So the folder is made with its permissions in one step, and one that is already there is used
+# only if nobody but this user, SYSTEM and administrators could have written to it. It is never changed to fit.
 function Get-SourceDirectory {
     $source = [IO.Path]::Combine($env:LOCALAPPDATA, 'mm-src')
     if ($source -cmatch '^[A-Za-z0-9_.:~\\-]+\z') { return $source }
-    # Other accounts can write to a new folder under the drive root until its permissions are replaced.
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $source = "$env:SystemDrive\mm-src-$($user.Split('-')[-1])"
+    $trusted = $user, 'S-1-5-18', 'S-1-5-32-544'
     try {
-        $created = -not (Test-Path -LiteralPath $source)
-        if ($created) { New-Item -ItemType Directory -Path $source | Out-Null }
-        $item = Get-Item -LiteralPath $source -Force
-        $owner = (Get-Acl -LiteralPath $source).GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if (-not $item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
-            $owner -notin $user, 'S-1-5-32-544') { throw 'it is already there and is not your folder' }
-        Invoke-Program {
-            & icacls.exe $source /inheritance:r /grant:r "*$($user):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' `
-                '*S-1-5-32-544:(OI)(CI)F' /q | Out-Null
+        if (-not (Test-Path -LiteralPath $source)) {
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($account in $trusted) {
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                    [Security.Principal.SecurityIdentifier]::new($account), 'FullControl',
+                    'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+            }
+            # Neither call changes a folder that appeared in the meantime; the checks below decide about it.
+            if ($PSVersionTable.PSEdition -eq 'Core') {
+                [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($source), $acl)
+            } else {
+                [IO.Directory]::CreateDirectory($source, $acl) | Out-Null
+            }
         }
-        if ($LASTEXITCODE) { throw 'its permissions could not be set' }
-        if ($created -and @(Get-ChildItem -LiteralPath $source -Force).Count) { throw 'something else wrote into it' }
+        $item = Get-Item -LiteralPath $source -Force
+        if (-not $item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'it is not a plain folder'
+        }
+        $found = Get-Acl -LiteralPath $source
+        $others = @($found.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+            Where-Object { $_.IdentityReference.Value -notin $trusted })
+        if ($found.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $user, 'S-1-5-32-544' -or
+            -not $found.AreAccessRulesProtected -or $others.Count) {
+            throw 'another account owns it or may have written to it'
+        }
     } catch {
         Stop-Build "$env:LOCALAPPDATA cannot hold the build, and $source cannot be used: $($_.Exception.Message)" `
-            "remove $source (this can need an administrator) and run the line again"
+            "remove or rename $source (this can need an administrator) and run the line again"
     }
-    [Console]::Error.WriteLine("The build cannot run under $env:LOCALAPPDATA, so it uses $source, which only you can open.")
+    [Console]::Error.WriteLine("The build cannot run under $env:LOCALAPPDATA, so it uses $source, " +
+        'which only you, SYSTEM and administrators can open.')
     $source
 }
 
@@ -287,12 +309,26 @@ function Build-Package($Backend) {
             [Console]::Error.WriteLine('nvidia-smi lists no NVIDIA GPU: building for the CPU.')
         }
     } else {
-        $architectures = @(Invoke-Program { & $nvidia.Source --query-gpu=compute_cap --format=csv,noheader } |
-            ForEach-Object { $_.Trim() -replace '\.' } | Where-Object { $_ -match '^\d+$' -and [int]$_ -ge 75 } |
-            Sort-Object -Unique)
-        if (-not $architectures) {
-            [Console]::Error.WriteLine('CUDA 13 needs an RTX 20-series GPU or newer: building for the CPU.')
-            $Backend = 'cpu'
+        # The driver first: an old one can fail the queries after it, which must not read as an old GPU.
+        $driver = @(Invoke-Program { & $nvidia.Source --query-gpu=driver_version --format=csv,noheader })
+        $driver = "$($driver | Select-Object -First 1)".Trim()
+        if ($LASTEXITCODE -or $driver -notmatch '^\d+\.') {
+            Stop-Build 'nvidia-smi could not report the NVIDIA driver version' `
+                'install or repair the NVIDIA driver (580 or newer), then run the line again'
+        }
+        $oldDriver = [int]$driver.Split('.')[0] -lt 580
+        if (-not $oldDriver) {
+            $capabilities = @(Invoke-Program { & $nvidia.Source --query-gpu=compute_cap --format=csv,noheader } |
+                ForEach-Object { "$_".Trim() -replace '\.' } | Where-Object { $_ -match '^\d+$' })
+            if ($LASTEXITCODE -or -not $capabilities) {
+                Stop-Build 'nvidia-smi could not report what the NVIDIA GPU supports' `
+                    'install or repair the NVIDIA driver (580 or newer), then run the line again'
+            }
+            $architectures = @($capabilities | Where-Object { [int]$_ -ge 75 } | Sort-Object -Unique)
+            if (-not $architectures) {
+                [Console]::Error.WriteLine('CUDA 13 needs an RTX 20-series GPU or newer: building for the CPU.')
+                $Backend = 'cpu'
+            }
         }
     }
     $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -329,6 +365,7 @@ function Build-Package($Backend) {
     if (-not (Find-Program 'ninja.exe' $path)) { $missing.Add('winget install --id Ninja-build.Ninja -e') }
 
     $wanted = @($only -split ',' | ForEach-Object { $_.Trim() })
+    $names = $null
     if ($git) {
         Show-Stage fetching "$repo $ref into $source"
         Invoke-Program { & $git.Source init -q $source }
@@ -353,10 +390,8 @@ function Build-Package($Backend) {
             Stop-Build 'nvidia-smi does not list your NVIDIA GPU' `
                 'install or repair the NVIDIA driver (580 or newer), then run the line again'
         }
-        $driver = "$(Invoke-Program { & $nvidia.Source --query-gpu=driver_version --format=csv,noheader } |
-            Select-Object -First 1)".Trim()
-        if ($driver -notmatch '^\d+\.' -or [int]$driver.Split('.')[0] -lt 580) {
-            Stop-Build "CUDA 13 needs NVIDIA driver 580 or newer, and this computer has '$driver'" `
+        if ($oldDriver) {
+            Stop-Build "CUDA 13 needs NVIDIA driver 580 or newer, and this computer has $driver" `
                 'update the NVIDIA driver, then run the line again'
         }
         $cuda = @($env:CUDA_PATH_V13_0, [Environment]::GetEnvironmentVariable('CUDA_PATH_V13_0', 'Machine'),
@@ -370,10 +405,14 @@ function Build-Package($Backend) {
             $missing.Add('winget install --id Nvidia.CUDA -e --version 13.0 --force')
         }
     }
-    # These engines compile with Clang and LLVM OpenMP, and unpack its source with 7-Zip.
+    # A recipe that compiles with Clang also fetches LLVM OpenMP, which 7-Zip unpacks. Without the recipes, which
+    # need git and python to read, ask for both for the engines that can use them.
     $llvm = $null
     $sevenZip = $null
-    if ($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic' -ccontains $_ }) {
+    $needsClang = if ($names) { $names.Clang } else {
+        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic' -ccontains $_ })
+    }
+    if ($needsClang) {
         $clang = Find-Program 'clang.exe' "$env:ProgramFiles\LLVM\bin;$env:Path"
         if ((Get-ProgramVersion $clang) -eq [version]'22.1.8') { $llvm = Split-Path $clang }
         else { $missing.Add('winget install --id LLVM.LLVM -e --version 22.1.8') }
@@ -399,7 +438,11 @@ function Build-Package($Backend) {
     }
 
     $dist = Join-Path $source 'dist'
-    if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+    # cmd's rmdir removes a junction itself; some Windows PowerShell versions delete what it points to instead.
+    if (Test-Path -LiteralPath $dist) {
+        Invoke-Program { & cmd.exe /d /c rmdir /s /q $dist }
+        if (Test-Path -LiteralPath $dist) { Stop-Build "could not clear $dist" 'close what is using it and run the line again' }
+    }
     $script = Join-Path (New-Item -ItemType Directory -Force (Join-Path $source 'build')).FullName 'install-build.ps1'
     # A separate PowerShell 7 keeps the developer environment out of this window.
     Set-Content -LiteralPath $script -Encoding UTF8 -Value @'
