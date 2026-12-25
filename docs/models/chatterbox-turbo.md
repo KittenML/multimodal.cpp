@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-The clone pack runs on Linux x86-64 and ARM64 CPUs. It also runs on an Apple silicon Mac's CPU. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
+The clone pack runs on Linux x86-64 and ARM64 CPUs, on an Apple silicon Mac's CPU, and on an iPhone with Metal at `q8_0` (the default there) and `q4_k`: add `--device iphone`. `f32`, `f16` and `bf16` ran out of memory on an iPhone 17 Pro, in a test app without Apple's increased memory limit (3,376 MiB), so they are not offered there. On an iPhone, streaming, expression tags and the watermark of the clone have not been checked. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav

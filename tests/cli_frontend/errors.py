@@ -217,13 +217,17 @@ def main(executable, published_catalog=None, backend="cpu"):
                 return json.loads((catalog / f"{name}.json").read_text(encoding="utf-8"))
 
             phone_cases = []
-            for name in ("kyutai", "mithi", "chatterbox-turbo-clone"):
+            for name in ("kyutai", "mithi"):
                 platforms = next(iter(manifest(name)["precisions"].values()))["cpu_platforms"]
                 assert "ios-arm64" not in platforms, name
                 for command in (["pull", name], ["run", name, "Hello"]):
                     phone_cases.append((command + ["--device", "iphone"], 2,
                                         f"{name} runs on CPU only on {', '.join(platforms)}",
                                         f"see: multimodal show {name}"))
+            # Voice cloning runs on the phone's GPU at Q8_0 and Q4_K; the other precisions ran out of memory in the test app.
+            phone_cases.append((["pull", "chatterbox-turbo-clone:f32", "--device", "iphone"], 2,
+                                "chatterbox-turbo-clone:f32 is not available on iPhone Metal",
+                                "available here: q8_0 (default), q4_k"))
             metal = [f"flux-3-image-klein:{tag}" for tag, entry in sorted(manifest("flux-3-image-klein")["precisions"].items())
                      if "metal" in entry["backends"]]
             phone_cases.append((["pull", "flux-3-image-klein:bf16", "--device", "iphone"], 2,
