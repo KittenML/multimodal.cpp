@@ -224,7 +224,6 @@ See the [HTTP API reference](docs/server.md) for every route, field and streamin
 
 - NPU acceleration on phones and GPU acceleration on Android
 - Vulkan and OpenCL backends
-- Speaker diarization
 - Video editing
 - Faster, smaller builds of the current models
 - More model families
