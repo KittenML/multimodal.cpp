@@ -149,6 +149,7 @@ struct Remux {
   AVRational shape{0, 1}, rate{0, 1};
   const char* comment = nullptr;
   int damage_after = 0;
+  const char* movflags = nullptr;
 };
 
 static std::string remux(const std::string& mp4, const Remux& change) {
@@ -168,7 +169,10 @@ static std::string remux(const std::string& mp4, const Remux& change) {
       stream->codecpar->sample_aspect_ratio = stream->sample_aspect_ratio = change.shape;
   }
   if (change.comment) av_dict_set(&out->metadata, "comment", change.comment, 0);
-  CHECK(avio_open(&out->pb, to.string().c_str(), AVIO_FLAG_WRITE) >= 0 && avformat_write_header(out, nullptr) >= 0);
+  AVDictionary* options = nullptr;
+  if (change.movflags) av_dict_set(&options, "movflags", change.movflags, 0);
+  CHECK(avio_open(&out->pb, to.string().c_str(), AVIO_FLAG_WRITE) >= 0 && avformat_write_header(out, &options) >= 0);
+  av_dict_free(&options);
   AVPacket* packet = av_packet_alloc();
   int pictures = 0;
   while (av_read_frame(in, packet) == 0) {
@@ -309,6 +313,92 @@ static void video_input_memory_test() {
   const auto why = vc::decode_source_video(mp4, {}, source);
   largest_allocation = SIZE_MAX;
   CHECK(why.find("not enough memory") != std::string::npos && source.rgb.empty());
+}
+
+// An MP4's big-endian numbers and boxes.
+static std::string be(uint64_t value, int bytes) {
+  std::string out(size_t(bytes), '\0');
+  for (int i = 0; i < bytes; ++i) out[size_t(bytes - 1 - i)] = char(value >> (8 * i));
+  return out;
+}
+
+static uint32_t read_be32(const std::string& file, size_t at) {
+  uint32_t value = 0;
+  for (int i = 0; i < 4; ++i) value = value << 8 | uint8_t(file[at + i]);
+  return value;
+}
+
+static std::string box(const char* name, const std::string& body) { return be(8 + body.size(), 4) + name + body; }
+
+// `child` as the last box of the header, which the engine's muxer writes at the end of the file.
+static std::string in_header(std::string mp4, const std::string& child) {
+  const size_t moov = mp4.rfind("moov") - 4;
+  CHECK(moov + read_be32(mp4, moov) == mp4.size());
+  mp4.replace(moov, 4, be(read_be32(mp4, moov) + child.size(), 4));
+  return mp4 + child;
+}
+
+// What FFmpeg would size from a header's numbers is read the way FFmpeg reads them, in whatever shape the box has.
+static void video_input_header_test() {
+  const std::string mp4 = clip_mp4(128, 96, 25, 21, 48000);
+  if (mp4.size() <= 12) return;
+  vc::SourceVideo source;
+  const auto refused = [&](const std::string& file) {
+    return vc::decode_source_video(file, {}, source).find("declares more samples") != std::string::npos;
+  };
+  const size_t table = mp4.find("stsz") - 4;  // the picture's
+  const size_t room = read_be32(mp4, table);
+
+  // A 64-bit box header puts every field 8 bytes further on: 90 million samples where the plain form reads zero.
+  for (const bool compressed : {false, true}) {
+    std::string wide = be(1, 4) + (compressed ? "cmov" : "stsz") + be(room, 8) +
+                       (compressed ? be(12, 4) + "dcomzlib" : be(0, 4) + be(1, 4) + be(89'000'000, 4));
+    wide.resize(room);
+    auto claim = mp4;
+    claim.replace(table, room, wide);
+    CHECK(refused(claim));
+  }
+  // A table in the header's last 8 bytes: FFmpeg reads its numbers from whatever follows.
+  CHECK(refused(in_header(mp4, box("stsz", "")) + box("free", be(90'000'000, 4))));
+  // An edit list that says it has one edit and holds 400,000: FFmpeg counts them by its size.
+  CHECK(refused(in_header(mp4, box("elst", be(0, 4) + be(1, 4) + std::string(400'000 * 12, '\0')))));
+  // A chunk table that names 2^30 chunks and holds 300,000, which FFmpeg reads. Each of 100 edits walks them.
+  CHECK(refused(in_header(in_header(mp4, box("stco", be(0, 4) + be(1 << 30, 4) + std::string(300'000 * 4, '\0'))),
+                          box("elst", be(0, 4) + be(100, 4) + std::string(100 * 12, '\0')))));
+  // HEVC lists every sample the composition and sample group counts name, however few the file has.
+  for (const bool composition : {true, false})
+    CHECK(refused(in_header(mp4, box(composition ? "ctts" : "sbgp", be(0, 4) + (composition ? "" : "sync") + be(1, 4) +
+                                                                        be(1'000'000'000, 4) + be(1, 4)))));
+
+  // A fragmented file reads the same with a segment index as without one.
+  Remux fragmented;
+  fragmented.movflags = "frag_keyframe+empty_moov+default_base_moof";
+  vc::SourceVideo plain;
+  CHECK(vc::decode_source_video(remux(mp4, fragmented), {}, plain).empty() && plain.frames == 21);
+  fragmented.movflags = "frag_keyframe+empty_moov+default_base_moof+global_sidx";
+  const std::string pieces = remux(mp4, fragmented);
+  CHECK(pieces.find("sidx") != std::string::npos);
+  CHECK(vc::decode_source_video(pieces, {}, source).empty() && source.frames == 21);
+  CHECK(source.fps == plain.fps && source.rgb == plain.rgb && source.pcm == plain.pcm);
+
+  // A segment index can send FFmpeg on to a place inside the media data, which the check does not read. Here that is
+  // a fragment FFmpeg would fail on, past a box that ends its walk from the end of the media data.
+  Remux front;
+  front.movflags = "faststart";
+  std::string fast = remux(mp4, front);
+  const size_t media = fast.find("mdat") - 4;
+  CHECK(media + read_be32(fast, media) == fast.size());
+  const std::string fragment = box("moof", box("traf", box("trun", be(0, 4) + be(1, 4))));
+  std::string references;
+  for (const size_t length : {size_t(read_be32(fast, media)), size_t(16), fragment.size()})
+    references += be(length, 4) + be(0, 8);
+  const std::string index = box("sidx", be(0, 4) + be(1, 4) + be(1000, 4) + be(0, 8) + be(3, 4) + references);
+  for (size_t at = fast.find("stco"); at < media; at = fast.find("stco", at + 4))  // the media data moves by the index
+    for (uint32_t i = 0; i < read_be32(fast, at + 8); ++i)
+      fast.replace(at + 12 + i * 4, 4, be(read_be32(fast, at + 12 + i * 4) + index.size(), 4));
+  const std::string led =
+      fast.substr(0, media) + index + fast.substr(media) + box("free", "") + be(4, 4) + "mdat" + fragment;
+  CHECK(vc::decode_source_video(led, {}, source).empty() && source.frames == 21);
 }
 
 #endif
@@ -976,6 +1066,7 @@ int main() {
   video_input_time_test();
   video_input_shape_test();
   video_input_memory_test();
+  video_input_header_test();
 #endif
   // shared "offload" model option
   {

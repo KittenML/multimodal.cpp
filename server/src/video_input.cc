@@ -4,6 +4,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
+#include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
@@ -102,7 +103,10 @@ struct Input {
     format->max_streams = 16;
     format->codec_whitelist = av_strdup(decoder_names);
     AVDictionary* options = nullptr;
-    if (std::strcmp(demuxer, "mov") == 0) av_dict_set(&options, "enable_drefs", "0", 0);
+    if (std::strcmp(demuxer, "mov") == 0) {
+      av_dict_set(&options, "enable_drefs", "0", 0);
+      av_dict_set(&options, "use_mfra_for", "0", 0);  // the other index that leads elsewhere in the file
+    }
     const int status = avformat_open_input(&format, "", av_find_input_format(demuxer), &options);  // frees on failure
     av_dict_free(&options);
     if (status < 0) return false;
@@ -117,46 +121,80 @@ struct Input {
   }
 };
 
-// FFmpeg sizes an MP4's sample index from numbers the header only declares, before it reads a sample: a file of a few
-// kilobytes can name 90 million of them and cost 2 GB. The tables are found by their names wherever they are outside
-// the media data, so no nesting hides one. Two minutes of 48 kHz PCM, the longest real table, is 5.8 million.
-bool declares_too_many_samples(std::string_view file) {
+// FFmpeg sizes an MP4's tables from numbers the header only declares, before it reads a sample: a file of a few
+// kilobytes can name 90 million samples and cost 3 GB, or an edit list that has the index walked for hours. The tables
+// are found by their names wherever they are outside the media data, so no nesting hides one, and each number is read
+// the way FFmpeg's mov.c reads it. Two minutes of 48 kHz PCM, the longest real table, is 5.8 million.
+// `indexes` gets the segment index boxes: FFmpeg would go on from the places they name, which may be in the media data.
+bool declares_too_many_samples(std::string_view file, std::vector<size_t>& indexes) {
   constexpr uint64_t most = 12'000'000;
-  constexpr uint64_t absurd = 1 << 29;  // FFmpeg refuses such a count itself; text that spells a table's name reads as one
+  constexpr uint64_t absurd = 1 << 29;  // no memory is taken for such a count, and text that spells a name reads as one
+  constexpr uint64_t most_read = 4'000'000;  // entries of the tables that are read one by one here
   const auto number = [&](size_t at, int bytes) -> uint64_t {
     if (at + bytes > file.size()) return 0;
     uint64_t value = 0;
     for (int i = 0; i < bytes; ++i) value = value << 8 | uint8_t(file[at + i]);
     return value;
   };
-  uint64_t samples = 0, chunks = 0, per_chunk = 0, runs = 0, edits = 1;
+  uint64_t samples = 0, chunks = 0, per_chunk = 0, edits = 1, composed = 0, grouped = 0, read = 0;
   for (size_t at = 0, next; at + 8 <= file.size(); at = next) {  // the top-level boxes
     uint64_t length = number(at, 4);
     if (length == 1) length = number(at + 8, 8);
     next = length >= 8 && length <= file.size() - at ? at + size_t(length) : file.size();
     if (file.substr(at + 4, 4) == "mdat") continue;
-    for (size_t i = at + 4; i + 8 <= next; ++i) {  // i: a table's name, then its version and flags, then its fields
+    // i: a box's name, its size before it, then its version, flags and fields. FFmpeg reads the fields even past the end.
+    for (size_t i = at + 4; i + 4 <= next; ++i) {
       const auto name = file.substr(i, 4);
+      if (name == "sidx") {
+        indexes.push_back(i);
+        continue;
+      }
       const bool sizes = name == "stsz" || name == "stz2";
-      if (name == "cmov" && file.substr(i + 8, 4) == "dcom") return true;  // a compressed header hides its numbers
-      if (!sizes && name != "trun" && name != "stco" && name != "co64" && name != "stsc" && name != "elst") continue;
-      const uint64_t count = number(i + (sizes ? 12 : 8), 4);
-      if (count >= absurd) continue;
-      if (sizes || name == "trun") {
-        samples += count;
-      } else if (name == "stco" || name == "co64") {
-        chunks += count;
+      const bool offsets = name == "stco" || name == "co64";
+      const bool expanded = name == "ctts" || name == "sbgp";
+      if (!sizes && !offsets && !expanded && name != "trun" && name != "stsc" && name != "elst" && name != "cmov") continue;
+      const uint64_t declared_size = number(i - 4, 4);
+      if (declared_size == 1) return true;  // a 64-bit box header: every field is 8 bytes further on
+      const uint64_t left = next - (i - 4);  // FFmpeg cuts a box to what its parent has left
+      const uint64_t box = declared_size == 0 || declared_size > left ? left : declared_size;
+      const uint64_t room = box > 16 ? box - 16 : 0;  // for entries, after the size, name, version, flags and count
+      const uint64_t listed = number(i + 8, 4);  // the count an edit list or a chunk table declares
+      if (name == "cmov") {
+        if (file.substr(i + 8, 4) == "dcom") return true;  // a compressed header hides its numbers
       } else if (name == "elst") {
-        edits = std::max(edits, count);  // each edit can repeat the index
-      } else {
-        if ((runs += count) > 1'000'000) return true;
-        for (uint64_t entry = 0; entry < count && i + 12 + entry * 12 + 8 <= file.size(); ++entry)
-          per_chunk = std::max(per_chunk, number(i + 12 + entry * 12 + 4, 4));  // samples in a chunk
+        // FFmpeg counts the edits by the box's size, whatever the list says; each edit can walk the index.
+        edits = std::max({edits, listed < absurd ? listed : 0, room / (number(i + 4, 1) == 1 ? 20 : 12)});
+      } else if (offsets) {
+        // FFmpeg cuts a count that is too large to the box's size.
+        chunks += listed < absurd ? listed : room / (name == "stco" ? 4 : 8);
+      } else if (sizes || name == "trun") {
+        const uint64_t count = number(i + (sizes ? 12 : 8), 4);
+        if (count < absurd) samples += count;
+      } else {  // tables read entry by entry
+        const bool composition = name == "ctts";
+        const size_t count_at = i + (composition || name == "stsc" ? 8 : number(i + 4, 1) == 1 ? 16 : 12);
+        const uint64_t declared = number(count_at, 4);
+        if (declared >= absurd) continue;
+        const int stride = name == "stsc" ? 12 : 8;
+        const uint64_t entries = std::min<uint64_t>(declared, file.size() / stride);
+        if ((read += entries) > most_read) return true;
+        for (uint64_t entry = 0; entry < entries; ++entry) {
+          const size_t here = count_at + 4 + entry * stride;
+          if (name == "stsc") {
+            per_chunk = std::max(per_chunk, number(here + 4, 4));  // samples in a chunk
+          } else if (composition) {
+            // HEVC lists every sample these counts name, however few the file has; a negative count is skipped.
+            if (const uint64_t count = number(here, 4); count < 0x80000000u) composed += count;
+          } else {
+            grouped += number(here, 4);  // a sample group's, listed the same way
+          }
+        }
       }
     }
   }
   // Uncompressed sound is indexed by runs of up to 1024 samples inside each chunk, not by sample.
-  return std::max(double(samples), double(chunks) * double((per_chunk + 1023) / 1024)) * double(edits) > double(most);
+  const double indexed = std::max(double(samples), double(chunks) * double((per_chunk + 1023) / 1024));
+  return indexed * double(edits) > double(most) || composed > most || grouped > most;
 }
 
 using Decoder = std::unique_ptr<AVCodecContext, void (*)(AVCodecContext*)>;
@@ -345,7 +383,16 @@ std::string decode(std::string_view bytes, const VideoRequest& request, SourceVi
   if (!mp4 && !matroska) return "provide an MP4, MOV, MKV or WebM video";
   if (request.frames && request.frames < 9) return "video editing needs at least 9 frames";
 
-  if (mp4 && declares_too_many_samples(bytes)) return "the video's header declares more samples than video editing reads";
+  std::vector<size_t> indexes;
+  if (mp4 && declares_too_many_samples(bytes, indexes))
+    return "the video's header declares more samples than video editing reads";
+  // Without its segment indexes FFmpeg reads the file front to back, so it parses nothing the check above did not see.
+  std::string unindexed;  // outlives the demuxer
+  if (!indexes.empty()) {
+    unindexed = bytes;
+    for (const size_t at : indexes) unindexed.replace(at, 4, "skip");  // a box FFmpeg passes over
+    bytes = unindexed;
+  }
 
   Input input(bytes, request.max_decode_seconds);
   if (!input.open(mp4 ? "mov" : "matroska")) return input.late() ? too_slow : damaged;
@@ -489,6 +536,10 @@ std::string decode(std::string_view bytes, const VideoRequest& request, SourceVi
 
 std::string decode_source_video(std::string_view bytes, const VideoRequest& request, SourceVideo& out) {
   out = {};
+  // No single buffer FFmpeg sizes from a file's numbers gets larger than this, should the header check miss one. It holds
+  // for the whole process: a long clip's sample index and its encoded output are well under it.
+  static const bool limited = (av_max_alloc(size_t{512} << 20), true);
+  static_cast<void>(limited);
   try {
     return decode(bytes, request, out);
   } catch (const std::bad_alloc&) {  // the frames of a long clip are hundreds of megabytes: refuse, keep the server up
