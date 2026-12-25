@@ -2,7 +2,7 @@
 
 ## Run it
 
-CUDA requires compute capability 8.0 or newer on Linux and 8.9 or newer (GeForce RTX 40 series) on Windows. ROCm requires RDNA3, RDNA3.5, or RDNA4. On other GPUs, use `--device cpu`. On Linux this model needs glibc 2.39 or newer (Ubuntu 24.04 has it).
+CUDA requires compute capability 8.0 or newer on Linux and 8.9 or newer (GeForce RTX 40 series) on Windows. ROCm requires RDNA3, RDNA3.5, or RDNA4. With an older GPU the model runs on the CPU. On Linux this model needs glibc 2.39 or newer (Ubuntu 24.04 has it).
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
@@ -92,6 +92,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on an x86-64 CPU, about as fast as `int8` for one request at a time. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
+CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on an x86-64 CPU, about as fast as `int8` for one request at a time. On a computer whose GPU runs the model, add `--device cpu` to use `int8`. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
 
 The CPU pack and the CUDA pack run on x86-64 Linux and Windows, and the ROCm pack on Linux. On Arm64 (macOS, Linux and Android), `multimodal` refuses VieNeu before it downloads anything.

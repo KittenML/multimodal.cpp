@@ -577,6 +577,20 @@ CliOptions parse_cli(int argc, char** argv) {
   return options;
 }
 
+namespace {
+
+std::optional<bool> architecture_fits(const Precision& precision, const Device& device);
+
+// Whether the GPU is known to be too old for every version of the model that this package has for GPUs.
+bool gpu_too_old(const Model& model, const std::string& backend) {
+  const Device device{backend, device_name(backend), backend + ":0", 0};
+  return std::none_of(model.precisions.begin(), model.precisions.end(), [&](const auto& entry) {
+    return contains(entry.second.backends, backend) && architecture_fits(entry.second, device) != false;
+  });
+}
+
+}  // namespace
+
 Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
   const std::string build = build_backend();
   Device result;
@@ -603,6 +617,11 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
+    // A model that this GPU is too old for runs on the CPU, if the CPU has the precision that was asked for.
+    if (model && result.backend != "cpu" && gpu_too_old(*model, build)) {
+      const auto asked = model->precisions.find(tag.empty() ? default_precision(*model, "cpu") : std::string(tag));
+      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu")) result.backend = "cpu";
+    }
   } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
     result.backend = requested.substr(0, colon);
     if (result.backend == "cuda" || result.backend == "rocm") {

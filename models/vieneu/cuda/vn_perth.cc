@@ -18,6 +18,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <numbers>
@@ -212,8 +213,7 @@ static PerthModel g_pm;
 
 std::string Perth::load(const std::string& dir) try {
   ok_ = false;
-  g_soxr.lib = open_library(dir + "/" + kSoxrLibrary);
-  if (!g_soxr.lib) g_soxr.lib = open_library(kSoxrLibrary);
+  g_soxr.lib = open_library_near(dir, kSoxrLibrary);
   if (!g_soxr.lib) return std::string("cannot load ") + kSoxrLibrary + ": " + library_error();
   g_soxr.io_spec = reinterpret_cast<decltype(g_soxr.io_spec)>(library_symbol(g_soxr.lib, "soxr_io_spec"));
   g_soxr.quality_spec = reinterpret_cast<decltype(g_soxr.quality_spec)>(library_symbol(g_soxr.lib, "soxr_quality_spec"));
@@ -223,7 +223,8 @@ std::string Perth::load(const std::string& dir) try {
   if (!g_soxr.io_spec || !g_soxr.quality_spec || !g_soxr.create || !g_soxr.process || !g_soxr.del)
     return "libsoxr lacks the expected symbols";
   g_pm.L.clear();
-  if (std::ifstream g{dir + "/perth.gguf", std::ios::binary}; g) {  // the published pack (tools/vieneu_to_gguf.py)
+  const auto folder = std::filesystem::u8path(dir);
+  if (std::ifstream g{folder / "perth.gguf", std::ios::binary}; g) {  // the published pack (tools/vieneu_to_gguf.py)
     const std::string blob((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
     turbo_gguf::Table t = turbo_gguf::table(reinterpret_cast<const uint8_t*>(blob.data()), blob.size(), blob.size());
     const std::string act = t.kv["vieneu.perth.act"];  // one '0' or '1' per layer
@@ -242,7 +243,7 @@ std::string Perth::load(const std::string& dir) try {
     }
     if (g_pm.L.empty()) return "perth.gguf has no layers";
   } else {
-    std::ifstream f(dir + "/perth.bin", std::ios::binary);
+    std::ifstream f(folder / "perth.bin", std::ios::binary);
     if (!f) return "cannot open " + dir + "/perth.bin";
     char mg[4];
     uint32_t ver = 0, n = 0;
