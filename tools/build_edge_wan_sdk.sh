@@ -501,7 +501,7 @@ if [[ $windows == 1 ]]; then
     find "$build/bin" -name edgedit.dll -exec cp {} "$prefix/bin/" \;
     find "$build/lib" -name edgedit.lib -exec cp {} "$prefix/lib/" \;
     test -f "$prefix/bin/edgedit.dll" -a -f "$prefix/lib/edgedit.lib"
-    cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$prefix/share/licenses/edge-dit/"
+    cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
     cp "$source_dir/third_party/ggml/LICENSE" "$prefix/share/licenses/ggml/LICENSE"
     if [[ $gpu == cpu ]]; then
         cp "$source_dir/openblas/bin/libopenblas.dll" "$llvm/bin/libomp.dll" "$prefix/bin/"
