@@ -184,7 +184,7 @@ assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
 # Ternary KittenTTS 2 runs only on x86-64 Linux; a precision limited to other platforms, and a model that a platform's
 # recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
-                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
+                  ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
     assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
 assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.

@@ -319,7 +319,7 @@ class ArmTts final : public ModelInstance {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "options_json");
     for (const auto& m : opt.obj) {
       static const char* const kKeys[] = {"lm_cpus", "dec_threads", "codec_cpus", "codec_threads", "partition",
-                                          "pf_widen", "codec", "sea_g2p_bin", "perth", "watermark"};
+                                          "pf_widen", "codec", "sea_g2p_bin", "perth", "watermark", "acoustic_pack"};
       if (std::none_of(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return m.first == k; }))
         return Status::Error(MM_ERR_UNSUPPORTED, "vieneu: unknown option '" + m.first + "'", "options_json");
     }
@@ -366,6 +366,10 @@ class ArmTts final : public ModelInstance {
     if (auto* v = opt.get("pf_widen")) setenv("VCVN_PF_WIDEN", v->num != 0 ? "1" : "0", 1);
     eng_ = vcvn_create(lm_pack.c_str(), place_.lm_cpus.data(), (int)place_.lm_cpus.size(), 1, 1024);
     if (!eng_) return Status::Error(MM_ERR_INTERNAL, std::string("vieneu: LM engine: ") + vcvn_last_error());
+    // acoustic_pack "<cuda pack>/vieneu-cuda.gguf": run the acoustic decoder in BF16 with its weights (the bf16 precision).
+    const std::string acoustic = opt.string_or("acoustic_pack", "");
+    if (!acoustic.empty() && vcvn_load_acoustic(eng_, acoustic.c_str()) != 0)
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("acoustic_pack: ") + vcvn_last_error(), "acoustic_pack");
 
     // worker thread: pinned to the codec cores; the ORT pool created on it inherits that affinity
     std::mutex m;
