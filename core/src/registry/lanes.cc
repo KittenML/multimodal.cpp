@@ -213,6 +213,7 @@ const LanesTable& LanesTable::builtin() {
     add("wespeaker-resnet34-lm", "cpu-x86_64", "wespeaker-cpu", "X", "fp32", "");
     add("wespeaker-resnet34-lm", "android-arm64", "wespeaker-cpu", "X", "fp32", "");
     add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");
+    add("wespeaker-resnet34-lm", "amd", "wespeaker-ggml-rocm", "X", "fp32", "");
 #endif
     return t;
   }();
