@@ -1002,6 +1002,18 @@
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
         ]
       },
+      "video": {
+        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_EDGE_WAN_SDK=${sdk}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["pwsh", "-NoProfile", "-Command", "& \"$(git --exec-path)\\..\\..\\..\\bin\\bash.exe\" tools/build_edge_wan_sdk.sh '${sdk}'; exit $LASTEXITCODE"]
+        ],
+        "env": {
+          "MM_EDGE_GPU": "cpu",
+          "MM_EDGE_EXTRA_CMAKE": "-DGGML_NATIVE=OFF"
+        }
+      },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
@@ -1133,6 +1145,19 @@
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
         ]
+      },
+      "video": {
+        "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_EDGE_WAN_SDK=${sdk}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["pwsh", "-NoProfile", "-Command", "& \"$(git --exec-path)\\..\\..\\..\\bin\\bash.exe\" tools/build_edge_wan_sdk.sh '${sdk}' '${arch}'; exit $LASTEXITCODE"]
+        ],
+        "env": {
+          "MM_EDGE_GPU": "cuda",
+          "MM_EDGE_LTX_COMPACT": "1",
+          "MM_EDGE_EXTRA_CMAKE": "-DGGML_NATIVE=OFF"
+        }
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
