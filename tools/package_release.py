@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KITTEN_ENGINES = {
     "kitten-tts": "models/kitten_tts/lite",
     "kitten-asr": "models/kitten_asr/kasr",
+    "kitten2": "models/kitten_tts/kt2n/text_deps",
     "video": "models/media/ltx25_cuda",
 }
 # The runners of the KittenML models, the only ones in a --kitten package.

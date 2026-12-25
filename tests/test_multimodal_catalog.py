@@ -103,6 +103,12 @@ def check_manifests(manifests, checksums, runners_path):
                                or any(type(value) is not int for value in floor)
                                or floor[0] < 1 or floor[1] < 0 for floor in floors.values())):
                     raise ValueError(f"{model}:{tag}: invalid platform-specific CUDA floors")
+            newest = precision.get("cuda_default_max_compute_capability_by_platform", {})
+            if newest and (not set(newest) <= set(precision.get("backend_platforms", {}).get("cuda", []))
+                           or any(floor > ceiling for platform, ceiling in newest.items()
+                                  for floor in [(floors or {}).get(platform,
+                                                precision.get("cuda_min_compute_capability", [0, 0]))])):
+                raise ValueError(f"{model}:{tag}: invalid default CUDA ceiling")
             cpu_platforms = precision.get("cpu_platforms")
             if cpu_platforms is not None and ("cpu" not in precision["backends"] or not cpu_platforms
                                               or not set(cpu_platforms) <= PLATFORMS):
