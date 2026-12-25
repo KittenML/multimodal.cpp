@@ -459,11 +459,13 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
     if (too_long || (speech_only && !stream)) {
+      // In a part of 60 seconds Parakeet can leave out long stretches of speech. Parts of 30 seconds keep them.
+      const size_t part = plugin_ == "parakeet" ? std::min<size_t>(limit, 30 * 16000) : limit;
       std::vector<AudioPiece> stretches{{0, p.pcm.size()}};
       if (speech_only) stretches = std::move(p.speech);
       for (const auto& [from, to] : stretches)
         for (const auto& [begin, end] : split_audio(std::span<const float>(p.pcm).subspan(from, to - from),
-                                                    limit ? limit : to - from, std::min<size_t>(limit / 2, 10 * 16000)))
+                                                    part ? part : to - from, std::min<size_t>(part / 2, 10 * 16000)))
           req->pieces.push_back({from + begin, from + end});
       req->asr = std::move(p);
       req->want_words = req->asr.word_timestamps;
