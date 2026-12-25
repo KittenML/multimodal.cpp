@@ -47,10 +47,14 @@ struct Precision {
   // Effective CUDA floor for the current platform, with optional platform-specific overrides.
   std::optional<std::pair<int, int>> cuda_min_compute_capability;
   std::map<std::string, std::pair<int, int>, std::less<>> cuda_min_compute_capability_by_platform;
+  // On this platform, a newer GPU takes the general default instead of this platform default (not tested there).
+  std::optional<std::pair<int, int>> cuda_default_max_compute_capability;
   std::vector<std::string> rocm_gfx;
   // CPU builds that ship this precision's runner support (cpu_platform() names); empty means every platform.
   std::vector<std::string> cpu_platforms;
   bool cpu_elsewhere = false;  // listed for CPU, but not on this platform
+  // The CPU default on this platform, in place of the general one (the catalog's cpu_default_platforms).
+  bool cpu_default = false;
   // GPU backends that ship only on these platforms (cpu_platform() names). Elsewhere they leave backends.
   std::map<std::string, std::vector<std::string>, std::less<>> backend_platforms;
 };

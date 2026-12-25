@@ -17,6 +17,10 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
        -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF
        -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
        -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF)
+# Kokoro: "2.5" and "1,000,000" reach eSpeak whole, as in our own front end.
+if [[ ";$models;" == *";kokoro_tts;"* ]]; then
+  patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
+fi
 case "$backend" in
   cpu)
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON)
@@ -74,6 +78,11 @@ git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update --init --recursive --depth=1
 if [[ $variant == patched ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
+  if [[ $backend == metal ]]; then
+    # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
+      "$tool_dir/ggml_metal_report_failure.patch"
+  fi
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
@@ -86,4 +95,14 @@ if [[ $backend != android ]]; then
 fi
 cp -a "$source"/build/bin/libaudiocpp* "$prefix/lib/"
 cp "$source/include/audiocpp.h" "$prefix/include/"
+# The libraries linked into libaudiocpp besides ggml, with their notices.
+notices="$prefix/share/licenses/audio.cpp"
+for file in cJSON/LICENSE libyaml/License utf8proc/LICENSE.md sentencepiece/LICENSE \
+    sentencepiece/third_party/{absl,darts_clone,esaxx,protobuf-lite}/LICENSE; do
+  mkdir -p "$notices/${file%/*}"
+  cp "$source/external/$file" "$notices/$file"
+done
+# external/llama_tokenizer is code from llama.cpp: MIT, with the copyright line of ggml's LICENSE.
+mkdir -p "$notices/llama_tokenizer"
+cp "$source/external/ggml/LICENSE" "$notices/llama_tokenizer/LICENSE"
 printf 'audio.cpp %s %s %s\n' "$revision" "$variant" "$backend" >"$prefix/SOURCE"

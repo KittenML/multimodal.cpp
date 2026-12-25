@@ -610,6 +610,7 @@ class VcBackend final : public Backend {
     AsrParams asr;
     std::string text;
     json segments = json::array(), words = json::array();
+    json segment_words = json::array();  // how many of `words` each segment brought
     json frame_probabilities;  // null unless the model reports them
     std::string language;
     // A recording longer than the model takes at once is cut at quiet moments, and its pieces run in turn as one
@@ -1120,6 +1121,7 @@ class VcBackend final : public Backend {
           shift_times(seg, r.offset_s);
           shift_times(f, r.offset_s);
         }
+        const size_t words_before = r.words.size();
         if (f.is_object()) {
           for (auto& [k, v] : f.items())
             if (k == "words") {
@@ -1134,6 +1136,7 @@ class VcBackend final : public Backend {
         const std::string text = joint(r.text, t) + t;
         r.text += text;
         r.segments.push_back(seg);
+        r.segment_words.push_back(r.words.size() - words_before);
         if (!r.asr_stream) {
           r.sink->on_event(json{{"type", "segment"}, {"segment", seg}, {"delta", text}});
         } else if (seg.contains("speaker")) {
@@ -1182,6 +1185,7 @@ class VcBackend final : public Backend {
             if (!r.language.empty()) effective["detected_language"] = r.language;
             out["effective"] = std::move(effective);
             if (r.want_words) out["words"] = r.words;
+            if (r.want_words) out["segment_words"] = r.segment_words;  // for the server's speaker labels
             if (!r.frame_probabilities.is_null()) out["frame_probabilities"] = std::move(r.frame_probabilities);
             r.sink->on_done(MM_OK, out);
           }

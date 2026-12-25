@@ -11,7 +11,7 @@
   "gated": false,
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
-  "params": {"timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}, "vad": {"type": "bool", "default": false, "server": "vad"}},
+  "params": {"diarizer": {"type": "enum", "values": ["nemotron-3-diarization"], "server": "diarizer"}, "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}, "vad": {"type": "bool", "default": false, "server": "vad"}},
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",
   "precisions": {
@@ -55,7 +55,8 @@
       }
     },
     "bf16": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-bf16.gguf"],
       "memory_gb": 0,

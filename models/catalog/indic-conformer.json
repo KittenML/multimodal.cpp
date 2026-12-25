@@ -12,6 +12,7 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
+    "diarizer": {"type": "enum", "values": ["nemotron-3-diarization"], "server": "diarizer"},
     "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
     "decoder": {"type": "enum", "values": ["ctc", "rnnt"], "default": "ctc", "server": "control.decoder"},
     "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},

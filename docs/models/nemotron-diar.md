@@ -1,6 +1,6 @@
 # Nemotron 3 Diarization
 
-Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words.
+Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words; to put speakers on a transcript, see [Who said what](../cli.md#who-said-what).
 
 ## Run it
 
@@ -105,6 +105,7 @@ The smaller precisions store only the matrix weights that way. On a CPU, `f32` m
 The [benchmarks](../benchmarks/nemotron-3-diarization.md) run against `multimodal serve` with its default settings, with the model name giving the precision:
 
 ```sh
+multimodal pull nemotron-3-diarization:bf16
 multimodal serve                       # on a CPU: taskset -c 0-7 multimodal serve --device cpu
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=nemotron-3-diarization:bf16 -F file=@meeting.wav -F response_format=verbose_json
