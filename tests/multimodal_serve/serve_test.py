@@ -1212,6 +1212,11 @@ def endless_headers(router):
             assert "no multimodal server answers" in router_cli(router, "ps", code=1, port=port)
         return count[0] * len(piece)
 
+    interim, body = b"HTTP/1.1 100 Continue\r\n\r\n", b'Content-Length: 11\r\n\r\n{"data":[]}'
+    with other_host([interim * 8 + b"HTTP/1.1 200 OK\r\n" + body]) as port:
+        assert router_cli(router, "ps", port=port) == "No models loaded.\n"
+    assert sent(piece=interim * 2048) < 24 << 20
+
     ok, chunked = b"HTTP/1.1 200 OK\r\n", b"Transfer-Encoding: chunked\r\n\r\n"
     lines = b"X-A: 1\r\n" * 8192
     for start, piece in (((b"HTTP/1.1 200 ",), b"a" * 65536), ((ok, b"X-A: "), b"a" * 65536), ((ok,), lines),

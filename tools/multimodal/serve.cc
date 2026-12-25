@@ -1170,16 +1170,16 @@ std::string fetch_input_reference(std::string_view url, size_t limit) {
     client.set_connection_timeout(4);
     client.set_read_timeout(6);
     client.set_decompress(false);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    ConnectionDeadline deadline(client, 10s);
     std::string result;
     const auto response = client.Get(target, httplib::Headers{},
         [](const httplib::Response& head) { return head.status >= 200 && head.status < 300; },
         [&](const char* data, size_t size) {
-            if (size > limit - result.size() || std::chrono::steady_clock::now() > deadline) return false;
+            if (size > limit - result.size()) return false;
             result.append(data, size);
             return true;
         });
-    if (!response || result.empty())
+    if (!response || deadline.passed() || result.empty())
         invalid_proxy_input("could not download URL input", "use a direct public URL or send base64");
     return result;
 }
