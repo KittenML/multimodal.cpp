@@ -74,6 +74,12 @@ if(TARGET mm_model_cohere_asr)
     SOURCES cohere_word_timing_test.cc ../models/cohere_asr/word_timing.cc
     LIBS nlohmann_json::nlohmann_json LABELS cpu)
 endif()
+if(APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_metal_report_failure.patch.
+  mm_add_test(mm_ggml_metal_failure_test SOURCES ggml_metal_failure_test.cc
+    LIBS ggml::ggml ggml::ggml-base mm_core_iface "-framework Metal" objc LABELS cpu)
+  set_tests_properties(mm_ggml_metal_failure_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
 endif()

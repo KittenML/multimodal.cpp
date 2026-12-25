@@ -1,0 +1,18 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 9c0f136..5c9a5fe 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3175,9 +3175,11 @@ ggml_status llama_context::graph_compute(
+ 
+     copy_experts.reset();
+ 
+-    auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
++    // waits: a Metal graph can fail after it was submitted, and llama_get_logits_ith, which waited, cannot say so.
++    // kasr reads the logits of every step at once, so nothing ran meanwhile
++    auto status = ggml_backend_sched_graph_compute(sched.get(), gf);
+     if (status != GGML_STATUS_SUCCESS) {
+-        LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
++        LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
+     }
+ 
+     // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));

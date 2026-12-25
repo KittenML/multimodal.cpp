@@ -6,6 +6,7 @@
 #include "decoder_io.h"
 #include "cpu_backend.h"
 #include "pack_file.h"
+#include "vc/ggml_finish.h"
 #include "word_timing.h"
 #include <ggml-alloc.h>
 #include <gguf.h>
@@ -121,8 +122,11 @@ class Executor {
 
   // A prepared graph can run many times. Callers change only the contents of its input tensors between runs.
   void compute(ggml_cgraph* graph) {
-    start(graph);
-    finish();
+    const auto status = backend_ ? ggml_backend_graph_compute(backend_, graph)
+                                 : ggml_backend_sched_graph_compute(scheduler_.get(), graph);
+    if (status != GGML_STATUS_SUCCESS) {
+      throw std::runtime_error("Cohere graph execution failed");
+    }
   }
 
   // Submits a prepared graph without waiting for it. The graph and its inputs must stay unchanged until finish.
@@ -1480,6 +1484,7 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
     } encoded{encoder_run_};
     if (while_running) while_running();
   }
+  if (accelerator_ && !vc::ggml_finish(accelerator_.get())) throw std::runtime_error("Cohere encoder execution failed");
   if (timing) read_timing(graph.heads, *timing);
 }
 
@@ -1963,9 +1968,9 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
   for (const auto& event : done) {
     if (!event) throw std::runtime_error("cannot create Cohere accelerator event");
   }
-  struct Drain {
+  struct Drain {  // also takes a failure along, so that the next transcription does not report it
     ggml_backend_t backend;
-    ~Drain() { ggml_backend_synchronize(backend); }
+    ~Drain() { vc::ggml_finish(backend); }
   } drain{backend};
   // A backend records a failed command when it synchronizes and reports it at its next submission. The steps below
   // do not synchronize, so the end of a transcript waits for the device and submits an empty graph to report one.
