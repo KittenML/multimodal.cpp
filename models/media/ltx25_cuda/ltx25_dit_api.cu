@@ -89,7 +89,12 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
 #ifdef _WIN32
         const bool older = false;  // Q8_0 and BF16 on 8.0 and 8.6 have had no clip on native Windows
 #else
-        const bool older = !k && (version == 80 || version == 86);
+        // Q8_0 and BF16 on 8.0 and 8.6: only on cards as large as those that had clips. Smaller ones, and the A10 and
+        // A30, stay on edge-dit.cpp's denoiser.
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        const bool older = !k && ((version == 80 && card >= size_t{38} << 30) ||
+                                  (version == 86 && card >= size_t{23} << 30));
 #endif
         if (version != 89 && version != 120 && version != (k ? 86 : 90) && !older)
             throw std::runtime_error(std::string("not tested with ") + ggml_type_name((ggml_type)d->m->type()) +

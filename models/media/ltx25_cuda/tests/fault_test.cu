@@ -155,15 +155,33 @@ int main(int argc, char** argv) {
     const size_t at_start = free_bytes();
     ltx25_dit* e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
     if (!e) return printf("open: %s\n", error), 2;
-    if (ltx25_dit_weights(e) == GGML_TYPE_BF16) {
+    int major = 0, minor = 0;
+    cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0);
+    cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0);
+    const int cc = major * 10 + minor, type = ltx25_dit_weights(e);
+    // The smallest card, in GiB, that Q8_0 and BF16 run on.
+    const int least = cc == 80 ? 38 : cc == 86 ? 23 : 0;
+    if (type == GGML_TYPE_Q8_0) {
+        printf("Q8_0 on cards of several sizes\n");
+        for (int card : {22, 24, 40}) {
+            card_size = size_t(card) << 30;
+            ltx25_dit* d = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
+            printf("    %d GiB card: %s\n", card, d ? "opens" : error);
+            expect(!d == (card < least), "wrong");
+            ltx25_dit_close(d);
+        }
+        card_size = 0;
+    }
+    if (type == GGML_TYPE_BF16) {
         printf("BF16 is read again in every step on 30 GiB or more, or under a limit below the card\n");
         using Case = std::tuple<int, int, int>;  // card GiB, limit GiB, streams
-        for (auto [card, limit, streams] : std::vector<Case>{{24, 0, 0}, {24, 1000, 0}, {24, 20, 1}, {32, 0, 1}, {32, 1000, 1}}) {
+        for (auto [card, limit, streams] :
+             std::vector<Case>{{22, 20, 1}, {24, 0, 0}, {24, 1000, 0}, {24, 20, 1}, {32, 0, 1}, {32, 1000, 1}, {40, 0, 1}}) {
             card_size = size_t(card) << 30;
             ltx25_dit* d = ltx25_dit_open(argv[1], 0, size_t(limit) << 30, error, sizeof error);
             printf("    %d GiB card, %d GiB limit: %d\n", card, limit, d ? ltx25_dit_for_small_cards(d) : -1);
             // where it cannot read blocks again it can never run, and does not open
-            expect(streams ? d && ltx25_dit_for_small_cards(d) : !d, "wrong");
+            expect(streams && card >= least ? d && ltx25_dit_for_small_cards(d) : !d, "wrong");
             ltx25_dit_close(d);
         }
         card_size = 0;
@@ -272,6 +290,14 @@ int main(int argc, char** argv) {
     const int in_begin = calls;
     expect(ltx25_dit_velocity(e, 0, x.data(), 3.f, out.data()) == 0 && calls == in_begin, "the first step allocates");
     fail = "";
+    if (!kWsl) {  // under WSL2 begin() reads them
+        printf("the blocks are read by the first step, not before it\n");
+        ltx25_dit_release(e);
+        ltx25_request all = first;
+        all.whole = 1;  // none read again in every step
+        expect(ltx25_dit_begin(e, &all) == 0 && !e->m->loaded(), "begin read the blocks");
+        expect(ltx25_dit_velocity(e, 0, x.data(), 3.f, out.data()) == 0 && e->m->loaded(), "the first step read none");
+    }
     for (int how = 0; how < 3; ++how) {
         printf("cancelled before the first step, then %s\n", how == 0 ? "release" : how == 1 ? "make_room" : "nothing");
         ltx25_dit_release(e);

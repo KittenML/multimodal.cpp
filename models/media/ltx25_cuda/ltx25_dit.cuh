@@ -1041,11 +1041,14 @@ class Dit {
     // With BF16 the copies set the time and every block that stays saves some: use what the caller allows if that is less
     // than the card has, else as much as the text encoder took in this clip, or 5 GiB: measured on an RTX 4090 and an
     // RTX 5090, the card then peaks no higher than with edge-dit.cpp's denoiser.
+    // 8.0 and 8.6 take the smaller of the two: there edge-dit.cpp, which ran before, used no more under a limit either.
     size_t stream_room() const {
         if (!bf16_weights()) return size_t{4} << 30;
         size_t free, card;
         LTX_CK(cudaMemGetInfo(&free, &card));
-        return limit_ && limit_ < card ? limit_ : std::max(other_phase, size_t{5} << 30);
+        const size_t lean = std::max(other_phase, size_t{5} << 30);
+        if (!limit_ || limit_ >= card) return lean;
+        return gives_back_ ? std::min(limit_, lean) : limit_;
     }
     static constexpr size_t kRounding = 0;
 #endif
@@ -1260,10 +1263,16 @@ class Dit {
             gave_ = true;
         }
     }
-    // The memory of those blocks again, for the first step to read them into.
+    // The memory of those blocks again. The first step reads them; under WSL2 they are read here, as in load_weights().
     void load_tail() {
         gave_ = false;  // from here on a failure drops everything
-        place_tail(0);
+        if (!kWsl) return place_tail(0);
+        tail_.reserve(tail_bytes_);
+        for (; ready_ < kBlocks; ++ready_) {
+            if (!has_room(kMargin)) throw OutOfMemory();
+            load([&](Pool& P) { b_[ready_] = load_block(P, P, ready_); }, &tail_);
+        }
+        up_.release();
     }
     // Reads the weights that `part` asks for; they are in place when this returns. On CUDA the first step may be
     // running: files are read and copied beside its kernels, and what sorts the weights waits for them in weights.st.
@@ -1288,14 +1297,20 @@ class Dit {
     // there another program can take memory meanwhile, and only begin() can still hand the clip to another engine.
     void load_weights() {
 #ifndef __HIP__
-        cut_ = streamed_ == kBlocks && !kWsl && gives_back_ ? kBlocks - kTail : kBlocks;
+        cut_ = streamed_ == kBlocks && gives_back_ ? kBlocks - kTail : kBlocks;
         tail_bytes_ = 0;
         for (int i = cut_; i < kBlocks; ++i) tail_bytes_ += size_[i];
         weights.reserve(weight_bytes() - tail_bytes_);
 #endif
         load([&](Pool& P) { load_outer(P); });
 #ifndef __HIP__
-        if (cut_ < kBlocks) return place_tail(place_blocks(weights, 0, cut_));
+        if (streamed_ == kBlocks && !kWsl) {
+            const size_t most = place_blocks(weights, 0, cut_);
+            if (cut_ < kBlocks) return place_tail(most);
+            up_.tmp(most);
+            return;
+        }
+        if (cut_ < kBlocks) tail_.reserve(tail_bytes_);
 #endif
         Pool buffer[2];
         if (streamed_ < kBlocks)
@@ -1315,7 +1330,7 @@ class Dit {
                 if (read || bf16_weights()) M.later = &pieces_[i];  // listed, not read now
                 b_[i] = load_block(P, M, i);
                 M.later = nullptr;
-            });
+            }, i < cut_ ? nullptr : &tail_);
             // BF16 matrices stay as they are in the file: they go straight into place. Through the read buffer a block
             // would be on the card twice while it loads.
             if (!read && bf16_weights()) {
