@@ -22,7 +22,10 @@ bool matches(ggml_backend_t backend, int64_t k, int64_t m, int64_t n, bool bf16_
   auto* input = ggml_new_tensor_2d(ctx.get(), bf16_input ? GGML_TYPE_BF16 : GGML_TYPE_F32, stride, n);
   auto* x = strided ? ggml_view_2d(ctx.get(), input, k, n, input->nb[1], 0) : input;
   auto* ours = mm_cohere_asr::cpu_matmul(ctx.get(), weight, x);
-  auto* reference = ggml_mul_mat(ctx.get(), weight, x);
+  // The kernel rounds x to BF16 for BF16 weights. Give ggml_mul_mat the same rounded x: on Arm without FEAT_BF16
+  // the matmul added by tools/ggml_arm_bf16.patch can otherwise multiply the F32 values as they are.
+  auto* rounded = weight_type == GGML_TYPE_BF16 && !bf16_input ? ggml_cast(ctx.get(), x, GGML_TYPE_BF16) : x;
+  auto* reference = ggml_mul_mat(ctx.get(), weight, rounded);
   auto* graph = ggml_new_graph(ctx.get());
   ggml_build_forward_expand(graph, ours);
   ggml_build_forward_expand(graph, reference);
