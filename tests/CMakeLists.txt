@@ -89,6 +89,7 @@ set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 
 if(MM_BUILD_SERVER)
   find_package(nlohmann_json 3.10 REQUIRED)
+  mm_add_test(mm_speakers_test SOURCES speakers_test.cc ../server/src/speakers.cc LIBS mm_core_iface nlohmann_json::nlohmann_json LABELS cpu)
   mm_add_test(mm_recording_length_test SOURCES recording_length_test.cc
     LIBS mm_core_iface nlohmann_json::nlohmann_json Threads::Threads LABELS cpu)
   target_include_directories(mm_recording_length_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
