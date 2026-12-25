@@ -2,7 +2,7 @@
 
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image, editing with several reference images and inpainting.
 
-It is offered on x86-64 Linux (NVIDIA, AMD or CPU; inpainting is verified on NVIDIA and CPU); Arm, macOS, Windows and Android are not verified.
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU; inpainting is verified with BF16 on NVIDIA and CPU); Arm, macOS, Windows and Android are not verified.
 
 ## Run it
 
@@ -50,7 +50,7 @@ jq -n --rawfile ref1 <(base64 < sign.png | tr -d '\n') \
 
 ### Inpainting
 
-With a mask, the first reference is repainted only where the mask marks, as the publisher's `Flux2KleinInpaintPipeline` does; further references are shown to the model. The mask has the size of the first reference. Its transparent pixels are repainted, as in the OpenAI API; a mask without transparency repaints its white pixels, as diffusers does. The mask takes effect in blocks of 16 x 16 pixels, and the rest of the picture has been through the model's encoder and decoder, so its pixels differ slightly from the ones you sent. `strength` (default 0.8) is the share of the schedule that runs: with 4 steps, above 0.75 it starts from noise.
+With a mask, the first reference is repainted only where the mask marks, as the publisher's `Flux2KleinInpaintPipeline` does; further references are shown to the model. The mask has the size of the first reference. Without a size the result is as the publisher makes it: the picture scaled down to 1 megapixel when larger, and stretched so that each side is a multiple of 16. A size can be asked for; a picture and mask of another shape are cropped around their centre. Its transparent pixels are repainted, as in the OpenAI API; a mask without transparency repaints its white pixels, as diffusers does. The mask takes effect in blocks of 16 x 16 pixels, and the rest of the picture has been through the model's encoder and decoder, so its pixels differ slightly from the ones you sent. `strength` (default 0.8) is the share of the schedule that runs: with 4 steps, above 0.75 it starts from noise.
 
 ```sh
 multimodal run flux2 'A wooden sign that says GOODBYE in a sunny garden' --in image=sign.png --in mask=mask.png --size auto -o goodbye.png

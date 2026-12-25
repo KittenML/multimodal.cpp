@@ -592,7 +592,7 @@ QwenImage21Extent flux2_klein_default_size(QwenImage21Extent reference) {
   return {fit(reference.width), fit(reference.height)};
 }
 
-QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image) {
+QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image, bool stretch) {
   auto [width, height] = image.extent;
   if (!flux2_klein_reference_size_ok(width, height) || image.rgba.size() != size_t(width) * height * 4)
     throw std::invalid_argument(kFlux2KleinReferenceRule);
@@ -606,12 +606,32 @@ QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image) {
   }
   const int cropped_width = width / 16 * 16, cropped_height = height / 16 * 16;
   if (cropped_width == width && cropped_height == height) return resized;
+  if (stretch) return {{cropped_width, cropped_height}, qwen_image_21_resize_rgba(resized, {cropped_width, cropped_height})};
   const int left = (width - cropped_width) / 2, top = (height - cropped_height) / 2;
   QwenImage21Reference result{{cropped_width, cropped_height}, {}};
   result.rgba.reserve(size_t(cropped_width) * cropped_height * 4);
   for (int y = 0; y < cropped_height; ++y) {
     const auto row = resized.rgba.begin() + (size_t(top + y) * width + left) * 4;
     result.rgba.insert(result.rgba.end(), row, row + size_t(cropped_width) * 4);
+  }
+  return result;
+}
+
+Flux2KleinRepaint flux2_klein_repaint(const QwenImage21Reference& picture, QwenImage21Extent reference,
+                                      const QwenImage21Reference& mask, int width, int height) {
+  if (mask.extent.width != picture.extent.width || mask.extent.height != picture.extent.height ||
+      mask.rgba.size() != size_t(mask.extent.width) * mask.extent.height * 4)
+    throw std::invalid_argument("FLUX.2 inpainting needs a mask of the picture's size");
+  Flux2KleinRepaint result;
+  if (reference.width == width && reference.height == height) {
+    const auto whole = qwen_image_21_resize_rgba(mask, reference);
+    result.mask.resize(size_t(width) * height);
+    for (size_t i = 0; i < result.mask.size(); ++i) result.mask[i] = whole[i * 4] >= 128 ? 255 : 0;
+  } else {
+    const auto rgb = repaint_fitted(picture, width, height);
+    result.picture = {{width, height}, std::vector<uint8_t>(size_t(width) * height * 4, 255)};
+    for (size_t i = 0; i < size_t(width) * height; ++i) std::copy_n(&rgb[i * 3], 3, &result.picture.rgba[i * 4]);
+    result.mask = repaint_fitted_mask(mask, width, height);
   }
   return result;
 }
@@ -801,7 +821,8 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
       !std::all_of(request.sigmas.begin(), request.sigmas.end(), [](float s) { return s > 0.0f && s <= 1.0f; }))
     throw std::invalid_argument("invalid FLUX.2 steps, sigmas, sequence length or reference count");
   std::vector<QwenImage21Reference> references;
-  for (const auto& image : request.references) references.push_back(flux2_klein_reference(image));
+  for (const auto& image : request.references)  // an inpainting's picture, the first, is stretched as the publisher does
+    references.push_back(flux2_klein_reference(image, request.mask && references.empty()));
   const auto derived = references.empty() ? QwenImage21Extent{1024, 1024} : flux2_klein_default_size(references[0].extent);
   const int width = request.width ? request.width : derived.width;
   const int height = request.height ? request.height : derived.height;
@@ -850,28 +871,16 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
       for (int x = 0; x < references[i].extent.width / 16; ++x) push(10 + 10 * int(i), y, x, 0);
   }
   phases.lap("references");
-  // Inpainting: the latent of the picture and a weight per token. At the size the publisher would make, both are its
-  // preprocessed picture and mask (the mask cut at half, then sampled at each 16 x 16 block's centre, as its bilinear
-  // interpolation does).
+  // Inpainting: the latent of the picture and a weight per token, the mask sampled at each 16 x 16 block's centre as the
+  // publisher's bilinear interpolation does.
   std::vector<float> picture, weights;
   if (request.mask) {
-    const auto same = [&](QwenImage21Extent extent) { return extent.width == width && extent.height == height; };
-    if (same(references[0].extent)) {
+    const auto repaint = flux2_klein_repaint(request.references[0], references[0].extent, *request.mask, width, height);
+    if (repaint.picture.rgba.empty())
       picture.assign(conditioning.begin(), conditioning.begin() + std::ptrdiff_t(noise_count));
-    } else {
-      const auto rgb = repaint_fitted(request.references[0], width, height);
-      QwenImage21Reference fitted{{width, height}, std::vector<uint8_t>(size_t(width) * height * 4, 255)};
-      for (size_t i = 0; i < size_t(width) * height; ++i) std::copy_n(&rgb[i * 3], 3, &fitted.rgba[i * 4]);
-      picture = model_->encode_reference(fitted);
-    }
-    const auto marks = flux2_klein_reference(*request.mask);
-    std::vector<uint8_t> pixels;
-    if (same(marks.extent)) {
-      pixels.resize(size_t(width) * height);
-      for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = marks.rgba[i * 4] >= 128 ? 255 : 0;
-    } else {
-      pixels = repaint_fitted_mask(marks, width, height);
-    }
+    else
+      picture = model_->encode_reference(repaint.picture);
+    const auto& pixels = repaint.mask;
     for (int y = 0; y < height / 16; ++y)
       for (int x = 0; x < width / 16; ++x) {
         const size_t at = size_t(y * 16 + 7) * width + x * 16 + 7;
