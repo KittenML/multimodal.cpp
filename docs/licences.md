@@ -31,6 +31,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Qwen Image 2.1 Turbo | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE) | Non-commercial research and evaluation under the published terms |
 | FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Open download. The publisher's licence applies. |
 | Z-Image Turbo | [Apache-2.0](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md) | Open download |
+| Real-ESRGAN | [BSD-3-Clause](https://github.com/xinntao/Real-ESRGAN/blob/a4abfb2979a7bbff3f69f58f58ae324608821e27/LICENSE) | Open download |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
 | LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Open download. The publisher's licence applies. |
 
