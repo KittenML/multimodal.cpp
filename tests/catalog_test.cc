@@ -451,6 +451,13 @@ int main(int argc, char** argv) {
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
       }
     }
+    // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it, and offering it there let pull
+    // download about 20 GB with no memory check on a phone.
+    for (const auto* tag : {"bf16", "f32", "f16", "q8_0", "q4_k"}) {
+      for (const auto* platform : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64", "windows"})
+        require(!cpu_here(platform, "z-image-turbo", tag), std::string("Z-Image should be refused on ") + platform);
+      require(cpu_here("linux-x86_64", "z-image-turbo", tag), "Z-Image should keep the CPU on x86-64 Linux");
+    }
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
     // only in the Linux packages.
     for (const auto* arm : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64"})
