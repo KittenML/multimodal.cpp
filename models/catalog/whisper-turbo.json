@@ -30,7 +30,8 @@
       "server": "timestamp_granularities[]"
     },
     "beam_size": {"type": "int", "min": 0, "max": 8, "default": 0, "server": "beam_size"},
-    "vad": {"type": "bool", "default": false, "server": "vad"}
+    "vad": {"type": "bool", "default": false, "server": "vad"},
+    "condition_on_previous_text": {"type": "bool", "default": false, "server": "control.condition_on_previous_text"}
   },
   "outputs": {
     "formats": ["txt", "json", "srt", "vtt", "verbose_json"],
