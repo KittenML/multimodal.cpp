@@ -11,7 +11,7 @@ multimodal serve --device cpu
 
 ### Text to speech
 
-Send a complete prompt to the CPU pack, on Linux x86-64 or an Android phone.
+Send a complete prompt to the CPU pack, on Linux x86-64, a Mac with Apple silicon or an Android phone.
 
 ```sh
 multimodal run kyutai 'Hello there.' -o speech.wav
@@ -72,6 +72,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 ## Precision and memory
 
 The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length. On a Galaxy S25 with 12 GB, one sentence peaks at about 3.8 GB and takes two to
-three times as long to generate as to play, so streamed playback pauses. Phones with less than 12 GB have not been run.
+three times as long to generate as to play, so streamed playback pauses. Phones with less than 12 GB have not been run. On an Apple M6 Mac it also peaks at about 3.8 GB, and generates faster than it plays.
 
 [Build from source](../build.md#development-builds).
