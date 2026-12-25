@@ -64,7 +64,7 @@
         "cuda": {
           "memory_gb": 38.9697265625,
           "memory_gb_source": "measured"
-        }
+        }, "cpu": {"memory_gb": 47.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 23.3, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
@@ -124,7 +124,7 @@
         "cuda": {
           "memory_gb": 22.7763671875,
           "memory_gb_source": "measured"
-        }
+        }, "cpu": {"memory_gb": 25.8, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 22.7, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "ltx-2.5-distilled",
