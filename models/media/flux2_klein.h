@@ -40,7 +40,7 @@ struct Flux2KleinRequest {
   // Inpainting: the first reference is the picture to repaint, the others are shown to the model. The mask is grey
   // (255: repaint), the size of the first reference (repaint_marks).
   const QwenImage21Reference* mask = nullptr;
-  float strength = 0.8f;  // of the schedule, with a mask
+  double strength = 0.8;  // of the schedule, with a mask
 };
 
 struct Flux2KleinOutput {

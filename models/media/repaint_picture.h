@@ -13,7 +13,8 @@
 namespace vc::media {
 
 // How many of `steps` are skipped at this strength, as the publisher's get_timesteps counts.
-inline int repaint_first_step(int steps, float strength) {
+inline int repaint_first_step(int steps, double strength) {
+  // In double, as Python counts: in float 10 x 0.6 is above 6 and runs one step more.
   const double run = std::min(double(steps) * strength, double(steps));
   return int(std::max(double(steps) - run, 0.0));
 }
@@ -38,7 +39,7 @@ inline std::vector<uint8_t> repaint_fitted(const QwenImage21Reference& picture, 
 // the OpenAI API does, with its transparent pixels; one without, as diffusers does, with its light pixels.
 inline QwenImage21Reference repaint_marks(QwenImage21Reference mask) {
   bool transparency = false;
-  for (size_t i = 3; i < mask.rgba.size() && !transparency; i += 4) transparency = mask.rgba[i] != 255;
+  for (size_t i = 3; i < mask.rgba.size() && !transparency; i += 4) transparency = mask.rgba[i] < 128;
   for (size_t i = 0; i < mask.rgba.size(); i += 4) {
     auto* p = &mask.rgba[i];
     // PIL's luma, the "L" mode diffusers converts a mask to.

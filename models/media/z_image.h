@@ -25,7 +25,7 @@ struct ZImageRequest {
   // Image to image and inpainting, as the publisher's ZImageImg2ImgPipeline and ZImageInpaintPipeline. image: RGB at
   // width x height, empty for text to image. mask: width x height, nonzero where the picture is repainted; empty: all of it.
   std::vector<uint8_t> image, mask;
-  float strength = 0.6f;  // how much of the schedule runs on the picture: 1 starts from noise
+  double strength = 0.6;  // how much of the schedule runs on the picture: 1 starts from noise
   // BF16 activations for quantized weights (not int8) and FP32 matmul sums (not F16 ones on GeForce), as the publisher's
   // code computes. Slower.
   bool publisher_precision = false;
@@ -39,7 +39,7 @@ struct ZImageOutput {
 
 // The first step that runs when a picture is repainted with this strength, as the publisher's get_timesteps counts it;
 // `steps` when none does.
-inline int z_image_first_step(int steps, float strength) { return repaint_first_step(steps, strength); }
+inline int z_image_first_step(int steps, double strength) { return repaint_first_step(steps, strength); }
 
 // Tongyi-MAI Z-Image (Turbo): Qwen3 text encoder, single-stream flow transformer, FLUX.1 VAE.
 class ZImage {
