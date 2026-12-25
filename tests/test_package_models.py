@@ -308,9 +308,6 @@ GAPS = {
     ("macos-arm64-cpu", "z-image-turbo", "q8_0"),
     ("macos-arm64-cpu", "z-image-turbo", "q4_k"),
 
-    ("windows-x64-cpu", "ast-audioset", "f32"),
-    ("windows-x64-cpu", "ast-audioset", "f16"),
-    ("windows-x64-cpu", "ast-audioset", "bf16"),
     ("windows-x64-cpu", "ast-audioset", "q8_0"),
 
     ("windows-x64-cpu", "chatterbox-turbo-clone", "f32"),
@@ -348,30 +345,10 @@ GAPS = {
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
-    ("windows-x64-cpu", "moonshine-streaming-medium", "f32"),
-    ("windows-x64-cpu", "moonshine-streaming-medium", "bf16"),
-    ("windows-x64-cpu", "moonshine-streaming-medium", "f16"),
-    ("windows-x64-cpu", "moonshine-streaming-medium", "q8_0"),
 
-    ("windows-x64-cpu", "moonshine-streaming-small", "f32"),
-    ("windows-x64-cpu", "moonshine-streaming-small", "bf16"),
-    ("windows-x64-cpu", "moonshine-streaming-small", "f16"),
-    ("windows-x64-cpu", "moonshine-streaming-small", "q8_0"),
 
-    ("windows-x64-cpu", "moonshine-streaming-tiny", "f32"),
-    ("windows-x64-cpu", "moonshine-streaming-tiny", "bf16"),
-    ("windows-x64-cpu", "moonshine-streaming-tiny", "f16"),
-    ("windows-x64-cpu", "moonshine-streaming-tiny", "q8_0"),
 
-    ("windows-x64-cpu", "nemotron-3-diarization", "f32"),
-    ("windows-x64-cpu", "nemotron-3-diarization", "bf16"),
-    ("windows-x64-cpu", "nemotron-3-diarization", "f16"),
-    ("windows-x64-cpu", "nemotron-3-diarization", "q8_0"),
 
-    ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "f32"),
-    ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "f16"),
-    ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
-    ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
 
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "f32"),
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "bf16"),
@@ -400,9 +377,6 @@ GAPS = {
     ("windows-x64-cpu", "wan2.2-ti2v-5b", "q8_0"),
     ("windows-x64-cpu", "wan2.2-ti2v-5b", "q4_k"),
 
-    ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
-    ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
-    ("windows-x64-cpu", "wespeaker-resnet34-lm", "bf16"),
 
     ("windows-x64-cpu", "z-image-turbo", "bf16"),
     ("windows-x64-cpu", "z-image-turbo", "f32"),
@@ -410,9 +384,6 @@ GAPS = {
     ("windows-x64-cpu", "z-image-turbo", "q8_0"),
     ("windows-x64-cpu", "z-image-turbo", "q4_k"),
 
-    ("windows-x64-cuda", "ast-audioset", "f32"),
-    ("windows-x64-cuda", "ast-audioset", "f16"),
-    ("windows-x64-cuda", "ast-audioset", "bf16"),
     ("windows-x64-cuda", "ast-audioset", "q8_0"),
 
     ("windows-x64-cuda", "chatterbox-turbo-clone", "f32"),
@@ -448,30 +419,10 @@ GAPS = {
     ("windows-x64-cuda", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cuda", "ltx-2.5-distilled", "q8_0"),
 
-    ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
-    ("windows-x64-cuda", "moonshine-streaming-medium", "bf16"),
-    ("windows-x64-cuda", "moonshine-streaming-medium", "f16"),
-    ("windows-x64-cuda", "moonshine-streaming-medium", "q8_0"),
 
-    ("windows-x64-cuda", "moonshine-streaming-small", "f32"),
-    ("windows-x64-cuda", "moonshine-streaming-small", "bf16"),
-    ("windows-x64-cuda", "moonshine-streaming-small", "f16"),
-    ("windows-x64-cuda", "moonshine-streaming-small", "q8_0"),
 
-    ("windows-x64-cuda", "moonshine-streaming-tiny", "f32"),
-    ("windows-x64-cuda", "moonshine-streaming-tiny", "bf16"),
-    ("windows-x64-cuda", "moonshine-streaming-tiny", "f16"),
-    ("windows-x64-cuda", "moonshine-streaming-tiny", "q8_0"),
 
-    ("windows-x64-cuda", "nemotron-3-diarization", "f32"),
-    ("windows-x64-cuda", "nemotron-3-diarization", "bf16"),
-    ("windows-x64-cuda", "nemotron-3-diarization", "f16"),
-    ("windows-x64-cuda", "nemotron-3-diarization", "q8_0"),
 
-    ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "f32"),
-    ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "f16"),
-    ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "bf16"),
-    ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "q8_0"),
 
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "f32"),
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "bf16"),
@@ -500,9 +451,6 @@ GAPS = {
     ("windows-x64-cuda", "wan2.2-ti2v-5b", "q8_0"),
     ("windows-x64-cuda", "wan2.2-ti2v-5b", "q4_k"),
 
-    ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
-    ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),
-    ("windows-x64-cuda", "wespeaker-resnet34-lm", "bf16"),
 
     ("windows-x64-cuda", "z-image-turbo", "bf16"),
     ("windows-x64-cuda", "z-image-turbo", "f32"),
