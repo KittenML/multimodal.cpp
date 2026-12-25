@@ -62,14 +62,16 @@ if(KT2N_BUILD_TEXT)
     endforeach()
   endif()
 
-  add_executable(kt2n_prepare_text_data tools/prepare_text_data.cc)
-  target_include_directories(kt2n_prepare_text_data PRIVATE "${KT2N_TEXT_DEPS}/include")
-  target_link_libraries(kt2n_prepare_text_data PRIVATE "${_kt2n_fst_lib}" ${CMAKE_DL_LIBS} Threads::Threads)
-  if(WIN32)
-    target_compile_definitions(kt2n_prepare_text_data PRIVATE FST_NO_DYNAMIC_LINKING)
-    # UTF-8 arguments and file names: it opens its two paths with the narrow C runtime calls, which otherwise read
-    # them in the ANSI code page, so a path outside it (C:\Users\Łukasz under cp1252) could not be opened.
-    target_sources(kt2n_prepare_text_data PRIVATE tools/kt2n_prepare_text_data.manifest)
+  if(NOT MM_RUNNER_FRAMEWORK)  # an iPhone runner has no programs
+    add_executable(kt2n_prepare_text_data tools/prepare_text_data.cc)
+    target_include_directories(kt2n_prepare_text_data PRIVATE "${KT2N_TEXT_DEPS}/include")
+    target_link_libraries(kt2n_prepare_text_data PRIVATE "${_kt2n_fst_lib}" ${CMAKE_DL_LIBS} Threads::Threads)
+    if(WIN32)
+      target_compile_definitions(kt2n_prepare_text_data PRIVATE FST_NO_DYNAMIC_LINKING)
+      # UTF-8 arguments and file names: it opens its two paths with the narrow C runtime calls, which otherwise read
+      # them in the ANSI code page, so a path outside it (C:\Users\Łukasz under cp1252) could not be opened.
+      target_sources(kt2n_prepare_text_data PRIVATE tools/kt2n_prepare_text_data.manifest)
+    endif()
+    install(TARGETS kt2n_prepare_text_data RUNTIME DESTINATION bin)
   endif()
-  install(TARGETS kt2n_prepare_text_data RUNTIME DESTINATION bin)
 endif()

@@ -1,4 +1,4 @@
-# Windows and Android build of the two static libraries that the KittenTTS 2 engine's text normaliser links (fst and
+# Windows, Android and iPhone build of the two static libraries that the KittenTTS 2 engine's text normaliser links (fst and
 # pcre2-8), with the license texts the package carries. Linux and macOS use tools/build_kt2n_text_deps.sh, which pins
 # the same sources. Build the "install" target, then configure with -DKT2N_TEXT_DEPS=PREFIX.
 cmake_minimum_required(VERSION 3.28)
@@ -10,6 +10,9 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(PCRE2_BUILD_PCRE2GREP OFF CACHE BOOL "" FORCE)
 set(PCRE2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PCRE2_SUPPORT_JIT ON CACHE BOOL "" FORCE)
+if(IOS)  # an iPhone app may not run memory it has written
+  set(PCRE2_SUPPORT_JIT OFF CACHE BOOL "" FORCE)
+endif()
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)  # PCRE2 10.42 asks for an older CMake than CMake 4 accepts
 
 # openfst.org refuses some cloud hosts, so OpenFst has a mirror.
