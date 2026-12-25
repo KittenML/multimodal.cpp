@@ -27,11 +27,16 @@ constexpr long kError = 5;  // MTLCommandBufferStatusError
 // a command buffer that failed stays failed.
 std::atomic<unsigned> failing{0};
 std::atomic<int> asked{0};
+void* metal_module = nullptr;  // where ggml's Metal code is loaded
 long (*real_status)(id, SEL) = nullptr;
 long status(id self, SEL name) {
   const long value = real_status(self, name);
   static char fine, failed;
   if (value != 4) return value;  // 4: completed
+  // Only what ggml asks counts. On Apple's virtual GPU, which CI has, more command buffers than ggml's are asked for while a
+  // graph runs for the first time: as many more as kernels are compiled.
+  Dl_info caller{};
+  if (!dladdr(__builtin_return_address(0), &caller) || caller.dli_fbase != metal_module) return value;
   if (id known = objc_getAssociatedObject(self, &fine)) return known == reinterpret_cast<id>(&failed) ? kError : value;
   ++asked;
   unsigned mask = failing.load();
@@ -93,11 +98,18 @@ struct Sum {  // y = a + b, by `nodes` additions one after another (b, then zero
   }
 };
 
-// A function of the Metal module that its registry does not offer. The module may be a plugin that ggml loaded by itself.
-void* metal_function(ggml_backend_reg_t registry, const char* name) {
+// The file that holds ggml's Metal code. It may be a plugin that ggml loaded by itself.
+Dl_info metal_file(ggml_backend_reg_t registry) {
   Dl_info module{};
   void* known = ggml_backend_reg_get_proc_address(registry, "ggml_backend_get_features");
-  if (!known || !dladdr(known, &module)) return nullptr;
+  if (!known || !dladdr(known, &module)) return {};
+  return module;
+}
+
+// A function of it that its registry does not offer.
+void* metal_function(ggml_backend_reg_t registry, const char* name) {
+  const Dl_info module = metal_file(registry);
+  if (!module.dli_fname) return nullptr;
   void* library = dlopen(module.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
   return dlsym(library ? library : RTLD_DEFAULT, name);
 }
@@ -117,6 +129,8 @@ int main() {
     if (!std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(found)), "MTL")) device = found;
   }
   if (!device || !replace_status()) return skipped("no Metal device");
+  metal_module = metal_file(ggml_backend_dev_backend_reg(device)).dli_fbase;
+  expect(metal_module, "ggml's Metal code is found");
   const std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> metal{ggml_backend_dev_init(device, nullptr), &ggml_backend_free};
   const std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu{
       ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr), &ggml_backend_free};
