@@ -1305,7 +1305,7 @@
           ["git", "-C", "${downloads}/speech-source", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/speech-source", "submodule", "update", "--init", "--recursive", "--depth", "1"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_asr_bf16_sdk.patch"],
-          ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_OPENMP=OFF", "-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
+          ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_OPENMP=ON", "-DGGML_LLAMAFILE=ON", "-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "libspeech.so"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib"],
           ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/include/"],
