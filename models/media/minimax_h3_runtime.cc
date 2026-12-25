@@ -552,10 +552,14 @@ class DenoisingLayers {
         parts.push_back({place.tensors[part], sources.back()->data});
         model_.read_ahead(*sources.back());
       }
-      std::atomic_bool failed{false};
+      std::atomic<Packing> packing{Packing::done};
       ring_->run(std::span(&parts, 1), [](size_t) {}, [](size_t) {}, {}, model_.reader(sources), 1,
-                 packed_ ? model_.packer(sources, failed) : WeightRing::Read{});
-      if (failed) throw std::runtime_error("could not read MiniMax-H3 weights " + prefix + "*, or one of them is 8192 or more");
+                 packed_ ? model_.packer(sources, packing) : WeightRing::Read{});
+      if (packing != Packing::done) {
+        ggml_backend_synchronize(ring_->queue());  // no upload may outlive its place
+        if (packing == Packing::unread) throw std::runtime_error("could not read MiniMax-H3 weights " + prefix + "*");
+        throw CannotPack(prefix + "* has a value of 8192 or more");
+      }
       ggml_backend_event_record(place.uploaded.get(), ring_->queue());
       place.layer = layer;
       place.fresh = true;
@@ -1200,7 +1204,7 @@ class MiniMaxH3ImageRuntime::Impl {
  public:
   Impl(const std::filesystem::path& model, const std::string& backend, bool resident_activations,
        size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights, int threads,
-       size_t prompt_cache_entries, int64_t offload_budget_mib, bool fused_attention)
+       size_t prompt_cache_entries, int64_t offload_budget_mib, bool fused_attention, std::optional<bool> pack)
       : backend_(open_backend(backend, threads)),
         device_(backend_.get()),
         text_(weights(model / "text_encoder", "model.safetensors.index.json"), release_weight_pages),
@@ -1221,8 +1225,8 @@ class MiniMaxH3ImageRuntime::Impl {
     auto* device = ggml_backend_get_device(backend_.get());
     // Measured on NVIDIA GPUs only; the other backends upload a layer and then compute with it.
     if (is_cuda(device) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
-    prepare_layers(packs_by_default());
-    can_pack_ = layers_ && layers_->packable();
+    load_layers(pack.value_or(packs_by_default()));
+    if (!layers_ || !layers_->packable()) can_pack_ = false;
     auto config = vae_config(model);
     try {
       prepare_modulation();
@@ -1338,11 +1342,21 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
-    with_room([&] {
-      prepare_modulation();
-      diffusion(device_, transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
-                resident_denoising_layers_, offload_budget_mib_, cancelled_, step_done_);
-    });
+    const auto denoise = [&] {
+      with_room([&] {
+        prepare_modulation();
+        diffusion(device_, transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
+                  resident_denoising_layers_, offload_budget_mib_, cancelled_, step_done_);
+      });
+    };
+    try {
+      denoise();
+    } catch (const CannotPack&) {  // from a layer that stays on the card: it comes from the file in the first step
+      can_pack_ = false;
+      load_layers(false);
+      require_packable();
+      denoise();
+    }
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));
@@ -1360,11 +1374,10 @@ class MiniMaxH3ImageRuntime::Impl {
 
   // Between images. Another choice than that of the last image reads the layers from the file again.
   void pack_weights(std::optional<bool> choice) {
-    const bool pack = choice.value_or(packs_by_default());
-    if (!can_pack_ || (layers_ && pack == layers_->packed())) return;
-    layers_.reset();
-    transformer_.unpin();
-    prepare_layers(pack);
+    asked_to_pack_ = choice.value_or(false);
+    const bool pack = can_pack_ && choice.value_or(packs_by_default());
+    if (!loaded_ || (layers_ && pack != layers_->packed())) load_layers(pack);
+    require_packable();
   }
 
   void on_step(std::function<void(int, int)> report) { step_done_ = std::move(report); }
@@ -1389,6 +1402,29 @@ class MiniMaxH3ImageRuntime::Impl {
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(backend_.get()), &free, &total);
     return kernels && kernels->packed_fast && total < size_t(28) << 30;
+  }
+
+  // Weights that have no packed form are loaded as they are in the file. After an error nothing is loaded, and the next image
+  // tries again.
+  void load_layers(bool pack) {
+    loaded_ = false;
+    try {
+      layers_.reset();
+      transformer_.unpin();
+      prepare_layers(pack);
+      loaded_ = true;
+    } catch (const CannotPack&) {
+      can_pack_ = false;
+      load_layers(false);
+    } catch (...) {
+      layers_.reset();
+      transformer_.unpin();
+      throw;
+    }
+  }
+
+  void require_packable() const {
+    if (asked_to_pack_ && !can_pack_) throw std::invalid_argument("these weights cannot be packed: use pack_weights auto or off");
   }
 
   void prepare_layers(bool pack) {
@@ -1490,7 +1526,9 @@ class MiniMaxH3ImageRuntime::Impl {
   std::unique_ptr<ModulationTable> modulation_;
   std::unique_ptr<WeightRing> ring_;
   std::unique_ptr<DenoisingLayers> layers_;
-  bool can_pack_ = false;
+  std::atomic_bool can_pack_{true};  // read by other threads than the one that makes the images
+  bool asked_to_pack_ = false;       // by the image that is being made
+  bool loaded_ = false;              // prepare_layers() has been through
   std::vector<TextPlace> kept_text_;  // by rank
   std::mutex text_mutex_;             // for it and shared_
   bool shared_ = false;               // another model is on the device
@@ -1512,10 +1550,10 @@ class MiniMaxH3ImageRuntime::Impl {
 MiniMaxH3ImageRuntime::MiniMaxH3ImageRuntime(const std::filesystem::path& model, std::string backend, bool resident_activations,
                                            size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights,
                                            int threads, size_t prompt_cache_entries, int64_t offload_budget_mib,
-                                           bool fused_attention)
+                                           bool fused_attention, std::optional<bool> pack_weights)
     : impl_(std::make_unique<Impl>(model, backend, resident_activations, resident_denoising_layers,
                                   release_weight_pages, pin_denoising_weights, threads,
-                                  prompt_cache_entries, offload_budget_mib, fused_attention)) {}
+                                  prompt_cache_entries, offload_budget_mib, fused_attention, pack_weights)) {}
 MiniMaxH3ImageRuntime::~MiniMaxH3ImageRuntime() = default;
 
 bool MiniMaxH3ImageRuntime::can_pack() const noexcept { return impl_->can_pack(); }

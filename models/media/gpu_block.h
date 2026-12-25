@@ -34,7 +34,7 @@ inline const GpuBlockFunctions* gpu_block_functions(ggml_backend_t backend) {
   auto* registry = device ? ggml_backend_dev_backend_reg(device) : nullptr;
   if (!registry) return nullptr;
   using Get = const GpuBlockFunctions* (*)(ggml_backend_dev_t);
-  const auto get = reinterpret_cast<Get>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_dev_block_functions"));
+  const auto get = reinterpret_cast<Get>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_dev_packed_block_functions"));
   return get ? get(device) : nullptr;
 }
 

@@ -125,15 +125,21 @@ int packing(const std::string& path) {
       return std::puts("FAIL: the packed form"), 1;
     // Parts of a size that divides nothing, as a ring may ask for.
     std::vector<uint8_t> parts(form.bytes);
-    std::atomic_bool failed{false};
-    const auto packer = mapped.packer(sources, failed);
+    std::atomic<vc::media::Packing> result{vc::media::Packing::done};
+    const auto packer = mapped.packer(sources, result);
     for (size_t at = 0; at < parts.size(); at += 1000003) packer(parts.data() + at, sources[0]->data + at, std::min(parts.size() - at, size_t(1000003)));
-    if (failed != large) return std::puts("FAIL: a value that cannot be packed was not noticed, or another one was refused"), 1;
+    if (result != (large ? vc::media::Packing::too_large : vc::media::Packing::done)) return std::puts("FAIL: a value that cannot be packed was not noticed, or another one was refused"), 1;
     try {
       pinned.pin(ggml_backend_cpu_buffer_type(), every, false, false, every);
-    } catch (const std::runtime_error&) {
-      if (large) continue;
-      return std::puts("FAIL: the matrix was not packed"), 1;
+    } catch (const vc::media::CannotPack&) {
+      if (!large) return std::puts("FAIL: the matrix was not packed"), 1;
+      // The same weights load as they are then.
+      pinned.unpin();
+      pinned.pin(ggml_backend_cpu_buffer_type(), every, false);
+      const auto& matrix = pinned.at("block.matrix");
+      if (matrix.type != GGML_TYPE_BF16 || std::memcmp(matrix.data, values.data(), matrix.bytes) != 0)
+        return std::puts("FAIL: the matrix differs after it could not be packed"), 1;
+      continue;
     }
     if (large) return std::puts("FAIL: a value of 8192 was packed"), 1;
     const auto &matrix = pinned.at("block.matrix"), &plain = pinned.at("block.plain");

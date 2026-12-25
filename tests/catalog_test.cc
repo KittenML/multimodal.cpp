@@ -267,6 +267,9 @@ int main(int argc, char** argv) {
         }
       }
     }
+    require(mm::load_options(find(catalog, "minimax-h3-image"), {{"pack_weights", "on"}, {"seed", 3}}) == json({{"pack_weights", "on"}}) &&
+                mm::load_options(find(catalog, "minimax-h3-image"), {{"seed", 3}}).empty() && mm::load_options(whisper, nullptr).empty(),
+            "only the settings that the catalog marks go into the runner's options");
     const auto& qwen_image = find(catalog, "qwen-image-2.1");
     // Quantized Qwen Image: BF16 stays the default on CUDA and ROCm, and a card without room for all blocks streams some.
     for (const char* tag : {"q8_0", "q4_k"}) {

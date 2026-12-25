@@ -114,6 +114,7 @@ Model load_model(const std::filesystem::path& path) {
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
     param.values = entry.value("values", std::vector<std::string>{});
     param.status = entry.value("status", "");
+    param.load = entry.value("load", false);
     model.params.emplace(name, std::move(param));
   }
   for (const auto& [tag, entry] : doc.at("precisions").items()) {
@@ -726,6 +727,13 @@ void set_threads(json& model_config, int threads) {
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
+}
+
+json load_options(const Model& model, const json& request) {
+  auto options = json::object();
+  for (const auto& [name, param] : model.params)
+    if (const auto value = param.load ? request.find(param.server) : request.end(); value != request.end()) options[param.server] = *value;
+  return options;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,

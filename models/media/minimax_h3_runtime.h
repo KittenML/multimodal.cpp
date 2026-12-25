@@ -40,7 +40,9 @@ class MiniMaxH3ImageRuntime {
                         // and stream the rest from pinned memory, double-buffered; overrides resident_denoising_layers.
                         int64_t offload_budget_mib = -1,
                         // One attention kernel per block where the backend has it, instead of a score tensor in memory.
-                        bool fused_attention = false);
+                        bool fused_attention = false,
+                        // What pack_weights() is expected to ask for first, so that the layers load once.
+                        std::optional<bool> pack_weights = {});
   ~MiniMaxH3ImageRuntime();
   MiniMaxH3ImageRuntime(const MiniMaxH3ImageRuntime&) = delete;
   MiniMaxH3ImageRuntime& operator=(const MiniMaxH3ImageRuntime&) = delete;
@@ -50,7 +52,8 @@ class MiniMaxH3ImageRuntime {
   MiniMaxH3Image edit(std::span<const int32_t> tokens, size_t height, size_t width, uint64_t seed,
                       std::span<const MiniMaxH3ImageReference> references);
   // BF16 denoising layers in 13 bits a value (packed_weights.h): true, false, or nothing for what suits the device. The images
-  // are the same. Without can_pack() the choice has no effect. Another choice than before loads the layers again.
+  // are the same. Another choice than before loads the layers again. Without can_pack() only true is refused; weights of 8192
+  // and more cannot be packed, which may first show while an image is made.
   bool can_pack() const noexcept;
   void pack_weights(std::optional<bool> choice);
   void on_step(std::function<void(int done, int steps)> report);  // called after every denoising step
