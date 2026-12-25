@@ -300,6 +300,24 @@ int main(int argc, char** argv) {
         require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       }
     }
+    // Whisper on a Linux Arm CPU: one thread per core, at most 8. The runner keeps its own default everywhere else.
+    for (const auto* platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"}) {
+      for (const unsigned cpus : {4u, 64u}) {
+        mm::set_target_platform(platform, cpus);
+        for (const auto& [tag, precision] : whisper.precisions)
+          for (const auto* backend : {"cpu", "cuda"}) {
+            auto entry = mm::runner_config(whisper, precision, backend, path).at("models").at(0);
+            const bool arm = backend + std::string(platform) == "cpulinux-arm64";
+            require(entry.value("options", json::object()) ==
+                        (arm ? json::object({{"threads", std::min(cpus, 8u)}}) : json::object()),
+                    "Whisper " + tag + " has the wrong options on " + backend + " with " + platform);
+            if (!arm) continue;
+            mm::set_threads(entry, 3);
+            require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
+          }
+      }
+    }
+    mm::set_target_platform("", 0);
 #if defined(__linux__)
     // One thread per CPU core on Linux; accelerators keep four host threads.
     mm::set_target_platform("", 20);

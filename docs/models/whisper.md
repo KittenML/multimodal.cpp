@@ -158,7 +158,7 @@ On a [standalone server](../build.md#development-builds), the load option `"word
 
 ## Faster on a many-core CPU
 
-Whisper uses 4 CPU threads by default. On a CPU with 16 or more cores, try 8.
+Whisper uses 4 CPU threads by default. On Linux ARM64 it uses one per core, at most 8. On a CPU with 16 or more cores, try 8.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --threads 8
