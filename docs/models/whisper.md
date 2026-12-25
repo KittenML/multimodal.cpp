@@ -59,7 +59,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Text before as context
 
-Whisper reads a long recording in parts of 30 seconds and writes each one down on its own. To give it the text before each part, for steadier names and punctuation, turn this on. A sentence can then repeat for minutes.
+Whisper reads a long recording in parts of 30 seconds and writes each one down on its own. To give it the text before each part, for steadier names and punctuation, turn this on. A sentence can then repeat for minutes, or a sentence after a pause can be left out.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --set condition_on_previous_text=true
