@@ -355,24 +355,26 @@ struct Model::Net {
   }
 
   void prepare_ggml() {
+    // Metal has no BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa is wider.
+    const bool metal = !std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend))),
+                                    "MTL");
+    const ggml_type held = metal && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
     weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
     std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
-    // Metal has no BF16 convolution: there a BF16 pack's weights are held as F16, which has their values.
-    if (type == GGML_TYPE_BF16 && std::string_view(ggml_backend_name(backend)).starts_with("MTL")) type = GGML_TYPE_F16;
     each_layer([&](Layer& l) {
-      l.w = ggml_new_tensor_4d(weights_context, type, l.k, l.k, l.in, l.out);
+      l.w = ggml_new_tensor_4d(weights_context, held, l.k, l.k, l.in, l.out);
       l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
       values.emplace_back(l.w, &l.weights);
       values.emplace_back(l.b, &l.bias);
     });
-    head_w = ggml_new_tensor_2d(weights_context, type, kStatistics, kEmbedding);
+    head_w = ggml_new_tensor_2d(weights_context, held, kStatistics, kEmbedding);
     head_b = ggml_new_tensor_1d(weights_context, GGML_TYPE_F32, kEmbedding);
     values.emplace_back(head_w, &head);
     values.emplace_back(head_b, &head_bias);
     weights_buffer = ggml_backend_alloc_ctx_tensors(weights_context, backend);
     if (!weights_buffer) throw std::bad_alloc();
     ggml_backend_buffer_set_usage(weights_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    if (type == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
+    if (held == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
       ggml_tensor* map = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 8, 8, 1, 1);
       if (!ggml_backend_supports_op(backend, ggml_conv_2d_direct(weights_context, stem.w, map, 1, 1, 1, 1, 1, 1))) {
         fail("this ggml backend has no BF16 convolution");
