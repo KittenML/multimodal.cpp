@@ -88,7 +88,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
 | `whisper` | Whisper large-v3 turbo |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 packages only; on AMD GPUs WeSpeaker runs on the CPU) |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 and macOS packages; on AMD GPUs WeSpeaker runs on the CPU) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only; on AMD GPUs it runs on the CPU) |

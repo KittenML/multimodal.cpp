@@ -67,6 +67,9 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -98,6 +101,9 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -129,6 +135,9 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [

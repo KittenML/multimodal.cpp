@@ -82,6 +82,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -95,8 +98,8 @@
         "revision": "57b843633a8c183cadf6699ffa761377a933a866",
         "dtype": "f32",
         "quant": "none",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     },
     "bf16": {
@@ -117,6 +120,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -130,8 +136,8 @@
         "revision": "57b843633a8c183cadf6699ffa761377a933a866",
         "dtype": "bf16",
         "quant": "none",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     },
     "f16": {
@@ -152,6 +158,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -165,8 +174,8 @@
         "revision": "57b843633a8c183cadf6699ffa761377a933a866",
         "dtype": "f16",
         "quant": "none",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     },
     "q8_0": {
@@ -187,6 +196,9 @@
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -200,8 +212,8 @@
         "revision": "57b843633a8c183cadf6699ffa761377a933a866",
         "dtype": "q8_0",
         "quant": "q8_0",
-        "cpu_max_inflight": 8,
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
       }
     }
   },
