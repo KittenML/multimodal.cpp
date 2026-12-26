@@ -80,7 +80,8 @@
       "json",
       "verbose_json",
       "srt",
-      "vtt"
+      "vtt",
+      "rttm"
     ],
     "default": "txt",
     "stream": false

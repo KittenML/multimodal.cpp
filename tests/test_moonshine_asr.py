@@ -36,10 +36,10 @@ TEXT = {
 }
 
 
-def transcribe(url, model, audio, stream=False):
+def transcribe(url, model, audio, stream=False, **fields):
     boundary = "mm-moonshine-golden-fixture"
     body = bytearray()
-    for name, value in {"model": model, **({"stream": "true"} if stream else {})}.items():
+    for name, value in {"model": model, **({"stream": "true"} if stream else {}), **fields}.items():
         body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\n'
                 'Content-Type: audio/wav\r\n\r\n'.encode())
@@ -49,7 +49,8 @@ def transcribe(url, model, audio, stream=False):
                                      {"Content-Type": f"multipart/form-data; boundary={boundary}"})
     with urllib.request.urlopen(request, timeout=360) as response:
         if not stream:
-            return json.load(response)["text"]
+            answer = json.load(response)
+            return answer["segments"] if fields.get("response_format") == "verbose_json" else answer["text"]
         events = [json.loads(line[6:]) for line in response.read().decode().splitlines()
                   if line.startswith("data: {")]
     deltas = "".join(e["delta"] for e in events if e["type"] == "transcript.text.delta")
@@ -75,9 +76,9 @@ def overflowing():
     return b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + header + b"data" + struct.pack("<I", len(data)) + data
 
 
-def live(url, model, audio, finish=True):
+def live(url, model, audio, finish=True, **fields):
     """Sends a 16-bit mono WAV over the live route as fast as it can and returns the closing message; with
-    finish=False the stream stays open and the first text that arrives is returned."""
+    finish=False the stream stays open and the first text that arrives is returned. `fields` go into the session."""
     with wave.open(io.BytesIO(audio)) as source:
         pcm = array.array("f", (x / 32768 for x in array.array("h", source.readframes(source.getnframes())))).tobytes()
     target = urllib.parse.urlsplit(url)
@@ -113,7 +114,7 @@ def live(url, model, audio, finish=True):
                     return json.loads(message)
 
         assert receive()["type"] == "session.created"
-        session = {"model": model}
+        session = {"model": model, **fields}
         send(1, json.dumps({"type": "session.config", "session": session}).encode())
         for start in range(0, len(pcm), 128000):  # 2 s a message
             send(2, pcm[start:start + 128000])
@@ -168,6 +169,24 @@ def main():
         assert fine.result() == TEXT[args.model], fine.result()
         assert broken.exception() is None or isinstance(broken.exception(), urllib.error.HTTPError), broken.exception()
     assert ask(audio) == TEXT[args.model]
+
+    def limited(clip, limits, **fields):
+        return transcribe(args.url, args.model, clip, control=json.dumps(limits), **fields)
+
+    few = limited(audio, {"max_tokens": 4})  # greedy, so fewer tokens are the start of the same text
+    assert TEXT[args.model].startswith(few) and 0 < len(few.split()) <= 4, few
+    parts = limited(audio, {"max_chunk_sec": 3}, response_format="verbose_json")  # the sample is 11 s
+    assert len(parts) >= 4 and all(part["end"] - part["start"] <= 3.001 for part in parts), parts
+    assert "country" in " ".join(part["text"] for part in parts), parts
+    # Short parts, live. A cut every 3 s can split a word, so only words between cuts are looked for.
+    spoken = live(args.url, args.model, clips[25], control={"max_chunk_sec": 3})["text"]
+    assert spoken.count("your country") >= 2, spoken
+    for wrong in ({"max_tokens": 0}, {"max_tokens": 2.5}, {"max_chunk_sec": 31}, {"temperature": 1}):
+        try:
+            limited(audio, wrong)
+            raise AssertionError(f"{wrong} was accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 400, (wrong, error.code)
     print(f"{args.model} matches the publisher's transcript, alone, batched, streamed and beside a live stream")
 
 
