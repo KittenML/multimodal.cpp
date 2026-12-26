@@ -100,6 +100,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "metal":
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+    # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
+    patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     flags = [expand(flag, variables) for flag in profile]
     if not shutil.which("g++-14", path=env.get("PATH")):
         # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
@@ -205,6 +207,14 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
+        # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
+        steps = json.dumps(sdk_recipe)
+        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.sh", steps)}
+        if "build_ggml_tts_sdk.sh" in steps:
+            inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+        for source in sorted(path for path in inputs if path.is_file()):
+            fingerprint.update(source.relative_to(ROOT).as_posix().encode())
+            fingerprint.update(source.read_bytes())
         if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())

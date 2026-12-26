@@ -16,15 +16,11 @@ GAPS = {
 
 
 
-    ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
 
 
 
 
-    ("linux-x64-rocm", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-rocm", "ltx-2.5-distilled", "q8_0"),
 
     ("linux-arm64-cpu", "ast-audioset", "f32"),
     ("linux-arm64-cpu", "ast-audioset", "f16"),
@@ -51,7 +47,6 @@ GAPS = {
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("linux-arm64-cpu", "kyutai", "bf16"),
 
     ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
@@ -118,9 +113,9 @@ GAPS = {
     ("macos-arm64-metal", "chatterbox-turbo-clone", "q8_0"),
     ("macos-arm64-metal", "chatterbox-turbo-clone", "q4_k"),
 
+    ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
     ("macos-arm64-metal", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-metal", "flux-2-klein-4b", "nvfp4"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
 
     ("macos-arm64-metal", "indic-conformer-nemo-hi", "f32"),
 
@@ -150,9 +145,9 @@ GAPS = {
     ("macos-arm64-metal", "nemotron-3-diarization", "bf16"),
     ("macos-arm64-metal", "nemotron-3-diarization", "f16"),
     ("macos-arm64-metal", "nemotron-3-diarization", "q8_0"),
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f16"),
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),
 
+    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),
+    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f16"),
 
     ("macos-arm64-metal", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-metal", "vieneu-v3-turbo", "bf16"),
@@ -160,8 +155,8 @@ GAPS = {
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f32"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "bf16"),
-    ("macos-arm64-metal", "z-image-turbo", "f32"),
 
+    ("macos-arm64-metal", "z-image-turbo", "f32"),
 
     ("macos-arm64-cpu", "ast-audioset", "f32"),
     ("macos-arm64-cpu", "ast-audioset", "f16"),
@@ -187,9 +182,9 @@ GAPS = {
     ("macos-arm64-cpu", "cohere-transcribe-2.0-nano", "q8_0"),
     ("macos-arm64-cpu", "cohere-transcribe-2.0-nano", "q4_k"),
 
+    ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "nvfp4"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
 
     ("macos-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
 
@@ -224,10 +219,10 @@ GAPS = {
     ("macos-arm64-cpu", "nemotron-3.5-asr-streaming", "f16"),
     ("macos-arm64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
     ("macos-arm64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
+
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f16"),
-    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
-
 
     ("macos-arm64-cpu", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-cpu", "vieneu-v3-turbo", "bf16"),
@@ -235,10 +230,10 @@ GAPS = {
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "bf16"),
-    ("macos-arm64-cpu", "z-image-turbo", "bf16"),
-    ("macos-arm64-cpu", "z-image-turbo", "f16"),
-    ("macos-arm64-cpu", "z-image-turbo", "f32"),
 
+    ("macos-arm64-cpu", "z-image-turbo", "bf16"),
+    ("macos-arm64-cpu", "z-image-turbo", "f32"),
+    ("macos-arm64-cpu", "z-image-turbo", "f16"),
 
     ("windows-x64-cpu", "ast-audioset", "f32"),
     ("windows-x64-cpu", "ast-audioset", "f16"),
@@ -266,10 +261,6 @@ GAPS = {
     ("windows-x64-cpu", "flux-2-klein-4b", "q4_0"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q2_k"),
-
-    ("windows-x64-cpu", "indic-conformer-nemo-hi", "f32"),
-
-    ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
@@ -355,8 +346,6 @@ GAPS = {
     ("windows-x64-cuda", "flux-2-klein-4b", "q4_0"),
     ("windows-x64-cuda", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cuda", "flux-2-klein-4b", "q2_k"),
-
-    ("windows-x64-cuda", "indic-conformer-nemo-hi", "f32"),
 
     ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
     ("windows-x64-cuda", "moonshine-streaming-medium", "bf16"),

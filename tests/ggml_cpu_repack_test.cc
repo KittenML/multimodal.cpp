@@ -1,5 +1,6 @@
 // Matrix products of the shared ggml's CPU backend with interleaved weights (tools/ggml_cpu_repack.patch) against the
-// plain ones: Q2_0 and F32 weights, for full and partial groups of rows, and for overlapping activation windows.
+// plain ones: Q2_0 and F32 weights, for full and partial groups of rows, and for overlapping activation windows. Then a
+// convolution as KittenTTS 2 computes it, with every weight type.
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "../models/kitten_tts/kt2n/src/ggml/device.h"
@@ -24,7 +26,7 @@ struct Shape {
 };
 
 static std::vector<float> product(const Device& device, ggml_backend_buffer_type* type, const std::vector<uint8_t>& weights,
-                                  const std::vector<float>& activations, const Shape& s) {
+                                  const std::vector<float>& activations, const Shape& s, bool convolution = false) {
   const Context held(ggml_init({ggml_tensor_overhead(), nullptr, true}));
   ggml_tensor* w = ggml_new_tensor_2d(held.get(), s.type, s.columns, s.rows);
   const Buffer buffer = device.allocate(held.get(), type);
@@ -33,7 +35,9 @@ static std::vector<float> product(const Device& device, ggml_backend_buffer_type
   ggml_context* c = runner.begin();
   ggml_tensor* x = ggml_new_tensor_1d(c, GGML_TYPE_F32, int64_t(activations.size()));
   ggml_set_input(x);
-  ggml_tensor* y = ggml_mul_mat(c, w, ggml_view_2d(c, x, s.columns, s.count, size_t(s.stride) * sizeof(float), 0));
+  ggml_tensor* windows = ggml_view_2d(c, x, s.columns, s.count, size_t(s.stride) * sizeof(float), 0);
+  if (convolution && !device.windows_in_place(w)) windows = ggml_cont(c, windows);
+  ggml_tensor* y = ggml_mul_mat(c, w, windows);
   ggml_set_output(y);
   ggml_build_forward_expand(runner.graph(), y);
   runner.allocate();
@@ -42,6 +46,16 @@ static std::vector<float> product(const Device& device, ggml_backend_buffer_type
   std::vector<float> out(size_t(ggml_nelements(y)));
   ggml_backend_tensor_get(y, out.data(), 0, ggml_nbytes(y));
   return out;
+}
+
+// The largest difference and the largest value of the plain product.
+static std::pair<double, double> compare(const std::vector<float>& want, const std::vector<float>& got) {
+  double error = 0, size = 0;
+  for (size_t i = 0; i < want.size(); ++i) {
+    error = std::max(error, double(std::fabs(want[i] - got[i])));
+    size = std::max(size, double(std::fabs(want[i])));
+  }
+  return {error, size};
 }
 
 int main() {
@@ -75,15 +89,29 @@ int main() {
     activations[activations.size() / 2] = 60.0f;  // one outlier: a quantised block's other values become near zero
     const auto want = product(device, ggml_backend_get_default_buffer_type(device.backend()), weights, activations, s);
     const auto got = product(device, device.weight_buffer_type(s.type, s.columns, s.rows), weights, activations, s);
-    double error = 0, size = 0;
-    for (size_t i = 0; i < want.size(); ++i) {
-      error = std::max(error, double(std::fabs(want[i] - got[i])));
-      size = std::max(size, double(std::fabs(want[i])));
-    }
+    const auto [error, size] = compare(want, got);
     const bool ok = size > 0 && error <= 2e-5 * size;
     if (!ok) ++failures;
     std::printf("%s %s %lld x %lld by %lld, stride %lld: largest difference %.2e of %.3g\n", ok ? "ok  " : "FAIL",
                 ggml_type_name(s.type), (long long)s.rows, (long long)s.columns, (long long)s.count, (long long)s.stride, error, size);
+  }
+  // Three taps of 64 channels: the windows overlap, and a layout that cannot read them in place has to get a copy.
+  const Shape taps{GGML_TYPE_F32, 3 * 64, 256, 50, 64};
+  std::vector<float> dense(size_t(taps.columns * taps.rows)), activations(size_t(taps.stride * (taps.count - 1) + taps.columns));
+  for (auto* values : {&dense, &activations})
+    for (float& v : *values) v = normal(random);
+  for (const ggml_type type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
+    Shape s = taps;
+    s.type = type;
+    std::vector<uint8_t> weights(ggml_row_size(type, s.columns) * size_t(s.rows));
+    ggml_quantize_chunk(type, dense.data(), weights.data(), 0, s.rows, s.columns, nullptr);
+    const auto want = product(device, ggml_backend_get_default_buffer_type(device.backend()), weights, activations, s, true);
+    auto* layout = device.weight_buffer_type(type, s.columns, s.rows);
+    const auto [error, size] = compare(want, product(device, layout, weights, activations, s, true));
+    const bool ok = size > 0 && error <= 1e-2 * size;
+    if (!ok) ++failures;
+    std::printf("%s convolution with %s weights in %s: largest difference %.2e of %.3g\n", ok ? "ok  " : "FAIL", ggml_type_name(type),
+                ggml_backend_buft_name(layout), error, size);
   }
   // The products above must have gone through the patch's kernels on every CPU that has them. The CPU is asked, not ggml:
   // a build whose compiler flags dropped a kernel would also leave the feature out of ggml's own list.

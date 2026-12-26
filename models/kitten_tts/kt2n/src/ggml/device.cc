@@ -62,6 +62,11 @@ ggml_backend_buffer_type* Device::weight_buffer_type(ggml_type type, int64_t col
   return ggml_backend_get_default_buffer_type(backend_.get());
 }
 
+bool Device::windows_in_place(const ggml_tensor* weight) const {
+  return !cpu_ || (weight->type == GGML_TYPE_F32 &&
+                   ggml_backend_buffer_get_type(weight->buffer) != ggml_backend_get_default_buffer_type(backend_.get()));
+}
+
 Buffer Device::allocate(ggml_context* tensors, ggml_backend_buffer_type* type) const {
   Buffer buffer(ggml_backend_alloc_ctx_tensors_from_buft(
       tensors, type ? type : ggml_backend_get_default_buffer_type(backend_.get())));

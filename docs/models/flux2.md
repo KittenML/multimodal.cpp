@@ -21,9 +21,10 @@ On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024 on NVIDIA and 16.4 GiB on AMD, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB on NVIDIA, for about 0.4 s more per image on an L4, and about 11.3 GiB on a Radeon RX 7900 XTX, for about 0.1 s more.
 
 On an Apple M6 Mac with 16 GB, a 1024x1024 picture on Metal takes about 25 to 40 seconds with `multimodal run` and about
-20 with a running server, in `bf16`, the default, and in the smaller precisions; `multimodal show flux2` lists them. On
-the CPU (`--device cpu`) a 512x512 picture takes about 19 minutes in `bf16`, the default there, about 3 minutes in `f16`
-and 2 to 3.5 minutes in a quantized precision: pick one of those there, for example `flux2:q8_0`.
+20 with a running server, in `bf16`, the default, in `f16` and in the GGUF quantized precisions (`q8_0` to `q2_k`);
+`f32`, `fp8` and `nvfp4` are not offered on a Mac. On the CPU (`--device cpu`) a 512x512 picture takes about 19 minutes
+in `bf16`, the default there, about 3 minutes in `f16` and 2 to 3.5 minutes in a quantized precision: pick one of those
+there, for example `flux2:q8_0`.
 
 ### Text to image
 
