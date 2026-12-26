@@ -20,7 +20,7 @@
 
 ## Word timestamps
 
-40 speech clips of 3 to 30 s, every engine at beam 5. The table above times each engine's own default decoding
+40 speech clips of 3 to 30 s, every engine at beam 5. The RTX 4090 row above times each engine's own default decoding
 (Multimodal.cpp beam 5, the others greedy) on other clips and an earlier release, so the two tables do not compare.
 
 | Device | Setup | Engine | Time to finish | Peak memory |
