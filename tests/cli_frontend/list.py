@@ -34,7 +34,7 @@ CARDS = {
     "linux-x64-rocm": (["gfx1030"], ["gfx1100"], ["gfx1030", "gfx1100"]),
 }
 NEW_ENOUGH = {"8.9", "gfx1100"}
-GATED = "vieneu-v3-turbo"  # without its CPU precision
+GATED = "vieneu-v3-turbo"  # its GPU precision alone, on GPUs alone
 # The tools that a package asks about its GPUs, for the cards in CARDS.
 TOOLS = {
     "cuda": ("nvidia-smi", """import sys
@@ -62,7 +62,10 @@ def check_cards(executable, catalog, env, temp):
     gated = temp / "catalog"
     shutil.copytree(catalog, gated, dirs_exist_ok=True)
     manifest = json.loads((gated / f"{GATED}.json").read_text(encoding="utf-8"))
-    manifest["precisions"] = {"bf16": manifest["precisions"]["bf16"]}
+    card = manifest["precisions"]["bf16"]  # also published for the processor, which would hide what the cards answer
+    card["backends"] = ["cuda", "rocm"]
+    card.pop("cpu_platforms", None)
+    manifest["precisions"] = {"bf16": card}
     (gated / f"{GATED}.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = dict(env, MULTIMODAL_CATALOG_DIR=str(gated))
     env.pop("CUDA_VISIBLE_DEVICES", None)
@@ -184,7 +187,8 @@ def main(executable, catalog):
     for package, listed in statuses.items():
         assert listed["kokoro"] == "available", (package, listed["kokoro"])
     assert statuses["linux-x64-cuda"]["ltx-2.5-distilled"] == "available"
-    assert statuses["linux-x64-cpu"]["ltx-2.5-distilled"] == "other platforms"
+    assert statuses["linux-x64-cpu"]["ltx-2.5-distilled"] == "available"
+    assert statuses["linux-arm64-cpu"]["ltx-2.5-distilled"] == "other platforms"
     for model in ("flux-2-klein-4b", "ltx-2.5-distilled"):
         assert statuses["macos-arm64-metal"][model] == "other platforms", model
     print("list --all and pull agree in every package")
