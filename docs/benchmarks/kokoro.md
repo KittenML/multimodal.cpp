@@ -22,5 +22,5 @@ Paragraphs of text with `stream` on: the time until the first audio arrives, and
 
 | Device | Setup | Engine | First audio | Time to finish | Peak memory |
 |---|---|---|---|---|---|
-| NVIDIA RTX 4090 | 30 s of speech, 32-bit | Multimodal.cpp<br>PyTorch | **76 ms**<br>170 ms | **85 ms**<br>231 ms | 2.58 GiB<br>**2.07 GiB** |
-| NVIDIA RTX 4090 | 3 minutes of speech, 32-bit | Multimodal.cpp<br>PyTorch | **109 ms**<br>194 ms | **417 ms**<br>1.13 s | 2.73 GiB<br>**2.07 GiB** |
+| NVIDIA RTX 4090 | 30 s of speech, 32-bit | Multimodal.cpp<br>PyTorch | **80 ms**<br>181 ms | **86 ms**<br>237 ms | 2.58 GiB<br>**2.07 GiB** |
+| NVIDIA RTX 4090 | 3 minutes of speech, 32-bit | Multimodal.cpp<br>PyTorch | **112 ms**<br>196 ms | **418 ms**<br>1.15 s | 2.73 GiB<br>**2.07 GiB** |

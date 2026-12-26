@@ -20,9 +20,10 @@
 
 ## Word timestamps
 
-40 speech clips of 3 to 30 s, beam 5.
+40 speech clips of 3 to 30 s, every engine at beam 5. The table above times each engine's own default decoding
+(Multimodal.cpp beam 5, the others greedy) on other clips and an earlier release, so the two tables do not compare.
 
 | Device | Setup | Engine | Time to finish | Peak memory |
 |---|---|---|---|---|
-| NVIDIA RTX 4090 | 16-bit, transcript | Multimodal.cpp<br>CTranslate2<br>PyTorch | **109 ms**<br>211 ms<br>479 ms | 2.45 GiB<br>**2.18 GiB**<br>5.27 GiB |
-| NVIDIA RTX 4090 | 16-bit, word timestamps | Multimodal.cpp<br>CTranslate2<br>PyTorch | **130 ms**<br>221 ms<br>549 ms | 2.45 GiB<br>**2.18 GiB**<br>5.61 GiB |
+| NVIDIA RTX 4090 | 16-bit, transcript | Multimodal.cpp<br>CTranslate2<br>PyTorch | **146 ms**<br>258 ms<br>660 ms | 2.45 GiB<br>**2.18 GiB**<br>5.27 GiB |
+| NVIDIA RTX 4090 | 16-bit, word timestamps | Multimodal.cpp<br>CTranslate2<br>PyTorch | **191 ms**<br>267 ms<br>762 ms | 2.45 GiB<br>**2.18 GiB**<br>5.61 GiB |

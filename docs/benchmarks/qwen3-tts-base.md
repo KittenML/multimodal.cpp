@@ -24,5 +24,5 @@ A paragraph gives 30 s of speech, a sentence 4 s.
 
 | Device | Setup | Engine | Time to finish | Peak memory |
 |---|---|---|---|---|
-| NVIDIA RTX 4090 | 16-bit, BF16, paragraph | Multimodal.cpp<br>PyTorch | **2.96 s**<br>53.0 s | **2.55 GiB**<br>3.67 GiB |
-| NVIDIA RTX 4090 | 16-bit, BF16, sentence, no reference transcript | Multimodal.cpp<br>PyTorch | **442 ms**<br>7.42 s | **2.44 GiB**<br>3.07 GiB |
+| NVIDIA RTX 4090 | 16-bit, BF16, paragraph | Multimodal.cpp<br>PyTorch | **3.01 s**<br>54.5 s | **2.55 GiB**<br>3.67 GiB |
+| NVIDIA RTX 4090 | 16-bit, BF16, sentence, no reference transcript | Multimodal.cpp<br>PyTorch | **561 ms**<br>9.48 s | **2.44 GiB**<br>3.07 GiB |
