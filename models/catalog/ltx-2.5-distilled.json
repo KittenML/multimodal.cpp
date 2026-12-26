@@ -9,10 +9,11 @@
   "license": "LTX-2.x Community License",
   "license_url": "https://huggingface.co/Lightricks/LTX-2.5",
   "gated": false,
-  "tasks": ["t2v", "i2v"],
+  "tasks": ["t2v", "i2v", "e2v", "flf2v"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
-    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v"], "required": true, "server": "image"}
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v", "flf2v"], "required_on": ["i2v", "flf2v"], "server": "image"},
+    "end_image": {"types": ["png", "jpg", "jpeg"], "tasks": ["e2v", "flf2v"], "required_on": ["e2v", "flf2v"], "server": "end_image"}
   },
   "params": {
     "width": {"type": "int", "min": 64, "max": 4096, "step": 64, "default": 768, "server": "width"},
@@ -170,6 +171,7 @@
   "features": {
     "text_to_video": "now",
     "image_to_video": "now",
+    "end_image": "now",
     "audio_output": "now",
     "offload": "now",
     "precisions": "now",

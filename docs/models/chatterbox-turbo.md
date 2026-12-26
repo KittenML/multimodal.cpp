@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Expression tags
 
-Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 CPU; the clone pack also on Linux ARM64 and Android. On a Mac's CPU both packs accept it too.
+Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 and Windows CPUs; the clone pack also on Linux ARM64 and Android. On a Mac's CPU both packs accept it too.
 
 ```sh
 multimodal run chatterbox-turbo '[laugh] Hello there.' --voice default -o speech.wav
@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-The clone pack runs on Linux x86-64 and ARM64 CPUs, on an Apple silicon Mac's CPU, on Android, and on an iPhone with Metal at `q8_0` (the default there) and `q4_k`: add `--device iphone`. `f32`, `f16` and `bf16` ran out of memory on an iPhone 17 Pro, in a test app without Apple's increased memory limit (3,376 MiB), so they are not offered there. On an iPhone, streaming, expression tags and the watermark of the clone have not been checked. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
+The clone pack runs on Linux x86-64, Linux ARM64 and Windows CPUs, on an Apple silicon Mac's CPU, on Android, and on an iPhone with Metal at `q8_0` (the default there) and `q4_k`: add `--device iphone`. `f32`, `f16` and `bf16` ran out of memory on an iPhone 17 Pro, in a test app without Apple's increased memory limit (3,376 MiB), so they are not offered there. On an iPhone, streaming, expression tags and the watermark of the clone have not been checked. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
 
 Android phones default to `q4_k`, the only precision that ran on a 4 GB phone (Galaxy A16), where it peaked at 1.9 GiB; `q8_0`, `f16` and `bf16` ran that phone out of memory. A 6 GB phone (Galaxy A53) also runs `q8_0`, `f16` and `bf16`, and not `f32`. On a Galaxy S25+ with 12 GB of memory the clone peaks at about 4.2 GiB in `f32` and 2.7 GiB in `q4_k`.
 
@@ -123,5 +123,7 @@ The clone on an 8-core ARM64 server with an 11 s reference. The long text is 1,9
 | `q4_k` | 3.0 GB | 3.3 GB | 0.91 |
 
 `f32` and `bf16` are slower than real time there. Under a memory limit without swap, `f32` stops on the long text at 4 GiB. `f16` runs it at 4 GiB with 0.2 GiB to spare, and stops at 3.5 GiB or with a 60 s reference. `q8_0` runs it at 3.5 GiB; with a 60 s reference it needs more than that, so on a 4 GB board keep the reference short.
+
+On 8 cores of a Windows server (Xeon Platinum 8488C) with a 12 s reference, short sentences take 1.4 seconds of work per second of audio with `f32` and `bf16`, 1.3 with `f16` and 1.1 with `q8_0` and `q4_k`. The peak memory is 5.5 GB with `f32`, 3.8 GB with `bf16` and `f16`, 3.3 GB with `q8_0` and 3.0 GB with `q4_k`.
 
 [Build from source](../build.md#development-builds).

@@ -384,7 +384,7 @@ class EdgeVideoBackend final : public Backend {
                            {"task", "video"}, {"reference_image", true}};
     if (ltx_) {
       properties["generated_audio"] = true;
-      properties["end_reference_image"] = !distilled_;
+      properties["end_reference_image"] = true;
       properties["audio_reference"] = !distilled_;
     }
     return properties;
@@ -419,9 +419,8 @@ class EdgeVideoBackend final : public Backend {
       if (!decode_png(args.end_reference, end_reference))
         return invalid_setting("end_image", "provide a readable PNG reference image up to 4096 pixels on each side");
     }
-    if (distilled_ && !(args.end_reference.empty() && args.audio_reference.empty()))
-      return invalid_setting(args.end_reference.empty() ? "audio_reference" : "end_image",
-                             "the distilled LTX model takes a prompt and a start image; use ltx-2.5-dev for this input");
+    if (distilled_ && !args.audio_reference.empty())
+      return invalid_setting("audio_reference", "the distilled LTX model does not take audio yet; use ltx-2.5-dev for this input");
     ReferenceAudio audio;
     if (!args.audio_reference.empty()) {
       if (!ltx_) return invalid_setting("audio_reference", "this Wan checkpoint generates video only");

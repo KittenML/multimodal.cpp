@@ -232,7 +232,7 @@ class RunnerPool {
   }
 
   void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
-               const json& offload, socket_t client, std::string_view& start, bool stuck = false) {
+               const json& offload, const json& load, socket_t client, std::string_view& start, bool stuck = false) {
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -307,6 +307,7 @@ class RunnerPool {
         if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
+        if (!load.empty()) entry["options"].update(load);
         // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
         // would add "options": null, which runners refuse.
         if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
@@ -811,6 +812,7 @@ struct ForwardRequest {
     std::string encode{};
     int sample_rate = 0;
     fs::path encoder_log{};
+    json load{};  // load_options()
 };
 
 
@@ -1461,7 +1463,9 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
     try {
-        return {std::move(target), fields.dump(), "application/json"};
+        ForwardRequest forward{std::move(target), fields.dump(), "application/json"};
+        forward.load = load_options(model, fields);
+        return forward;
     } catch (const json::type_error&) {
         invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL");
     }
@@ -1567,7 +1571,9 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     if (content.size() > max_request_body)
         throw ServeError{413, "images are too large to forward", "send smaller images", "request_too_large"};
-    return {std::move(target), std::move(content), "application/json"};
+    ForwardRequest forward{std::move(target), std::move(content), "application/json"};
+    forward.load = load_options(model, body);
+    return forward;
 }
 
 std::string_view authority_host(std::string_view authority) {
@@ -3070,7 +3076,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
     auto& lease = pending.lease;
-    runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
+    runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,
                     downstream_stream->socket(), request_log.start);
     log_from_here(lease->log_path);
     if (!pending.forward.encode.empty()) {
@@ -3219,8 +3225,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
               failed = httplib::Response{};
               std::shared_ptr<RunnerConnection> next;
               respond(failed, [&] {  // nothing may be thrown out of an answer that has begun
-                runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
-                                request_log.start, true);
+                runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, upstream->forward.load,
+                                client, request_log.start, true);
                 log_from_here(lease->log_path);
                 next = open_runner(request, upstream->forward, lease->port, failed, false);
               });
