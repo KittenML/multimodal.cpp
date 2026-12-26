@@ -182,6 +182,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_package_release COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_package_release.py")
   set_tests_properties(mm_package_release PROPERTIES LABELS cpu)
+  add_test(NAME mm_check_release COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_check_release.py")
+  set_tests_properties(mm_check_release PROPERTIES LABELS cpu)
   if(UNIX)
     add_test(NAME mm_install_script COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_install_sh.py")
