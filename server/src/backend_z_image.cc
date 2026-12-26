@@ -1,13 +1,17 @@
 #include "buffered_media_queue.h"
 #include "offload_option.h"
 #include "png_encode.h"
+#include "repaint_picture.h"
 #include "util.h"
 #include "z_image.h"
 
 #include <ggml-backend.h>
+#include <png.h>
 #include "ggml_cpu_backend.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 
@@ -29,6 +33,33 @@ Error invalid(std::string field, std::string detail) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_z_image_request", std::move(detail), std::move(field));
 }
 
+media::QwenImage21Reference decode_picture(const std::string& bytes) {
+  png_image image{};
+  image.version = PNG_IMAGE_VERSION;
+  if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) throw std::invalid_argument(image.message);
+  const std::unique_ptr<png_image, decltype(&png_image_free)> release(&image, &png_image_free);
+  if (image.width == 0 || image.height == 0 || uint64_t(image.width) * image.height > 64'000'000)
+    throw std::invalid_argument("expected a picture of at most 64 megapixels");
+  image.format = PNG_FORMAT_RGBA;
+  media::QwenImage21Reference picture{{int(image.width), int(image.height)}, std::vector<uint8_t>(PNG_IMAGE_SIZE(image))};
+  if (!png_image_finish_read(&image, nullptr, picture.rgba.data(), 0, nullptr)) throw std::invalid_argument(image.message);
+  return picture;
+}
+
+// The pictures of an image-to-image or inpainting request, at their own size; no pixels: text to image.
+struct Repaint {
+  media::QwenImage21Reference picture, marks;
+};
+
+// A side of the picture to make when the request leaves it to the reference: its own, rounded down to a multiple of 16
+// as the publisher does, and scaled to fit 2048 a side and as many pixels as 2048 x 1536 (2048 x 2048 does not fit a
+// 24 GB card; a request can still ask for it).
+int picture_side(int side, media::QwenImage21Extent extent) {
+  const double scale = std::min({1.0, 2048.0 / std::max(extent.width, extent.height),
+                                 std::sqrt(2048.0 * 1536.0 / (double(extent.width) * extent.height))});
+  return std::clamp(int(side * scale + 1e-6) / 16 * 16, 64, 2048);
+}
+
 class ZImageBackend final : public Backend {
  public:
   ZImageBackend(const std::string& name, const json& config)
@@ -47,9 +78,10 @@ class ZImageBackend final : public Backend {
   ~ZImageBackend() override { shutdown(); }
   std::string kind() const override { return "image"; }
   json info() const override {
-    return {{"backend", "z-image"}, {"task", "image"}, {"device", device_}, {"reference_image", false}};
+    return {{"backend", "z-image"}, {"task", "image"}, {"device", device_}, {"reference_image", true}};
   }
   json stats() override { return json::object(); }
+  bool takes_mask() const override { return true; }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     auto settings = defaults_;
@@ -65,11 +97,43 @@ class ZImageBackend final : public Backend {
     // The publisher's cfg_normalization is a boolean, and its code reads true as a factor of 1.
     if (auto& factor = settings.at("cfg_normalization"); factor.is_boolean()) factor = factor.get<bool>() ? 1.0 : 0.0;
     if (auto error = validate(settings)) return error;
-    if (!request.reference.empty() || !request.image_references.empty())
-      return invalid("image", "Z-Image Turbo is a text-to-image model and takes no reference pictures");
+    if (request.image_references.size() + !request.reference.empty() > 1)
+      return invalid("image", "Z-Image repaints one picture");
+    if (request.reference.empty() && !request.image_references.empty())
+      request.reference = std::move(request.image_references.front());
+    Repaint repaint{};
+    if (request.reference.empty()) {
+      if (!request.mask.empty()) return invalid("mask", "a mask needs a picture to repaint");
+      settings["strength"] = nullptr;  // without a picture it changes nothing, as a setting the web page remembers may
+    } else {
+      try {
+        repaint.picture = decode_picture(request.reference);
+      } catch (const std::invalid_argument& error) {
+        return invalid("image", error.what());
+      }
+      const auto extent = repaint.picture.extent;
+      if (!request.settings.contains("width")) settings["width"] = picture_side(extent.width, extent);
+      if (!request.settings.contains("height")) settings["height"] = picture_side(extent.height, extent);
+      if (!request.mask.empty()) {
+        try {
+          repaint.marks = media::repaint_marks(decode_picture(request.mask));
+        } catch (const std::invalid_argument& error) {
+          return invalid("mask", error.what());
+        }
+        if (repaint.marks.extent.width != extent.width || repaint.marks.extent.height != extent.height)
+          return invalid("mask", "the mask must have the size of the picture");
+      }
+      // The publisher's defaults: 0.6 for image to image, 1 for inpainting.
+      if (settings.at("strength").is_null()) settings["strength"] = request.mask.empty() ? 0.6 : 1.0;
+      const auto& sigmas = settings.at("sigmas");
+      const int steps = sigmas.is_null() ? settings.at("steps").get<int>() : int(sigmas.size());
+      if (media::z_image_first_step(steps, settings.at("strength")) >= steps)
+        return invalid("strength", "strength leaves no denoising step: raise it or the steps");
+    }
     return queue_.submit(request.deadline_ns, std::move(sink),
-                         [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings)]() mutable {
-                           return queue_.images(count, settings, [&] { return generate(prompt, settings); });
+                         [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
+                          repaint = std::move(repaint)]() mutable {
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings, repaint); });
                          }, handle);
   }
 
@@ -99,6 +163,8 @@ class ZImageBackend final : public Backend {
     if (!in_range("cfg_normalization", 0, 100)) return invalid("cfg_normalization", "expected a number from 0 to 100");
     if (!settings.at("negative_prompt").is_string()) return invalid("negative_prompt", "expected text");
     if (!settings.at("publisher_precision").is_boolean()) return invalid("publisher_precision", "expected true or false");
+    if (!settings.at("strength").is_null() && !in_range("strength", 0, 1))
+      return invalid("strength", "expected a number from 0 to 1");
     if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
       bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
       for (size_t i = 0; valid && i < sigmas.size(); ++i)
@@ -108,7 +174,7 @@ class ZImageBackend final : public Backend {
     return {};
   }
 
-  json generate(const std::string& prompt, const json& settings) {
+  json generate(const std::string& prompt, const json& settings, const Repaint& repaint) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     media::ZImageRequest request;
@@ -124,6 +190,15 @@ class ZImageBackend final : public Backend {
     request.cfg_normalization = settings.at("cfg_normalization");
     request.publisher_precision = settings.at("publisher_precision");
     if (!settings.at("sigmas").is_null()) request.sigmas = settings.at("sigmas").get<std::vector<float>>();
+    const int steps = request.sigmas.empty() ? request.steps : int(request.sigmas.size());
+    int steps_run = steps;
+    if (!repaint.picture.rgba.empty()) {
+      request.image = media::repaint_fitted(repaint.picture, request.width, request.height);
+      if (!repaint.marks.rgba.empty())
+        request.mask = media::repaint_fitted_mask(repaint.marks, request.width, request.height);
+      request.strength = settings.at("strength");
+      steps_run -= media::z_image_first_step(steps, request.strength);
+    }
     // Comparisons with other engines start from the same latent: a raw FP32 [channels, height, width] file.
     if (const auto path = options_.value("benchmark_noise", ""); !path.empty()) {
       std::ifstream input(path, std::ios::binary);
@@ -136,16 +211,16 @@ class ZImageBackend final : public Backend {
         [this] {
           if (cancelled_.load()) throw std::runtime_error("Z-Image generation cancelled");
         },
-        [this, &request](int step) {
-          queue_.progress(step, request.sigmas.empty() ? request.steps : int(request.sigmas.size()));
-        });
+        [this, steps_run](int step) { queue_.progress(step, steps_run); });
     if (const auto path = options_.value("benchmark_latent", ""); !path.empty())
       std::ofstream(path, std::ios::binary)
           .write(reinterpret_cast<const char*>(output.latent.data()), std::streamsize(output.latent.size() * sizeof(float)));
     auto effective = identity_;
     effective.update(settings);
     if (settings.at("sigmas").is_null()) effective.erase("sigmas");
-    effective["steps"] = effective["steps_run"] = output.steps;
+    if (settings.at("strength").is_null()) effective.erase("strength");
+    effective["steps"] = steps;
+    effective["steps_run"] = output.steps;
     effective["model"] = name_;
     return {{"image_b64", base64(encode_png(output.rgb.data(), output.width, output.height, 3))}, {"format", "png"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
@@ -158,7 +233,7 @@ class ZImageBackend final : public Backend {
   // The publisher's recommended Turbo settings: 9 steps, no guidance, 1024 x 1024.
   json defaults_{{"width", 1024}, {"height", 1024}, {"steps", 9}, {"guidance_scale", 0.0}, {"negative_prompt", ""},
                  {"cfg_normalization", 0.0}, {"cfg_truncation", 1.0}, {"seed", 42}, {"sigmas", nullptr},
-                 {"max_sequence_length", 512}, {"publisher_precision", false}};
+                 {"max_sequence_length", 512}, {"publisher_precision", false}, {"strength", nullptr}};
   Device backend_;
   media::ZImage runtime_;
   std::atomic<bool> cancelled_{false};

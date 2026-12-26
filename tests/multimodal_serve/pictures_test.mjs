@@ -60,6 +60,15 @@ unref("image", "image", 0);
 drawRefs(klein);
 assert.deepEqual(S.values[klein.id], {width: 512, height: 512});
 
+// A second picture takes the place of the first: a mask is only what was put in the mask's place.
+const zimage = manifest("z-image-turbo");
+S.manifests[zimage.id] = zimage;
+Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: zimage.id, refs: {}}});
+for (const name of ["first.png", "second.png"]) await addRefs([new File(["x"], name, {type: "image/png"})]);
+assert.deepEqual(Object.keys(S.image.refs), ["image"]);
+assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
+for (const role of ["image", "mask"]) if (S.image.refs[role]) unref("image", role, 0);
+
 // A page with work to do asks before it is left.
 assert.ok(!reload());
 Object.assign(S, {kind: "video", takes: [], runOn: {}});
