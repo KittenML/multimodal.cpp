@@ -6,6 +6,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -439,6 +440,45 @@ ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> 
   } else {
     stream_to_device(pack, tensors, backend, props);
   }
+  return buffer.release();
+}
+
+ggml_backend_buffer_t place_weights_bf16_as_f16(PackFile& pack, std::span<const PackTensor> tensors,
+                                                ggml_context* context, ggml_backend_t backend,
+                                                ggml_backend_buffer_t& half) {
+  std::vector<PackTensor> kept, bf16;
+  for (const auto& entry : tensors) {
+    if (entry.tensor->type != GGML_TYPE_BF16) {
+      kept.push_back(entry);
+      continue;
+    }
+    entry.tensor->type = GGML_TYPE_F16;
+    bf16.push_back(entry);
+  }
+  half = nullptr;
+  BufferPtr buffer(place_weights(pack, kept, context, backend), ggml_backend_buffer_free);
+  BufferPtr converted(nullptr, ggml_backend_buffer_free);
+  // Without a mapping to wrap, place_weights allocated the context itself, and these tensors have their room already:
+  // ggml would return no buffer for a context with nothing left to allocate.
+  if (std::any_of(bf16.begin(), bf16.end(), [](const PackTensor& entry) { return !entry.tensor->data; })) {
+    converted.reset(ggml_backend_alloc_ctx_tensors(context, backend));
+    if (!converted) throw std::bad_alloc();  // no memory, not a damaged pack: the plugin reports the two differently
+    ggml_backend_buffer_set_usage(converted.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  }
+  std::vector<ggml_bf16_t> stored;
+  std::vector<float> wide;
+  for (const auto& [tensor, offset] : bf16) {
+    const auto n = ggml_nelements(tensor);
+    stored.resize(n);
+    wide.resize(n);
+    if (pack.read(offset, stored.data(), ggml_nbytes(tensor)) != ggml_nbytes(tensor)) {
+      fail("Cohere GGUF payload is truncated");
+    }
+    ggml_bf16_to_fp32_row(stored.data(), wide.data(), n);
+    ggml_fp32_to_fp16_row(wide.data(), static_cast<ggml_fp16_t*>(tensor->data), n);
+    if (pack.mapped()) pack.release(pack.mapped() + offset, ggml_nbytes(tensor));
+  }
+  half = converted.release();
   return buffer.release();
 }
 

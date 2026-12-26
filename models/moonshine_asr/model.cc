@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -42,6 +43,9 @@ struct Mapping {
   size_t size = 0;
   std::thread reader;  // not std::jthread: Apple's and the NDK's libc++ lack it
   std::atomic<bool> stop{false};
+  // [first, last) byte offsets of the pages given back after their weights were converted, ascending. touch leaves
+  // them out: reading one would bring the file's copy back into memory beside the converted one.
+  std::vector<std::pair<size_t, size_t>> released;
 
   // Faults every page in, roughly in file order: the threads take 8 MiB blocks in turn.
   // shortcut: a spinning disk would rather have one reader; add a setting if anyone keeps models on one.
@@ -51,7 +55,9 @@ struct Mapping {
       volatile uint8_t sink = 0;
       for (size_t block = first; block < size; block += threads * kBlock) {
         for (size_t at = block; at < std::min(size, block + kBlock) && !stop.load(std::memory_order_relaxed); at += 4096) {
-          sink = data[at];
+          const auto after = std::upper_bound(released.begin(), released.end(), at,
+                                              [](size_t offset, const auto& range) { return offset < range.first; });
+          if (after == released.begin() || at >= std::prev(after)->second) sink = data[at];
         }
       }
       (void)sink;
@@ -192,6 +198,7 @@ struct Model::Impl {
   std::unique_ptr<Mapping> mapping;
   Context weights_context{nullptr, ggml_free};
   ggml_backend_buffer_t weights = nullptr;
+  ggml_backend_buffer_t halved = nullptr;  // Arm CPU: the BF16 weights, held as F16
   std::unique_ptr<Buffer> derived;
 
   Stack enc{}, dec{};
@@ -223,6 +230,7 @@ struct Model::Impl {
     caches.reset();
     derived.reset();
     if (weights) ggml_backend_buffer_free(weights);
+    if (halved) ggml_backend_buffer_free(halved);
     weights_context.reset();
     ggml_backend_free(backend);
   }
@@ -423,8 +431,44 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
     auto* base = const_cast<uint8_t*>(mapping->data);
     weights = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest);
     if (!weights) fail("cannot wrap the mapped weights");
+    std::vector<std::pair<ggml_tensor*, size_t>> bf16;
     for (const auto& [t, at] : placed) {
-      if (t != table && ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+      if (t == table) continue;
+#if defined(__aarch64__) || defined(_M_ARM64)
+      // ggml has a NEON kernel for F16 x F32 products but no Arm kernel for BF16 at any chip level: those matmuls ran
+      // on a scalar loop, 7 to 10 times slower. F16 holds every BF16 value of magnitude from 6.1e-5 to 65504 exactly.
+      // This covers every Arm CPU, an iPhone's included, where it has not been measured.
+      if (t->type == GGML_TYPE_BF16) {
+        t->type = GGML_TYPE_F16;
+        bf16.emplace_back(t, at);
+        continue;
+      }
+#endif
+      if (ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+    }
+    if (!bf16.empty()) {
+      halved = ggml_backend_alloc_ctx_tensors(meta, backend);  // the tensors left without data: these
+      if (!halved) throw std::bad_alloc();
+      ggml_backend_buffer_set_usage(halved, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      std::vector<float> wide;
+      for (const auto& [t, at] : bf16) {
+        const auto n = ggml_nelements(t);
+        wide.resize(n);
+        ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(base + at), wide.data(), n);
+        ggml_fp32_to_fp16_row(wide.data(), static_cast<ggml_fp16_t*>(t->data), n);
+#ifndef _WIN32
+        // Give the file's pages back: the F16 copy replaces them.
+        const auto page = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+        const auto from = (reinterpret_cast<uintptr_t>(base + at) + page - 1) / page * page;
+        const auto to = reinterpret_cast<uintptr_t>(base + at + ggml_nbytes(t)) / page * page;
+        if (to > from) {
+          ::madvise(reinterpret_cast<void*>(from), to - from, MADV_DONTNEED);
+          const auto start = reinterpret_cast<uintptr_t>(base);
+          mapping->released.emplace_back(from - start, to - start);
+        }
+#endif
+      }
+      std::sort(mapping->released.begin(), mapping->released.end());
     }
     const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
         ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
