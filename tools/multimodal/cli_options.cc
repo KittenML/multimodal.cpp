@@ -975,6 +975,25 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
   return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
 }
 
+bool offload_auto_applies(json config, const Device& device) {
+  if (device.backend == "cpu") return false;  // no second memory to move weights into
+  auto& entry = config.at("models").at(0);
+  set_offload(entry, nullptr, device);  // Wan on a small Radeon card loads by phase, with or without auto
+  const auto options = entry.value("options", json::object());
+  if (options.value("offload", json("none")) != "none") return false;  // it offloads already
+  // The runners that read the option, each with its other settings that already do what "auto" would.
+  const auto runner = entry.value("backend", std::string());
+  if (runner == "qwen-image-21") return !options.value("stream_denoise_blocks", false);
+  if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
+  // No resident layers is its default: every denoising layer streams already.
+  if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
+  // "auto" budgets from the free memory, which max_vram_gb 0 does already. DiT segments and loading by phase stream.
+  if (runner == "edge-wan" || runner == "edge-ltx")
+    return options.value("max_vram_gb", 21.0) != 0 && options.value("dit_segment_mb", 0) == 0 &&
+           !options.value("stage_weights", false);
+  return runner == "z-image";
+}
+
 void set_offload(json& entry, const json& offload, const Device& device) {
   if (!offload.is_null()) entry["options"]["offload"] = offload;
   if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;

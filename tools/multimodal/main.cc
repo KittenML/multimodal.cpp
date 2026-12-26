@@ -773,6 +773,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
   const auto device_detail = label + " on " + device.label;
   // Starts this command's own model runner, unless one is kept from the recording before.
+  // --offload auto is worth naming in an out-of-memory hint only when the command did not set --offload and auto would
+  // add offload to this run.
+  const auto offload_untried = [&] {
+    return options.offload.empty() &&
+           offload_auto_applies(runner_config(*model, precision, device.backend, model_files), device);
+  };
   RunOptions run;
   fs::path path;
   const auto load = [&] {
@@ -810,6 +816,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       clear_loading();
       if (!device.phone.empty())
         if (auto memory = phone_memory_error(error, *model, precision, files_dir, model->id)) throw *memory;
+      if (error.load_failure == RunnerError::LoadFailure::out_of_memory && error.hint == device_memory_hint &&
+          offload_untried())
+        throw RunnerError(error.what(), error.log_path, device_memory_offload_hint, error.load_failure);
       throw;
     } catch (...) {
       clear_loading();
@@ -974,9 +983,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
       const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
       const auto* load_error = dynamic_cast<const RunnerError*>(&ex);  // the runner that should repeat the clip did not start
-      const auto failure = interrupted() || invalid_input ? std::nullopt
-                           : load_error                   ? std::optional(*load_error)
-                                                          : runner_request_failure(runner, id, connection_lost);
+      auto failure = interrupted() || invalid_input ? std::nullopt
+                     : load_error                   ? std::optional(*load_error)
+                                                    : runner_request_failure(runner, id, connection_lost);
       if (!kept || !invalid_input || interrupted()) stop_runner(runner);
       if (interrupted()) {
         diagnostic("interrupted", "run the command again to retry");
@@ -989,6 +998,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
             return 4;  // out of memory: the same exit code as a model that cannot load
           }
         }
+        if (failure->hint == device_memory_hint && offload_untried()) failure->hint = device_memory_offload_hint;
         diagnostic(failure->what(), failure->hint, failure->log_path);
         return 5;
       }
@@ -1011,9 +1021,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       std::string message = ex.what();
       if (!invalid_input && runner_out_of_memory(runner.log_path)) {
         if (message.find("memory") == std::string::npos) message += ": out of memory";
+        const bool offload = offload_untried();
         hint = model->params.contains("output_resolution") && inputs.contains("image")
-                 ? "use fewer pictures, or add --set output_resolution=768"
-                 : "free memory, or choose a smaller precision, size or length";
+                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload auto"
+                           : "use fewer pictures, or add --set output_resolution=768"
+                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload auto"
+                           : "free memory, or choose a smaller precision, size or length";
       }
       // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
       diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);

@@ -22,6 +22,10 @@ REFERENCE_HINT = "use a reference between 5 and 60 seconds"
 
 def fake_runner():
     mode = os.environ["MM_TEST_RUNNER_MODE"]
+    if mode == "vram":  # the load runs out of device memory; the reason stands only in the log
+        print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
+        print(json.dumps({"event": "start_failed", "error": "pipeline load failed"}), file=sys.stderr, flush=True)
+        return 1
     if mode in ("pack", "gpu", "driver"):
         description = f"model kokoro: mm_model_load(kokoro) failed (10 internal_error): {PACK_ERROR}"
         print(json.dumps({"event": "start_failed", "error": {"pack": description, "gpu": GPU_ERROR, "driver": DRIVER_ERROR}[mode]}),
@@ -86,6 +90,29 @@ def test(executable, backend="cpu"):
         manifest(catalog, "clone", "speech", "/v1/audio/speech", ["clone"],
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
+        # Runner configurations as the catalog has them, on a GPU: the out-of-memory hint names --offload auto for the
+        # first four, where it would add offload, and not for the others.
+        offload_runners = {
+            "qwen-f32": ("qwen-image-21", {"flash_attention": True}),
+            "klein": ("flux2-klein", {}),
+            "z-image": ("z-image", {}),
+            "ltx": ("edge-ltx", {"max_vram_gb": 23.3, "dit_offload": True}),
+            "qwen-q8": ("qwen-image-21", {"offload": "auto"}),
+            "qwen-turbo-f32": ("qwen-image-21", {"stream_denoise_blocks": True}),
+            "klein-f32": ("flux2-klein", {"stream_text": True}),
+            "minimax-rocm": ("minimax-h3-image", {}),
+            "ltx-metal": ("edge-ltx", {"max_vram_gb": 6.0, "dit_segment_mb": 600}),
+            "wan-metal": ("edge-wan", {"max_vram_gb": 0}),
+            "speech": ("multimodal", {}),
+        }
+        for model, (backend_name, options) in offload_runners.items():
+            manifest(catalog, model, "speech", "/v1/audio/speech", ["tts"],
+                     {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
+            path = catalog / (model + ".json")
+            content = json.loads(path.read_text())
+            content["precisions"]["f32"].update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"],
+                                                server_config={"backend": backend_name, "options": options})
+            path.write_text(json.dumps(content))
         manifest(catalog, "qwen3-asr", "transcription", "/v1/audio/transcriptions", ["transcribe"],
                  {"audio": {"main": True, "types": ["wav"]}}, {}, ["json"])
         asr = catalog / "qwen3-asr.json"
@@ -100,9 +127,9 @@ def test(executable, backend="cpu"):
         env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
                    MULTIMODAL_CATALOG_DIR=str(catalog))
 
-        def cli(mode, *args):
+        def cli(mode, *args, **extra):
             return subprocess.run([executable, "run", "-q", *args], cwd=root, text=True, capture_output=True,
-                                  env=dict(env, MM_TEST_RUNNER_MODE=mode), timeout=15, check=False)
+                                  env=dict(env, MM_TEST_RUNNER_MODE=mode, **extra), timeout=15, check=False)
 
         for mode, code, error, hint in [
             ("pack", 4, "kokoro could not load: " + PACK_ERROR, "catalog revision with multimodal pull kokoro"),
@@ -123,6 +150,27 @@ def test(executable, backend="cpu"):
             assert "check the request" not in result.stderr and "[0x1000]" not in result.stderr, result.stderr
             assert lines[-1].startswith("runner log: "), result.stderr
 
+        # --offload auto is named only where it would add offload, and only when the command did not set --offload.
+        def hints(model, *args, device="cuda:0"):
+            found = []
+            for mode, code, error in (("memory", 5, "error: decode failed: out of memory"),
+                                      ("vram", 4, f"error: {model} could not load: pipeline load failed: out of memory")):
+                result = cli(mode, model, "hello", "--device", device, *args, MULTIMODAL_TEST_BACKEND="cuda")
+                lines = result.stderr.splitlines()
+                assert result.returncode == code and lines[0].startswith(error), result
+                found.append(lines[1])
+            return found
+
+        offload_hints = [
+            "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
+            "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
+        ]
+        for model in ("qwen-f32", "klein", "z-image", "ltx"):
+            assert hints(model) == offload_hints, (model, hints(model))
+            for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
+                assert not any("--offload" in line for line in without), (model, without)
+        for model in list(offload_runners)[4:]:
+            assert not any("--offload" in line for line in hints(model)), (model, hints(model))
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [
