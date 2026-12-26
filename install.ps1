@@ -523,6 +523,28 @@ try {
         if ($LASTEXITCODE -eq 0 -and $devices -match '^GPU [0-9]') { $backend = 'cuda' }
     }
 } catch { $backend = 'cpu' }
+# The Windows CUDA download has GPU code for compute capability 8.9 and newer only (cuda_arch in
+# tools/package_release.py), so none of it runs on an older card. A card that does not report a number keeps CUDA.
+if ($backend -eq 'cuda' -and -not $only) {
+    $capabilities = @()
+    try {
+        $capabilities = @(Invoke-Program { & $nvidia.Source --query-gpu=compute_cap --format=csv,noheader 2>$null })
+        if ($LASTEXITCODE) { $capabilities = @() }
+    } catch { $capabilities = @() }
+    $capabilities = @($capabilities | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    if ($capabilities.Count -and -not @($capabilities | Where-Object {
+                $_ -notmatch '^\d+\.\d+$' -or [version]$_ -ge [version]'8.9' }).Count) {
+        $backend = 'cpu'
+        $note = 'The Windows CUDA download needs an NVIDIA GPU of compute capability 8.9 or newer (RTX 40 series ' +
+            "or L4), and this computer has $(($capabilities | Sort-Object -Unique) -join ', '): installing the CPU package."
+        # CUDA 13.0, which a source build uses, starts at 7.5.
+        if (@($capabilities | Where-Object { [version]$_ -ge [version]'7.5' }).Count) {
+            $note += "`nTo use this GPU, build an engine from source: `$env:MULTIMODAL_ONLY='kokoro', then run the " +
+                'install line again (needs driver 580 or newer and CUDA Toolkit 13.0; see docs/build.md).'
+        }
+        [Console]::Error.WriteLine($note)
+    }
+}
 $package = "$platform-$backend"
 if ($Kitten) { $package += '-kitten' }
 
