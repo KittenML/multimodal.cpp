@@ -98,6 +98,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # Linux ships that model.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
     if variables["backend"] == "metal":
+        # Compile the Metal kernels a graph uses, not all of them at every start whose kernels macOS has not cached.
+        patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.

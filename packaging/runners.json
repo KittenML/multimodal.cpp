@@ -718,6 +718,7 @@
           ["git", "-C", "${downloads}/speech-metal", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
           ["git", "-C", "${downloads}/speech-metal", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/speech-metal", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+          ["git", "-C", "${downloads}/speech-metal/ggml", "apply", "-C1", "${root}/tools/ggml_metal_on_demand.patch"],
           ["git", "-C", "${downloads}/speech-metal/ggml", "apply", "${root}/tools/ggml_metal_report_failure.patch"],
           ["cmake", "-S", "${downloads}/speech-metal", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_NATIVE=OFF"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "libspeech.dylib"],
