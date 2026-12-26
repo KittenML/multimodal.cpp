@@ -39,6 +39,7 @@
         "Kyutai-TTS-1.6B-GGUF/voices/kyutai-tts-1.6b-voice-0a67.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 5.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.7}},
       "server_config": {
         "name": "kyutai",
         "backend": "multimodal",

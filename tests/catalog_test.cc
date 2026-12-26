@@ -413,6 +413,14 @@ int main(int argc, char** argv) {
     require(mm::memory_gb(memory_fallback, "cpu") == 2.5, "memory lookup should use the common fallback");
     require(mm::memory_gb(memory_fallback, "cuda") == 3.75, "memory lookup should prefer the backend peak");
 
+    // serve's default budget on an 8 GB computer, a large one, one whose memory is unknown, and one with a larger card.
+    constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+    constexpr double usual = 24 / mm::gib_in_gb;
+    require(mm::default_max_memory_gib(8 * gib, 0) == 8, "the default budget should not exceed main memory");
+    require(mm::default_max_memory_gib(128 * gib, 0) == usual && mm::default_max_memory_gib(0, 0) == usual,
+            "a large or unknown memory keeps 24 GB");
+    require(mm::default_max_memory_gib(16 * gib, 24) == usual, "a card with more memory than the computer counts");
+
     // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
     const auto& kitten_cuda = kitten.precisions.at("int8").backends;

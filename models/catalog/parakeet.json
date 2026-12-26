@@ -22,10 +22,7 @@
       "memory_gb": 3.3,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {
-          "memory_gb": 2.6,
-          "memory_gb_source": "estimate"
-        },
+        "cpu": {"memory_gb": 2.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.6},
         "cuda": {
           "memory_gb": 3.1,
           "memory_gb_source": "measured"
@@ -60,6 +57,7 @@
       "default_on": [],
       "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-bf16.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 1.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.5}},
       "server_config": {
         "name": "parakeet",
         "backend": "multimodal",
@@ -80,7 +78,7 @@
       "default_on": [],
       "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f16.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 1.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.4}, "cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "parakeet",
         "backend": "multimodal",
@@ -101,7 +99,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 1.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.4, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.9}, "cuda": {"memory_gb": 1.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.4, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "parakeet",
         "backend": "multimodal",
@@ -122,7 +120,7 @@
       "default_on": [],
       "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q4_k.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 1.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.1, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}, "cuda": {"memory_gb": 1.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.1, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "parakeet",
         "backend": "multimodal",

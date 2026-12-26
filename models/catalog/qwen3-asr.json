@@ -26,10 +26,7 @@
       "memory_gb": 4.4,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {
-          "memory_gb": 3.4,
-          "memory_gb_source": "estimate"
-        },
+        "cpu": {"memory_gb": 3.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.4},
         "cuda": {
           "memory_gb": 4.4,
           "memory_gb_source": "measured"
@@ -64,6 +61,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-bf16.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.2}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -83,7 +81,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f16.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 3.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.6, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.2}, "cuda": {"memory_gb": 3.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -104,7 +102,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 2.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 1.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.2}, "cuda": {"memory_gb": 2.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -125,7 +123,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q4_k.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 2.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.9}, "cuda": {"memory_gb": 2.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",

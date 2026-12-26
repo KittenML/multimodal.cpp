@@ -26,6 +26,7 @@
         "IndicConformer-600M-GGUF/f32/vc_pack/manifest.json"
       ],
       "memory_gb": 2.6,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.4}},
       "server_config": {
         "name": "indic-conformer-nemo-hi",
         "backend": "multimodal",

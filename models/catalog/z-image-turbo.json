@@ -166,6 +166,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 20.0,
+      "memory_by_backend": {"cpu": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6}},
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -223,6 +224,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 36,
+      "memory_by_backend": {"cpu": {"memory_gb": 33.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 33.1}},
       "memory_gb_source": "estimate",
       "server_config": {
         "name": "z-image-turbo",
@@ -276,6 +278,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 20.0,
+      "memory_by_backend": {"cpu": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6}},
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -334,6 +337,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 14.6,
+      "memory_by_backend": {"cpu": {"memory_gb": 16.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 16.2}},
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -392,6 +396,7 @@
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 11.7,
+      "memory_by_backend": {"cpu": {"memory_gb": 13.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 13.4}},
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",

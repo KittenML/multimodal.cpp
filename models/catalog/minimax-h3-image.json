@@ -82,6 +82,7 @@
       "files": [],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 83, "memory_gb_source": "measured", "memory_gb_scope": "host RAM at 256x256 with the default BF16 conversion, from docs/models/minimax-h3.md", "minimum_gb": 83},
         "cuda": {
           "memory_gb": 22.2,
           "memory_gb_source": "measured",
@@ -228,6 +229,7 @@
       "files": [],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 58.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS, 512x512", "minimum_gb": 58.4},
         "cuda": {
           "memory_gb": 12.6,
           "memory_gb_source": "estimate"

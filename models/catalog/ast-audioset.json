@@ -100,6 +100,7 @@
         "AST-AudioSet-GGUF/ast-audioset-f32.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.1}},
       "server_config": {
         "name": "ast-audioset",
         "backend": "multimodal",
@@ -135,6 +136,7 @@
         "AST-AudioSet-GGUF/ast-audioset-f16.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.1}},
       "server_config": {
         "name": "ast-audioset",
         "backend": "multimodal",
@@ -169,6 +171,7 @@
         "AST-AudioSet-GGUF/ast-audioset-bf16.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.1}},
       "server_config": {
         "name": "ast-audioset",
         "backend": "multimodal",

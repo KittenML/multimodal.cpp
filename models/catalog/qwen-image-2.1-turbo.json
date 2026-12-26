@@ -58,7 +58,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 32.2,
-      "memory_by_backend": {"cuda": {"memory_gb": 7.5, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the transformer blocks stream from host memory"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit on a 24 GB card; the transformer blocks stream from host memory"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 17.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 17.2}, "cuda": {"memory_gb": 7.5, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the transformer blocks stream from host memory"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit on a 24 GB card; the transformer blocks stream from host memory"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -129,7 +129,7 @@
       ],
       "memory_gb": 18,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 18, "memory_gb_source": "estimate", "memory_gb_scope": "the resident peak of 29.8 GiB is mostly mapped weights that can be dropped; it ran under a 7 GiB limit", "minimum_gb": 7.0}, "cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -200,7 +200,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 18.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 17.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.0}, "cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -271,7 +271,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 11.4,
-      "memory_by_backend": {"cuda": {"memory_gb": 14.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 10.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.0}, "cuda": {"memory_gb": 14.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -341,7 +341,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 7.8,
-      "memory_by_backend": {"cuda": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 10.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 7.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.0}, "cuda": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 10.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",

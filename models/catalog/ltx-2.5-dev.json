@@ -210,6 +210,7 @@
         "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
       ],
       "memory_gb": 0.0,
+      "memory_by_backend": {"cpu": {"memory_gb": 41.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 22}},
       "server_config": {
         "name": "ltx-2.5-dev",
         "backend": "edge-ltx",
@@ -259,6 +260,7 @@
         "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
       ],
       "memory_gb": 28,
+      "memory_by_backend": {"cpu": {"memory_gb": 24.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 15}},
       "memory_gb_source": "estimate",
       "server_config": {
         "name": "ltx-2.5-dev",
@@ -331,6 +333,7 @@
       "memory_gb": 17,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cpu": {"memory_gb": 20.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 12},
         "metal": {
           "memory_gb": 7.171183824539185,
           "memory_gb_source": "measured",

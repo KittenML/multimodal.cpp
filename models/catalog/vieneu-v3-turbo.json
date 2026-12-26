@@ -43,6 +43,7 @@
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/voices.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 1.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.0}},
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",

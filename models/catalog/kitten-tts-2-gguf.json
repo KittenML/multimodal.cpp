@@ -29,7 +29,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["KittenTTS-2-GGUF/kitten-tts-2-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 6.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 6.9, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 6.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.1}, "cuda": {"memory_gb": 6.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 6.9, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kitten-tts-2-gguf",
         "backend": "multimodal",

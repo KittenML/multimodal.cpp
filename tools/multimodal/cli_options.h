@@ -27,7 +27,7 @@ struct CliOptions {
   std::string host = "127.0.0.1", mic;
   std::vector<std::string> allow_origins;  // pages besides loopback ones that may use `serve`
   int port = 8000;
-  std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = the default, 24GB
+  std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = default_max_memory()
   int threads = 0;
   int count = 1;  // run -n: how many images
   bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, play = false, no_ui = false,
@@ -65,6 +65,8 @@ Device chosen_device(const std::string& requested);
 bool runs_on(const Precision& precision, const Device& device);
 // GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.
 json system_info(const Device& device, const std::filesystem::path& home);
+// serve's budget without --max-memory, in GiB, for a server that was started with --device `requested` (empty: none).
+double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
 const Precision& select_precision(const Model& model, std::string_view precision, const Device& device,
                                   std::string_view display_id = {});
