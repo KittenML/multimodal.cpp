@@ -692,7 +692,7 @@ struct ZImage::Impl {
         return work();
       } catch (const std::runtime_error& error) {
         const std::string_view what = error.what();
-        const bool short_of_memory = what.find("does not fit") != std::string_view::npos ||
+        const bool short_of_memory = what.find("fit on the device") != std::string_view::npos ||  // "does not", "do not"
                                      what.find("allocation failed") != std::string_view::npos ||
                                      what.find("no memory left") != std::string_view::npos;
         if (!short_of_memory) throw;
