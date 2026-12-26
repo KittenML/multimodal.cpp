@@ -24,7 +24,7 @@ jobs:
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: python3 verify/models.py --selftest
       - run: ctest --preset cpu
-      - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf
+      - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf tests.test_vieneu_rust_build
       - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
       - run: python3 -m unittest tests.test_vieneu_to_gguf
       - run: python3 -m unittest tests.test_mithi_pack_to_gguf

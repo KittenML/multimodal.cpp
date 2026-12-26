@@ -104,7 +104,7 @@ On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bo
 
 Without Docker, run `tools/release_linux_deps.sh` first, as above. The `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
 
-Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
+Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, the Linux x86-64 `vieneu` package build stops and says that Rust is needed.
 
 On Linux and Mac, unpack and run it:
 
