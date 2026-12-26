@@ -489,7 +489,7 @@ def check_arm_baseline(library):
         found = next((line for line in objdump.stdout if re.search(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot|bfdot|bfmmla|bfmlal[bt]|bfcvt(n2?)?)\b", line)), None)
     if found:
         raise ValueError(f"{library.name} holds SVE, i8mm or BF16 instructions: {' '.join(found.split())}\n"
-                         "hint: set MM_GGML_TTS_ARM_ARCH in the runner's recipe")
+                         "hint: lower the Arm architecture in the runner's recipe")
     if objdump.returncode:
         raise ValueError(f"objdump could not read {library.name}")
 
@@ -527,6 +527,8 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
         if name.startswith("gguf-asr") and backend == "cpu":
             library = next(server.parent.rglob("speech.dll" if os.name == "nt" else "libspeech.*"))
+            if platform.machine() == "aarch64":
+                check_arm_baseline(library)
             run([sys.executable, ROOT / "tools" / "check_speech_weight_types.py", library, *recipe["models"]],
                 runner_env, build_dir / f"{name}.log")
         print(f"  {name:<14} passed installed --help", flush=True)

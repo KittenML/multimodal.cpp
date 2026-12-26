@@ -76,11 +76,6 @@ GAPS = {
     ("linux-arm64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
     ("linux-arm64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
 
-    ("linux-arm64-cpu", "parakeet", "f32"),
-    ("linux-arm64-cpu", "parakeet", "bf16"),
-    ("linux-arm64-cpu", "parakeet", "f16"),
-    ("linux-arm64-cpu", "parakeet", "q8_0"),
-    ("linux-arm64-cpu", "parakeet", "q4_k"),
 
     ("linux-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
     ("linux-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),
@@ -88,11 +83,6 @@ GAPS = {
     ("linux-arm64-cpu", "qwen-image-2.1-turbo", "q8_0"),
     ("linux-arm64-cpu", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("linux-arm64-cpu", "qwen3-asr", "f32"),
-    ("linux-arm64-cpu", "qwen3-asr", "bf16"),
-    ("linux-arm64-cpu", "qwen3-asr", "f16"),
-    ("linux-arm64-cpu", "qwen3-asr", "q8_0"),
-    ("linux-arm64-cpu", "qwen3-asr", "q4_k"),
 
     ("linux-arm64-cpu", "vieneu-v3-turbo", "int8"),
     ("linux-arm64-cpu", "vieneu-v3-turbo", "bf16"),
