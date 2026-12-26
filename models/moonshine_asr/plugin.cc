@@ -38,6 +38,7 @@ constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;   // live audio that may wait to be transcribed
 constexpr size_t kMinSamples = kSampleRate / 40;           // 25 ms
 constexpr int kGather = 4, kPatience = 4;
+constexpr double kPause = 0.02;  // the speaker has paused where the power is below this much of the speech before it
 
 struct Job {
   uint64_t id = 0;
@@ -47,6 +48,7 @@ struct Job {
   std::vector<float> pcm;  // 16 kHz mono that is not transcribed yet
   int64_t base = 0;        // samples transcribed and dropped from the front of pcm
   size_t scanned = 0;      // samples already searched for a pause
+  double heard = 0;        // mean power of the last part that went to the model
   int32_t cancellation = MM_OK;
   // The worker's own.
   int slot = -1;
@@ -56,6 +58,23 @@ struct Job {
   size_t sent = 0;    // its bytes already published
   int segments = 0;
 };
+
+double power(const float* pcm, size_t n) {
+  double total = 0;
+  for (size_t i = 0; i < n; ++i) total += pcm[i] * pcm[i];
+  return total / static_cast<double>(n);
+}
+
+// Whether no 200 ms of what is left of a stream rises out of the pause that its last part ended in: nothing to write.
+// The model writes a filler word for such a rest. Before the first part there is nothing to compare with.
+bool all_pause(const std::vector<float>& pcm, double heard) {
+  constexpr size_t kWindow = kSampleRate / 5, kStep = kSampleRate / 50;
+  for (size_t i = 0;; i += kStep) {
+    const size_t n = std::min(kWindow, pcm.size() - i);
+    if (power(pcm.data() + i, n) >= kPause * heard) return false;
+    if (i + n == pcm.size()) return true;
+  }
+}
 
 // The middle of the quietest 200 ms between `from` and `to`, and its level against the whole range.
 size_t quietest(const std::vector<float>& pcm, size_t from, size_t to, float* ratio) {
@@ -82,7 +101,7 @@ bool ends_quiet(const std::vector<float>& pcm) {
   const size_t tail = pcm.size() - kSampleRate * 3 / 5;
   double head = 0, end = 0;
   for (size_t i = 0; i < pcm.size(); ++i) (i < tail ? head : end) += pcm[i] * pcm[i];
-  return end * static_cast<double>(tail) < 0.02 * head * static_cast<double>(pcm.size() - tail);
+  return end * static_cast<double>(tail) < kPause * head * static_cast<double>(pcm.size() - tail);
 }
 
 // How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part: when the
@@ -350,7 +369,8 @@ class Instance final : public vc::ModelInstance {
         if (job.cancellation == MM_OK && job.deadline > 0 && now >= job.deadline) {
           job.cancellation = MM_ERR_DEADLINE_EXCEEDED;
         }
-        const bool over = job.closed && job.slot < 0 && job.pcm.size() < kMinSamples;
+        const bool over = job.closed && job.slot < 0 &&
+                          (job.pcm.size() < kMinSamples || all_pause(job.pcm, job.heard));
         if (job.cancellation != MM_OK || over) {
           if (job.slot >= 0) {
             used[job.slot] = false;
@@ -391,6 +411,7 @@ class Instance final : public vc::ModelInstance {
                                                        (10 * kSampleRate)) - 1);
         used[free] = true;
         copies.emplace_back(job->pcm.begin(), job->pcm.begin() + part);
+        job->heard = power(job->pcm.data(), part);
         admitted.push_back(job);
       }
       if (finished.empty() && admitted.empty() && active.empty()) {
