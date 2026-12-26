@@ -1,8 +1,8 @@
 # Z-Image Turbo
 
 Text to image, image to image and inpainting with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Text to image is verified
-on NVIDIA and AMD GPUs with 24 GB and on x86-64 and ARM64 CPUs, image to image and inpainting on NVIDIA GPUs and x86-64 CPUs. The
-release packages include it for x86-64 and ARM64 Linux.
+on NVIDIA and AMD GPUs with 24 GB and on x86-64 and ARM64 CPUs, image to image and inpainting on NVIDIA GPUs and on
+x86-64 and ARM64 CPUs. The release packages include it for x86-64 and ARM64 Linux.
 
 ## Run it
 

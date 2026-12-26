@@ -15,7 +15,7 @@ multimodal serve
 
 The HTTP examples use `jq` to extract PNGs.
 
-On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory (`f32` about 20 GiB, the quantized precisions 7 to 10 GiB; measured at 512x512). On an ARM64 Linux CPU the default is `q8_0`, so that it fits a 16 GB machine: a 1024x1024 picture takes about 12 GiB (`bf16` 15 GiB) and about 18 minutes on 8 Neoverse V3 cores.
+On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory (`f32` about 20 GiB, the quantized precisions 7 to 10 GiB; measured at 512x512). On an ARM64 Linux CPU the default is `q8_0`, so that text to image fits a 16 GB machine: a 1024x1024 picture takes about 12 GiB (`bf16` 15 GiB) and about 18 minutes on 8 Neoverse V3 cores.
 
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024 on NVIDIA and 16.4 GiB on AMD, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB on NVIDIA, for about 0.4 s more per image on an L4, and about 11.3 GiB on a Radeon RX 7900 XTX, for about 0.1 s more.
 
