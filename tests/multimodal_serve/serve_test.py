@@ -2077,7 +2077,7 @@ def main():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
-    if case in ("upload_headers", "long_replies", "long_paths") and os.name == "posix":
+    if case in ("upload_headers", "long_replies", "long_paths") and sys.platform == "linux":  # macOS refuses this
         import resource
         resource.setrlimit(resource.RLIMIT_STACK, (2 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
     release = json.loads(Path(release_file).read_text())

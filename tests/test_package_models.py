@@ -80,11 +80,6 @@ GAPS = {
     ("linux-arm64-cpu", "z-image-turbo", "q8_0"),
     ("linux-arm64-cpu", "z-image-turbo", "q4_k"),
 
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "f32"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "bf16"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "f16"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "q8_0"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "q4_k"),
 
     ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
     ("macos-arm64-metal", "flux-2-klein-4b", "bf16"),
@@ -131,16 +126,7 @@ GAPS = {
     ("macos-arm64-metal", "z-image-turbo", "q4_k"),
 
 
-    ("macos-arm64-cpu", "chatterbox-turbo", "f32"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "bf16"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "f16"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "q4_k"),
 
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
 
 
