@@ -10,9 +10,9 @@
 // while the LM keeps decoding (execution overlap only).
 #include "build_flags.h"
 #include <cuda_runtime.h>
+#include "kt2n/posix_compat.h"
 #if defined(_WIN32) || defined(__APPLE__)
 #include "kt2n/platform.h"
-#include "kt2n/posix_compat.h"
 #else
 #include <pthread.h>
 #include <sched.h>
@@ -4424,7 +4424,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
   }
   // Low-memory profile (small GPUs, often hosts with little RAM): the model loaders' temporary host copies (weights
   // rearranged before upload) are freed by now; give the freed heap back to the system instead of keeping it resident.
-#if defined(__linux__)
+#if defined(__GLIBC__)
   if (low_mem) malloc_trim(0);
 #endif
 #if !defined(__linux__)

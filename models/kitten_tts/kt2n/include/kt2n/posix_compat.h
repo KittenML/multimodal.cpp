@@ -1,5 +1,5 @@
 // The few Linux and POSIX calls that the engine, the command line tool and the tests make and that a system lacks, so
-// that code reads the same on all of them: over Win32 on Windows (src/core/platform.cc), and thread pinning on macOS.
+// that code reads the same on all of them: over Win32 on Windows (src/core/platform.cc), and thread pinning on macOS and Android.
 #pragma once
 
 #if defined(_WIN32)
@@ -49,5 +49,15 @@ typedef struct {
 #define CPU_ZERO(set) ((set)->mask = 0ull)
 #define CPU_SET(cpu, set) ((set)->mask |= 1ull << (cpu))
 inline int pthread_setaffinity_np(pthread_t, size_t, const cpu_set_t*) { return 0; }
+
+#elif defined(__ANDROID__)
+
+#include <pthread.h>
+#include <sched.h>
+
+// Android's C library pins by thread id only.
+inline int pthread_setaffinity_np(pthread_t thread, size_t size, const cpu_set_t* set) {
+  return sched_setaffinity(pthread_gettid_np(thread), size, set);
+}
 
 #endif

@@ -1382,6 +1382,17 @@
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
       },
+      "kitten2": {
+        "models": ["kitten-tts-2-gguf"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_TTS_PLUGINS=kitten2", "-DKT2N_TEXT_DEPS=${sdk}", "-DKT2N_AV=OFF", "-DCMAKE_PREFIX_PATH=${ggml}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-S", "${root}/models/kitten_tts/kt2n/text_deps", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DCMAKE_INSTALL_PREFIX=${sdk}"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "install"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
+      },
       "kitten-tts": {
         "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite"],

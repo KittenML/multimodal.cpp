@@ -149,7 +149,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 | Model | Precision |
 | --- | --- |
-| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux, Windows and macOS; the default on supported NVIDIA and AMD GPUs, except [the newest on Windows](#streaming)) |
+| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux, Windows, macOS and Android; the default on supported NVIDIA and AMD GPUs, except [the newest on Windows](#streaming)) |
 | `kitten-tts-2-mini`, `kitten-tts-2-nano`, `kitten-tts-2-pico` | `f32`, `int8` (default), `int4` |
 | `kitten-tts-mini-0.8`, `kitten-tts-micro-0.8`, `kitten-tts-nano-0.8` | `f32` (default), `int8` |
 
