@@ -56,7 +56,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp | 870 ms<br>**785 ms** |
 | Qwen3-ASR 0.6B | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 3.91 s<br>4.23 s<br>**2.28 s** |
 | Qwen3-ASR 0.6B | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.20 s**<br>1.36 s<br>2.44 s |
-| Parakeet TDT 0.6B v3 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **389 ms**<br>1.52 s<br>584 ms |
+| Parakeet TDT 0.6B v3 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **408 ms**<br>786 ms<br>554 ms |
 | Parakeet TDT 0.6B v3 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp | 131 ms<br>**125 ms** |
 | Nemotron 3.5 ASR | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **383 ms**<br>1.24 s<br>421 ms |
 | Nemotron 3.5 ASR | Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 781 ms<br>**719 ms**<br>7.22 s |
