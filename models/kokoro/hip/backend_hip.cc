@@ -12,7 +12,8 @@
 // Options (mm_model_desc.options_json), all optional:
 //   "g2p_cmd": ["python3", "<pack>/misaki_helper.py"]  the helper command (env MM_KOKORO_G2P_CMD = one path also works)
 //   "g2p_instances": 4, "g2p_langs": "a,b"   helper processes; misaki lang codes loaded in each (a = en-us, b = en-gb)
-//   "default_voice": "af_heart", "max_batch": 64, "microbatch": 8, "arena_mb": 8192, "warmup": 3,
+//   "default_voice": "af_heart", "max_batch": 64, "microbatch": 8, "arena_mb": 64 (the activation arena at
+//   start; it grows to what the batches need), "warmup": 3,
 //   "verify_sha256": true, "max_input_chars": 100000,
 //   "coalesce_ms": 0    engine waits up to this long for requests already in the G2P stage to join a batch (0 = off)
 #include <hip/hip_runtime_api.h>
@@ -83,7 +84,6 @@ class KokoroHip final : public vc::ModelInstance {
 
   // Starts the engine thread (which creates the device engine on itself) and the G2P workers; blocks until warm.
   Status start(int device, const std::string& weights, int arena_mb, int microbatch, int warmup) {
-    arena_mb_ = arena_mb;
     std::promise<Status> ready;
     auto fut = ready.get_future();
     engine_thread_ = std::thread([this, device, weights, arena_mb, microbatch, warmup, &ready] {
@@ -474,19 +474,9 @@ class KokoroHip final : public vc::ModelInstance {
       max_batch_seen_ = std::max(max_batch_seen_, n);
       last_profile_ = kk_last_profile(eng_);
     }
-    if (rc != 0 && err.find("arena exhausted") != std::string::npos && arena_mb_ < kMaxArenaMb &&
-        kk_grow_arena(eng_, std::min(kMaxArenaMb, 2 * arena_mb_)) == 0) {
-      // The arena was too small for this batch (long segments): grow it and rerun only the undelivered segments.
-      arena_mb_ = std::min(kMaxArenaMb, 2 * arena_mb_);
-      std::vector<Seg> left;
-      for (int i = 0; i < n; ++i)
-        if (!done[size_t(i)]) left.push_back(std::move(batch[size_t(i)]));
-      run_batch(left);
-      return;
-    }
     const auto open = std::count(done.begin(), done.end(), 0);
-    if (rc != 0 && err.find("arena exhausted") != std::string::npos && open > 1) {
-      // No room to grow: compute the rest in two halves. The bytes do not depend on the batch.
+    if (rc != 0 && err.find(hipGetErrorString(hipErrorOutOfMemory)) != std::string::npos && open > 1) {
+      // The card is full: compute the rest in two halves. The bytes do not depend on the batch.
       std::vector<Seg> half[2];
       int k = 0;
       for (int i = 0; i < n; ++i)
@@ -573,8 +563,6 @@ class KokoroHip final : public vc::ModelInstance {
   uint64_t coalesce_waits_ = 0;
   size_t max_chars_;
   std::string langs_;  // g2p_langs codes the helpers load
-  static constexpr int kMaxArenaMb = 8192;
-  int arena_mb_ = 8192;
   kk_engine* eng_ = nullptr;
 
   mutable std::mutex mu_;
@@ -643,7 +631,7 @@ Status make_hip_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelIn
   auto inst = std::make_unique<KokoroHip>(ctx.sink, std::move(pack), std::move(pool), langs, int(opt.number_or("max_batch", 64)),
                                           size_t(opt.number_or("max_input_chars", 100000)));
   inst->set_coalesce_ms(opt.number_or("coalesce_ms", 0.0));  // off: no measurable gain through the server (screen-004)
-  s = inst->start(ctx.device, gguf ? dir : dir + "/kokoro", int(opt.number_or("arena_mb", 8192)), int(opt.number_or("microbatch", 8)),
+  s = inst->start(ctx.device, gguf ? dir : dir + "/kokoro", int(opt.number_or("arena_mb", 64)), int(opt.number_or("microbatch", 8)),
                   int(opt.number_or("warmup", 3)));
   if (!s.ok()) return s;
   *out = std::move(inst);

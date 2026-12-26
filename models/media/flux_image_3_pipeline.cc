@@ -225,6 +225,8 @@ struct FluxImage3Pipeline::Model {
                               tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
                               tuning.prompt_upsampler),
         float16_sums(tuning.float16_sums && !tuning.float32_compute && has_fast_f16_sums(device)),
+        dense_quantized(flux_image_3_wants_dense_matmuls(device) && !tuning.float32_compute && !tuning.float16_activations &&
+                        tuning.activation_planes <= 1),
         cpu_kernels(tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && is_cpu_backend(device) &&
                     cpu_gemm_kernel() != CpuGemm::none),
         denoiser(diffusion, device, storage, tuning.cpu_repack,
@@ -361,6 +363,7 @@ struct FluxImage3Pipeline::Model {
       if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(operations.get(), next);
       flux_image_3_float32_weights(operations.get(), next, blas);
     }
+    if (dense_quantized) flux_image_3_dense_matmuls(operations.get(), next, backend);
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute && !cpu_kernels) flux_image_3_bfloat16_matmuls(operations.get(), next);
     if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
@@ -446,6 +449,7 @@ struct FluxImage3Pipeline::Model {
   ggml_backend* backend;
   FluxImage3Text text;
   bool float16_sums;
+  bool dense_quantized;  // quantized weights are rebuilt as BF16 on the GPU for their matmuls
   bool cpu_kernels;  // the denoiser runs on the CPU GEMM and its fused operations
   FluxImage3Checkpoint denoiser;
   bool fused_attention;

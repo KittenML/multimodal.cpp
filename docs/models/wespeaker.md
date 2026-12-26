@@ -78,7 +78,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'control={"diarization":true}' -F response_format=verbose_json
 ```
 
-With `verbose_json` and `json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` holds the names only. A recording without speech gets no segments. The [upload limits](../server.md#post-v1audiotranscriptions) of the route apply, not the 10 minutes of an embedding.
+With `verbose_json` and `json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` holds the names only. For the RTTM file that diarization tools read, the publisher's output, use `-o meeting.rttm` or `response_format=rttm`. A recording without speech gets no segments. The [upload limits](../server.md#post-v1audiotranscriptions) of the route apply, not the 10 minutes of an embedding.
 
 It follows the steps of the publisher's `wespeaker --task diarization`: Silero VAD finds the speech, an embedding is computed for every 1.5 seconds of it, 0.75 seconds apart, and the embeddings are clustered with UMAP, HDBSCAN and a merge of close clusters. Only one speaker is named at a time.
 

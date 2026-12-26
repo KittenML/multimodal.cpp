@@ -84,7 +84,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
         "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
-        "ggml_cpu_repack.patch")]
+        "ggml_cpu_repack.patch", "ggml_arm_tiled_float.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -92,7 +92,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
-            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch")]
+            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch", "ggml_cuda_mul_mat_f.patch")]
         if sys.platform.startswith("linux"):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
             # Linux ships that model.
