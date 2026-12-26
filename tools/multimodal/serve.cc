@@ -608,7 +608,8 @@ class RunnerPool {
           ++waiting_;
           counted = true;
           if (slot.short_since == Clock::time_point{}) slot.short_since = Clock::now();
-          std::cerr << "waiting  " << key << " for the memory of " << users() << '\n';
+          // In one write, or the line that another request logs can land inside this one.
+          std::cerr << "waiting  " + key + " for the memory of " + users() + '\n';
         }
         if (Clock::now() - std::max(lease.arrived, slot.short_since) >= memory_wait_) {
           for (auto& [_, other] : slots_)

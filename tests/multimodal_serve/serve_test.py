@@ -946,6 +946,9 @@ def within(router, limit_gb, runners):
         while not stop.wait(0.005):
             models = expect_ok(router.request("/v1/models/loaded"))["data"]
             alive = [port for model in RUNNERS for port in router.starts(model)[-1:] if router.healthy(port)]
+            # Asking takes time, on Windows 0.3 s for a port where nothing listens, so one runner may end and another
+            # start in between. Those that also answer a second time were all there at the same moment.
+            alive = [port for port in alive if router.healthy(port)]
             if sum(model["memory_gb"] for model in models) > limit_gb + 0.01 or len(alive) > runners:
                 over.append((models, alive))
 
@@ -1263,18 +1266,19 @@ def memory_shutdown(router):
     with ThreadPoolExecutor(8) as pool:
         held = pool.submit(picture, router, "until never")
         eventually(lambda: at_work(router, "flux"), "no picture is being made")
-        waiting = [pool.submit(send, router) for send in (speech, words, clip, picture, speech)]
+        say = lambda router: router.request(SPEECH, {"model": VOICE, "input": "say hello"})
+        waiting = [pool.submit(send, router) for send in (say, words, clip, picture, say)]
         for model in (VOICE, "whisper", "ltx"):
             waits(router, model)
         router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
         assert router.process.wait(timeout=4) == 130
         for request in (held, *waiting):
+            # The server refuses what waits and closes the connections. Which reaches a client first is open.
             try:
-                request.result()
-            except (AssertionError, OSError, http.client.HTTPException):
-                pass
-            else:
-                raise AssertionError("a request was answered after the server stopped")
+                status, payload = request.result()
+            except (OSError, http.client.HTTPException):
+                continue
+            assert status == 503, ("a request was served while the server stopped", status, payload)
     assert not any(router.healthy(port) for model in RUNNERS for port in router.starts(model)), "a runner is left"
     assert not router.starts(VOICE) and not router.starts("whisper"), "a model was loaded while the server stopped"
     print("The server stopped at once with requests waiting for memory")
