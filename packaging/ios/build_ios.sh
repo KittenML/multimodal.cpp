@@ -9,7 +9,7 @@
 #   ggml-tts     Chatterbox Turbo, Qwen3-TTS, BreezeTTS 2 and Kokoro   (audio.cpp b913f2e + models/ggml_tts/sdk-*.patch)
 #   qwen-native  Qwen3-TTS Base / CustomVoice                         (qwentts.cpp 2edb35f, patched for iOS)
 #   speech       Qwen3-ASR, Parakeet TDT (speech.cpp GGUF route)       (speech.cpp d4b53e6)
-#   whisper      Whisper large-v3-turbo (GGUF pack)                    (whisper.cpp d2c6f05 + tools/whisper_{mapped_weights,encoder_fa_pad,metal_cpy_contig,reuse_language_encoding,token_limit}.patch)
+#   whisper      Whisper large-v3-turbo (GGUF pack)                    (whisper.cpp d2c6f05 + tools/whisper_{mapped_weights,encoder_fa_pad,metal_cpy_contig,reuse_language_encoding,token_limit,beam_sampling}.patch)
 #   wan         Wan2.2 TI2V-5B (Metal, macOS with Xcode)
 #   indic        IndicConformer 600M (GGUF pack)                       (GGML 2e032120)
 #   kitten-asr   KittenASR Tiny, Small Enhanced and Medium Enhanced  (native KittenASR SDK)
@@ -27,6 +27,8 @@ if [[ $route == app ]]; then
   out=$(mkdir -p "${2:?OUT}" && cd "$2" && pwd); shift 2
   runners=("$@"); [[ ${#runners[@]} -gt 0 ]] || read -r -a runners <<< "$ios_runners_default"
   # Each runner builds in its own work directory (its SDK, patches and ggml copy), then joins the app.
+  # The app takes what is in these: clear an earlier build's, or a smaller app would carry its libraries and data.
+  rm -rf "$out/Frameworks" "$out/espeak-ng-data" "$out/espeak-ng-COPYING"
   mkdir -p "$out/Frameworks"
   for runner in "${runners[@]}"; do
     # MM_IOS_REUSE=1 packages frameworks already built by `framework RUNNER OUT/work-RUNNER` (e.g. built in parallel).
@@ -122,13 +124,15 @@ ggml-tts)
   # Explicit order (a glob in name order silently skipped patches). Breeze's Metal mapping patches and sdk-turbo-ram.patch
   # both rewrite the weight store, so one app takes one set: the default loads the BreezeTTS Q4_0 pack on iPhone;
   # MM_IOS_GGML_TTS_PATCHES="apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-ram streaming breeze-cpu-memory
-  # kokoro-f16-vectors kokoro-ios" is the Chatterbox iPhone setup (weights used in place).
+  # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
+  # Kokoro only (its framework builds its own ggml copy): serial Metal dispatch, less peak memory on long text.
+  [[ $framework != kokoro ]] || git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-kokoro-ios-serial.patch"
   report_failures "$S/audio" external/ggml
   espeak_data=
   mecab_library=
@@ -242,7 +246,7 @@ whisper)
   # padded to 64 (masked) so Metal takes its tensor-API kernel; Metal copies into a contiguous dst skip the index
   # divisions (encoder K/V into kv_pad); with automatic language the first window reuses the encoding of the language probe;
   # a window at the token limit is decoded again only if its text repeats. Fail loudly if a patch does not apply.
-  for p in whisper_mapped_weights whisper_encoder_fa_pad whisper_metal_cpy_contig whisper_reuse_language_encoding whisper_token_limit; do
+  for p in whisper_mapped_weights whisper_encoder_fa_pad whisper_metal_cpy_contig whisper_reuse_language_encoding whisper_token_limit whisper_beam_sampling; do
     git -C "$S/whisper" apply --reverse --check "$repo/tools/$p.patch" 2>/dev/null ||
       git -C "$S/whisper" apply "$repo/tools/$p.patch"
   done

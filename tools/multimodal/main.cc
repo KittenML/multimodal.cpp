@@ -557,7 +557,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     std::string format;
     try {
-      format = output_format(*model, precision, options.output, options.stream);
+      format = output_format(*model, precision, options.output, options.stream, wants_turns(params));
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
@@ -770,7 +770,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   };
   if (listening) {
     load();
-#if !defined(_WIN32) && !defined(__ANDROID__)  // parse_cli refuses `listen` there, and listen.cc is not built
+#if !defined(__ANDROID__)  // parse_cli refuses `listen` there, and listen.cc is not built
     listen_to_microphone(runner.port, live_session(*model, params), options.mic,
                          fs::path(runner.log_path).replace_extension(".mic.log"), options.json, show_stages, progress,
                          interrupted);
@@ -1130,7 +1130,7 @@ int main(int argc, char** argv) {
     prepare_android_environment();
 #endif
     check_cpu();
-#if !defined(_WIN32) && !defined(__ANDROID__)
+#if !defined(__ANDROID__)
     if (options.list_mics) {
       list_microphones();
       return 0;

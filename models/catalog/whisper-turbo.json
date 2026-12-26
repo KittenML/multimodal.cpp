@@ -12,7 +12,7 @@
   "tasks": ["transcribe", "translate"],
   "inputs": {
     "audio": {
-      "types": ["wav", "mp3", "flac", "m4a", "mp4", "ogg", "opus", "webm", "mpeg", "mpga", "mov", "mkv"],
+      "types": ["wav", "mp3", "flac", "aac", "m4a", "mp4", "ogg", "opus", "webm", "mpeg", "mpga", "mov", "mkv"],
       "main": true,
       "required": true,
       "server": "file"

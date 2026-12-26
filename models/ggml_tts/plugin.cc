@@ -31,6 +31,7 @@
 #endif
 
 #include "../../core/src/registry/json_lite.h"
+#include "../kokoro/spoken_text.h"
 #include "clone.h"
 #include "perth.h"
 #include "vc/audio.h"
@@ -638,7 +639,10 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
     }
     try {
-      const std::string text(params.text, params.text_len);
+      std::string text(params.text, params.text_len);
+      // eSpeak would read "$5.99" as "dollar five point nine nine".
+      if (kokoro() && std::string_view(kokoro_language(kokoro_voice_id)).starts_with("en"))
+        text = mm_kokoro::spoken_english(text);
       Job job{handle.id, params.deadline_ns, params.format,
               (streaming_ || sentence_streaming_) && params.output == MM_OUTPUT_STREAM,
               Request(nullptr, audiocpp_request_free)};

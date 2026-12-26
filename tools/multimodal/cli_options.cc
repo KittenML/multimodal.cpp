@@ -567,9 +567,9 @@ CliOptions parse_cli(int argc, char** argv) {
     } else if (run) options.more.push_back(std::move(arg));
     else usage("unexpected argument '" + arg + "'");
   }
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(__ANDROID__)
   if (listen && !options.help)
-    throw CliError(1, "the microphone is not supported on Windows or Android yet", "transcribe a recording with: multimodal run <model> <file>");
+    throw CliError(1, "the microphone is not supported on Android yet", "transcribe a recording with: multimodal run <model> <file>");
 #endif
   if ((model_command || stop) && options.model.empty() && !options.help && !options.list_mics) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
@@ -696,6 +696,13 @@ std::optional<bool> architecture_fits(const Precision& precision, const Device& 
   return true;
 }
 
+// Whether the GPU is newer than the newest one this platform default was tested on.
+bool newer_than_tested(const Precision& precision, const Device& device) {
+  if (device.backend != "cuda" || !precision.cuda_default_max_compute_capability) return false;
+  const auto capability = device_architecture(device).capability;
+  return capability && *capability > *precision.cuda_default_max_compute_capability;
+}
+
 }  // namespace
 
 const std::vector<Choice>& device_choices() {
@@ -760,9 +767,10 @@ const Precision& select_precision(const Model& model, std::string_view tag, cons
   const auto found = model.precisions.find(chosen);
   if (found != model.precisions.end() && contains(found->second.backends, device.backend)) {
     // A platform-limited default (such as kt2n for KittenTTS 2) gives way to the general default on a GPU that is
-    // known not to meet its architecture requirement; an explicit precision is never replaced.
+    // known not to meet its architecture requirement, or to be newer than it was tested on; an explicit precision is
+    // never replaced.
     if (tag.empty() && found->second.backend_platforms.contains(device.backend) &&
-        architecture_fits(found->second, device) == false) {
+        (architecture_fits(found->second, device) == false || newer_than_tested(found->second, device))) {
       for (const auto& [name, precision] : model.precisions) {
         if (name != chosen && contains(precision.default_on, device.backend) &&
             architecture_fits(precision, device) != false)
