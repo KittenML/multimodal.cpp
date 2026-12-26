@@ -37,6 +37,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   stable-diffusion.cpp (https://github.com/leejet/stable-diffusion.cpp),
   Copyright (c) 2023 leejet, licensed under the MIT License.
 
+- Real-ESRGAN upscaling (models/media/real_esrgan*) is KittenML code that follows the image processing of
+  Real-ESRGAN (https://github.com/xinntao/Real-ESRGAN), Copyright (c) 2021 Xintao Wang, BSD-3-Clause. Its picture
+  resize reproduces OpenCV's (https://github.com/opencv/opencv, Apache-2.0).
 - The LTX-2.5 CUDA and HIP denoiser (models/media/ltx25_cuda) is KittenML code written from Lightricks' reference
   implementation (https://github.com/Lightricks/LTX-2), whose code is licensed under Apache-2.0.
 - Nemotron diarization's CPU GELU (models/nemotron_diar/gelu.h) uses the erf polynomial

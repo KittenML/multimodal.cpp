@@ -50,6 +50,15 @@ if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if(MM_SERVER_WITH_REAL_ESRGAN)
+  find_package(ggml CONFIG REQUIRED)
+  set(real_esrgan_root "${PROJECT_SOURCE_DIR}/models/media")
+  mm_add_test(mm_real_esrgan_test SOURCES real_esrgan_test.cc "${real_esrgan_root}/real_esrgan.cc"
+    "${real_esrgan_root}/real_esrgan_cpu.cc" "${real_esrgan_root}/real_esrgan_resize.cc" LIBS ggml::ggml mm_core_iface LABELS cpu)
+  target_include_directories(mm_real_esrgan_test PRIVATE "${real_esrgan_root}")
+  set_tests_properties(mm_real_esrgan_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 if(TARGET mm_model_wespeaker)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)

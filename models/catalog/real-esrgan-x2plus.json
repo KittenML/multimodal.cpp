@@ -1,0 +1,239 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "real-esrgan-x2plus",
+  "aliases": [],
+  "name": "Real-ESRGAN x2plus",
+  "kind": "upscale",
+  "runner": "image",
+  "server_model": "real-esrgan-x2plus",
+  "license": "BSD-3-Clause",
+  "license_url": "https://github.com/xinntao/Real-ESRGAN/blob/a4abfb2979a7bbff3f69f58f58ae324608821e27/LICENSE",
+  "gated": false,
+  "tasks": [
+    "upscale"
+  ],
+  "inputs": {
+    "image": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "bmp",
+        "tif",
+        "tiff",
+        "mp4",
+        "mov",
+        "mkv",
+        "webm",
+        "avi",
+        "flv",
+        "gif",
+        "ts",
+        "m4v"
+      ],
+      "main": true,
+      "required": true,
+      "server": "image"
+    }
+  },
+  "params": {
+    "outscale": {
+      "type": "float",
+      "server": "outscale",
+      "min": 0.1,
+      "max": 16
+    },
+    "tile": {
+      "type": "int",
+      "server": "tile",
+      "default": 0,
+      "min": 0,
+      "max": 65536
+    },
+    "tile_pad": {
+      "type": "int",
+      "server": "tile_pad",
+      "default": 10,
+      "min": 0,
+      "max": 1024
+    },
+    "pre_pad": {
+      "type": "int",
+      "server": "pre_pad",
+      "default": 0,
+      "min": 0,
+      "max": 1024
+    },
+    "repeats": {
+      "type": "int",
+      "server": "repeats",
+      "default": 1,
+      "min": 1,
+      "max": 4
+    },
+    "alpha_upsampler": {
+      "type": "string",
+      "server": "alpha_upsampler",
+      "default": "realesrgan",
+      "values": [
+        "realesrgan",
+        "bicubic"
+      ]
+    },
+    "fps": {
+      "type": "float",
+      "server": "fps",
+      "default": 0,
+      "min": 0,
+      "max": 1000
+    }
+  },
+  "outputs": {
+    "formats": [
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "bmp",
+      "tif",
+      "tiff",
+      "mp4"
+    ],
+    "default": "png",
+    "stream": false
+  },
+  "route": "/v1/images/upscale",
+  "precisions": {
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Real-ESRGAN-GGUF/real-esrgan-x2plus-f16.gguf"
+      ],
+      "memory_gb": 0.9,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.884,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.402,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "real-esrgan-x2plus",
+        "backend": "real-esrgan",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "v0.2.1",
+          "dtype": "f16",
+          "quant": "none"
+        },
+        "assets": {
+          "model": "$file:Real-ESRGAN-GGUF/real-esrgan-x2plus-f16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          }
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Real-ESRGAN-GGUF/real-esrgan-x2plus-f32.gguf"
+      ],
+      "memory_gb": 0.9,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.884,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 0.6,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "real-esrgan-x2plus",
+        "backend": "real-esrgan",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "v0.2.1",
+          "dtype": "f32",
+          "quant": "none"
+        },
+        "assets": {
+          "model": "$file:Real-ESRGAN-GGUF/real-esrgan-x2plus-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          }
+        }
+      }
+    }
+  },
+  "features": {}
+}
