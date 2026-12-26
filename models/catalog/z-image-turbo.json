@@ -159,7 +159,7 @@
         "cuda",
         "rocm"
       ],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "windows"],
       "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
@@ -168,7 +168,7 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
-      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}, "cpu": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak), 512x512 on an Apple M6 Mac"}},
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -275,7 +275,7 @@
         "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "windows"],
       "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
@@ -284,7 +284,7 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
-      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}, "cpu": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak), 512x512 on an Apple M6 Mac"}},
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",

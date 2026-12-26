@@ -278,6 +278,9 @@ class RunnerPool {
         throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
       }
       const double estimate = memory_gb(precision, device.backend);
+#ifdef __APPLE__
+      if (device.backend == "cpu") warn_low_memory(model, precision, device, "", model.id);
+#endif
       // The iPhone runner app hosts one runner at a time (a new launch replaces the old one), so a phone model
       // claims the whole budget: an idle model is unloaded first and a busy one makes the request wait or 503.
       reserve(slot, !device.phone.empty() ? limit_
