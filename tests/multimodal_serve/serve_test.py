@@ -372,8 +372,22 @@ def routing(router):
         assert json.loads(response.read())["error"]["code"] == "request_too_large"
     assert not router.starts(VOICE), "invalid generate request started a runner"
 
+    for fields, code, message in (
+        ({}, "invalid_request_error", "input is required and must be a string"),
+        ({"input": 123}, "invalid_request_error", "input is required and must be a string"),
+        ({"input": None}, "invalid_request_error", "input is required and must be a string"),
+        ({"input": ""}, "invalid_input", "input must not be blank"),
+        ({"input": " \t\r\n"}, "invalid_input", "input must not be blank"),
+    ):
+        result = router.request(SPEECH, {"model": VOICE, **fields})
+        assert result == (400, {"error": {
+            "message": message, "hint": "Check the value of 'input'.", "param": "input", "code": code,
+        }}), result
+        assert not router.starts(VOICE), "invalid speech input started a runner"
+
     first = speech(router)
     assert first["request"]["model"] == RUNNERS[VOICE], first
+    assert first["request"]["input"] == "say hello" and router.starts(VOICE) == [first["port"]], first
     generated = expect_ok(router.request("/v1/generate", {
         "model": "test-voice", "task": "clone", "prompt": "say hello",
         "inputs": {"ref_audio": "UklGRg=="}, "params": {"voice": "lee"},
