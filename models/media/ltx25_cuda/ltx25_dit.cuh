@@ -11,11 +11,16 @@
 #include <cublas_v2.h>
 #endif
 #include <gguf.h>
+#ifdef _WIN32
+#include <windows.h>
+#include "utils/windows_files.h"
+#else
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -72,16 +77,23 @@ struct Piece {  // of a tensor, from mem or from a file to the device
 
 // ---- device memory, freed together ----
 // Free memory is checked first: Windows and WSL do not fail an allocation that is too big, they move some process's
-// memory to system RAM and everything slows down. Under WSL2 CUDA does not count what other programs hold; NVML does.
+// memory to system RAM and everything slows down. There CUDA does not count what other programs hold; NVML does.
 constexpr size_t kMargin = 256u << 20;
 #ifdef __HIP__
 constexpr bool kWsl = false;  // the rule is made for and measured on NVIDIA cards
+#elif defined(_WIN32)
+constexpr bool kWsl = true;  // the same driver model
 #else
 inline const bool kWsl = access("/dev/dxg", F_OK) == 0;
 #endif
 inline void* nvml(const char* name) {
+#ifdef _WIN32
+    static const HMODULE lib = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return lib ? (void*)GetProcAddress(lib, name) : nullptr;
+#else
     static void* const lib = dlopen("libnvidia-ml.so.1", RTLD_NOW);
     return lib ? dlsym(lib, name) : nullptr;
+#endif
 }
 inline void* nvml_card() {  // one denoiser per process, so one card
     static void* const card = []() -> void* {
@@ -106,8 +118,9 @@ inline size_t nvml_free() {
 }
 // Moves this thread to the cores next to the card, if it may run on four or more of them. On a computer with two sockets
 // the card reads the other one's memory at 16 to 18 GB/s instead of 26. With one socket, or on Radeon (no NVML), nothing
-// changes.
+// changes. Nor on Windows.
 inline void near_card() {
+#ifndef _WIN32
     static const cpu_set_t cores = [] {
         const auto get = (int (*)(void*, unsigned, unsigned long*))nvml("nvmlDeviceGetCpuAffinity");
         cpu_set_t mine, card;
@@ -119,6 +132,7 @@ inline void near_card() {
         return card;
     }();
     if (CPU_COUNT(&cores) >= 4) sched_setaffinity(0, sizeof cores, &cores);
+#endif
 }
 // Whether another program computes on the card: NVML's utilization, averaged because a program can pause for a moment. Our
 // own work has to leave the reading first. A free card shows 1 to 2 %. The answer is kept for ten seconds.
@@ -138,7 +152,7 @@ inline bool nvml_busy() {
     until = Clock::now() + std::chrono::seconds(10);
     return busy = sum > 5 * kReadings;
 }
-// Under WSL2 memory of other programs counts only while they compute: Windows moves an idle program's memory out.
+// Under Windows and WSL2 memory of other programs counts only while they compute: Windows moves an idle program's memory out.
 inline bool has_room(size_t n) {
     size_t f, t;
     LTX_CK(cudaMemGetInfo(&f, &t));
@@ -325,12 +339,16 @@ struct Uploader {
                         if (p.mem)
                             memcpy(d, p.mem, p.n);
                         else
+#ifdef _WIN32
+                            if (!ed_win::read_at(p.fd, d, p.n, p.off)) throw std::runtime_error("LTX-2.5: cannot read the weights file");
+#else
                             for (size_t g = 0; g < p.n;) {
                                 const ssize_t k = pread(p.fd, d + g, p.n - g, p.off + g);
                                 if (k < 0 && errno == EINTR) continue;
                                 if (k <= 0) throw std::runtime_error("LTX-2.5: cannot read the weights file");
                                 g += k;
                             }
+#endif
                     }
                     LTX_CK(cudaMemcpyAsync(to, from, n, cudaMemcpyHostToDevice, st[w]));
                     LTX_CK(cudaEventRecord(ev[w][b], st[w]));
@@ -787,7 +805,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         LTX_CK(cudaEventDestroy(e));
     };
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
-    constexpr bool kBF16 = std::is_same<Input, bf16>::value;
+    static constexpr bool kBF16 = std::is_same<Input, bf16>::value;  // static: cl does not take it in a lambda otherwise
     using State = std::conditional_t<kBF16, bf16, float>;
 #ifndef __HIP__
     for (const Mat& a : b.mats)
@@ -1074,9 +1092,16 @@ class Dit {
     }
     explicit Dit(size_t limit) : limit_(limit) {}
     Dit(const char* path, size_t limit) : Dit(limit) {  // delegates, so the destructor cleans up if this throws
+#ifdef _WIN32
+        size_t file_bytes = 0;
+        fd_ = ed_win::open_file(path, &file_bytes);
+        if (fd_ < 0) throw std::runtime_error(std::string("cannot open ") + path);
+#else
         fd_ = open(path, O_RDONLY);
         struct stat s;
         if (fd_ < 0 || fstat(fd_, &s)) throw std::runtime_error(std::string("cannot open ") + path);
+        const size_t file_bytes = s.st_size;
+#endif
         ggml_context* gc = nullptr;
         g_ = gguf_init_from_file(path, {true, &gc});
         if (!g_) throw std::runtime_error("not a GGUF file");
@@ -1089,7 +1114,7 @@ class Dit {
                   ggml_nbytes(t),
                   fd_,
                   base + gguf_get_tensor_offset(g_, i)};
-            if (r.off + r.bytes > (size_t)s.st_size) throw std::runtime_error("the GGUF file is truncated");
+            if (r.off + r.bytes > file_bytes) throw std::runtime_error("the GGUF file is truncated");
             t_[n] = r;
         }
         ggml_free(gc);
@@ -1140,7 +1165,11 @@ class Dit {
             for (cudaEvent_t e : both)
                 if (e) cudaEventDestroy(e);
         gguf_free(g_);
+#ifdef _WIN32
+        ed_win::close_file(fd_);
+#else
         close(fd_);
+#endif
     }
     // All weights, the buffer they are read through and the clip's own buffers must fit in free memory and stay under
     // the caller's limit. Asked before and after the clip's buffers are allocated, so weights are never loaded in vain.

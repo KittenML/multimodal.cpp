@@ -22,6 +22,9 @@ typedef struct vcvn_engine vcvn_engine;
 /* cpus: logical CPU ids for the LM worker pool (thread 0 = scheduler thread). max_rows: batch cap.
  * max_pos: KV positions per row. Returns NULL on failure (message in vcvn_last_error()). */
 vcvn_engine* vcvn_create(const char* pack_path, const int* cpus, int n_cpus, int max_rows, int max_pos);
+/* Run the acoustic decoder in BF16, with the weights of the CUDA pack, instead of the CPU pack's int8 ones. Call once,
+ * before the first vcvn_submit. 0, or -1 (message in vcvn_last_error()). */
+int vcvn_load_acoustic(vcvn_engine* e, const char* cuda_pack_path);
 void vcvn_destroy(vcvn_engine* e);
 const char* vcvn_last_error(void);
 

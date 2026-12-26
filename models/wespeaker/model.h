@@ -25,6 +25,9 @@ class Model {
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;
 
+  // The front end of a recording (fbank.h). Thread safe.
+  std::vector<float> features(const std::vector<float>& pcm);
+
   // feats holds frames x kMels values, row major. Thread safe without a backend; with one, call from one thread.
   std::vector<float> embed(const std::vector<float>& feats);
 
