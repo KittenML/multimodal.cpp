@@ -5,7 +5,8 @@ A graph node is a step. Ops with no internal barrier are split into partitions t
 the last one to finish starts the next step. Ops with barriers run on a team fixed before they start: every thread
 while none has been seen off the CPU, the running ones for a while after that (matrix products, convolutions and
 attention, whose output bits do not depend on the team size; attention is now cut by the graph's thread count).
-Waiters spin briefly and then sleep, without sched_yield. Builds with OpenMP are unchanged.
+Waiters spin briefly and then sleep, without sched_yield; a graph on at most half the CPUs does not sleep inside a
+graph, because a woken thread can wait a whole time slice on a busy machine. Builds with OpenMP are unchanged.
 
 diff --git a/src/ggml-cpu/ggml-cpu-impl.h b/src/ggml-cpu/ggml-cpu-impl.h
 index 35aa0c3..45ac1b2 100644
