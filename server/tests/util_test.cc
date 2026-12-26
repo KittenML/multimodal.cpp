@@ -14,6 +14,7 @@
 #include "realtime.h"
 #include "subtitles.h"
 #include "util.h"
+#include "voice_detector.h"
 #include "ltx_weights.h"
 #include "offload_option.h"
 
@@ -744,6 +745,23 @@ static void subtitle_test() {
   CHECK(!lines({{0, 9, std::string(200, '\xe4')}}).empty());
 }
 
+// The expected times are silero-vad's get_speech_timestamps_from_probs(..., return_seconds=True) on the same values.
+static void speech_timestamps_test() {
+  const auto times = [](const std::vector<std::pair<int, float>>& runs) {
+    std::vector<float> probabilities;
+    for (const auto& [count, value] : runs) probabilities.insert(probabilities.end(), static_cast<size_t>(count), value);
+    return vc::speech_timestamps(probabilities, probabilities.size() * vc::VoiceDetector::kWindow - 100);
+  };
+  using Times = std::vector<std::pair<double, double>>;
+  // A gap too short to end a stretch, a long one, a burst too short to keep, and speech up to the end.
+  CHECK((times({{10, .1f}, {20, .9f}, {3, .2f}, {10, .8f}, {12, .1f}, {7, .9f}, {9, 0}, {30, .6f}, {5, .4f}, {8, .2f}}) ==
+         Times{{0.3, 1.4}, {2.2, 3.4}}));
+  CHECK((times({{1, .9f}, {7, .9f}, {4, .4f}, {4, .9f}, {4, .3f}, {20, .9f}}) == Times{{0.0, 1.27375}}));
+  CHECK((times({{25, .05f}, {8, .5f}, {50, .34f}, {100, .7f}}) == Times{{0.8, 1.1}, {2.6, 5.8}}));
+  CHECK((times({{15, .1f}, {20, .9f}, {10, .1f}}) == Times{{0.5, 1.1}}));  // 0.45 and 1.15 s, rounded as Python does
+  CHECK(times({{50, .1f}}).empty());
+}
+
 static void joint_test() {
   const auto join = [](const std::string& text, const std::string& next) { return text + vc::joint(text, next) + next; };
   CHECK(join("One.", "Two") == "One. Two");
@@ -774,6 +792,24 @@ static void realtime_test() {
   CHECK(told("A dog") == "" && told("A dog ran") == "");     // what was sent cannot be taken back
 }
 
+// A picture or clip reply is written without walking its base64, and reads the same as before.
+static void media_reply_test() {
+  using json = nlohmann::json;
+  const std::string picture = vc::base64(std::string(100000, '\xfb') + "\x3e\x3f\x01");  // the base64 holds + and /
+  const json replies[] = {
+      {{"image_b64", picture}, {"format", "png"}, {"cache", json::array()}, {"created", 1},
+       {"data", json::array({{{"b64_json", picture}}})}, {"effective", {{"seed", 7}, {"prompt", "a \"quoted\"\nline"}}}},
+      {{"data", json::array({{{"b64_json", picture}, {"seed", 1}}, {{"b64_json", picture}, {"seed", 2}}})}},
+      {{"video_b64", picture}, {"text", "not UTF-8: \xff"}},
+      {{"image_b64", ""}, {"data", json::array()}, {"empty", json::object()}},
+      {{"data", json::array({1, "two\t", nullptr, json::array(), json::object()})}, {"image_b64", nullptr}},
+      {{"data", "not a list"}, {"b64_json", 3}},
+      json::object(),
+      "not an object",
+  };
+  for (const auto& reply : replies) CHECK(vc::dump_media(reply) == vc::dump_text(reply));
+}
+
 int main() {
   realtime_test();
   ltx_weights_test();
@@ -782,8 +818,10 @@ int main() {
   png_text_test();
 #endif
   model_text_json_test();
+  media_reply_test();
   client_json_test();
   joint_test();
+  speech_timestamps_test();
   subtitle_test();
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();

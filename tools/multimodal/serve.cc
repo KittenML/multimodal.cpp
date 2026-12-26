@@ -411,10 +411,13 @@ class RunnerPool {
     return listing;
   }
 
-  // Unloads the idle runners of `model` or `model:precision`. A busy runner is left alone and reported.
-  json stop(const std::string& selector) {
+  // Unloads the idle runners of `model` or `model:precision`, or only the one on `device`. A busy runner is left alone
+  // and reported.
+  json stop(const std::string& selector, const std::string& device = {}) {
     std::unique_lock lock(mutex_);
-    const auto wanted = [&](const Slot& slot) { return slot.id == selector || slot.id.starts_with(selector + ':'); };
+    const auto wanted = [&](const Slot& slot) {
+      return (slot.id == selector || slot.id.starts_with(selector + ':')) && (device.empty() || slot.device == device);
+    };
     // A runner on its way out (expiry, eviction, --keep-alive 0) is not answering anything: let it finish first.
     changed_.wait(lock, [&] {
       return std::none_of(slots_.begin(), slots_.end(),
@@ -986,12 +989,13 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
 
 constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 
-// The OpenAI SDK and Open WebUI upload image edits as a form. The runner takes JSON with base64 images.
-json image_form(const httplib::Request& request) {
+// The OpenAI SDK and Open WebUI upload image edits as a form. The runner takes JSON with base64 images. `masks`: the
+// model repaints only where a mask says.
+json image_form(const httplib::Request& request, bool masks) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
                                           "flow_shift", "sigmas", "stream", "output_compression",
-                                          "max_sequence_length", "embed_settings"};
+                                          "max_sequence_length", "embed_settings", "strength"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -999,7 +1003,8 @@ json image_form(const httplib::Request& request) {
         } else if (name == "device") {
             continue;  // the router's own field
         } else if (name == "mask") {
-            invalid_proxy_input("masks are not supported", "describe the change in the prompt");
+            if (!masks) invalid_proxy_input("masks are not supported", "describe the change in the prompt");
+            body["mask"] = httplib::detail::base64_encode(field.content);
         } else if (!field.filename.empty()) {
             invalid_proxy_input("unexpected file field '" + name + "'", "send images in the image field");
         } else if (std::find(std::begin(typed), std::end(typed), name) != std::end(typed)) {
@@ -1429,7 +1434,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             fields[field] = json::array();
             for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget, budget)));
         } else {
-            const bool picture = field == "image" || field == "end_image";
+            const bool picture = field == "image" || field == "end_image" || field == "mask";
             fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
         }
     }
@@ -1533,7 +1538,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         if (phone) wav_upload_for_phone(form);
         return multipart_proxy(std::move(target), form, recording);
     }
-    auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
+    auto body = image && request.is_multipart_form_data() ? image_form(request, model.inputs.contains("mask"))
+                                                           : proxy_json(request);
     body["model"] = model.server_model;
     body.erase("device");
     if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
@@ -3230,12 +3236,14 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           (req.has_header("Origin") && !loopback_origin(req.get_header_value("Origin"))))
         throw ServeError{403, "a page from another address cannot unload models", "run multimodal stop on the server",
                          "forbidden_origin_or_host"};
-      const auto selector = request_model(req);
+      std::string device;
+      const auto selector = request_model(req, &device);
       const auto [model, tag] = named(selector);
       if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
         throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
       }
-      json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag)));
+      if (!device.empty()) device = device_for(device, model, tag).name;  // as a request that runs the model reads it
+      json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag), device));
     });
   });
   // Routes that change what is installed are for this server's own page, whose requests carry its own Origin, and for

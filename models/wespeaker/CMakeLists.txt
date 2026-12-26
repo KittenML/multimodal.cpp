@@ -1,5 +1,5 @@
 find_package(ggml 1.2 CONFIG REQUIRED)
-add_library(mm_model_wespeaker OBJECT plugin.cc model.cc fbank.cc)
+add_library(mm_model_wespeaker OBJECT plugin.cc model.cc fbank.cc cluster.cc diarize.cc)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   target_sources(mm_model_wespeaker PRIVATE cpu_avx2.cc cpu_avx512.cc cpu_avx512bf16.cc)
   if(MSVC)

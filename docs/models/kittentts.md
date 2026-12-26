@@ -132,7 +132,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-The `ternary` pack streams raw 24 kHz PCM on Linux x86-64, on the CPU and on supported CUDA and ROCm GPUs, and on Windows with supported CUDA GPUs. Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
+The `ternary` pack streams raw 24 kHz PCM on Linux x86-64 and Windows, on the CPU and on supported GPUs (CUDA, and ROCm on Linux). Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
 
 ```sh
 multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --device cuda:0 --stream -o kitten.pcm
@@ -149,7 +149,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 | Model | Precision |
 | --- | --- |
-| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux x86-64, and CUDA on Windows; the default on supported GPUs, except [the newest on Windows](#streaming)) |
+| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux x86-64 and Windows; the default on supported GPUs, except [the newest on Windows](#streaming)) |
 | `kitten-tts-2-mini`, `kitten-tts-2-nano`, `kitten-tts-2-pico` | `f32`, `int8` (default), `int4` |
 | `kitten-tts-mini-0.8`, `kitten-tts-micro-0.8`, `kitten-tts-nano-0.8` | `f32` (default), `int8` |
 

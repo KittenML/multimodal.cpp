@@ -1888,6 +1888,18 @@ def devices(router):
                                                  "inputs": {"audio": "UklGRg=="}}), 400)
     status, payload = router.send("DELETE", "/v1/models/" + key)
     assert status == 409 and payload["error"]["code"] == "model_loaded", (status, payload)
+    # A request that names a device unloads only the copy there.
+    one = router.request("/v1/models/unload", {"model": key, "device": "cuda:1"})
+    assert expect_ok(one) == {"unloaded": [key], "busy": []}, one
+    places = lambda: sorted(m["device"] for m in expect_ok(router.request("/v1/models/loaded"))["data"] if m["id"] == key)
+    assert places() == ["cpu", "cuda:0"], places()
+    # A device is named as in a request that runs the model: "cuda" is the first card, and no other word passes.
+    for unknown in ("cuda:7", "rocm:0", "gpu", 1):
+        refused = expect_error(router.request("/v1/models/unload", {"model": key, "device": unknown}), 400)
+        assert refused["code"] == "invalid_request", (unknown, refused)
+    assert places() == ["cpu", "cuda:0"], places()
+    assert expect_ok(router.request("/v1/models/unload", {"model": key, "device": "cuda"})) == {"unloaded": [key], "busy": []}
+    assert places() == ["cpu"], places()
     assert expect_ok(router.request("/v1/models/unload", {"model": VOICE})) == {"unloaded": [key], "busy": []}
     assert [m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["whisper:q8_0"]
     assert router.send("DELETE", "/v1/models/" + key)[0] == 200
@@ -2065,7 +2077,7 @@ def main():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
-    if case in ("upload_headers", "long_replies", "long_paths") and os.name == "posix":
+    if case in ("upload_headers", "long_replies", "long_paths") and sys.platform == "linux":  # macOS refuses this
         import resource
         resource.setrlimit(resource.RLIMIT_STACK, (2 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
     release = json.loads(Path(release_file).read_text())
