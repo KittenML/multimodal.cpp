@@ -490,6 +490,17 @@ int main(int argc, char** argv) {
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
     }
+    // The image models' BF16 needs more than a 16 GB Arm board has at 1024x1024, so Arm64 Linux defaults lower.
+    for (const auto& [id, arm] : {std::pair{"z-image-turbo", "q4_k"}, std::pair{"flux-2-klein-4b", "q8_0"},
+                                  std::pair{"qwen-image-2.1-turbo", "q8_0"}}) {
+      for (const auto& [platform, tag] : {std::pair{"linux-arm64", arm}, std::pair{"linux-x86_64", "bf16"}}) {
+        mm::override_cpu_platform(platform);
+        const auto there = mm::Catalog::load(argv[1]);
+        mm::override_cpu_platform("");
+        require(mm::default_precision(find(there, id), "cpu") == tag,
+                std::string("Wrong CPU default for ") + id + " on " + platform);
+      }
+    }
     // Z-Image ships in the Linux packages, as its page says: no other package lists it. Offering it elsewhere let pull
     // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs too, for a source build on
     // an Arm machine with a large GPU.

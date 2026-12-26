@@ -73,5 +73,7 @@ than the size, the server says so in its log. On a CPU the option does nothing.
 - On a 24 GB AMD card, `bf16` and `f16` at 1024x1024 need the card nearly free (about 22 GiB at the peak); `q8_0` (17 GiB)
   and `q4_k` (14 GiB) leave room for other programs.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
+- On an ARM64 Linux CPU the default is `q4_k`, so that it fits a 16 GB machine: a 1024x1024 picture takes about 13 GiB of
+  memory (`q8_0` 16 GiB, `bf16` 21 GiB) and about 54 minutes on 8 Neoverse V3 cores.
 - `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
 - macOS and Windows packages do not include it yet.

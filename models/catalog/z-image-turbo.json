@@ -355,6 +355,7 @@
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64", "linux-arm64"],
+      "cpu_default_platforms": ["linux-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
