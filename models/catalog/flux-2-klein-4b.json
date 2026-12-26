@@ -138,7 +138,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -222,7 +222,7 @@
         "rocm"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -294,7 +294,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -366,7 +366,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -442,7 +442,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -518,7 +518,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -590,7 +590,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -662,7 +662,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -734,7 +734,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -806,7 +806,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -878,7 +878,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -950,7 +950,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -1022,7 +1022,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -1094,7 +1094,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -1166,7 +1166,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
