@@ -663,7 +663,23 @@ void Model::Impl::build_step(int batch, int length, int states) {
   g.in[3] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, length, 1, 1, B));  // self mask
   g.in[4] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, states, 1, 1, B));  // cross mask
 
-  const auto times = [&](ggml_tensor* w, ggml_tensor* x) { return ggml_mul_mat(c, w, x); };
+  // ggml's CPU backend computes a lone row with other code than several rows, and the two round differently: llamafile
+  // takes matmuls of two or more rows only, and flash attention splits one query's keys across threads (from 512 keys:
+  // recordings over about 9 s). With quantised or BF16 weights that flipped near-tied tokens, so a recording's words
+  // depended on what else was being decoded. With these weights on a CPU, therefore,
+  //  - every row is a matmul of its own, [width, 1, rows], which runs the same kernel at every batch size;
+  //  - a lone row asks for its attention as `heads` one-head batches, which are not split.
+  // F32 and F16 weights have the same two differences, but no words changed there (0 of 328 clips), so they keep
+  // main's graph. (An earlier form of this guard, which computed two rows for a lone one, took tiny's p50 from 44.0
+  // to 52.1 ms on Arm with F32.)
+  const auto weights = decoder.front().q->type;
+  const bool odd = !gpu && (ggml_is_quantized(weights) || weights == GGML_TYPE_BF16);
+  const bool heads_apart = odd && B == 1;
+  const auto times = [&](ggml_tensor* w, ggml_tensor* x) {
+    if (!odd) return ggml_mul_mat(c, w, x);
+    auto* y = ggml_mul_mat(c, w, ggml_reshape_3d(c, x, x->ne[0], 1, x->ne[1]));
+    return ggml_reshape_2d(c, y, y->ne[0], y->ne[2]);
+  };
   const auto norm = [&](ggml_tensor* gain, ggml_tensor* t) { return ggml_mul(c, ggml_norm(c, t, kEps), gain); };
   const float scale = 1.f / std::sqrt(static_cast<float>(H));
   // [heads * head, batch]: one query of every slot, rotated to its position -> [head, heads, batch]
@@ -671,12 +687,14 @@ void Model::Impl::build_step(int batch, int length, int states) {
     return ggml_rope_ext(c, ggml_reshape_3d(c, t, H, N, B), g.in[1], nullptr, rope_dims, GGML_ROPE_TYPE_NORMAL, 0,
                          rope_base, 1.f, 0.f, 1.f, 0.f, 0.f);
   };
-  // The part of a cache the step reads, [head, length, heads, batch].
+  // The part of a cache the step reads, [head, length, heads, batch]; a lone row's heads as the batch when apart.
   const auto part = [&](ggml_tensor* rows, ggml_tensor* table, int64_t count) {
+    if (heads_apart) return ggml_view_4d(c, rows, H, count, 1, N, table->nb[1], table->nb[2], table->nb[2], 0);
     return ggml_view_4d(c, rows, H, count, N, B, table->nb[1], table->nb[2], table->nb[2] * N, 0);
   };
   const auto attend = [&](ggml_tensor* q, ggml_tensor* k, ggml_tensor* v, ggml_tensor* mask) {
-    auto* a = ggml_flash_attn_ext(c, ggml_reshape_4d(c, q, H, 1, N, B), k, v, mask, scale, 0.f, 0.f);
+    auto* queries = ggml_reshape_4d(c, q, H, 1, heads_apart ? 1 : N, heads_apart ? N : B);
+    auto* a = ggml_flash_attn_ext(c, queries, k, v, mask, scale, 0.f, 0.f);
     return ggml_reshape_2d(c, a, H * N, B);
   };
 
@@ -753,6 +771,19 @@ std::string Model::piece(int token) const {
 
 void Model::encode(std::span<const Audio> audio) {
   Impl& p = *p_;
+  // On a CPU ggml's attention runs other code, which rounds differently, below 64 states than from 64 on. So a
+  // recording under 0.965 s is encoded only beside recordings that are padded as it is alone (16, 32 or 48 states);
+  // padding it to 64 instead doubled the time of a 0.3 s recording and changed some words of single requests.
+  if (!p.gpu && audio.size() > 1) {
+    const auto padding = [](const Audio& a) { return std::min(round_up(static_cast<int>((a.count / kFrame + 3) / 4), 16), 64); };
+    std::vector<Audio> alike, others;
+    for (const Audio& a : audio) (padding(a) == padding(audio.front()) ? alike : others).push_back(a);
+    if (!others.empty()) {
+      encode(alike);
+      encode(others);
+      return;
+    }
+  }
   const int batch = static_cast<int>(audio.size());
   std::vector<int> states(batch);
   int longest = 1, highest = 0;

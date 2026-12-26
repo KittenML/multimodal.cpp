@@ -159,7 +159,7 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
     prune_catalog(Path(tmp), kokoro)
     assert [path.stem for path in catalog.glob("*.json")] == ["kokoro"]
 
-for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2"), ("kokoro:int3", "kokoro:int3")):
+for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2")):
     message = refusal("linux-arm64-cpu", only)
     assert message.startswith(f"unknown runner or model {unknown} for linux-arm64-cpu\nhint: choose from kokoro, "), message
     assert "\nor a model: " in message and "kitten-tts-nano-0.8" in message, message
@@ -185,8 +185,9 @@ assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
 # recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "parakeet"),
                   ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
-    assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
+    assert refusal(key, only).startswith(f"{only} cannot run from a {key} package\n"), (key, only)
 assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
+assert refusal("linux-arm64-cpu", "kokoro:int3").startswith("kokoro:int3 cannot run from a linux-arm64-cpu package\n")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
 iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
