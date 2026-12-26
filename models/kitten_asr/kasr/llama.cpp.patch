@@ -140,7 +140,7 @@ index 1dbbe32..7d34862 100644
  // Ternary quantization
  //
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index a76af84..8a60e4c 100644
+index a76af84..b6ab4d4 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -282,6 +282,38 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
@@ -182,62 +182,105 @@ index a76af84..8a60e4c 100644
      [GGML_TYPE_Q8_1] = {
          .from_float               = quantize_row_q8_1,
          .vec_dot_type             = GGML_TYPE_Q8_1,
-@@ -498,6 +530,7 @@ struct ggml_threadpool {
-     atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
-     atomic_int GGML_CACHE_ALIGN n_barrier;
-     atomic_int GGML_CACHE_ALIGN n_barrier_passed;
-+    atomic_int n_barrier_asleep; // kitten: threads that sleep in ggml_barrier
-     atomic_int GGML_CACHE_ALIGN current_chunk; // currently processing chunk during Mat_Mul, shared between all the threads.
+@@ -511,8 +543,35 @@ struct ggml_threadpool {
+     uint32_t     poll;        // Polling level (0 - no polling)
  
-     // these are atomic as an annotation for thread-sanitizer
-@@ -547,6 +580,15 @@ static inline void ggml_thread_cpu_relax(void) {
- static inline void ggml_thread_cpu_relax(void) {;}
- #endif
+     enum ggml_status ec;
++
++#ifndef GGML_USE_OPENMP
++    // pool.h
++    atomic_int GGML_CACHE_ALIGN seq;        // the current step
++    atomic_int GGML_CACHE_ALIGN n_done;     // its finished partitions
++    atomic_int GGML_CACHE_ALIGN join[2];    // gang step: step number | closed | threads that joined
++    atomic_int GGML_CACHE_ALIGN hot;        // when a thread was last seen off the CPU (ms)
++    atomic_int GGML_CACHE_ALIGN n_sleepers;
++    atomic_int wake_seq;
++    GGML_CACHE_ALIGN struct {
++        atomic_int node, parts, gang, skip;
++    } step[2];
++    struct ggml_pool_slot * slots;          // one per thread
++    int team;                               // size of the last gang team, written by the publisher only
++    int n_cpus;                             // the process's CPUs when the pool was made
++    int spare;                              // this graph runs on at most half of them (set before it starts)
++    ggml_mutex_t sleep_mutex;               // sleeping without a futex
++    ggml_cond_t  sleep_cond;
++#endif
+ };
  
-+// kitten: how often a thread looks for the others before it sleeps, 15 to 50 microseconds. When another program holds the
-+// CPU of one thread, spinning longer uses up the time that this thread needs: with a thread on each of 8 CPUs, one other
-+// busy program made a request take up to 90 times as long. With 64 threads and nothing else running, sleeping was far slower, so all systems spin.
-+#if defined(__linux__) && defined(__x86_64__)
-+#define GGML_MAX_SPINS INT_MAX
-+#else
-+#define GGML_MAX_SPINS INT_MAX
++#ifndef GGML_USE_OPENMP
++struct ggml_pool_slot {
++    atomic_int claim;   // the last split step whose partition <this thread> was taken
++    int published;      // the last gang step this thread published, written and read by it alone
++    char pad[128 - sizeof(atomic_int) - sizeof(int)];
++};
 +#endif
 +
- //
- // NUMA support
- //
-@@ -602,12 +644,28 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+ // Per-thread state
+ struct ggml_compute_state {
+ #ifndef GGML_USE_OPENMP
+@@ -582,8 +641,19 @@ struct ggml_state {
+ 
+ static struct ggml_state g_state = {0};
+ 
++#ifndef GGML_USE_OPENMP
++#include "pool-wait.h"
++#endif
++
+ void ggml_barrier(struct ggml_threadpool * tp) {
+     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
++#ifndef GGML_USE_OPENMP
++    if (n_threads > 1) {
++        const int seq = atomic_load(&tp->seq);
++        GGML_ASSERT(atomic_load(&tp->step[seq & 1].gang) && "ggml_barrier in a split op: take it out of ggml_pool_op_kind");
++        n_threads = atomic_load(&tp->step[seq & 1].parts);
++    }
++#endif
+     if (n_threads == 1) {
+         return;
+     }
+@@ -602,13 +672,30 @@ void ggml_barrier(struct ggml_threadpool * tp) {
  
          // exit barrier (full seq-cst fence)
          atomic_fetch_add_explicit(&tp->n_barrier_passed, 1, memory_order_seq_cst);
-+        if (atomic_load_explicit(&tp->n_barrier_asleep, memory_order_seq_cst)) {
-+            ggml_mutex_lock(&tp->mutex);
-+            ggml_cond_broadcast(&tp->cond);
-+            ggml_mutex_unlock(&tp->mutex);
-+        }
++#ifndef GGML_USE_OPENMP
++        ggml_pool_wake(tp);
++#endif
          return;
      }
  
      // wait for other threads
--    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
--        ggml_thread_cpu_relax();
-+    for (int spins = 0; atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed; spins++) {
-+        if (spins < GGML_MAX_SPINS) {
-+            ggml_thread_cpu_relax();
-+            continue;
-+        }
-+        // The last thread adds to n_barrier_passed before it reads n_barrier_asleep, so one of the two sees the other.
-+        ggml_mutex_lock_shared(&tp->mutex);
-+        atomic_fetch_add_explicit(&tp->n_barrier_asleep, 1, memory_order_seq_cst);
-+        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_seq_cst) == n_passed) {
-+            ggml_cond_wait(&tp->cond, &tp->mutex);
-+        }
-+        atomic_fetch_add_explicit(&tp->n_barrier_asleep, -1, memory_order_seq_cst); // Visual Studio has no fetch_sub here
-+        ggml_mutex_unlock_shared(&tp->mutex);
++#ifdef GGML_USE_OPENMP
+     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+         ggml_thread_cpu_relax();
      }
++#else
++    struct ggml_pool_wait w = { .tp = tp, .detect = true, .in_graph = true };
++    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++        ggml_pool_pause(&w);
++        if (w.waited >= ggml_pool_sleep_us(tp)) {
++            const int wake = ggml_pool_sleep_begin(tp);
++            if (atomic_load(&tp->n_barrier_passed) == n_passed) {
++                ggml_pool_sleep_wait(tp, wake);
++            }
++            ggml_pool_sleep_end(tp, &w);
++        }
++    }
++#endif
  
      // exit barrier (full seq-cst fence)
-@@ -1349,7 +1407,7 @@ UseGgmlGemm1:;
+     // TSAN doesn't support standalone fence yet, we use a dummy read-modify-write instead
+@@ -620,6 +707,10 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+ #endif
+ }
+ 
++int ggml_threadpool_n_threads(struct ggml_threadpool * tp) {
++    return atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
++}
++
+ void ggml_threadpool_chunk_set(struct ggml_threadpool * tp, int value) {
+     atomic_store_explicit(&tp->current_chunk, value, memory_order_relaxed);
+ }
+@@ -1349,7 +1440,7 @@ UseGgmlGemm1:;
          // src1 is either packed from F32 into vec_dot_type, or widened from F16 or BF16 into the F32 work buffer
          const bool widen = src1->type != GGML_TYPE_F32;
  
@@ -246,7 +289,7 @@ index a76af84..8a60e4c 100644
          GGML_ASSERT(!widen || src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16);
  
      #if 0
-@@ -1382,6 +1440,10 @@ UseGgmlGemm1:;
+@@ -1382,6 +1473,10 @@ UseGgmlGemm1:;
                      } else {
                          from_float((const float *) src1_row, wdata_row, ne10_block_size);
                      }
@@ -257,24 +300,104 @@ index a76af84..8a60e4c 100644
                  }
              }
          }
-@@ -3219,7 +3281,8 @@ static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state *
+@@ -2772,6 +2867,9 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
  
-     // This seems to make 0 ... 100 a decent range for polling level across modern processors.
+     ggml_mutex_destroy(&threadpool->mutex);
+     ggml_cond_destroy(&threadpool->cond);
++    ggml_mutex_destroy(&threadpool->sleep_mutex);
++    ggml_cond_destroy(&threadpool->sleep_cond);
++    ggml_aligned_free(threadpool->slots, sizeof(struct ggml_pool_slot) * n_threads);
+ #endif // GGML_USE_OPENMP
+ 
+     const size_t workers_size = sizeof(struct ggml_compute_state) * n_threads;
+@@ -3107,6 +3205,10 @@ static int ggml_cpu_try_fuse_ops(
+     return 0;
+ }
+ 
++#ifndef GGML_USE_OPENMP
++#include "pool.h"
++#endif
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
+@@ -3135,6 +3237,17 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
++#ifndef GGML_USE_OPENMP
++    // a thread alone runs the loop below; workers, and a caller that has workers, follow the steps of pool.h
++    if (state->ith > 0 || params.nth > 1) {
++        ggml_pool_follow(state);
++#ifdef GGML_USE_CPU_RISCV64_SPACEMIT
++        ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
++#endif
++        return 0;
++    }
++#endif
++
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+         struct ggml_tensor * node = cgraph->nodes[node_n];
+ 
+@@ -3221,9 +3334,10 @@ static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state *
      // Perhaps, we can adjust it dynamically based on load and things.
--    const uint64_t n_rounds = 1024UL * 128 * threadpool->poll;
-+    // kitten: see GGML_MAX_SPINS
-+    const uint64_t n_rounds = MIN(1024UL * 128 * threadpool->poll, 4 * (uint64_t) GGML_MAX_SPINS);
+     const uint64_t n_rounds = 1024UL * 128 * threadpool->poll;
  
-     for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && i < n_rounds; i++) {
+-    for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && i < n_rounds; i++) {
++    struct ggml_pool_wait w = { .tp = threadpool, .detect = true };
++    for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && i < n_rounds && w.waited < GGML_POOL_GRAPH_US; i++) {
          // No new work. Keep polling.
-@@ -3333,6 +3396,7 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
-         threadpool->n_graph          = 0;
-         threadpool->n_barrier        = 0;
-         threadpool->n_barrier_passed = 0;
-+        threadpool->n_barrier_asleep = 0;
-         threadpool->current_chunk    = 0;
-         threadpool->stop             = false;
-         threadpool->pause            = tpp->paused;
+-        ggml_thread_cpu_relax();
++        ggml_pool_pause(&w);
+     }
+ 
+     return state->pending;
+@@ -3356,6 +3470,24 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+ 
+     threadpool->workers = workers;
+ 
++#ifndef GGML_USE_OPENMP
++    threadpool->seq        = 0;
++    threadpool->n_done     = 0;
++    threadpool->join[0]    = 0;
++    threadpool->join[1]    = 0;
++    threadpool->hot        = 0x40000000;  // long ago
++    threadpool->team       = tpp->n_threads;
++    threadpool->n_cpus     = ggml_pool_n_cpus();
++    threadpool->spare      = 2 * tpp->n_threads <= threadpool->n_cpus;
++    threadpool->n_sleepers = 0;
++    threadpool->wake_seq   = 0;
++    memset((void *) threadpool->step, 0, sizeof(threadpool->step));
++    threadpool->slots = ggml_aligned_malloc(sizeof(struct ggml_pool_slot) * tpp->n_threads);
++    memset((void *) threadpool->slots, 0, sizeof(struct ggml_pool_slot) * tpp->n_threads);
++    ggml_mutex_init(&threadpool->sleep_mutex);
++    ggml_cond_init(&threadpool->sleep_cond);
++#endif
++
+ #ifdef GGML_USE_OPENMP
+     int32_t cpumask_iter = 0;
+ 
+@@ -3455,8 +3587,18 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+         n_threads = threadpool->n_threads;
+     }
+ 
+-    // Kick all threads to start the new graph
+-    ggml_graph_compute_kickoff(threadpool, n_threads);
++    threadpool->spare = 2 * n_threads <= threadpool->n_cpus;
++    if (n_threads > 1) {
++        // a step of -1 parts holds the workers until the first node's step is out
++        const int seq = (int) ((unsigned) atomic_load(&threadpool->seq) + 1u);
++        atomic_store(&threadpool->step[seq & 1].parts, -1);
++        atomic_store(&threadpool->seq, seq);
++        ggml_graph_compute_kickoff(threadpool, n_threads);
++        ggml_pool_advance(&threadpool->workers[0], 0, false);
++    } else {
++        // Kick all threads to start the new graph
++        ggml_graph_compute_kickoff(threadpool, n_threads);
++    }
+ 
+     // This is a work thread too
+     ggml_graph_compute_thread(&threadpool->workers[0]);
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
 index 2978340..6949b13 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
@@ -304,7 +427,7 @@ index 2978340..6949b13 100644
          return (void *)ggml_backend_cpu_set_threadpool;
      }
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 7c25427..3fa57e5 100644
+index 7c25427..ff5cf24 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -5413,6 +5413,10 @@ void ggml_compute_forward_get_rows(
@@ -318,6 +441,78 @@ index 7c25427..3fa57e5 100644
          case GGML_TYPE_Q8_1:
          case GGML_TYPE_MXFP4:
          case GGML_TYPE_NVFP4:
+@@ -9416,34 +9420,37 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+     const bool use_split_kv_path = !use_ref && !kv_rows && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == GGML_TYPE_F32 && nek1 >= 512;
+ 
+     if (use_split_kv_path) {
+-        const int64_t chunk_size = (nek1 + nth - 1) / nth;
++        const int64_t n_chunks   = ggml_threadpool_n_threads(params->threadpool);
++        const int64_t chunk_size = (nek1 + n_chunks - 1) / n_chunks;
+ 
+         // Partials buffer layout: [q_head][kv_chunk][M, S, VKQ]
+         const int64_t partial_size  = 2 + DV;
+         float *       partials_base = (float *) params->wdata + nth * (DK + 2*DV + CACHE_LINE_SIZE_F32);
+ 
+-        const int64_t ic_start = ith * chunk_size;
+-        const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
++        const int64_t partial_stride = n_chunks * partial_size;
+ 
+-        const int64_t partial_stride = nth * partial_size;
+-        float *       chunk_partials = partials_base + ith * partial_size;
++        for (int64_t chunk_idx = ith; chunk_idx < n_chunks; chunk_idx += nth) {
++            const int64_t ic_start = chunk_idx * chunk_size;
++            const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
++            float * chunk_partials = partials_base + chunk_idx * partial_size;
+ 
+-        if (ic_start < nek1) {
+-            for (int64_t q_head = 0; q_head < neq2; q_head++) {
+-                ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+-                    params, dst, q_head, q_head + 1, ic_start, ic_end,
+-                    chunk_partials, partial_stride);
+-            }
+-        } else {
+-            for (int64_t q_head = 0; q_head < neq2; q_head++) {
+-                float * q_partials = chunk_partials + q_head * partial_stride;
+-                q_partials[0] = -INFINITY;  // M
+-                q_partials[1] = 0.0f;       // S
++            if (ic_start < nek1) {
++                for (int64_t q_head = 0; q_head < neq2; q_head++) {
++                    ggml_compute_forward_flash_attn_ext_f16_one_chunk(
++                        params, dst, q_head, q_head + 1, ic_start, ic_end,
++                        chunk_partials, partial_stride);
++                }
++            } else {
++                for (int64_t q_head = 0; q_head < neq2; q_head++) {
++                    float * q_partials = chunk_partials + q_head * partial_stride;
++                    q_partials[0] = -INFINITY;  // M
++                    q_partials[1] = 0.0f;       // S
++                }
+             }
+         }
+ 
+         ggml_barrier(params->threadpool);
+-        ggml_flash_attn_ext_reduce_partials(params, dst, nth, chunk_size);
++        ggml_flash_attn_ext_reduce_partials(params, dst, n_chunks, chunk_size);
+     } else {
+ 
+         // total rows in q
+@@ -9453,12 +9460,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+         const bool disable_chunking = ggml_is_numa();
+ 
+         // 4x chunks per thread
+-        int nth_scaled = nth * 4;
++        const int n_layout = ggml_threadpool_n_threads(params->threadpool);
++        int nth_scaled = n_layout * 4;
+         int64_t chunk_size = (nr + nth_scaled - 1) / nth_scaled;
+         int64_t nchunk     = (nr + chunk_size - 1) / chunk_size;
+ 
+-        if (nth == 1 || nchunk < nth || disable_chunking) {
+-            nchunk = nth;
++        if (n_layout == 1 || nchunk < n_layout || disable_chunking) {
++            nchunk = n_layout;
+         }
+ 
+         if (ith == 0) {
 diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
 index 44ea9fa..bbcea10 100644
 --- a/ggml/src/ggml-cpu/quants.c
@@ -780,6 +975,484 @@ index f04be52..566c753 100644
  void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
  
  void ggml_vec_dot_mxfp4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+diff --git a/ggml/src/ggml-cpu/ggml-cpu-impl.h b/ggml/src/ggml-cpu/ggml-cpu-impl.h
+index f8b3637..ca83270 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu-impl.h
++++ b/ggml/src/ggml-cpu/ggml-cpu-impl.h
+@@ -532,6 +532,10 @@ static __m256 __lasx_xvreplfr2vr_s(const float val) {
+ // TODO: move to ggml-threading
+ void ggml_barrier(struct ggml_threadpool * tp);
+ 
++// the graph's thread count. An op may run with fewer threads (params->nth); work whose result depends on how it is
++// cut up is cut by this instead.
++int ggml_threadpool_n_threads(struct ggml_threadpool * tp);
++
+ void ggml_threadpool_chunk_set(struct ggml_threadpool * tp, int value);
+ int  ggml_threadpool_chunk_add(struct ggml_threadpool * tp, int value);
+ 
+diff --git a/ggml/src/ggml-cpu/pool-wait.h b/ggml/src/ggml-cpu/pool-wait.h
+new file mode 100644
+index 0000000..383b324
+--- /dev/null
++++ b/ggml/src/ggml-cpu/pool-wait.h
+@@ -0,0 +1,130 @@
++// How a thread of ggml-cpu's own pool (GGML_OPENMP=OFF) waits for another one. Included by ggml-cpu.c.
++//
++// A waiter spins, because the thing it waits for is usually microseconds away, and then sleeps. How long it spins
++// depends on one thing: whether the graph leaves CPUs to spare. With at most half of them it cannot keep the thread it
++// waits for off a CPU, so it goes on spinning (on a busy machine a sleeper that is woken can wait a time slice for a
++// CPU, at every step). With more, a waiter that keeps spinning holds a CPU that the thread it waits for may need. It never
++// calls sched_yield, which on a busy machine hands the rest of the time slice to the other program.
++#pragma once
++
++#define GGML_POOL_SLEEP_US       200  // inside a graph: spin this long before sleeping
++#define GGML_POOL_SPARE_SLEEP_US 100000 // and this long when the graph leaves CPUs to spare: in effect, no sleep
++#define GGML_POOL_GRAPH_US 5000  // between graphs: poll this long for the next one before sleeping
++#define GGML_POOL_GRACE_US    3  // a team that is as large as the last one waits this long for more
++#define GGML_POOL_GANG_US    20  // and a smaller one this long
++#define GGML_POOL_DETECT_US 100  // a spinning thread that did not run for this long was preempted
++#define GGML_POOL_SPARE_DETECT_US 1000  // with CPUs to spare only a whole time slice counts
++#define GGML_POOL_LONG_US  1000  // so was, most likely, the thread that someone inside a graph waits this long for
++#define GGML_POOL_HOT_MS   1000  // after either sign, gang steps take only the threads that are running, for this long
++#define GGML_POOL_STEAL_US   20  // take an unstarted partition of another thread after this long
++#define GGML_POOL_TINY     2048  // element-wise nodes up to this many elements run on one thread, with no barrier
++
++static inline int64_t ggml_pool_sleep_us(const struct ggml_threadpool * tp) {
++    return tp->spare ? GGML_POOL_SPARE_SLEEP_US : GGML_POOL_SLEEP_US;
++}
++
++// the CPUs this process may use
++static int ggml_pool_n_cpus(void) {
++#if defined(_WIN32)
++    return (int) GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
++#elif defined(__linux__) && defined(CPU_COUNT)
++    cpu_set_t set;
++    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
++        return CPU_COUNT(&set);
++    }
++    return (int) sysconf(_SC_NPROCESSORS_ONLN);
++#else
++    return (int) sysconf(_SC_NPROCESSORS_ONLN);
++#endif
++}
++
++#if !defined(_WIN32)
++#include <unistd.h>
++#endif
++#if defined(__linux__)
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#endif
++
++static inline bool ggml_pool_cas(atomic_int * p, int old, int val) {
++#if defined(_MSC_VER) && !defined(__clang__)
++    return InterlockedCompareExchange(p, val, old) == old;
++#else
++    return atomic_compare_exchange_strong(p, &old, val);
++#endif
++}
++
++static inline int ggml_pool_now_ms(void) {
++    return (int) ((ggml_time_us() / 1000) & 0x7fffffff);
++}
++
++struct ggml_pool_wait {
++    uint32_t spins;
++    int64_t  since;
++    int64_t  waited;                // microseconds, updated every 32 pauses
++    struct ggml_threadpool * tp;    // where to note a sign of preemption
++    bool     detect;                // look for one (else tp may be unset)
++    bool     in_graph;              // a long wait here is a sign too
++    bool     slept;                 // since the last look, so the gap says nothing
++};
++
++// one look failed: pause, and every 32 pauses read the clock
++static inline void ggml_pool_pause(struct ggml_pool_wait * w) {
++    ggml_thread_cpu_relax();
++    if (++w->spins & 31) {
++        return;
++    }
++    const int64_t now = ggml_time_us();
++    if (!w->since) {
++        w->since = now;
++    } else if (w->detect && ((!w->slept && now - (w->since + w->waited) >
++                              (w->tp->spare ? GGML_POOL_SPARE_DETECT_US : GGML_POOL_DETECT_US)) ||
++                          (w->in_graph && now - w->since > GGML_POOL_LONG_US))) {
++        atomic_store(&w->tp->hot, (int) ((now / 1000) & 0x7fffffff));
++    }
++    w->waited = now - w->since;
++    w->slept  = false;
++}
++
++// Sleeping: ggml_pool_sleep_begin, look again, ggml_pool_sleep_wait only if still nothing, ggml_pool_sleep_end.
++// Whoever changes something a waiter looks at calls ggml_pool_wake afterwards (both sides use seq_cst).
++static inline int ggml_pool_sleep_begin(struct ggml_threadpool * tp) {
++#if !defined(__linux__)
++    ggml_mutex_lock_shared(&tp->sleep_mutex);
++#endif
++    atomic_fetch_add(&tp->n_sleepers, 1);
++    return atomic_load(&tp->wake_seq);
++}
++
++static inline void ggml_pool_sleep_wait(struct ggml_threadpool * tp, int wake) {
++#if defined(__linux__)
++    syscall(SYS_futex, &tp->wake_seq, FUTEX_WAIT_PRIVATE, wake, NULL, NULL, 0);
++#else
++    while (atomic_load(&tp->wake_seq) == wake) {
++        ggml_cond_wait(&tp->sleep_cond, &tp->sleep_mutex);
++    }
++#endif
++}
++
++static inline void ggml_pool_sleep_end(struct ggml_threadpool * tp, struct ggml_pool_wait * w) {
++    w->slept = true;
++    atomic_fetch_add(&tp->n_sleepers, -1);
++#if !defined(__linux__)
++    ggml_mutex_unlock_shared(&tp->sleep_mutex);
++#endif
++}
++
++static inline void ggml_pool_wake(struct ggml_threadpool * tp) {
++    if (atomic_load(&tp->n_sleepers) == 0) {
++        return;
++    }
++#if defined(__linux__)
++    atomic_fetch_add(&tp->wake_seq, 1);
++    syscall(SYS_futex, &tp->wake_seq, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
++#else
++    ggml_mutex_lock(&tp->sleep_mutex);
++    atomic_fetch_add(&tp->wake_seq, 1);
++    ggml_cond_broadcast(&tp->sleep_cond);
++    ggml_mutex_unlock(&tp->sleep_mutex);
++#endif
++}
+diff --git a/ggml/src/ggml-cpu/pool.h b/ggml/src/ggml-cpu/pool.h
+new file mode 100644
+index 0000000..12dc818
+--- /dev/null
++++ b/ggml/src/ggml-cpu/pool.h
+@@ -0,0 +1,321 @@
++// How ggml-cpu's own pool (GGML_OPENMP=OFF) runs a graph. Included by ggml-cpu.c after ggml_cpu_try_fuse_ops.
++//
++// Cutting every node into one slice per thread and ending it with a barrier that waits for all of them makes one
++// preempted thread stall all the others, for a whole time slice, at every node. Here a node is a step:
++//   split step: no ggml_barrier inside the op. There is one partition per thread; a thread takes its own, and takes
++//               other threads' unstarted partitions when they do not turn up. The thread that finishes the last one
++//               publishes the next step, so a thread that holds nothing blocks nobody.
++//   gang step:  the op calls ggml_barrier, so its team is fixed before it starts. While no thread has been seen off
++//               the CPU, the team is every thread, as before. After that (for GGML_POOL_HOT_MS) the publisher collects
++//               the threads that are running; where the result is the same for any team size (matrix products,
++//               convolutions, attention) it does not wait long for the rest.
++// tp->seq numbers the steps; tp->step[seq & 1] describes the current one.
++#pragma once
++
++enum ggml_pool_kind {
++    GGML_POOL_SPLIT,
++    GGML_POOL_GANG,      // team of whoever is running
++    GGML_POOL_GANG_ALL,  // every thread: the result may depend on the team size
++};
++
++static enum ggml_pool_kind ggml_pool_op_kind(const struct ggml_tensor * node) {
++    switch (node->op) {
++        case GGML_OP_DUP:
++        case GGML_OP_CPY:
++        case GGML_OP_CONT:
++        case GGML_OP_ADD:
++        case GGML_OP_SUB:
++        case GGML_OP_MUL:
++        case GGML_OP_DIV:
++        case GGML_OP_SQR:
++        case GGML_OP_SQRT:
++        case GGML_OP_LOG:
++        case GGML_OP_SIN:
++        case GGML_OP_COS:
++        case GGML_OP_UNARY:
++        case GGML_OP_GLU:
++        case GGML_OP_NORM:
++        case GGML_OP_RMS_NORM:
++        case GGML_OP_L2_NORM:
++        case GGML_OP_CONCAT:
++        case GGML_OP_ROPE:
++        case GGML_OP_SOFT_MAX:
++        case GGML_OP_GET_ROWS:
++        case GGML_OP_CLAMP:
++        case GGML_OP_SCALE:
++        case GGML_OP_SUM:
++        case GGML_OP_SUM_ROWS:
++        case GGML_OP_MEAN:
++        case GGML_OP_REPEAT:
++        case GGML_OP_PAD:
++        case GGML_OP_IM2COL:
++        case GGML_OP_IM2COL_3D:
++            return GGML_POOL_SPLIT;
++        case GGML_OP_MUL_MAT:
++        case GGML_OP_CONV_2D:
++        case GGML_OP_CONV_3D:
++        case GGML_OP_FLASH_ATTN_EXT:  // cut by the graph's thread count, not by the team size
++            return GGML_POOL_GANG;
++        default:
++            return GGML_POOL_GANG_ALL;
++    }
++}
++
++// step[].gang
++enum {
++    GGML_POOL_STEP_SPLIT,
++    GGML_POOL_STEP_TEAM,      // team of whoever joins in time
++    GGML_POOL_STEP_TEAM_ALL,  // team of every thread, collected one by one
++    GGML_POOL_STEP_FULL,      // team of every thread, nothing to collect
++};
++
++static void ggml_pool_advance(struct ggml_compute_state * state, int node_n, bool check_abort);
++
++// compute node node_n as partition ith of nth; returns how many following nodes were fused into it
++static int ggml_pool_compute(struct ggml_compute_state * state, int node_n, int ith, int nth) {
++    struct ggml_threadpool * tp = state->threadpool;
++    const struct ggml_cgraph * cgraph = tp->cgraph;
++    const struct ggml_cplan  * cplan  = tp->cplan;
++
++    struct ggml_compute_params params = {
++        /*.ith        =*/ ith,
++        /*.nth        =*/ nth,
++        /*.wsize      =*/ cplan->work_size,
++        /*.wdata      =*/ cplan->work_data,
++        /*.threadpool =*/ tp,
++        /*.use_ref    =*/ cplan->use_ref,
++    };
++
++    const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
++    if (n_fused > 0) {
++        return n_fused;
++    }
++    ggml_compute_forward(&params, cgraph->nodes[node_n]);
++    return 0;
++}
++
++// run one partition of step seq; the last one to finish publishes the next step
++static void ggml_pool_run(struct ggml_compute_state * state, int seq, int ith, int nth) {
++    struct ggml_threadpool * tp = state->threadpool;
++    const int node_n = atomic_load(&tp->step[seq & 1].node);
++
++    const int n_fused = ggml_pool_compute(state, node_n, ith, nth);
++    atomic_store(&tp->step[seq & 1].skip, n_fused);
++
++    if (atomic_fetch_add(&tp->n_done, 1) + 1 == nth) {
++        ggml_pool_advance(state, node_n + 1 + atomic_load(&tp->step[seq & 1].skip), true);
++    }
++}
++
++// take partition p of split step seq if nobody has
++static bool ggml_pool_claim(struct ggml_threadpool * tp, int p, int seq) {
++    atomic_int * slot = &tp->slots[p].claim;
++    const int old = atomic_load(slot);
++    return old != seq && atomic_load(&tp->seq) == seq && ggml_pool_cas(slot, old, seq);
++}
++
++// a gang step's join word: step number | closed | threads that joined
++#define GGML_POOL_JOINED 0x3ff
++#define GGML_POOL_CLOSED 0x400
++#define GGML_POOL_TAG(seq) ((int) ((unsigned) (seq) << 11))
++
++// close the team of gang step seq (called by the step's publisher only, who has counted itself)
++static void ggml_pool_open_gang(struct ggml_compute_state * state, int seq, bool elastic, int n_threads) {
++    struct ggml_threadpool * tp = state->threadpool;
++    atomic_int * word = &tp->join[seq & 1];
++
++    struct ggml_pool_wait w = {0};
++    while (true) {
++        const int v = atomic_load(word);
++        const int n = v & GGML_POOL_JOINED;
++        if (n == n_threads ||
++                (elastic && ((n >= tp->team && w.waited >= GGML_POOL_GRACE_US) || w.waited >= GGML_POOL_GANG_US))) {
++            atomic_store(&tp->step[seq & 1].parts, n);  // ggml_barrier's team, in place before anyone starts
++            if (ggml_pool_cas(word, v, v | GGML_POOL_CLOSED)) {
++                tp->team = n;
++                break;
++            }
++            continue;
++        }
++        ggml_pool_pause(&w);
++        if (!elastic && w.waited >= ggml_pool_sleep_us(tp)) {
++            const int wake = ggml_pool_sleep_begin(tp);
++            if (atomic_load(word) == v) {
++                ggml_pool_sleep_wait(tp, wake);
++            }
++            ggml_pool_sleep_end(tp, &w);
++        }
++    }
++    ggml_pool_wake(tp);
++}
++
++// publish the step for the first node from node_n on (or the end of the graph)
++static void ggml_pool_advance(struct ggml_compute_state * state, int node_n, bool check_abort) {
++    struct ggml_threadpool * tp = state->threadpool;
++    const struct ggml_cgraph * cgraph = tp->cgraph;
++    const int n_threads = atomic_load(&tp->n_graph) & GGML_THREADPOOL_N_THREADS_MASK;
++
++    for (;; node_n++) {
++        // the caller's thread runs the abort callback (ggml_pool_follow); whoever publishes acts on it
++        if (check_abort && atomic_load(&tp->abort) != -1) {
++            tp->ec = GGML_STATUS_ABORTED;
++            node_n = cgraph->n_nodes;
++        }
++        check_abort = false;
++        while (node_n < cgraph->n_nodes && (ggml_op_is_empty(cgraph->nodes[node_n]->op) ||
++                    (cgraph->nodes[node_n]->flags & GGML_TENSOR_FLAG_COMPUTE) == 0)) {
++            node_n++;
++        }
++        if (node_n >= cgraph->n_nodes) {
++            break;
++        }
++        // tiny element-wise nodes: one thread is faster than a barrier, and nobody has to wait for it
++        const struct ggml_tensor * node = cgraph->nodes[node_n];
++        if (n_threads > 1 && ggml_pool_op_kind(node) == GGML_POOL_SPLIT && ggml_nelements(node) <= GGML_POOL_TINY) {
++            node_n += ggml_pool_compute(state, node_n, 0, 1);
++            check_abort = true;
++            continue;
++        }
++        break;
++    }
++
++    const int seq = (int) ((unsigned) atomic_load(&tp->seq) + 1u);
++    if (node_n >= cgraph->n_nodes) {
++        atomic_store(&tp->step[seq & 1].parts, 0);
++        atomic_store(&tp->seq, seq);
++        ggml_pool_wake(tp);
++        return;
++    }
++
++    const enum ggml_pool_kind kind = ggml_pool_op_kind(cgraph->nodes[node_n]);
++    const bool gang = kind != GGML_POOL_SPLIT && n_threads > 1;
++    // no thread seen off the CPU lately: the team is every thread, with nothing to collect
++    const bool full = gang && ((ggml_pool_now_ms() - atomic_load(&tp->hot)) & 0x7fffffff) > GGML_POOL_HOT_MS;
++
++    atomic_store(&tp->step[seq & 1].node, node_n);
++    atomic_store(&tp->step[seq & 1].gang, !gang ? GGML_POOL_STEP_SPLIT : full ? GGML_POOL_STEP_FULL :
++            kind == GGML_POOL_GANG ? GGML_POOL_STEP_TEAM : GGML_POOL_STEP_TEAM_ALL);
++    atomic_store(&tp->step[seq & 1].parts, n_threads);
++    atomic_store(&tp->n_done, 0);
++    if (gang && !full) {
++        atomic_store(&tp->join[seq & 1], GGML_POOL_TAG(seq) | 1);
++        tp->slots[state->ith].published = seq;
++    }
++    atomic_store(&tp->seq, seq);
++    ggml_pool_wake(tp);
++
++    if (gang && !full) {
++        ggml_pool_open_gang(state, seq, kind == GGML_POOL_GANG, n_threads);
++    }
++}
++
++// join the team of gang step seq, wait until it is closed and run this thread's part of it
++static void ggml_pool_join(struct ggml_compute_state * state, int seq, int kind, int parts) {
++    struct ggml_threadpool * tp = state->threadpool;
++    atomic_int * word = &tp->join[seq & 1];
++
++    int rank = -1;
++    if (tp->slots[state->ith].published == seq) {
++        rank = 0;
++    } else if (state->ith < parts) {
++        int v = atomic_load(word);
++        while ((v & ~(GGML_POOL_JOINED | GGML_POOL_CLOSED)) == GGML_POOL_TAG(seq) && !(v & GGML_POOL_CLOSED)) {
++            if (ggml_pool_cas(word, v, v + 1)) {
++                rank = v & GGML_POOL_JOINED;
++                break;
++            }
++            v = atomic_load(word);
++        }
++        if (rank >= 0 && kind == GGML_POOL_STEP_TEAM_ALL) {
++            ggml_pool_wake(tp);  // only that publisher may sleep while it collects the team
++        }
++    }
++    if (rank < 0) {
++        return;  // too late: the step goes on without this thread
++    }
++
++    struct ggml_pool_wait w = {0};
++    int v = atomic_load(word);
++    while (!(v & GGML_POOL_CLOSED)) {
++        ggml_pool_pause(&w);
++        if (w.waited >= ggml_pool_sleep_us(tp)) {
++            const int wake = ggml_pool_sleep_begin(tp);
++            if (atomic_load(word) == v) {
++                ggml_pool_sleep_wait(tp, wake);
++            }
++            ggml_pool_sleep_end(tp, &w);
++        }
++        v = atomic_load(word);
++    }
++    const int team = v & GGML_POOL_JOINED;
++    const int n_max = atomic_load(&tp->n_graph) & GGML_THREADPOOL_N_THREADS_MASK;
++    // a full team keeps every thread on its own slice, whose data is in its cache
++    ggml_pool_run(state, seq, team == n_max ? state->ith : rank, team);
++}
++
++// every thread (the caller of ggml_graph_compute too) does this until the graph is done
++static void ggml_pool_follow(struct ggml_compute_state * state) {
++    struct ggml_threadpool * tp = state->threadpool;
++    int last = atomic_load(&tp->seq) - 1;
++
++    while (true) {
++        const int seq = atomic_load(&tp->seq);
++        if (seq == last) {
++            continue;
++        }
++        last = seq;
++
++        const int parts = atomic_load(&tp->step[seq & 1].parts);
++        const int gang  = atomic_load(&tp->step[seq & 1].gang);
++        const int n_max = atomic_load(&tp->n_graph) & GGML_THREADPOOL_N_THREADS_MASK;
++        if (atomic_load(&tp->seq) != seq) {
++            continue;
++        }
++        if (parts == 0) {
++            return;
++        }
++        // a worker can still be here when a later graph, with fewer threads, starts: it takes no part in that one
++        if (parts > 0 && state->ith >= n_max) {
++            return;
++        }
++        if (state->ith == 0 && parts > 0) {
++            const struct ggml_cplan * cplan = tp->cplan;
++            if (cplan->abort_callback && cplan->abort_callback(cplan->abort_callback_data)) {
++                atomic_store(&tp->abort, 1);
++            }
++        }
++
++        if (parts > 0 && gang == GGML_POOL_STEP_FULL) {
++            if (state->ith < parts) {
++                ggml_pool_run(state, seq, state->ith, parts);
++            }
++        } else if (parts > 0 && gang) {
++            ggml_pool_join(state, seq, gang, parts);
++        } else if (parts > 0 && state->ith < parts && ggml_pool_claim(tp, state->ith, seq)) {
++            ggml_pool_run(state, seq, state->ith, parts);
++        }
++
++        // wait for the next step; a split step's unstarted partitions are up for grabs after a while
++        bool may_steal = parts > 0 && !gang;
++        struct ggml_pool_wait w = { .tp = tp, .detect = true, .in_graph = true };
++        while (atomic_load(&tp->seq) == seq) {
++            ggml_pool_pause(&w);
++            if (may_steal && w.waited >= GGML_POOL_STEAL_US) {
++                may_steal = false;
++                for (int p = 0; p < parts; p++) {
++                    if (ggml_pool_claim(tp, p, seq)) {
++                        ggml_pool_run(state, seq, p, parts);
++                    }
++                }
++                continue;
++            }
++            if (w.waited >= ggml_pool_sleep_us(tp)) {
++                const int wake = ggml_pool_sleep_begin(tp);
++                if (atomic_load(&tp->seq) == seq) {
++                    ggml_pool_sleep_wait(tp, wake);
++                }
++                ggml_pool_sleep_end(tp, &w);
++            }
++        }
++    }
++}
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..31960a8 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m

@@ -325,6 +325,8 @@ cohere-asr)
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
   git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/ggml_arm_f16_f32.patch" 2>/dev/null ||
     git -C "$S/cohere-ggml" apply "$repo/tools/ggml_arm_f16_f32.patch"
+  git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/ggml_cpu_pool.patch" 2>/dev/null ||
+    git -C "$S/cohere-ggml" apply "$repo/tools/ggml_cpu_pool.patch"
   report_failures "$S/cohere-ggml"
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
@@ -334,6 +336,8 @@ image)
   # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/media-ggml" nosub
+  git -C "$S/media-ggml" apply --reverse --check "$repo/tools/ggml_cpu_pool.patch" 2>/dev/null ||
+    git -C "$S/media-ggml" apply "$repo/tools/ggml_cpu_pool.patch"
   report_failures "$S/media-ggml"
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \

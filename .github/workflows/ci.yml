@@ -213,6 +213,7 @@ jobs:
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
           git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch"
+          git -C build/ggml-source apply "$PWD/tools/ggml_cpu_pool.patch"
           if [[ $RUNNER_OS == macOS ]]; then git -C build/ggml-source apply "$PWD/tools/ggml_metal_report_failure.patch"; fi
           cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
