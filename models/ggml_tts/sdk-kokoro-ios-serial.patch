@@ -1,0 +1,14 @@
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-context.m b/external/ggml/src/ggml-metal/ggml-metal-context.m
+index 6500580..349e7ee 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/external/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -134,7 +134,8 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
+     res->d_queue = dispatch_queue_create("ggml-metal", DISPATCH_QUEUE_CONCURRENT);
+ 
+     res->use_fusion      = getenv("GGML_METAL_FUSION_DISABLE") == nil;
+-    res->use_concurrency = getenv("GGML_METAL_CONCURRENCY_DISABLE") == nil;
++    // Kokoro on iPhone: concurrent encoding keeps more memory alive on long text and is not faster there.
++    res->use_concurrency = getenv("GGML_METAL_CONCURRENCY_ENABLE") != nil;
+ 
+     {
+         const char * val = getenv("GGML_METAL_GRAPH_DEBUG");
