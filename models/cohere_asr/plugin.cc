@@ -362,7 +362,8 @@ class Plugin final : public vc::ModelPlugin {
         const char* name = ctx.device_kind == MM_DEVICE_METAL ? "Metal" : backend;
         return Status::Error(MM_ERR_NO_BACKEND,
                              std::string("Cohere ggml ") + name + " device " + std::to_string(ctx.device) +
-                                 " is unavailable. Use --device-kind cpu or install a matching ggml backend.",
+                                 " is unavailable. "
+                                 "Run on the CPU (multimodal: --device cpu) or install a matching ggml backend.",
                              "backend");
       }
     }
@@ -387,7 +388,7 @@ class Plugin final : public vc::ModelPlugin {
       if (!accelerator) {
         return Status::Error(MM_ERR_NO_BACKEND,
                              std::string("Cannot initialize Cohere device ") + ggml_backend_dev_name(device) +
-                                 ". Check the driver or use --device-kind cpu.", "backend");
+                                 ". Check the driver or run on the CPU (multimodal: --device cpu).", "backend");
       }
     }
     try {

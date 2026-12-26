@@ -41,7 +41,8 @@ constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;  // live audio that may wait to be scored
 constexpr int64_t kBatchFrames = 16384;  // 80 ms frames of all windows in one pass, which bounds the activations
 
-// The publisher's chunk, look-ahead, FIFO and cache update sizes, in 80 ms frames.
+// The publisher's chunk, look-ahead, FIFO and cache update sizes, in 80 ms frames. The asr_la ones are audio.cpp's:
+// one Nemotron ASR chunk of 1 + N frames per step at ASR look-ahead N, and no right context.
 struct Preset {
   const char* name;
   int chunk, right, fifo, update;
@@ -49,7 +50,11 @@ struct Preset {
 constexpr Preset kPresets[] = {{"very_high", 340, 40, 40, 300},  // the publisher's offline pass
                                {"low", 9, 4, 264, 222},          // 1.04 s of audio per step
                                {"very_low", 6, 2, 264, 222},     // 0.64 s
-                               {"ultra_low", 3, 1, 264, 222}};   // 0.32 s
+                               {"ultra_low", 3, 1, 264, 222},    // 0.32 s
+                               {"asr_la0", 1, 0, 264, 222},      // 0.08 s, the publisher's lowest
+                               {"asr_la3", 4, 0, 264, 222},      // 0.32 s
+                               {"asr_la6", 7, 0, 264, 222},      // 0.56 s
+                               {"asr_la13", 14, 0, 264, 222}};   // 1.12 s
 
 struct Settings {
   mm_diar::Geometry geometry;
@@ -138,7 +143,9 @@ Status read_controls(const char* text, bool stream, Settings* out) {
     for (const Preset& p : kPresets) {
       if (latency->is_string() && latency->str == p.name) preset = &p;
     }
-    if (!preset) return invalid_control("latency must be very_high, low, very_low or ultra_low");
+    if (!preset) {
+      return invalid_control("latency must be very_high, low, very_low, ultra_low, asr_la0, asr_la3, asr_la6 or asr_la13");
+    }
   }
   mm_diar::Geometry& g = out->geometry;
   g = {preset->chunk, preset->right, preset->fifo, preset->update, g.cache};
@@ -605,7 +612,8 @@ class Plugin final : public vc::ModelPlugin {
     if (!backend) {
       return Status::Error(MM_ERR_NO_BACKEND,
                            std::string("Nemotron cannot use ") + (wanted ? wanted : "CPU") + " device " +
-                               std::to_string(ctx.device) + ". Check the driver or use --device-kind cpu.",
+                               std::to_string(ctx.device) + ". Check the driver or "
+                               "run on the CPU (multimodal: --device cpu).",
                            "backend");
     }
     try {
