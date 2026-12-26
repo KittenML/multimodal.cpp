@@ -50,7 +50,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Text in pieces
 
-`kitten-tts-2-gguf:ternary` can start speaking before the whole text is there, for example while a chat model is still writing. Send the pieces over the [speech socket](../server.md#websocket-speech-and-live-transcription) with `"model":"kitten-tts-2-gguf:ternary"`. It was tried on NVIDIA GPUs, x86-64 CPUs and Apple silicon Macs.
+`kitten-tts-2-gguf:ternary` can start speaking before the whole text is there, for example while a chat model is still writing. Send the pieces over the [speech socket](../server.md#websocket-speech-and-live-transcription) with `"model":"kitten-tts-2-gguf:ternary"`. It was tried on NVIDIA GPUs, x86-64 and ARM64 CPUs, and Apple silicon Macs.
 
 ### Preset voices
 
@@ -132,7 +132,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-The `ternary` pack streams raw 24 kHz PCM on Linux x86-64, Windows and macOS, on the CPU and on supported GPUs (CUDA, ROCm on Linux, and Metal). Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
+The `ternary` pack streams raw 24 kHz PCM on Linux, Windows and macOS, on the CPU and on supported GPUs (CUDA, ROCm on Linux, and Metal). Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
 
 ```sh
 multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --device cuda:0 --stream -o kitten.pcm
@@ -149,7 +149,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 | Model | Precision |
 | --- | --- |
-| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux x86-64, Windows and macOS; the default on supported NVIDIA and AMD GPUs, except [the newest on Windows](#streaming)) |
+| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux, Windows and macOS; the default on supported NVIDIA and AMD GPUs, except [the newest on Windows](#streaming)) |
 | `kitten-tts-2-mini`, `kitten-tts-2-nano`, `kitten-tts-2-pico` | `f32`, `int8` (default), `int4` |
 | `kitten-tts-mini-0.8`, `kitten-tts-micro-0.8`, `kitten-tts-nano-0.8` | `f32` (default), `int8` |
 

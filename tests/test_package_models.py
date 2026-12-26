@@ -45,7 +45,6 @@ GAPS = {
     ("linux-arm64-cpu", "flux-2-klein-4b", "q2_k"),
 
 
-    ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
 
     ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
