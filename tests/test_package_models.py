@@ -99,7 +99,6 @@ GAPS = {
     ("linux-arm64-cpu", "qwen3-asr", "q8_0"),
     ("linux-arm64-cpu", "qwen3-asr", "q4_k"),
 
-
     ("linux-arm64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("linux-arm64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("linux-arm64-cpu", "wespeaker-resnet34-lm", "bf16"),
