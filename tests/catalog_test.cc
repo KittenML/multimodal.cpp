@@ -509,12 +509,16 @@ int main(int argc, char** argv) {
         if (platform == "linux-arm64") expected = {"cuda", "rocm"};
         if (tag == "f32" && !expected.empty()) expected.pop_back();
         if (platform == "darwin-arm64" && (tag == "q8_0" || tag == "q4_k")) expected = {"cpu", "metal"};
-        // Metal streams their layers; on a 16 GB Mac's CPU they swap.
-        if (platform == "darwin-arm64" && (tag == "bf16" || tag == "f32" || tag == "f16")) expected = {"metal"};
+        // Metal streams their layers; on a 16 GB Mac's CPU bf16 and f16 swap but finish.
+        if (platform == "darwin-arm64" && (tag == "bf16" || tag == "f16")) expected = {"cpu", "metal"};
+        if (platform == "darwin-arm64" && tag == "f32") expected = {"metal"};
         if (platform == "windows" || (platform == "android-arm64" && tag == "q4_k")) expected = {"cpu"};
         require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
+      if (platform == "darwin-arm64")
+        require(mm::default_precision(find(there, "z-image-turbo"), "cpu") == "q8_0",
+                "Z-Image should still default to q8_0 on a Mac's CPU");
     }
     // On a phone, the image models offer the precisions that ran on a 16 GB one, and default to the largest that ran
     // every time.

@@ -995,6 +995,22 @@ json system_info(const Device& device, const fs::path& home) {
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id) {
   const auto required = minimum_memory_gb(precision, device.backend);
+#ifdef __APPLE__
+  // A Mac swaps rather than fails when a model on its CPU needs more memory than it has, so say so. Only for measured
+  // figures: the estimates are far above what mapped weights cost there.
+  if (device.backend == "cpu" && device.phone.empty()) {
+    const auto peak = precision.memory_by_backend.find(device.backend);
+    const auto& source = peak != precision.memory_by_backend.end() ? peak->second.source : precision.memory_gb_source;
+    const double total = static_cast<double>(total_ram()) / (1024.0 * 1024.0 * 1024.0);
+    if (source != "measured" || total <= 0 || required <= total) return;
+    const auto preferred = default_precision(model, device.backend);
+    std::cerr << "warning: " << display_id << ':' << precision.tag << " needs about " << format_memory_gb(required)
+              << " and this Mac has " << format_memory_gb(total) << " of memory, so it will swap";
+    if (preferred != precision.tag) std::cerr << " (try " << display_id << ':' << preferred << ")";
+    std::cerr << '\n';
+    return;
+  }
+#endif
   if ((!offload.empty() && offload != "none") || required <= 0) return;
   const auto memory = gpu_memory(device);
   if (!memory || memory->free >= required) return;

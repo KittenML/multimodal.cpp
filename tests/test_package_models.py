@@ -114,8 +114,6 @@ GAPS = {
     ("macos-arm64-metal", "chatterbox-turbo-clone", "q4_k"),
 
     ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "fp8"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "nvfp4"),
 
     ("macos-arm64-metal", "indic-conformer-nemo-hi", "f32"),
 
@@ -181,8 +179,6 @@ GAPS = {
     ("macos-arm64-cpu", "cohere-transcribe-2.0-nano", "q4_k"),
 
     ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "fp8"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "nvfp4"),
 
     ("macos-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
 
@@ -229,9 +225,7 @@ GAPS = {
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-cpu", "wespeaker-resnet34-lm", "bf16"),
 
-    ("macos-arm64-cpu", "z-image-turbo", "bf16"),
     ("macos-arm64-cpu", "z-image-turbo", "f32"),
-    ("macos-arm64-cpu", "z-image-turbo", "f16"),
 
     ("windows-x64-cpu", "ast-audioset", "f32"),
     ("windows-x64-cpu", "ast-audioset", "f16"),
