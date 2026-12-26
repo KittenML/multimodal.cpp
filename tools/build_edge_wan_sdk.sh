@@ -186,6 +186,8 @@ elif [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # im2col_3d (video VAE) fills 16 neighbouring output columns per thread; same output bytes.
     ggml_patches=(edge_ltx_cuda_bounded_transpose.patch edge_ggml_cuda_im2col_3d.patch)
 fi
+# BF16 matmuls on 64-bit Arm CPUs (no effect on other CPUs).
+[[ $gpu != cpu && $gpu != android && $gpu != metal && $gpu != ios ]] || ggml_patches+=(ggml_arm_bf16_runtime.patch)
 # Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
 # reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
