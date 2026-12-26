@@ -47,7 +47,7 @@
   "precisions": {
     "f32": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -260,7 +260,8 @@
     },
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64"],
+      "cpu_default_platforms": ["android-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -330,7 +331,7 @@
     },
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [

@@ -371,19 +371,8 @@ GAPS = {
 
     ("android-arm64", "flux-2-klein-4b", "f32"),
     ("android-arm64", "flux-2-klein-4b", "bf16"),
-    ("android-arm64", "flux-2-klein-4b", "f16"),
     ("android-arm64", "flux-2-klein-4b", "fp8"),
     ("android-arm64", "flux-2-klein-4b", "nvfp4"),
-    ("android-arm64", "flux-2-klein-4b", "q8_0"),
-    ("android-arm64", "flux-2-klein-4b", "q6_k"),
-    ("android-arm64", "flux-2-klein-4b", "q5_k"),
-    ("android-arm64", "flux-2-klein-4b", "q5_1"),
-    ("android-arm64", "flux-2-klein-4b", "q5_0"),
-    ("android-arm64", "flux-2-klein-4b", "q4_k"),
-    ("android-arm64", "flux-2-klein-4b", "q4_1"),
-    ("android-arm64", "flux-2-klein-4b", "q4_0"),
-    ("android-arm64", "flux-2-klein-4b", "q3_k"),
-    ("android-arm64", "flux-2-klein-4b", "q2_k"),
 
     ("android-arm64", "kitten-tts-2-gguf", "ternary"),
 
@@ -411,11 +400,8 @@ GAPS = {
     ("android-arm64", "nemotron-3-diarization", "f16"),
     ("android-arm64", "nemotron-3-diarization", "q8_0"),
 
-    ("android-arm64", "qwen-image-2.1-turbo", "f32"),
     ("android-arm64", "qwen-image-2.1-turbo", "bf16"),
     ("android-arm64", "qwen-image-2.1-turbo", "f16"),
-    ("android-arm64", "qwen-image-2.1-turbo", "q8_0"),
-    ("android-arm64", "qwen-image-2.1-turbo", "q4_k"),
 
     ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),
@@ -428,7 +414,6 @@ GAPS = {
     ("android-arm64", "z-image-turbo", "f32"),
     ("android-arm64", "z-image-turbo", "f16"),
     ("android-arm64", "z-image-turbo", "q8_0"),
-    ("android-arm64", "z-image-turbo", "q4_k"),
 }
 
 
