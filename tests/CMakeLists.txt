@@ -252,3 +252,5 @@ mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LABELS 
 mm_add_test(mm_sano_split_test SOURCES sano_split_test.cc "${PROJECT_SOURCE_DIR}/models/sano/src/frontend.cpp" LIBS ${CMAKE_DL_LIBS} LABELS cpu)
 mm_add_test(mm_diar_gemm_bf16_test SOURCES diar_gemm_bf16_test.cc LABELS cpu)
 set_tests_properties(mm_diar_gemm_bf16_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX-512 BF16 on this machine
+mm_add_test(mm_diar_gemm_narrow_test SOURCES diar_gemm_narrow_test.cc LABELS cpu)
+set_tests_properties(mm_diar_gemm_narrow_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX2 on this machine
