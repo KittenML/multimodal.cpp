@@ -26,7 +26,7 @@
   "precisions": {
     "int8": {
       "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64", "linux-arm64", "darwin-arm64"],
       "default_on": ["cpu"],
       "files": [
         "VieNeu-TTS-v3-Turbo-GGUF/LICENSE",
@@ -55,7 +55,7 @@
     },
     "bf16": {
       "backends": ["cuda", "rocm", "cpu"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "windows", "linux-arm64", "android-arm64"],
       "default_on": ["cuda", "rocm"],
       "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "cuda_min_compute_capability": [8, 0],

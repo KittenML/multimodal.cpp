@@ -8,17 +8,16 @@
 // codec overlap on different cores) and publishes AUDIO events. The codec block partition is a function of the frame
 // index only (options "partition", default per device class), so output bytes never depend on timing.
 //
-// Inputs: mm_tts_params.text (UTF-8). Until the native frontend (SEA-G2P) lands in this backend, the caller passes
-// the vendor frontend's phonemes for that text in control_json {"phonemes": "..."}; the text still seeds the
-// sampler, so outputs are reproducible per (text, seed). Without phonemes the request fails with MM_ERR_UNSUPPORTED.
+// Inputs: mm_tts_params.text (UTF-8), which the native frontend (SEA-G2P) splits into chunks and phonemizes; a
+// caller may instead pass the vendor frontend's phonemes for one chunk in control_json {"phonemes": "..."}. The text
+// seeds the sampler either way, so outputs are reproducible per (text, seed).
 //
-// Pack (mm_model_desc.pack, a directory; tools/make_pack.py): vieneu.vcpk, tokenizer.json, config.json,
-// voices/index.json + voices/<id>.anchor.f32 [768] + voices/<id>.codes.i32 [n][16], codec_spec.txt,
-// codec/moss_audio_tokenizer_decode_step_dyn.onnx + codec/moss_audio_tokenizer_decode_shared.data.
-#include <fcntl.h>
+// Pack (mm_model_desc.pack, a directory): the published CPU pack, as the x86 backend reads it: vieneu-cpu, moss-codec,
+// voices and perth (each .gguf or .vcpk), voices.tsv, model.json, tokenizer.json, sea_g2p.bin.
+// Options (all optional): sea_g2p_bin and perth (paths to a shared copy outside the pack), watermark (true), lm_cpus,
+// dec_threads, codec_cpus, codec_threads, partition, pf_widen, codec. Every block of audio carries the publisher's
+// Perth watermark, as on x86 (perth.h).
 #include <sched.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #if defined(__aarch64__) && (defined(__linux__) || defined(__ANDROID__))
 #include <asm/hwcap.h>
@@ -45,6 +44,8 @@
 #include "../../../core/src/registry/json_lite.h"
 #include "../backend.h"
 #include "../cpu/vieneu_cpu.h"
+#include "../cpu/perth.h"
+#include "../cpu/vcpk.h"
 #include "vc/registry.h"
 #include "../cpu/codec/moss_codec.h"
 #include "../../../kernels/cpu/vieneu/vn_kernels_neon.h"
@@ -90,43 +91,6 @@ uint64_t fnv1a(const int32_t* p, size_t n, uint64_t h = 1469598103934665603ULL) 
   for (size_t i = 0; i < n * 4; ++i) { h ^= b[i]; h *= 1099511628211ULL; }
   return h;
 }
-
-// --------------------------------------------------------------- VCPK reader (embeddings for the prompt)
-struct PackView {
-  void* base = nullptr;
-  size_t size = 0;
-  std::map<std::string, std::pair<uint64_t, uint64_t>> idx;  // name -> (offset, nbytes)
-  ~PackView() { if (base) munmap(base, size); }
-  bool open(const std::string& path, std::string* err) {
-    int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0) { *err = "cannot open " + path; return false; }
-    struct stat st;
-    fstat(fd, &st);
-    size = (size_t)st.st_size;
-    base = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) { base = nullptr; *err = "mmap failed"; return false; }
-    const char* p = (const char*)base;
-    if (size < 16 || memcmp(p, "VCPKv001", 8) != 0) { *err = "bad pack magic"; return false; }
-    uint64_t n;
-    memcpy(&n, p + 8, 8);
-    for (uint64_t i = 0; i < n; ++i) {
-      const char* e = p + 16 + i * 120;  // <64sII4QQQ
-      std::string name(e, strnlen(e, 64));
-      uint64_t off, nb;
-      memcpy(&off, e + 104, 8);
-      memcpy(&nb, e + 112, 8);
-      if (off + nb > size) { *err = "pack entry out of range"; return false; }
-      idx[name] = {off, nb};
-    }
-    return true;
-  }
-  const uint16_t* bf16(const std::string& name, size_t expect_bytes, std::string* err) const {
-    auto it = idx.find(name);
-    if (it == idx.end() || it->second.second != expect_bytes) { *err = "pack tensor " + name; return nullptr; }
-    return (const uint16_t*)((const char*)base + it->second.first);
-  }
-};
 
 // --------------------------------------------------------------- placement
 std::vector<int> parse_cpus(const std::string& s) {
@@ -303,9 +267,11 @@ struct OrtCodecEngine final : CodecEngine {
 
 // --------------------------------------------------------------- voices
 struct Voice {
-  std::string id, name, language = "vi";
-  std::vector<float> anchor;     // [768]
+  std::string name;
+  std::vector<std::string> aliases;
+  std::vector<float> anchor;     // [768], empty for a voice without a speaker anchor
   std::vector<int32_t> codes;    // [n][16]
+  const float* anchor_or_null() const { return anchor.empty() ? nullptr : anchor.data(); }
 };
 
 // --------------------------------------------------------------- jobs
@@ -318,7 +284,8 @@ struct Job {
   int32_t output = MM_OUTPUT_STREAM;
   uint32_t flags = 0;
   float temperature = 0.8f, top_p = 0.95f, rep_pen = 1.2f;
-  int top_k = 25, max_frames = 0;
+  int top_k = 25, max_frames = 0, max_chars = 256;
+  bool watermark = true;
   std::atomic<bool> cancelled{false};
   clk::time_point t_submit;
 };
@@ -352,7 +319,7 @@ class ArmTts final : public ModelInstance {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "options_json");
     for (const auto& m : opt.obj) {
       static const char* const kKeys[] = {"lm_cpus", "dec_threads", "codec_cpus", "codec_threads", "partition",
-                                          "pf_widen", "codec"};
+                                          "pf_widen", "codec", "sea_g2p_bin", "perth", "watermark", "acoustic_pack"};
       if (std::none_of(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return m.first == k; }))
         return Status::Error(MM_ERR_UNSUPPORTED, "vieneu: unknown option '" + m.first + "'", "options_json");
     }
@@ -372,24 +339,37 @@ class ArmTts final : public ModelInstance {
     bool ok;
     std::string tj = read_file(dir + "/tokenizer.json", &ok);
     if (!ok || !tok_.load_json(tj, &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: " + err, "pack");
-    if (!pack_.open(dir + "/vieneu.vcpk", &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: " + err, "pack");
-    etext_ = pack_.bf16("emb.text", (size_t)419 * kH * 2, &err);
-    eaudio_ = pack_.bf16("emb.audio", (size_t)kNvq * kAudioVocab * kH * 2, &err);
+    Status s = load_model_config(dir);
+    if (!s.ok()) return s;
+    const std::string lm_pack = vcvn::vcpk_file(dir, "vieneu-cpu");
+    if (!pack_.open(lm_pack, &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: " + err, "pack");
+    etext_ = pack_.data<uint16_t>("emb.text", (size_t)419 * kH, &err);
+    eaudio_ = pack_.data<uint16_t>("emb.audio", (size_t)kNvq * kAudioVocab * kH, &err);
     if (!etext_ || !eaudio_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: " + err, "pack");
-    Status s = load_voices(dir);
+    s = load_voices(dir);
     if (!s.ok()) return s;
 #if defined(MM_VIENEU_HAS_FRONTEND)
-    if (access((dir + "/sea_g2p.bin").c_str(), R_OK) == 0) {
-      fe_ = TextFrontend::open(dir + "/sea_g2p.bin", &err);
+    const std::string g2p = opt.string_or("sea_g2p_bin", dir + "/sea_g2p.bin");
+    if (access(g2p.c_str(), R_OK) == 0) {
+      fe_ = TextFrontend::open(g2p, &err);
       if (!fe_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: " + err, "pack");
     }
 #endif
+    watermark_ = opt.bool_or("watermark", true);
+    if (watermark_) {
+      perth_ = vcvn::Perth::load(opt.string_or("perth", vcvn::vcpk_file(dir, "perth")), &err);
+      if (!perth_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "perth: " + err, "pack");
+    }
 
     // LM engine (thread 0 of the pool = its scheduler thread); the decode-thread cap is read at create time
     setenv("VCVN_DEC_THREADS", std::to_string(place_.dec_threads).c_str(), 1);
     if (auto* v = opt.get("pf_widen")) setenv("VCVN_PF_WIDEN", v->num != 0 ? "1" : "0", 1);
-    eng_ = vcvn_create((dir + "/vieneu.vcpk").c_str(), place_.lm_cpus.data(), (int)place_.lm_cpus.size(), 1, 1024);
+    eng_ = vcvn_create(lm_pack.c_str(), place_.lm_cpus.data(), (int)place_.lm_cpus.size(), 1, 1024);
     if (!eng_) return Status::Error(MM_ERR_INTERNAL, std::string("vieneu: LM engine: ") + vcvn_last_error());
+    // acoustic_pack "<cuda pack>/vieneu-cuda.gguf": run the acoustic decoder in BF16 with its weights (the bf16 precision).
+    const std::string acoustic = opt.string_or("acoustic_pack", "");
+    if (!acoustic.empty() && vcvn_load_acoustic(eng_, acoustic.c_str()) != 0)
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("acoustic_pack: ") + vcvn_last_error(), "acoustic_pack");
 
     // worker thread: pinned to the codec cores; the ORT pool created on it inherits that affinity
     std::mutex m;
@@ -399,14 +379,15 @@ class ArmTts final : public ModelInstance {
     worker_ = std::thread([&, dir] {
       std::string e;
       std::unique_ptr<CodecEngine> c;
-      const bool have_native = access((dir + "/moss-codec.vcpk").c_str(), R_OK) == 0;
+      const std::string codec_pack = vcvn::vcpk_file(dir, "moss-codec");
+      const bool have_native = access(codec_pack.c_str(), R_OK) == 0;
       const std::string want = codec_kind_.empty() ? (have_native ? "native" : "ort") : codec_kind_;
       if (want == "native") {
         std::vector<int> cc(place_.codec_cpus.begin(),
                             place_.codec_cpus.begin() + std::min<size_t>(place_.codec_cpus.size(), (size_t)std::max(1, place_.codec_threads)));
         pin_self({cc[0]});
         auto n = std::make_unique<NativeCodec>();
-        n->codec = vcmc::Codec::load(dir + "/moss-codec.vcpk", &e);
+        n->codec = vcmc::Codec::load(codec_pack, &e);
         if (n->codec) {
           n->pool = std::make_unique<vn::Pool>(cc);
           c = std::move(n);
@@ -442,10 +423,10 @@ class ArmTts final : public ModelInstance {
 
   void info(mm_model_info* out) const override {
     out->task = MM_TASK_TTS;
-    out->caps = MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_SEEDED_DETERMINISM;
+    out->caps = MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_SEEDED_DETERMINISM | (watermark_ ? MM_CAP_MARKING : 0u);
     out->sample_rate = kRate;
     out->precision_tier = MM_TIER_X;
-    out->host_bytes = pack_.size;
+    out->host_bytes = pack_.bytes();
   }
   std::string stats_json() const override {
     std::lock_guard<std::mutex> lk(stats_mu_);
@@ -459,6 +440,8 @@ class ArmTts final : public ModelInstance {
     if (!p.text || p.text_len == 0) return Status::Error(MM_ERR_INVALID_INPUT, "input must not be blank", "input");
     if (p.speed != 0 && p.speed != 1)
       return Status::Error(MM_ERR_UNSUPPORTED, "VieNeu supports speed 1.0 only", "speed");
+    if (p.marking == MM_MARKING_METADATA)
+      return Status::Error(MM_ERR_UNSUPPORTED, "vieneu-v3-turbo marks with the upstream Perth watermark", "marking");
     auto job = std::make_shared<Job>();
     job->id = h.id;
     job->text.assign(p.text, p.text_len);
@@ -466,7 +449,8 @@ class ArmTts final : public ModelInstance {
     job->output = p.output;
     job->flags = p.flags;
     job->seed = (p.flags & MM_REQ_SEED) ? p.seed : 0;
-    job->voice = p.voice == MM_INVALID_ID ? 0 : (int)p.voice - 1;
+    job->voice = p.voice == MM_INVALID_ID ? default_voice_ : (int)p.voice - 1;
+    job->watermark = watermark_ && p.marking != MM_MARKING_NONE;
     if (job->voice < 0 || job->voice >= (int)voices_.size()) return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
     const mm_sampler& sp = p.sampler;
     if (sp.present & MM_SAMPLER_HAS_TEMPERATURE) job->temperature = (float)sp.temperature;
@@ -483,6 +467,8 @@ class ArmTts final : public ModelInstance {
         return Status::Error(MM_ERR_INVALID_ARGUMENT, "control_json: " + err, "control_json");
       for (const auto& m : cj.obj) {
         if (m.first == "phonemes" && m.second.is_string()) job->phonemes = m.second.str;
+        else if (m.first == "max_chars" && m.second.is_number() && m.second.num >= 64 && m.second.num <= 512)
+          job->max_chars = (int)m.second.num;
         else return Status::Error(MM_ERR_UNSUPPORTED, "control_json key '" + m.first + "' is not supported", "control_json");
       }
     }
@@ -501,21 +487,29 @@ class ArmTts final : public ModelInstance {
   }
 
   Status voice_lookup(const char* name, uint64_t* out) override {
-    for (size_t i = 0; i < voices_.size(); ++i)
-      if (voices_[i].id == name || voices_[i].name == name) { *out = i + 1; return Status::Ok(); }
-    return Status::Error(MM_ERR_INVALID_VOICE, std::string("unknown voice '") + name + "'", "voice");
+    const std::string n = name ? name : "";
+    for (size_t i = 0; i < voices_.size(); ++i) {
+      const auto& aliases = voices_[i].aliases;
+      if (voices_[i].name == n || std::find(aliases.begin(), aliases.end(), n) != aliases.end())
+        return *out = i + 1, Status::Ok();
+    }
+    return Status::Error(MM_ERR_VOICE_NOT_FOUND, "unknown voice '" + n + "'", "voice");
   }
   Status voice_info(uint64_t v, mm_voice_info* out) override {
-    if (v < 1 || v > voices_.size()) return Status::Error(MM_ERR_INVALID_HANDLE, "unknown voice");
-    snprintf(out->name, sizeof out->name, "%s", voices_[v - 1].id.c_str());
-    snprintf(out->language, sizeof out->language, "%s", voices_[v - 1].language.c_str());
+    if (v < 1 || v > voices_.size()) return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
+    out->kind = 0;
+    snprintf(out->name, sizeof out->name, "%s", voices_[v - 1].name.c_str());
+    snprintf(out->language, sizeof out->language, "%s", "vi");
     return Status::Ok();
   }
   Status voices_json(std::string* out) override {
     std::string s = "[";
-    for (size_t i = 0; i < voices_.size(); ++i)
-      s += (i ? "," : "") + std::string("{\"name\":") + json::quote(voices_[i].id) + ",\"display\":" +
-           json::quote(voices_[i].name) + ",\"language\":" + json::quote(voices_[i].language) + ",\"kind\":0}";
+    for (size_t i = 0; i < voices_.size(); ++i) {
+      s += std::string(i ? "," : "") + "{\"name\":" + json::quote(voices_[i].name);
+      s += ",\"language\":\"vi\",\"aliases\":[";
+      for (size_t a = 0; a < voices_[i].aliases.size(); ++a) s += (a ? "," : "") + json::quote(voices_[i].aliases[a]);
+      s += std::string("],\"default\":") + (int(i) == default_voice_ ? "true" : "false") + "}";
+    }
     *out = s + "]";
     return Status::Ok();
   }
@@ -541,28 +535,56 @@ class ArmTts final : public ModelInstance {
   }
 
  private:
-  Status load_voices(const std::string& dir) {
+  Status load_model_config(const std::string& dir) {
     bool ok;
-    std::string idx = read_file(dir + "/voices/index.json", &ok);
-    json::Value v;
+    const std::string text = read_file(dir + "/model.json", &ok);
+    json::Value c;
     std::string err;
-    if (!ok || !json::parse(idx, &v, &err) || !v.is_array() || v.arr.empty())
-      return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voices/index.json " + err, "pack");
-    for (const auto& e : v.arr) {
-      Voice vo;
-      vo.id = e.string_or("id", "");
-      vo.name = e.string_or("name", vo.id);
-      vo.language = e.string_or("language", "vi");
-      std::string a = read_file(dir + "/voices/" + vo.id + ".anchor.f32", &ok);
-      if (!ok || a.size() != (size_t)kH * 4) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voice anchor " + vo.id, "pack");
-      vo.anchor.resize(kH);
-      memcpy(vo.anchor.data(), a.data(), a.size());
-      std::string c = read_file(dir + "/voices/" + vo.id + ".codes.i32", &ok);
-      if (!ok || c.size() % (kNvq * 4) != 0) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voice codes " + vo.id, "pack");
-      vo.codes.resize(c.size() / 4);
-      memcpy(vo.codes.data(), c.data(), c.size());
-      voices_.push_back(std::move(vo));
+    if (!ok || !json::parse(text, &c, &err))
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: model.json " + err, "pack");
+    pcfg_.audio_pad = (int)c.number_or("audio_pad_token_id", -1);
+    pcfg_.text_prompt_start = (int)c.number_or("text_prompt_start_token_id", -1);
+    pcfg_.text_prompt_end = (int)c.number_or("text_prompt_end_token_id", -1);
+    pcfg_.ref_slot = (int)c.number_or("audio_ref_slot_token_id", -1);
+    pcfg_.style = (int)c.number_or("default_style_token_id", 16);
+    if (pcfg_.audio_pad < 0 || pcfg_.text_prompt_start < 0 || pcfg_.text_prompt_end < 0 || pcfg_.ref_slot < 0 ||
+        (int)c.number_or("n_vq", 0) != kNvq || (int)c.number_or("hidden_size", 0) != kH)
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: unexpected model.json", "pack");
+    return Status::Ok();
+  }
+
+  Status load_voices(const std::string& dir) {
+    std::string err;
+    vcvn::Vcpk pack;
+    if (!pack.open(vcvn::vcpk_file(dir, "voices"), &err))
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: " + err, "pack");
+    std::ifstream f(dir + "/voices.tsv");
+    for (std::string line; std::getline(f, line);) {
+      if (line.empty()) continue;
+      std::vector<std::string> col;
+      std::stringstream ls(line);
+      for (std::string c; std::getline(ls, c, '\t');) col.push_back(c);
+      if (col.size() < 4) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voices.tsv: bad line", "pack");
+      Voice v;
+      v.name = col[1];
+      std::stringstream as(col[2]);
+      for (std::string a; std::getline(as, a, '|');)
+        if (!a.empty()) v.aliases.push_back(a);
+      const std::string pre = "v." + std::to_string(std::atoi(col[0].c_str())) + ".";
+      const int32_t* has_anchor = pack.data<int32_t>(pre + "has_anchor", 1, &err);
+      const float* anchor = pack.data<float>(pre + "anchor", kH, &err);
+      const auto* codes = pack.find(pre + "codes");
+      if (!has_anchor || !anchor || !codes || codes->ndim != 2 || codes->shape[1] != kNvq)
+        return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voices pack: " + err, "pack");
+      if (has_anchor[0]) v.anchor.assign(anchor, anchor + kH);
+      const size_t n = (size_t)codes->shape[0] * kNvq;
+      const int32_t* data = pack.data<int32_t>(pre + "codes", n, &err);
+      if (n && !data) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voices pack: " + err, "pack");
+      if (n) v.codes.assign(data, data + n);
+      if (col[3] == "1") default_voice_ = (int)voices_.size();
+      voices_.push_back(std::move(v));
     }
+    if (voices_.empty()) return Status::Error(MM_ERR_INVALID_ARGUMENT, "vieneu: voices.tsv: no voices", "pack");
     return Status::Ok();
   }
 
@@ -637,7 +659,7 @@ class ArmTts final : public ModelInstance {
       plan.push_back({j.text, j.phonemes, ""});
     } else {
 #if defined(MM_VIENEU_HAS_FRONTEND)
-      const auto c = fe_->chunk_text(j.text);
+      const auto c = fe_->chunk_text(j.text, j.max_chars);
       for (size_t i = 0; i < c.chunks.size(); ++i)
         plan.push_back({c.chunks[i], fe_->phonemize_chunk(c.chunks[i]), i < c.gaps.size() ? c.gaps[i] : ""});
 #endif
@@ -667,15 +689,15 @@ class ArmTts final : public ModelInstance {
       const std::vector<int32_t> rows = build_rows(pcfg_, ids, vo.codes.data(), (int)(vo.codes.size() / kNvq));
       const int T = (int)(rows.size() / (kNvq + 1));
       std::vector<float> emb((size_t)T * kH);
-      embed_rows(pcfg_, rows, etext_, eaudio_, kAudioVocab, vo.anchor.data(), emb.data());
+      embed_rows(pcfg_, rows, etext_, eaudio_, kAudioVocab, vo.anchor_or_null(), emb.data());
       int maxf = std::min(kMaxFrames, max_expected_frames(cp.phonemes));
       if (j.max_frames > 0) maxf = std::min(maxf, j.max_frames);
       if (ci == 0) { T0 = T; maxf0 = maxf; }
       // per-chunk seed: the chunk text and index (a function of the input only), salted by the request seed
       const uint64_t seed = (((uint64_t)crc32_ieee(cp.text) << 8) | (uint64_t)(ci & 0xFF)) ^ j.seed;
       prompt_ms += ms_since(tp);
-      const int64_t rid = vcvn_submit(eng_, emb.data(), T, vo.anchor.data(), j.temperature, j.top_k, j.top_p, j.rep_pen,
-                                      64, maxf, seed);
+      const int64_t rid = vcvn_submit(eng_, emb.data(), T, vo.anchor_or_null(), j.temperature, j.top_k, j.top_p,
+                                      j.rep_pen, 64, maxf, seed);
       if (rid <= 0) { err = std::string("LM submit: ") + vcvn_last_error(); failed = true; break; }
       auto stream = codec_->stream();
       std::vector<int32_t> buf;
@@ -709,6 +731,7 @@ class ArmTts final : public ModelInstance {
             }
           }
           cur_chunk_audio.insert(cur_chunk_audio.end(), pcm.begin(), pcm.end());
+          if (j.watermark && !perth_->apply48k(pcm, &err)) { err = "watermark: " + err; failed = true; break; }
           emit(pcm.data(), pcm.size(), last);
           blocks++;
           part_i = std::min(part_i + 1, place_.partition.size() - 1);
@@ -757,7 +780,10 @@ class ArmTts final : public ModelInstance {
   Placement place_;
   PromptConfig pcfg_;
   PhonemeTokenizer tok_;
-  PackView pack_;
+  vcvn::Vcpk pack_;
+  std::unique_ptr<vcvn::Perth> perth_;
+  bool watermark_ = true;
+  int default_voice_ = 0;
   const uint16_t* etext_ = nullptr;
   const uint16_t* eaudio_ = nullptr;
   std::vector<Voice> voices_;
