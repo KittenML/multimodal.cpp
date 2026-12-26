@@ -1,0 +1,15 @@
+diff --git a/src/families/qwen3-asr/recognizer.cpp b/src/families/qwen3-asr/recognizer.cpp
+index 55161a1..361f7b4 100644
+--- a/src/families/qwen3-asr/recognizer.cpp
++++ b/src/families/qwen3-asr/recognizer.cpp
+@@ -25,8 +25,8 @@ struct Timer {
+ };
+ 
+ /** The sequences one step decodes at most, and the key/value positions they share, the last block of which idle rows use. */
+-constexpr size_t kSequences = 8;
+-constexpr int64_t kCells = 2048;
++constexpr size_t kSequences = 16;
++constexpr int64_t kCells = 4096;
+ constexpr int64_t kBlock = 64;
+ 
+ }  // namespace

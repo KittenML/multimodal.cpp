@@ -15,7 +15,7 @@ Run in PowerShell.
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 ```
 
-The installer picks CUDA when `nvidia-smi -L` finds a GPU and CPU otherwise. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. To uninstall, see [Install](../install.md#uninstall).
+The installer picks CUDA when `nvidia-smi` lists a GPU of compute capability 8.9 or newer (RTX 40 series, L4) and CPU otherwise. On an older NVIDIA GPU it says why; with an RTX 20 or 30 series card you can instead [build an engine from source](../build.md#smaller-builds) for it. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. To uninstall, see [Install](../install.md#uninstall).
 
 ## Run
 

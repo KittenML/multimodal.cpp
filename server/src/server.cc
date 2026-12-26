@@ -212,6 +212,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool want_words_ = false, want_segments_ = false;
   // Speaker turns that came with a recording: the transcript says who said what.
   bool labelled_ = false, label_words_ = false;  // label_words_: the model times words, so use them
+  bool speaker_ = false;  // the model is WeSpeaker, whose vad follows its own publisher
   std::vector<vc::SpeakerTurn> turns_;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
@@ -715,6 +716,10 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
         return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 25 MiB and 64 megapixels"));
       }
     }
+    if (const auto mask = body.find("mask"); task == "image" && mask != body.end() && !mask->is_null()) {
+      if (!mask->is_string() || !picture(mask->get_ref<const std::string&>(), p.mask))
+        return send_error(invalid("mask", "expected a base64-encoded PNG or JPEG mask of at most 25 MiB and 64 megapixels"));
+    }
     if (const auto ref = body.find("end_image"); task == "video" && ref != body.end()) {
       if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.end_reference)) {
         return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image of at most 25 MiB and 64 megapixels for a video request"));
@@ -967,6 +972,26 @@ void HttpSession::speech() {
   start_deadline(p.deadline_ns);
 }
 
+// Whether the model is a WeSpeaker speaker model.
+bool speaker_model(const vc::Host& host, const std::string& id) {
+  const json models = host.models_json();
+  return std::any_of(models.begin(), models.end(), [&](const json& m) {
+    return m.value("id", "") == id && m.value("plugin", "").starts_with("wespeaker-");
+  });
+}
+
+// A FLAC stream of 16-bit samples: its STREAMINFO block comes first and gives the sample size.
+bool flac16(std::string_view d) {
+  return d.size() > 21 && d.substr(0, 4) == "fLaC" && !(d[4] & 0x7f) &&
+         (((uint8_t(d[20]) & 1) << 4) | (uint8_t(d[21]) >> 4)) == 15;  // one less than the bits
+}
+
+// WeSpeaker's diarization, which needs to know where the speech is.
+bool diarizes(const json& control) {
+  const auto asked = control.find("diarization");
+  return asked != control.end() && *asked == true;
+}
+
 // A 16 kHz WAV of at most two minutes or so: read in milliseconds, without ffmpeg.
 bool quick_wav(std::string_view d) {
   return d.size() > 28 && d.size() <= (4u << 20) && d.substr(0, 4) == "RIFF" && d.substr(8, 8) == "WAVEfmt " &&
@@ -993,6 +1018,7 @@ void HttpSession::transcriptions() {
   want_words_ = false;
   want_segments_ = false;
   labelled_ = label_words_ = false;
+  speaker_ = false;
   turns_.clear();
   for (auto& part : parts) {
     if (part.name == "file") files.push_back(std::move(part));
@@ -1071,6 +1097,12 @@ void HttpSession::transcriptions() {
   if (labelled_ && (asr_stream_ || files.size() > 1))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speaker labels need one whole recording, without stream", "speaker_turns"));
+  // Only these need to know the model, and finding out lists every model: other requests pay nothing.
+  speaker_ = (p.vad.value_or(false) || p.control.contains("speech") || p.control.contains("diarization")) &&
+             speaker_model(*srv_.host, p.model);
+  if (speaker_ && p.control.contains("speech"))
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                      "speech is not a control: the server finds the speech with vad", "control"));
   if (files.size() > 1) {
     if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -1081,6 +1113,9 @@ void HttpSession::transcriptions() {
     if (files.size() > kMaxFiles)
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                         "send at most " + std::to_string(kMaxFiles) + " files in one request", "file"));
+    if (diarizes(p.control))
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "diarization takes one recording per request", "file"));
     similarity_ = false;
     if (const auto it = p.control.find("similarity"); it != p.control.end()) {
       if (!it->is_boolean() || (it->get<bool>() && asr_format_ != "json"))
@@ -1089,16 +1124,13 @@ void HttpSession::transcriptions() {
       similarity_ = it->get<bool>();
       p.control.erase("similarity");  // the models do not see it: each embeds one file
       if (similarity_) {  // refused here, before any file is decoded or transcribed
-        const json models = srv_.host->models_json();
-        if (std::none_of(models.begin(), models.end(), [&](const json& m) {
-              return m.value("id", "") == p.model && m.value("plugin", "").starts_with("wespeaker-");
-            }))
+        if (!speaker_model(*srv_.host, p.model))
           return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                             "similarity needs a speaker embedding model", "control"));
       }
     }
   }
-  const bool quick = !p.vad.value_or(false) && asr_format_ != "srt" && asr_format_ != "vtt" &&
+  const bool quick = !p.vad.value_or(false) && !(speaker_ && diarizes(p.control)) && asr_format_ != "srt" && asr_format_ != "vtt" &&
                      std::all_of(files.begin(), files.end(), [](const vc::Part& f) { return quick_wav(f.data); });
   auto decode = [self = shared_from_this(), p = std::move(p), files = std::move(files)]() mutable {
     std::vector<vc::AsrParams> requests(files.size(), p);
@@ -1172,7 +1204,8 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   auto* source_s = &p->source_duration_s;  // the upload's own duration
   int rate = 0;
   std::string err;
-  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
+  bool pcm16 = false;
+  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err, nullptr, &pcm16);
   if (is_wav && !err.empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file");
   if (is_wav) *source_s = double(pcm->size()) / rate;
   if (is_wav && *source_s > vc::kMaxDecodeSeconds)
@@ -1191,9 +1224,23 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   }
   if (pcm->empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no audio samples", "file");
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
-  if (p->vad.value_or(false)) {
+  const bool turns = speaker_ && diarizes(p->control);
+  if (turns || p->vad.value_or(false)) {
     if (vc::Error e = need_detector(srv_.opt, p)) return e;
-    p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+    if (speaker_) {
+      // WeSpeaker finds the speech here, and the model takes its times as a control: its diarization hears each stretch,
+      // its --vad the stretches joined. The publisher hands Silero values in [-1, 1] for diarization. For --vad, with
+      // torchaudio 2.8 and older, it hands over the 16-bit values of a 16-bit WAV or FLAC, which finds more of a quiet
+      // voice; other files go in [-1, 1] here, which is what the publisher gives for float WAV and MP3.
+      const float gain = !turns && (pcm16 || flac16(file.data)) ? 32768.f : 1.f;
+      json speech = json::array();
+      for (const auto& [from, to] : p->detector->timestamps(*pcm, gain)) speech.push_back({from, to});
+      if (speech.empty() && !turns)
+        return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no speech found in the recording", "file");
+      p->control["speech"] = std::move(speech);
+    } else {
+      p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+    }
   } else if (const auto& detector = voice_detector(srv_.opt); detector && !asr_stream_ && (asr_format_ == "srt" || asr_format_ == "vtt")) {
     detector->speech(*pcm, &asr_pauses_);
   }
@@ -1590,7 +1637,7 @@ void HttpSession::deliver_done(int status, json info) {
         auto completed = info;
         if (result.contains("seed") && completed.contains("effective")) completed["effective"]["seed"] = result["seed"];
         completed.update(result);
-        const auto event = "data: " + vc::dump_text(completed) + "\n\n";
+        const auto event = "data: " + vc::dump_media(completed) + "\n\n";
         bytes_ += event.size();
         // One write may take write_stall_s, so a slow reader gets a large result in pieces.
         for (size_t at = 0; at < event.size(); at += 1 << 20) enqueue(chunk(event.substr(at, 1 << 20)));
@@ -1607,7 +1654,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (!info.contains("data")) info["data"] = json::array({{{"b64_json", *image}}});
         info["created"] = std::time(nullptr);
       }
-      auto body = vc::dump_text(info);
+      auto body = vc::dump_media(info);
       bytes_ = body.size();
       log_done(200, "ok");
       return send_simple(http::status::ok, "application/json", std::move(body));
@@ -1620,6 +1667,12 @@ void HttpSession::deliver_done(int status, json info) {
         json words = info.value("words", json::array());
         vc::label_speakers(segs, words, turns_, info.value("segment_words", json()));
         if (!words.empty()) info["words"] = std::move(words);
+      }
+      // A speaker embedding has no subtitles; WeSpeaker's diarization does.
+      if ((asr_format_ == "srt" || asr_format_ == "vtt") && !segs.empty() && segs[0].contains("embedding")) {
+        active_ = false;
+        return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_response_format",
+                                          "srt and vtt need diarization", "response_format"));
       }
       if (sse_) {
         if (!headers_sent_) begin_stream("text/event-stream");
@@ -1683,7 +1736,8 @@ void HttpSession::deliver_done(int status, json info) {
         }
       } else {
         json out = {{"text", text}};
-        if (labelled_) out["segments"] = segs;
+        // A diarization's text holds the speakers' names alone: the times are in its segments.
+        if (labelled_ || (speaker_ && !segs.empty() && segs[0].contains("speaker"))) out["segments"] = segs;
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       }

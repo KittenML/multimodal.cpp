@@ -67,7 +67,7 @@ const has = (id, tag) => S.models.get(id).pulled_precisions.includes(tag);
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
 function tagOf(id) {
   const m = S.models.get(id), first = m.default_precision, picked = m.precisions.find(p => p.id === S.picked[id] && p.available)?.id;
-  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(tag => m.precisions.some(p => p.id === tag && p.available)) ?? first) ?? (m.precisions.find(p => p.available) ?? m.precisions[0]).id;
+  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(tag => m.precisions.some(p => p.id === tag && p.available && !p.device)) ?? first) ?? (m.precisions.find(p => p.available) ?? m.precisions[0]).id;
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
 const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
@@ -81,17 +81,19 @@ const ready = id => has(id, tagOf(id));
 const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => S.models.get(id).precisions.find(p => p.id === tagOf(id));
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
+// Where the server runs this precision by itself: a precision that only the processor can run has its own device.
+const placeOf = (m, p) => p.device ?? m.device;
 // Why this precision may not work here, or "". The memory figures are estimates, so a near miss passes.
 function short(m, p) {
   const c = S.computer, key = `${m.id}:${p.id}`;
   if (!c) return "";
   const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
-  const card = (c.devices?.find(d => d.id === m.device) ?? (m.device === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
+  const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
   if (have && need > have * 1.05 && !(card && c.offload)) return `Needs about ${gb(need)} of memory, and this ${card ? "graphics card" : "computer"} has ${gb(have)}.`;
   return bytes > c.disk_free_gb * 1e9 ? `The download needs ${gb(bytes / 1e9)} of disk space, and ${gb(c.disk_free_gb)} are free.` : "";
 }
 function advice(m) {
-  const p = precisionOf(m.id), why = short(m, p), other = why && usable(m).filter(x => !short(m, x)).sort((a, b) => (b.download_bytes ?? 0) - (a.download_bytes ?? 0))[0];
+  const p = precisionOf(m.id), why = short(m, p), other = why && usable(m).filter(x => placeOf(m, x) === placeOf(m, p) && !short(m, x)).sort((a, b) => (b.download_bytes ?? 0) - (a.download_bytes ?? 0))[0];
   return other ? `${why} ${other.id} should fit.` : why;
 }
 const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
@@ -195,8 +197,8 @@ async function pull(key, cancel) {
   }
   drawPulls();
 }
-async function unload(key) {
-  const {busy} = await (await api("/v1/models/unload", {body: {model: key}})).json();
+async function unload(key, device) {
+  const {busy} = await (await api("/v1/models/unload", {body: {model: key, ...device && {device}}})).json();
   if (busy.length) throw {message: "This model is still working.", hint: "Stop it or wait, then try again."};
 }
 async function remove(key) {
@@ -577,7 +579,10 @@ async function speak(text = $("#text").value.trim()) {
   if (take.done) { drawTake(take); if (S.on === take.id) drawPlayer(); }
   drawDock();
 }
-const isCold = job => api("/v1/models/loaded").then(r => r.json()).then(({data}) => { job.cold = !data.some(x => x.id === job.take.key && x.device === S.models.get(job.take.model).device && x.state !== "loading"); }, () => {});
+const isCold = job => api("/v1/models/loaded").then(r => r.json()).then(({data}) => {
+  const {key, model} = job.take, m = S.models.get(model), place = placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
+  job.cold = !data.some(x => x.id === key && x.device === place && x.state !== "loading");
+}, () => {});
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
 // Any format the browser can play becomes the 16-bit mono sound that the models take.
 async function decode(file, rate) {
@@ -738,8 +743,16 @@ const MENU = {
     return `<div class="cmd"><div>${["Command", "API"].map(view => `<button type="button" data-view="${view}" aria-pressed="${view === S.view}">${view}</button>`).join("")}<button type="button" data-act="copy">Copy</button></div><pre tabindex="0">${esc(command(take, m))}</pre></div>`;
   },
   memory() {
-    const {models} = S.loaded;
-    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(x => `<p>${esc(S.models.get(x.id.split(":")[0])?.name ?? x.id)}<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small></p>`).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
+    const {models} = S.loaded, several = models.length > 1; // then each copy can be unloaded by itself
+    const row = x => {
+      const [id, precision] = x.id.split(":"), known = S.models.get(id)?.name;
+      const name = !known ? x.id : models.filter(other => other.id.split(":")[0] === id).length > 1 ? `${known} ${precision}` : known;
+      const held = `<small>${esc(deviceName(x.device))}, ${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small>`;
+      if (!several) return `<p>${esc(name)}${held}</p>`;
+      // A busy copy keeps its button, so that the keyboard does not land on another one. Pressing it says why not.
+      return `<p class="held"><span>${esc(name)}${held}</span><button type="button" class="chip" id="${esc(`u-${x.id} ${x.device}`)}" data-unload="${esc(x.id)}" data-device="${esc(x.device)}" aria-label="Unload ${esc(name)} on ${esc(deviceName(x.device))}"${x.state === "idle" ? "" : ' aria-disabled="true"'}>Unload</button></p>`;
+    };
+    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(row).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" id="unload-idle" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
   },
   settings() {
     const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames");
@@ -777,7 +790,7 @@ function markPlace(step) {
 function goTo(i) { const place = places[i]; if (place) { closeMenu("go"); place[2](); } }
 const ram = models => models.reduce((sum, m) => sum + (m.ram_gb ?? 0), 0) * 1e9;
 const opener = kind => $(`[data-menu="${kind}"]`);
-function openMenu(kind) {
+function openMenu(kind, again) { // `again`: a redraw, which leaves the keyboard to its caller
   S.menu = kind;
   menu.innerHTML = MENU[kind]();
   menu.className = kind;
@@ -792,7 +805,7 @@ function openMenu(kind) {
   menu.scrollTop = 0;
   $('[aria-pressed="true"]', menu)?.scrollIntoView({block: "nearest"});
   // On a touch screen, a focused field would open the keyboard over the menu.
-  if (kind === "go" || matchMedia("(pointer:fine)").matches) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
+  if (!again && (kind === "go" || matchMedia("(pointer:fine)").matches)) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
 }
 function closeMenu(focus) {
   if (!S.menu) return;
@@ -819,7 +832,7 @@ function modelRow(m) {
     : (part ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">Delete</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">${part ? "Resume" : "Download"}</button>`
     : `<span>${!p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
   const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
-  const warn = usable(m).length ? advice(m) : "", elsewhere = m.device === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
+  const warn = usable(m).length ? advice(m) : "", elsewhere = placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
   const loaded = placesOf(m);
   return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${usable(m).length ? runOn(m, "Run on: ") : ""}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }
@@ -861,7 +874,11 @@ function drawTabs() {
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
   $("#memory b").textContent = used ? size(used) : models.some(m => m.state === "loading") ? "Loading" : models.length ? "In use" : "0 MB";
-  if (S.menu === "memory") openMenu("memory");
+  if (S.menu !== "memory") return;
+  // The keyboard stays on its button. When that one is gone it goes to the menu itself, so that Enter unloads nothing.
+  const on = menu.contains(document.activeElement) && (document.activeElement.id || "menu");
+  openMenu("memory", true);
+  if (on) (document.getElementById(on) ?? menu).focus({preventScroll: true});
 }
 function theme(flip) {
   const dark = matchMedia("(prefers-color-scheme:dark)").matches, own = store.get("theme"), now = own || (dark ? "dark" : "light"), next = flip ? now === "dark" ? "light" : "dark" : now;
@@ -992,6 +1009,7 @@ document.addEventListener("click", async event => {
   else if (d.act === "pull-go") { S.problem = null; S.after = keyOf(S.model); if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate); pull(S.after); }
   else if (d.copy) pickVoice(d.copy, S.manifests[S.model]);
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
+  else if (d.unload) unload(d.unload, d.device).catch(error => note(error.message));
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
   else if (d.place) goTo(d.place);

@@ -452,6 +452,9 @@ if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windo
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
     [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
 fi
+# LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Last: written against the rest.
+patches+=(edge_ltx_keyframe_two_pass.patch)
+[[ $gpu == cuda && " ${patches[*]} " == *" edge_ltx_fused_dit.patch "* ]] && patches+=(edge_ltx_fused_keyframes.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"
@@ -460,6 +463,12 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
     git -C "$source_dir/third_party/ggml" apply --check "$tools/$patch"
     git -C "$source_dir/third_party/ggml" apply "$tools/$patch"
 done
+# The distilled LTX-2.5 recipe (8 ancestral steps, then 3 at full size). The CUDA build applies it above, on top of its own
+# patches; here the same patch applies with less context. CUDA's two-pass patch is left out, so the fused denoiser refuses
+# these requests on ROCm and edge-dit.cpp's runs them.
+if [[ $gpu == cpu || $gpu == rocm ]]; then
+    git -C "$source_dir" apply -C1 "$tools/edge_ltx_distilled.patch"
+fi
 if [[ $gpu == metal || $gpu == ios ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"

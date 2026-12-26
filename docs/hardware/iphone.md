@@ -41,7 +41,7 @@ iOS limits how much memory one app may use, below the iPhone's total memory. A m
 |---|---|
 | `MULTIMODAL_APPLE_ID` | Apple ID email, so multimodal asks only for the password |
 | `MULTIMODAL_IPHONE_SIGN=never` | Never sign or install. Use this when you install the runner app yourself |
-| `MULTIMODAL_IPHONE_APP` | Path to your own `MultimodalRunner.ipa`, with `MultimodalRunner.json` beside it |
+| `MULTIMODAL_IPHONE_APP` | Path to your own runner `.ipa`, with the `.json` of the same name beside it |
 | `MULTIMODAL_GO_IOS`, `MULTIMODAL_PLUMESIGN` | Paths to your own go-ios and plumesign executables |
 | `MULTIMODAL_IPHONE_TOOLS=go-ios` | On macOS, use go-ios instead of Xcode |
 
@@ -50,7 +50,7 @@ iOS limits how much memory one app may use, below the iPhone's total memory. A m
 The CLI downloads the release runner app on first use. For a custom app, follow [Build from source](../build.md#iphone), then set `MULTIMODAL_IPHONE_APP` to the resulting IPA.
 
 ```sh
-export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
+export MULTIMODAL_IPHONE_APP="$PWD/dist/multimodal-local-ios-arm64.ipa"
 ```
 
 ## Benchmark app without the CLI
