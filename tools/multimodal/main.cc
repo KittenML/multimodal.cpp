@@ -490,6 +490,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   check_architecture(*model, precision, device, id);
+  if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
