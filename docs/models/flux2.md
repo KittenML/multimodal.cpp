@@ -2,7 +2,7 @@
 
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image and editing with several reference images.
 
-It is offered on x86-64 Linux (NVIDIA, AMD or CPU); Arm, macOS, Windows and Android are not verified.
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU) and on Windows on the CPU; Arm, macOS and Android are not verified.
 
 ## Run it
 
@@ -15,7 +15,7 @@ multimodal serve
 
 The HTTP examples use `jq` to extract PNGs.
 
-On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory (`f32` about 20 GiB, the quantized precisions 7 to 10 GiB; measured at 512x512).
+On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory (`f32` about 20 GiB, the quantized precisions 7 to 10 GiB; measured at 512x512). On a Windows CPU a 512x512 picture peaked at about 25 GiB with BF16 or `f16`, 39 GiB with `f32`, about 20 GiB with `fp8` or `nvfp4`, and 12 to 18 GiB with the other quantized precisions (the server's peak working set, which counts the model files' mapped pages).
 
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024 on NVIDIA and 16.4 GiB on AMD, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB on NVIDIA, for about 0.4 s more per image on an L4, and about 11.3 GiB on a Radeon RX 7900 XTX, for about 0.1 s more.
 
@@ -61,15 +61,17 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `max_sequence_length` | prompt tokens, 1 to 4096 | 512 |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 
+`-n 4` (or `"n": 4` over HTTP) makes up to ten pictures of one prompt, each with the next seed.
+
 Server config `options`: `device`, `threads`, `stream_text` (keep the text encoder in host memory and stream it layer by layer, saving about 6 GB of device memory), `pin_text_weights` (GPU only, with `stream_text`), `text_device`, `text_float32`, `direct_vae_decode`, `direct_vae_encode`, `float16_sums` (CUDA, on by default: with `fused_kernels` off or `f32` weights, denoiser attention adds short sums on F16 tensor cores; `false` uses ggml's stock kernels), `fused_kernels` (CUDA, on by default: the image transformer (except with `f32` weights), text encoder and VAE run fused kernels with 16-bit activations; `false` runs the plain ggml operations) and `text_layers` (three layers whose outputs condition the image, `[9,18,27]`).
 
 The same seed gives a different picture than diffusers or stable-diffusion.cpp: the initial noise comes from another generator. The text to image example above (1024x1024, seed 42) writes "HELLLO", with one L too many; the publisher's pipeline writes the same when it is given the same initial noise, and seeds 1, 2 and 5 spell it right.
 
 ## Precision
 
-Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default.
+Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default. Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
 
-| `--precision` | On an NVIDIA L4 |
+| Precision | On an NVIDIA L4 |
 | --- | --- |
 | `bf16`, `f16` | About the publisher's pictures. |
 | `f32` | Needs more than a 24 GB card unless the text encoder is streamed, which the catalog does; several times slower. |
@@ -80,7 +82,7 @@ Every precision changes the image transformer only; the text encoder and VAE sta
 | `q4_k`, `q4_1`, `q4_0`, `q3_k` | Pictures change visibly. |
 | `q2_k` | Broken: distorted faces and misspelt text. |
 
-Every precision also runs on AMD gfx1100 cards such as the Radeon RX 7900 XTX and on x86-64 Linux CPUs. There `fp8` and `nvfp4` are unpacked to BF16 in memory, so they save neither memory nor time over `bf16`. On the 7900 XTX a repeated 1024x1024 picture takes 2.7 to 3.5 s (`q6_k`, `q2_k` and `f32` about 5.7 s; `f32` streams the text encoder there and peaks at about 18 GiB); on a CPU a 512x512 picture takes from under a minute to 4 minutes, by precision and processor.
+Every precision also runs on AMD gfx1100 cards such as the Radeon RX 7900 XTX and on x86-64 Linux CPUs. There `fp8` and `nvfp4` are unpacked to BF16 in memory, so they save neither memory nor time over `bf16`. On the 7900 XTX a repeated 1024x1024 picture takes 2.7 to 3.5 s (`q6_k`, `q2_k` and `f32` about 5.7 s; `f32` streams the text encoder there and peaks at about 18 GiB); on a CPU a 512x512 picture takes from under a minute to 4 minutes, by precision and processor. Windows CPUs run every precision too. On a 4-core Xeon 8573C the first 512x512 picture, load included, took 1.2 to 1.5 minutes with `bf16`, `fp8`, `nvfp4` and the K-quantized precisions, about 2 to 2.5 minutes with `f32`, `f16` and `q8_0`, and 2.5 to 4 minutes with `q4_0`, `q4_1`, `q5_0` and `q5_1`.
 
 ## Benchmarks
 

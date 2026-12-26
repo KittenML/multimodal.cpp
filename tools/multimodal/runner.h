@@ -127,6 +127,10 @@ ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds t
 int run_tool_interactive(const std::vector<std::string>& args, const std::string& input,
                          const std::map<std::string, std::string>& environment = {});
 
+// How long a runner works on one request before it gives up (each image of several has its own), and so how long the
+// commands wait for it. Four hours: one video on a CPU takes more than one. MULTIMODAL_REQUEST_TIMEOUT, in seconds,
+// sets another limit.
+std::chrono::seconds request_timeout();
 RunnerHandle start_runner(const std::string& runner, const std::filesystem::path& config,
                           const RunOptions& options);
 bool runner_alive(const RunnerHandle& runner);
