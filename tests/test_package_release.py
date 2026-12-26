@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
 import check_windows_dlls
 from package_runtime import prepare_runtimes
-from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, package, package_models,
-                             prune_catalog)
+from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, ios_runners, needs_espeak, only_runners, package,
+                             package_models, prune_catalog)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
@@ -181,15 +181,14 @@ assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
-# Ternary KittenTTS 2 runs only on x86-64 Linux; a precision limited to other platforms, and a model that a platform's
+# Ternary KittenTTS 2 needs an x86-64 machine; a precision limited to other platforms, and a model that a platform's
 # recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
                   ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
     assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
 assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
-mac = (platforms["macos-arm64-metal"], platforms["macos-arm64-cpu"])
-iphone = [(name, mac[0].get(name, mac[1].get(name)), "metal" if name in mac[0] else "cpu") for name in {**mac[0], **mac[1]}]
+iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
 # Every model the CLI runs from a package can be asked for by name there (test_package_models.py lists the gaps).
 for key in platforms:
@@ -203,6 +202,23 @@ for key, profile in platforms.items():
         assert "../../" not in json.dumps(recipe), (key, name, "borrows an SDK that only another runner's build makes")
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
+
+# The iPhone app takes --only too, by engine or by model, and a smaller app is named for its runners.
+assert {"whisper", "kokoro", "sano", "mithi"} <= {name for name, _, _ in iphone} and len(iphone) == len({n for n, _, _ in iphone})
+for only in ("whisper, kokoro", "whisper-turbo:q4_k,kokoro"):
+    picked = only_runners(iphone, only, "ios-arm64-metal")
+    assert archive_basename("v1", "ios-arm64", picked, False, only) == "multimodal-v1-ios-arm64-kokoro+whisper", only
+assert archive_basename("v1", "ios-arm64", iphone, False, None) == "multimodal-v1-ios-arm64"
+ios = dict(platform="ios-arm64", backend="metal", version="v1", only="nope", kitten=False, runners=None, assemble=None,
+           export_runners=None, glibc_floor=None, vck_sdk=None, vck_only=False)
+for wrong, message in ((dict(backend="cpu"), "ios-arm64 is built for Metal"),
+                       (dict(only=None, runners="whisper"), "ios-arm64 is built as one app")):
+    try:
+        package(Namespace(**ios | wrong))
+    except ValueError as error:
+        assert str(error).startswith(message), error
+    else:
+        raise AssertionError(f"ios-arm64 accepted {wrong}")
 
 # Runner parts of a smaller package would take a full export's name, and assembling takes no choice.
 for option in ("assemble", "export_runners"):
