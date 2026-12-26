@@ -59,7 +59,8 @@
       }
     },
     "bf16": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-bf16.gguf"],
       "memory_gb": 0,

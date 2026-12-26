@@ -55,7 +55,8 @@
       }
     },
     "bf16": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-bf16.gguf"],
       "memory_gb": 0,
