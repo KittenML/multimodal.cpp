@@ -30,7 +30,11 @@ public:
                 if (now() < due_) continue;
                 fprintf(stderr, "LTX fused denoiser: another program keeps the GPU busy and its memory full, so this step "
                                 "does not finish. This process ends now.\n");
+#ifdef _WIN32
+                TerminateProcess(GetCurrentProcess(), code);  // _exit would first call the driver's DLL, which can wait too
+#else
                 _exit(code);
+#endif
             }
         }).detach();
     }
@@ -120,6 +124,10 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                         for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = p[k][e];
                     c.v_mark[i] = t == 0;
                 }
+        if (q->positions)  // the caller's, stored per axis here
+            for (int i = 0; i < c.tv; ++i)
+                for (int k = 0; k < 3; ++k)
+                    for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = q->positions[(i * 3 + k) * 2 + e];
         auto sec = [](int i) { return std::max(0.f, (float)(i * 4 - 3)) * 160.f / 16000.f; };
         for (int i = 0; i < c.ta; ++i) {
             c.a_pos.push_back(sec(i));

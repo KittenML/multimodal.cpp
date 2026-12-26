@@ -1,4 +1,5 @@
 #include "cli_options.h"
+#include "download.h"
 #include "iphone.h"
 #include "runner.h"
 
@@ -567,15 +568,37 @@ CliOptions parse_cli(int argc, char** argv) {
     } else if (run) options.more.push_back(std::move(arg));
     else usage("unexpected argument '" + arg + "'");
   }
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(__ANDROID__)
   if (listen && !options.help)
-    throw CliError(1, "the microphone is not supported on Windows or Android yet", "transcribe a recording with: multimodal run <model> <file>");
+    throw CliError(1, "the microphone is not supported on Android yet", "transcribe a recording with: multimodal run <model> <file>");
 #endif
   if ((model_command || stop) && options.model.empty() && !options.help && !options.list_mics) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
   if (options.quiet) options.verbose = false;
   return options;
 }
+
+namespace {
+
+std::optional<bool> architecture_fits(const Precision& precision, const Device& device);
+
+// Whether the GPU is known to be too old for every version of the model that this package has for GPUs.
+bool gpu_too_old(const Model& model, const std::string& backend) {
+  const Device device{backend, device_name(backend), backend + ":0", 0};
+  return std::none_of(model.precisions.begin(), model.precisions.end(), [&](const auto& entry) {
+    return contains(entry.second.backends, backend) && architecture_fits(entry.second, device) != false;
+  });
+}
+
+// Whether the model fits this computer's main memory on the CPU. Without an estimate, the size of its files counts.
+bool fits_main_memory(const Precision& precision) {
+  static const double ram = static_cast<double>(total_ram()) / (1 << 30);
+  double need = memory_gb(precision, "cpu");
+  if (need <= 0) need = static_cast<double>(download_size(precision.files)) / (1 << 30);
+  return need > 0 && need <= ram;
+}
+
+}  // namespace
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
   const std::string build = build_backend();
@@ -603,6 +626,18 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
+    // The CPU takes what this GPU cannot run, a precision that has no version for it or a model that it is too old for, if
+    // main memory holds it. The download checks the disk space.
+    if (model && result.backend != "cpu") {
+      const auto asked = model->precisions.find(tag.empty() ? default_precision(*model, "cpu") : std::string(tag));
+      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu")) {
+        const bool missing = !tag.empty() && !contains(asked->second.backends, build);
+        if ((missing || gpu_too_old(*model, build)) && fits_main_memory(asked->second)) {
+          result.backend = "cpu";
+          result.cpu_reason = missing ? "it has no " + device_name(build) + " version" : "this GPU cannot run it";
+        }
+      }
+    }
   } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
     result.backend = requested.substr(0, colon);
     if (result.backend == "cuda" || result.backend == "rocm") {

@@ -53,7 +53,7 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 9.0,
+          "memory_gb": 2.0,
           "memory_gb_source": "measured"
         },
         "metal": {
@@ -83,12 +83,13 @@
       }
     },
     "bf16": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Kokoro-82M-GGUF/kokoro-82m-bf16.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-bf16.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -97,7 +98,7 @@
         "dtype": "bf16",
         "quant": "none",
         "default_voice": "af_heart",
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
+        "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
@@ -107,12 +108,13 @@
       }
     },
     "f16": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Kokoro-82M-GGUF/kokoro-82m-f16.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-f16.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -121,7 +123,7 @@
         "dtype": "fp16",
         "quant": "none",
         "default_voice": "af_heart",
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
+        "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
@@ -131,12 +133,13 @@
       }
     },
     "q4_k": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -145,7 +148,7 @@
         "dtype": "q4_k",
         "quant": "q4_k",
         "default_voice": "af_heart",
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
+        "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
@@ -155,12 +158,13 @@
       }
     },
     "f32-multilingual": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
       "default_on": [],
       "files": ["Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf"],
       "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf"],
       "memory_gb": 0.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 9.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kokoro",
         "backend": "multimodal",
@@ -169,7 +173,7 @@
         "dtype": "fp32",
         "quant": "none",
         "default_voice": "af_heart",
-        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
+        "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}

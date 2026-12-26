@@ -190,6 +190,7 @@ ggml_tensor* qwen_image_21_bf16_transformer(ggml_context* context,
 // quantized weights take 8-bit inputs only and end the process when asked for more. So where the device does not run the
 // matmul as asked, quantized weights get what it does run: GGML's own choice, or with half_inputs FP16 inputs (its ROCm
 // kernels, tools/flux_q8f16_ggml.patch). Throws if it runs neither.
+// With half_inputs (ROCm) an FP16 weight also takes FP16 inputs with FP32 sums, which its WMMA kernel runs.
 void qwen_image_21_matmul_precision(ggml_tensor* matmul, bool float_inputs, bool half_inputs,
                                     const std::function<bool(const ggml_tensor*)>& runs);
 

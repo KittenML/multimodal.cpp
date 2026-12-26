@@ -779,10 +779,9 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     mp2.n_threads = p.n_threads_batch;
     c->encoder_threads = mp2.n_threads;
     mp2.flash_attn_type = (llama_flash_attn_type) p.flash_attn;
-    // The actual one-second kasr_transcribe warmup below still executes. With the
-    // demand-sized option the encoder reserves its initial workspace for that
-    // real input rather than the maximum synthetic warmup shape.
-    mp2.warmup = p.warmup != 0 && !c->demand_encoder;
+    // The encoder reserves its workspace for the longest window at load, also without the warm-up decode below: it
+    // takes tens of milliseconds. With the demand-sized option it reserves for each real input instead.
+    mp2.warmup = !c->demand_encoder;
     mp2.kitten_conv_group_chunks = c->conv_group_chunks;
     if (profile) {
         mp2.cb_eval = profile_cb;

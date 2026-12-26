@@ -12,16 +12,16 @@ Start [`multimodal serve`](../server.md) for the HTTP examples. The examples use
 
 ### Text to image
 
-Generate a PNG from a text prompt.
+Generate a PNG from a text prompt. The examples generate at 512x384: the model needs a large canvas, and at 256x256 or below (with `min_generation_area` lowered to allow it) the picture is noise, as with the publisher's own pipeline.
 
 ```sh
-multimodal run minimax-h3-image 'An orange bicycle parked against a teal wall' --size 128x128 --set min_generation_area=16384 --seed 417 -o bicycle.png
+multimodal run minimax-h3-image 'An orange bicycle parked against a teal wall' --size 512x384 --set min_generation_area=196608 --seed 417 -o bicycle.png
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"minimax-h3-image","prompt":"An orange bicycle parked against a teal wall","width":128,"height":128,"min_generation_area":16384,"seed":417}' \
+  -d '{"model":"minimax-h3-image","prompt":"An orange bicycle parked against a teal wall","width":512,"height":384,"min_generation_area":196608,"seed":417}' \
   | jq -er .image_b64 | base64 -d > bicycle.png
 ```
 
@@ -30,12 +30,12 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 On CUDA, use a PNG or JPEG and describe the edit.
 
 ```sh
-multimodal run minimax-h3-image 'Paint the bicycle yellow' --size 128x128 --set min_generation_area=16384 --seed 417 --in image=bicycle.png -o edited.png
+multimodal run minimax-h3-image 'Paint the bicycle yellow' --size 512x384 --set min_generation_area=196608 --seed 417 --in image=bicycle.png -o edited.png
 ```
 
 ```bash
 jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') \
-  '{"model":"minimax-h3-image","prompt":"Paint the bicycle yellow","width":128,"height":128,"min_generation_area":16384,"seed":417,"image":$ref1}' \
+  '{"model":"minimax-h3-image","prompt":"Paint the bicycle yellow","width":512,"height":384,"min_generation_area":196608,"seed":417,"image":$ref1}' \
   | curl -fsS http://127.0.0.1:8000/v1/images/edits \
   -H 'Content-Type: application/json' --data-binary @- \
   | jq -er .image_b64 | base64 -d > edited.png
@@ -46,12 +46,12 @@ jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') \
 On CUDA, pass two PNGs in the order your prompt refers to them. Save the second image as `reference.png`.
 
 ```sh
-multimodal run minimax-h3-image 'Apply the color palette in the second image to the first' --size 128x128 --set min_generation_area=16384 --seed 417 --in image=bicycle.png --in image=reference.png -o palette.png
+multimodal run minimax-h3-image 'Apply the color palette in the second image to the first' --size 512x384 --set min_generation_area=196608 --seed 417 --in image=bicycle.png --in image=reference.png -o palette.png
 ```
 
 ```bash
 jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') --rawfile ref2 <(base64 < reference.png | tr -d '\n') \
-  '{"model":"minimax-h3-image","prompt":"Apply the color palette in the second image to the first","width":128,"height":128,"min_generation_area":16384,"seed":417,"image":[$ref1,$ref2]}' \
+  '{"model":"minimax-h3-image","prompt":"Apply the color palette in the second image to the first","width":512,"height":384,"min_generation_area":196608,"seed":417,"image":[$ref1,$ref2]}' \
   | curl -fsS http://127.0.0.1:8000/v1/images/edits \
   -H 'Content-Type: application/json' --data-binary @- \
   | jq -er .image_b64 | base64 -d > palette.png

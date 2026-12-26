@@ -25,8 +25,14 @@ class Model {
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;
 
+  // The front end of a recording (fbank.h). Thread safe.
+  std::vector<float> features(const std::vector<float>& pcm, bool subtract_mean = true);
+
   // feats holds frames x kMels values, row major. Thread safe without a backend; with one, call from one thread.
-  std::vector<float> embed(const std::vector<float>& feats);
+  // With a backend, count recordings of the same length can follow one another in feats and run as one graph; the
+  // result then holds their embeddings in order.
+  std::vector<float> embed(const std::vector<float>& feats, int count = 1);
+  bool batches() const;
 
  private:
   struct Net;

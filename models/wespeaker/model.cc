@@ -188,6 +188,7 @@ struct Model::Net {
   ggml_backend_buffer_t weights_buffer = nullptr;
   ggml_gallocr_t allocator = nullptr;
   ggml_tensor *head_w = nullptr, *head_b = nullptr;
+  std::unique_ptr<vc::platform::ThreadPool> front;  // ROCm only: threads for the front end of a long recording
 
   ~Net() {
     if (allocator) ggml_gallocr_free(allocator);
@@ -351,23 +352,34 @@ struct Model::Net {
     pool = std::make_unique<vc::platform::ThreadPool>(options);
   }
 
-  void prepare_ggml() {
+  void prepare_ggml(int threads) {
+    // ggml's HIP backend has no BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa is wider.
+    const bool hip = !std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend))),
+                                  "ROCm");
+    const ggml_type held = hip && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
+    if (hip) {
+      // On one core the front end of 30 s of audio is as long as a sixth of the graph on a Radeon; four share it.
+      vc::platform::PoolOptions options;
+      options.n_threads = std::min(threads, 4);
+      options.pin_caller = false;
+      front = std::make_unique<vc::platform::ThreadPool>(options);
+    }
     weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
     std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
     each_layer([&](Layer& l) {
-      l.w = ggml_new_tensor_4d(weights_context, type, l.k, l.k, l.in, l.out);
+      l.w = ggml_new_tensor_4d(weights_context, held, l.k, l.k, l.in, l.out);
       l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
       values.emplace_back(l.w, &l.weights);
       values.emplace_back(l.b, &l.bias);
     });
-    head_w = ggml_new_tensor_2d(weights_context, type, kStatistics, kEmbedding);
+    head_w = ggml_new_tensor_2d(weights_context, held, kStatistics, kEmbedding);
     head_b = ggml_new_tensor_1d(weights_context, GGML_TYPE_F32, kEmbedding);
     values.emplace_back(head_w, &head);
     values.emplace_back(head_b, &head_bias);
     weights_buffer = ggml_backend_alloc_ctx_tensors(weights_context, backend);
     if (!weights_buffer) throw std::bad_alloc();
     ggml_backend_buffer_set_usage(weights_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    if (type == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
+    if (held == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
       ggml_tensor* map = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 8, 8, 1, 1);
       if (!ggml_backend_supports_op(backend, ggml_conv_2d_direct(weights_context, stem.w, map, 1, 1, 1, 1, 1, 1))) {
         fail("this ggml backend has no BF16 convolution");
@@ -461,7 +473,7 @@ struct Model::Net {
     return out;
   }
 
-  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames) {
+  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames, int count) {
     const std::lock_guard lock(graph_mutex);
     constexpr size_t kNodes = 512;
     static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
@@ -470,14 +482,15 @@ struct Model::Net {
                                                                    ggml_free);
     ggml_context* c = context.get();
 
-    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, 1);
+    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, count);
     ggml_set_input(input);
     const auto apply = [&](const Layer& l, ggml_tensor* x) {
       const int pad = l.k / 2;
       ggml_tensor* y = ggml_conv_2d_direct(c, l.w, x, l.stride, l.stride, pad, pad, 1, 1);
       // F32 packs multiply in F32, as the publisher computes: CUDA otherwise multiplies in FP16. Read by
       // tools/ggml_cuda_conv2d_f32.patch, which the CUDA packages apply; it also adds the convolution for BF16 packs.
-      // shortcut: a ggml built without the patch ignores this and runs FP16 (same EER, cosine 0.999998).
+      // shortcut: a ggml built without the patch, and the ROCm backend, ignore this and run FP16 (same EER, cosine
+      // 0.999998).
       y->op_params[7] = GGML_PREC_F32;
       return ggml_add(c, y, l.b);
     };
@@ -488,11 +501,11 @@ struct Model::Net {
       x = ggml_relu(c, ggml_add(c, apply(block.second, middle), residual));
     }
     const int64_t time = x->ne[0], values = x->ne[1] * x->ne[2];
-    ggml_tensor* rows = ggml_reshape_2d(c, x, time, values);  // channel major, as the publisher flattens
+    ggml_tensor* rows = ggml_reshape_3d(c, x, time, values, count);  // channel major, as the publisher flattens
     ggml_tensor* mean = ggml_mean(c, rows);
     ggml_tensor* spread = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, rows, mean)));
     spread = ggml_sqrt(c, ggml_scale_bias(c, spread, 1.0f / static_cast<float>(time - 1), 1e-7f));
-    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, 1);
+    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, count);
     ggml_tensor* out = ggml_add(c, ggml_mul_mat(c, head_w, statistics), head_b);
     ggml_set_output(out);
 
@@ -504,17 +517,20 @@ struct Model::Net {
       allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
       throw std::runtime_error("cannot allocate the WeSpeaker graph");
     }
-    std::vector<float> mels(static_cast<size_t>(frames) * kMels);
-    for (int m = 0; m < kMels; ++m) {
-      for (int t = 0; t < frames; ++t) {
-        mels[static_cast<size_t>(m) * frames + t] = feats[static_cast<size_t>(t) * kMels + m];
+    std::vector<float> mels(static_cast<size_t>(frames) * kMels * count);
+    for (int w = 0; w < count; ++w) {
+      const size_t first = static_cast<size_t>(w) * frames * kMels;
+      for (int m = 0; m < kMels; ++m) {
+        for (int t = 0; t < frames; ++t) {
+          mels[first + static_cast<size_t>(m) * frames + t] = feats[first + static_cast<size_t>(t) * kMels + m];
+        }
       }
     }
     ggml_backend_tensor_set(input, mels.data(), 0, ggml_nbytes(input));
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("WeSpeaker graph compute failed");
     }
-    std::vector<float> result(kEmbedding);
+    std::vector<float> result(static_cast<size_t>(kEmbedding) * count);
     ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
     return result;
   }
@@ -524,7 +540,7 @@ Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int thre
   net_->backend = backend;  // owned from here on
   net_->read(pack);
   if (backend) {
-    net_->prepare_ggml();
+    net_->prepare_ggml(threads);
   } else {
     net_->kernels = cpu_kernels(net_->type == GGML_TYPE_BF16);
     if (!net_->kernels) throw std::runtime_error("WeSpeaker has no CPU kernel for this processor");
@@ -534,10 +550,22 @@ Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int thre
 
 Model::~Model() = default;
 
-std::vector<float> Model::embed(const std::vector<float>& feats) {
-  const int frames = static_cast<int>(feats.size() / kMels);
-  if (frames < kMinFrames || feats.size() % kMels) throw std::invalid_argument("WeSpeaker needs at least 9 frames");
-  return net_->backend ? net_->embed_ggml(feats, frames) : net_->embed_cpu(feats, frames);
+std::vector<float> Model::features(const std::vector<float>& pcm, bool subtract_mean) {
+  if (!net_->front) return fbank(pcm, nullptr, subtract_mean);
+  const vc::platform::ThreadPool::RequestScope scope(*net_->front);
+  return fbank(pcm, net_->front.get(), subtract_mean);
+}
+
+// Batched graphs were measured on CUDA alone: on ROCm, which has a front-end pool, recordings go one at a time.
+bool Model::batches() const { return net_->backend != nullptr && !net_->front; }
+
+std::vector<float> Model::embed(const std::vector<float>& feats, int count) {
+  if (count < 1 || (count > 1 && !net_->backend)) throw std::invalid_argument("WeSpeaker batches need a ggml backend");
+  const int frames = static_cast<int>(feats.size() / kMels / count);
+  if (frames < kMinFrames || feats.size() % (static_cast<size_t>(kMels) * count)) {
+    throw std::invalid_argument("WeSpeaker needs at least 9 frames");
+  }
+  return net_->backend ? net_->embed_ggml(feats, frames, count) : net_->embed_cpu(feats, frames);
 }
 
 }  // namespace mm_wespeaker

@@ -35,7 +35,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
+| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
@@ -59,6 +59,8 @@ Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's n
 ## What you see
 
 Stage timings go to standard error. Progress displays appear in a terminal. The output path or transcript goes to standard output.
+
+A request stops after four hours, or for a recording after its own length if that is longer. To set another limit, give `MULTIMODAL_REQUEST_TIMEOUT` in seconds to `run` or `serve`.
 
 ```sh
 multimodal run kokoro "Hello" -o hello.wav
@@ -137,7 +139,7 @@ The words are still the speech model's. The [diarization model](models/nemotron-
 
 ## Your microphone
 
-`multimodal listen` writes down what you say as you speak. It works on Linux and macOS; on Windows and Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+`multimodal listen` writes down what you say as you speak. It works on Linux, macOS and Windows; on Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
 
 ```sh
 multimodal listen whisper-turbo
@@ -146,7 +148,7 @@ multimodal listen whisper-turbo --language de > notes.txt
 
 Each pause ends a line. In a terminal, models that write as you speak also show the words while you say them. With a redirect, the file gets the finished lines.
 
-The default microphone is used. `multimodal listen --list-mics` lists the others, and `--mic NAME` chooses one. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone.
+The default microphone is used. `multimodal listen --list-mics` lists the microphones, and `--mic` takes a name from that list; on macOS and Windows it also takes the number in front of the name. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone. If Windows does not open it, turn on microphone access, also for desktop apps, in Settings under Privacy & security, Microphone.
 
 `--set`, `--language` and `--device` work as with `run`. `--set vad=false` does not split at pauses and writes the text in long parts. `--json` prints every event of the [live transcription](server.md#websocket-speech-and-live-transcription) as a line of JSON, with the start and end of each turn.
 
@@ -170,6 +172,12 @@ multimodal run whisper-turbo talks/*.mp3 -o subtitles/.srt
 In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`.
 
 Without `-o`, the texts go to standard output, each under a line with the name of its file. With `--json`, each recording is one line with its name in `input`. A recording that fails does not stop the others. The last line on standard error names it, and the exit code is that of the first failure.
+
+The recordings can also come from a list, in the two forms that the publishers' tools read. A `.scp` file, as Kaldi and WeSpeaker write it, has a name and a file on each line. A `.json` or `.jsonl` file, a NeMo manifest, has one JSON object on each line with `audio_filepath`, and optionally `uniq_id` for the name and `offset` and `duration` in seconds for a part of the file (a part needs ffmpeg). Each result takes its recording's name (`name` in `--json`), with `_` for a character that a file name cannot have. A part's times are those of the whole file, as NeMo's diarizer gives them. A relative path is looked for from the current folder, then beside the list. A missing file stops the run before it starts, and a Kaldi command in place of a file is not run.
+
+```sh
+multimodal run nemotron-3-diarization meetings.jsonl -o results/.srt
+```
 
 ## Errors and exit codes
 
@@ -239,7 +247,7 @@ multimodal list
 
 `list` shows cached models. `list --all` shows the full catalog. `show` lists precisions, supported devices, input roles, output formats and parameters. `run` downloads any missing model files. Use `pull` to download ahead of time. `run` of a downloaded model does not wait for other downloads. Downloads are resumable and checked with SHA-256. If a model needs local preparation, `pull` prints the preparation command. Set `HF_ENDPOINT` to use a Hugging Face mirror.
 
-Remove a cached precision with `rm`. Files shared with other pulled models or precisions stay in the cache.
+Remove a cached precision with `rm`. Files shared with other pulled models or precisions stay in the cache, and so do files that a stopped download of another one has.
 
 ```sh
 multimodal rm kokoro:f32
