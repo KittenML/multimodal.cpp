@@ -1336,6 +1336,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_mel_lanes.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_token_limit.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_f16_activations.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
