@@ -79,7 +79,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Audio guidance
 
-Use ROCm for audio guidance. CUDA audio guidance failed validation. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
+For `ltx-2.5`, use ROCm for audio guidance: its CUDA audio guidance failed validation. `ltx-2.5-distilled` takes audio too ([below](#fast-version-distilled)). Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --device rocm:0 --set audio_start_time=0.25 --in audio=beat.wav -o audio-guided.mp4
@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm and on x86-64 Linux CPUs, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm and on x86-64 Linux and Windows CPUs, makes clips with sound from text, a first frame, a last frame or both, or your own audio, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -123,9 +123,37 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > fast.mp4
 ```
 
-It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Last-frame guidance and audio guidance need `ltx-2.5`.
+It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64.
 
-On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor, and needs about 29 GB of free memory with `q8_0` and 52 GB with `bf16`. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+Guide the first and last frame as with `ltx-2.5`, with `day.png` and `night.png` from above:
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in image=day.png --in end_image=night.png -o fast-two-frames.mp4
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < night.png | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","image":$ref1,"end_image":$ref2}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
+```
+
+Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on a 48 GB NVIDIA card, a Radeon RX 7900 XTX and a server CPU. The Windows package has it too, but it has not been run on Windows, and it has not been tried on a 24 GB NVIDIA card.
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o fast-audio.mp4
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","audio_start_time":0.25,"audio_reference":$ref1}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > fast-audio.mp4
+```
+
+On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor. For full speed it needs about 29 GB of free memory with `q8_0` and 52 GB with `bf16`. On Windows with 8 cores of a server processor (Xeon, Sapphire Rapids) it takes 11 minutes with `q8_0` and 13 to 15 with `bf16`. `q8_0` also runs on a Windows PC with 16 GB of memory, because it reads its weights from the model file; with 4 of these cores the clip takes 32 minutes there. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 
@@ -175,7 +203,7 @@ On CUDA, `ltx-2.5:bf16` keeps its whole denoiser on the card with about 38 GB of
 
 On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. `q8_0` needs the whole denoiser and the clip to fit in free memory, about 21 GB at 768x448 and 49 frames. `bf16` does not (see below). Other `q8_0` and `bf16` requests run on edge-dit.cpp's denoiser, and the server log names the reason:
 
-- Requests with a last-frame image or with input audio.
+- Requests with input audio.
 - Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out, except with `bf16` on a card under 30 GiB (see below).
 - `bf16` on a card under 30 GiB without `--offload SIZE` (see below).
 - With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default, unless the card can hold every part (see below).
@@ -204,7 +232,7 @@ The largest clips that worked on the RTX 3060 12 GB were 121 frames at 768x448 a
 
 The two denoisers round differently, so the same request and seed can give a slightly different clip on the other one. When another program holds memory, or when a clip is close to the limit, the choice can change from one request to the next. Set `ED_LTX_FUSED_DIT=0` in the server's environment to always use edge-dit.cpp's denoiser.
 
-On Radeon RX 7000 and RX 9000 cards, `ltx-2.5:q8_0` and `ltx-2.5:q4_k` run on our own kernels too, also under WSL2. They do not need room for the whole denoiser: the server keeps as many blocks as fit on the card and reads the others from the model file in every step. The first two kinds of request in the list above run on edge-dit.cpp's denoiser here as well, and so do `bf16` and all other AMD cards. If you set `--offload SIZE` and our denoiser runs, it stays within that size. To turn our denoiser off, set `ED_LTX_FUSED_DIT=0`. That is supported, but not the optimal path: on an RX 7900 XTX with `q8_0`, a clip of 49 frames at 768x448 then takes 74 s instead of 50 s.
+On Radeon RX 7000 and RX 9000 cards, `ltx-2.5:q8_0` and `ltx-2.5:q4_k` run on our own kernels too, also under WSL2. They do not need room for the whole denoiser: the server keeps as many blocks as fit on the card and reads the others from the model file in every step. Requests with a last-frame image or with input audio run on edge-dit.cpp's denoiser here, as do the `--offload` requests in the list above, `bf16` and all other AMD cards. If you set `--offload SIZE` and our denoiser runs, it stays within that size. To turn our denoiser off, set `ED_LTX_FUSED_DIT=0`. That is supported, but not the optimal path: on an RX 7900 XTX with `q8_0`, a clip of 49 frames at 768x448 then takes 74 s instead of 50 s.
 
 On NVIDIA cards on Windows and under WSL2, `multimodal serve` and `multimodal run` use our denoiser with `q8_0`. If a clip does not fit beside a program that keeps the card busy, it is made on edge-dit.cpp's denoiser. If such a program starts during a clip, a step can get stuck: then the runner is restarted, the clip is made again on edge-dit.cpp's denoiser with the same seed, and a warning says so. That is supported, but not the optimal path: on an RTX 4090 under WSL2 with `q8_0`, such a clip of 49 frames at 768x448 took 79 s instead of about 46 s. Native Windows follows the same rules, but a stuck step has only been tried under WSL2. A `multimodal-server` that you start yourself is not restarted by anything, so there our denoiser is off by default. It is also off with `q4_k` and `bf16`, which were not tested there beside other programs. `ED_LTX_FUSED_DIT=1` turns it on, but in a server that you start yourself a stuck step then lasts as long as the other program runs. Our denoiser needs NVML there, NVIDIA's management library, which comes with the driver; a container without the driver's `utility` part does not have it.
 
