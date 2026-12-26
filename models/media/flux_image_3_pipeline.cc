@@ -367,10 +367,13 @@ struct FluxImage3Pipeline::Model {
     if (memory.lent && memory.lent->lent()) {  // bring back what a graph of this size did not need
       memory.kept->release();
       memory.lent->free_places();
-      memory.lent->restore(lent_for[total]);
+      auto& before = lent_for[total];
+      // Another program may have given memory back since: then start again with every block on the card.
+      if (before.room && memory.lent->room() >= before.room + memory.lent->block_bytes()) before = {};
+      memory.lent->restore(before.blocks);
     }
     Graph execution(operations.get(), data.get(), next, backend, memory, blas, nullptr, true);
-    if (memory.lent) lent_for[total] = memory.lent->lent();
+    if (memory.lent) lent_for[total].blocks = memory.lent->lent();
     if (stream_rows) {
       std::vector<int32_t> rows;
       int32_t row = 0;
@@ -413,7 +416,13 @@ struct FluxImage3Pipeline::Model {
       if (step + 1 < steps) ggml_backend_tensor_copy(next, streams[0].tokens);
       if (step_done) step_done(step + 1);
     }
-    return read(next, noise.size());
+    auto latent = read(next, noise.size());
+    if (memory.lent && memory.lent->lent()) {  // what there is room for now, with nothing kept, for the check above
+      memory.kept->release();
+      memory.lent->free_places();
+      lent_for[total].room = memory.lent->room();
+    }
+    return latent;
   }
 
   std::vector<uint8_t> decode(std::span<const float> tokens, int width, int height) const {
@@ -442,7 +451,10 @@ struct FluxImage3Pipeline::Model {
   bool fused_attention;
   mutable GraphMemory memory;  // of the image backend; one request runs at a time
   std::unique_ptr<LentBlocks> lender;
-  mutable std::unordered_map<int64_t, size_t> lent_for;  // tokens of a denoiser graph -> blocks it had to borrow
+  struct Lent {
+    size_t blocks = 0, room = 0;  // what a denoiser graph borrowed, and LentBlocks::room() after it
+  };
+  mutable std::unordered_map<int64_t, Lent> lent_for;  // by the tokens of the graph
   FluxImage3Vae vae;
 
   // Runs work that takes its memory outside of the graphs above. When it finds too little, denoiser blocks leave the card.
@@ -575,6 +587,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   lap("denoise");
   check_cancel();
   auto rgb = model_->decode(tokens, width, height);
+  if (model_->memory.lent) model_->memory.lent->trim();
   lap("vae");
   if (references.size() > 2 && model_->memory.kept) model_->memory.kept->release();  // several references take GBs
   return {std::move(tokens), std::move(rgb)};
