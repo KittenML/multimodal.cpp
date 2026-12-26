@@ -31,10 +31,19 @@ bool host_gemm(const ggml_tensor* weight, const ggml_tensor* input) {
   return cpu_gemm_reads(weight) && gemm_shapes(weight, input);
 }
 
+// A 16-bit weight on a CPU that has no CPU GEMM (Arm). GGML would round the activations to the weight's type, so the
+// graph widens the weight to F32 for the product, which keeps the arithmetic of F32 weights.
+bool widens_on_cpu(const ggml_tensor* weight) {
+  const auto* source = weight->view_src ? weight->view_src : weight;
+  return cpu_gemm_kernel() == CpuGemm::none && (weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_BF16) &&
+         source->buffer && ggml_backend_buffer_is_host(source->buffer);
+}
+
 // Weight projection: the cache-blocked CPU GEMM for weights resident in host memory, GGML elsewhere.
 ggml_tensor* linear(ggml_context* context, ggml_tensor* weight, ggml_tensor* input) {
   if (cpu_gemm_packed_input(input) || host_gemm(weight, input)) return cpu_gemm(context, cpu_gemm_kernel(), weight, input);
   if (cpu_gemm_packed_weight(weight)) throw std::logic_error("GGML cannot read a weight packed for the CPU GEMM");
+  if (widens_on_cpu(weight)) weight = ggml_cast(context, weight, GGML_TYPE_F32);
   return ggml_mul_mat(context, weight, input);
 }
 
