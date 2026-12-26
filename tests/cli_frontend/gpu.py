@@ -5,11 +5,14 @@ import os
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 from threading import Thread
 import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
 
 
 def command(path, script):
@@ -42,6 +45,79 @@ def reject_downloads():
             thread.join()
 
 
+def cpu_for_missing_precisions(root, catalog, env, check, gpu, binary):
+    """With no --device, the CPU takes what the first GPU cannot run, if main memory holds it. It says so before the download."""
+    old, missing = "runs on the CPU: this GPU cannot run it", f"runs on the CPU: it has no {gpu} version"
+    started = "could not download '"
+    for command in (["pull"], ["run", "Hello"]):
+        for model, note in (("vieneu", f"vieneu-v3-turbo:int8 {old}"), ("vieneu:bf16", f"vieneu-v3-turbo:bf16 {old}"),
+                            ("vieneu:int8", f"vieneu-v3-turbo:int8 {missing}")):
+            check([command[0], model, *command[1:]], 3, started, note=note)
+    # Every GPU can run Parakeet, in its other precisions. Naming the GPU still refuses.
+    check(["pull", "parakeet:bf16"], 3, started, note=f"parakeet:bf16 {missing}")
+    check(["pull", "parakeet:q8_0"], 3, started)
+    refused = f"parakeet:bf16 is not available on {gpu}"
+    check(["pull", "parakeet:bf16", "--device", gpu.lower()], 2, refused)
+    if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < 100e9 and gpu == "CUDA":  # the files are 134 GB
+        for precision in ("f32", "f16"):
+            check(["pull", f"ltx-2.5:{precision}"], 2, f"ltx-2.5:{precision} is not available on CUDA",
+                  "available here: q8_0 (default), bf16, q4_k")
+
+    def catalog_with(name, change):
+        folder = root / name
+        folder.mkdir()
+        for model in ("vieneu-v3-turbo", "parakeet"):
+            manifest = json.loads((catalog / f"{model}.json").read_text())
+            change(manifest["precisions"])
+            (folder / f"{model}.json").write_text(json.dumps(manifest))
+        env["MULTIMODAL_CATALOG_DIR"] = str(folder)
+
+    def listed(model):
+        """This model's precisions as `serve` lists them: {precision: (available, its own device)}."""
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        server = subprocess.Popen([binary, "serve", "--port", str(port), "--no-ui"], env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                try:
+                    with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/v1/models", timeout=5) as reply:
+                        models = json.load(reply)["data"]
+                    break
+                except URLError:
+                    time.sleep(0.1)
+        finally:
+            server.terminate()
+            server.wait()
+        entry = next(entry for entry in models if entry["id"] == model)
+        return {one["id"]: (one["available"], one.get("device")) for one in entry["precisions"]}
+
+    # A GPU that runs VieNeu: only the precision that it lacks goes to the CPU.
+    def capable(precisions):
+        if "int8" in precisions:
+            precisions["bf16"].pop("cuda_min_compute_capability", None)
+            precisions["bf16"].pop("cuda_min_compute_capability_by_platform", None)
+            precisions["bf16"].pop("rocm_gfx", None)
+    catalog_with("capable", capable)
+    check(["pull", "vieneu"], 3, started)
+    check(["pull", "vieneu:bf16"], 3, started)
+    check(["pull", "vieneu:int8"], 3, started, note=f"vieneu-v3-turbo:int8 {missing}")
+    assert listed("vieneu-v3-turbo") == {"bf16": (True, None), "int8": (True, "cpu")}
+    assert listed("parakeet")["bf16"] == (True, "cpu") and listed("parakeet")["q8_0"] == (True, None)
+
+    # More memory than this computer has: refused, as with --device, and not offered by the server.
+    def huge(precisions):
+        for precision in precisions.values():
+            precision["memory_gb"] = 1e6
+            precision.pop("memory_by_backend", None)
+    catalog_with("huge", huge)
+    check(["pull", "parakeet:bf16"], 2, refused, "available here: q8_0 (default), f16, f32, q4_k")
+    check(["pull", "vieneu:int8"], 2, f"vieneu:int8 is not available on {gpu}", "available here: bf16 (default)")
+    check(["pull", "vieneu"], 2, f"vieneu:bf16 requires {gpu}")
+    assert listed("parakeet")["bf16"] == (False, None)
+    env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
+
+
 def main(binary, catalog, hip, backend="cpu"):
     binary = Path(binary).resolve()
     catalog = Path(catalog).resolve()
@@ -72,7 +148,7 @@ esac
         )
         env.pop("HF_TOKEN", None)
 
-        def check(args, code, message, hint=None, warning=None):
+        def check(args, code, message, hint=None, warning=None, note=None):
             started = time.monotonic()
             result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                     timeout=10)
@@ -83,6 +159,8 @@ esac
                 assert f"hint: {hint}\n" in result.stderr, (args, result)
             warnings = [line for line in result.stderr.splitlines() if line.startswith("warning:")]
             assert warnings == ([f"warning: {warning}"] if warning else []), (args, result)
+            notes = [line for line in result.stderr.splitlines() if line.startswith("note ")]
+            assert notes == ([f"note     {note}"] if note else []), (args, result)
             print(f"PASS (exit {code}, {elapsed:.3f} s) multimodal {' '.join(args)}")
 
         for unsupported, label in (("cuda", "CUDA"), ("rocm", "ROCm"), ("metal", "Metal")):
@@ -176,6 +254,7 @@ esac
                 if backend == "cuda" else None,
             )
             env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
+            cpu_for_missing_precisions(root, catalog, env, check, "CUDA" if backend == "cuda" else "ROCm", binary)
         if backend == "cuda":
             # MiniMax-H3 streams by default on CUDA: its 24 GB estimate says nothing about a 16 GB card. It is converted,
             # so `pull` prints the command and downloads nothing.
