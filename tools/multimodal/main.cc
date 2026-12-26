@@ -292,9 +292,9 @@ void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path
                         {"pulled", std::move(installed)}, {"source", model->source}});
     }
   }
-  const auto runnable = [&](const Precision& precision) {
-    return phone || std::any_of(precision.backends.begin(), precision.backends.end(),
-                                [&](const auto& backend) { return runner_installed(precision.runner, backend); });
+  // options.device names the iPhone here, or nothing: list takes no other device.
+  const auto runnable = [&](const Model& model, const Precision& precision) {
+    return runs_here(model, precision, options.device);
   };
   if (options.json) std::cout << json{{"models", std::move(models)}}.dump() << '\n';
   else std::cout << render_list(catalog, pulled, options.all, runnable);
@@ -1148,6 +1148,9 @@ int main(int argc, char** argv) {
     // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
     // platforms (cpu_platforms) is refused before anything is downloaded or copied.
     if (iphone::requested(options.device)) set_target_platform(iphone::cpu_platform, iphone::cpu_cores);
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: the catalog as the package for another system reads it
+    if (const char* platform = std::getenv("MULTIMODAL_TEST_PLATFORM")) override_cpu_platform(platform);
+#endif
     const auto catalog = Catalog::load(catalog_dir());
     if (options.command == "serve") return start_serve(options, catalog);
 #ifdef SIGPIPE

@@ -65,9 +65,16 @@ async function* eventsOf(response) {
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
 const has = (id, tag) => S.models.get(id).pulled_precisions.includes(tag);
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
+// The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
+const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 function tagOf(id) {
-  const m = S.models.get(id), first = m.default_precision, picked = m.precisions.find(p => p.id === S.picked[id] && p.available)?.id;
-  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(tag => m.precisions.some(p => p.id === tag && p.available && !p.device)) ?? first) ?? (m.precisions.find(p => p.available) ?? m.precisions[0]).id;
+  const m = S.models.get(id), open = tag => m.precisions.some(p => p.id === tag && p.available), picked = open(S.picked[id]) ? S.picked[id] : undefined;
+  // A precision with its own device runs on the processor beside the GPU: it is not picked over one that runs on the GPU.
+  const here = tag => m.precisions.some(p => p.id === tag && p.available && !p.device);
+  // The server's default can be one that does not run here: a GPU's, when the GPU could not be asked about itself.
+  const runs = open(m.default_precision);
+  const first = runs ? m.default_precision : (usable(m).find(p => !p.device) ?? usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
+  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(here) ?? (runs ? undefined : m.pulled_precisions.find(open)) ?? first) ?? m.precisions[0].id;
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
 const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
@@ -130,6 +137,9 @@ async function useDevice(id, device) {
   return said;
 }
 async function choose(id) {
+  // A model picked that only another device runs goes to that one, and the page says so.
+  const elsewhere = otherDevice(S.models.get(id));
+  if (elsewhere) await useDevice(id, elsewhere);
   const {kind} = S.models.get(id), at = S[kind];
   at.problem = null;
   try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
@@ -708,7 +718,8 @@ function drawDock() {
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="round end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}" aria-label="${S.kind === "speech" ? "Speak" : "Create"}" title="${S.kind === "speech" ? "Speak" : "Create"}">${icon("send")}</button>` : `<button type="button" class="get end" id="go" data-act="record">${icon("record")}Record</button>`
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}${load(p)}</button>` : ""));
   if (inside && document.activeElement === document.body) $("#go")?.focus({preventScroll: true});
-  const failed = S.problem ?? (job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint: `See: multimodal show ${m.id}`} : null), warn = !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
+  const elsewhere = otherDevice(S.models.get(m.id)), hint = elsewhere ? `Choose ${deviceName(elsewhere)} under Run on, in Settings.` : `See: multimodal show ${m.id}`;
+  const failed = S.problem ?? (job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint} : null), warn = !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
   $("#alert").innerHTML = failed ? problem(failed) : warn ? `<p class="warn">${esc(warn)}</p>` : "";
 }
 function drawVoices() {
@@ -734,7 +745,7 @@ const drawBox = () => { drawDock(); drawVoices(); };
 const menu = $("#menu");
 const MENU = {
   model() {
-    const all = list(S.kind).filter(m => m.pulled || usable(m).length), item = m => `<button type="button" data-pick="${esc(m.id)}" aria-pressed="${m.id === S.model}"><b>${esc(m.name)}</b><small>${m.pulled ? "" : size(precisionOf(m.id).download_bytes ?? 0)}</small></button>`;
+    const all = list(S.kind).filter(m => m.pulled || usable(m).length || otherDevice(m)), item = m => `<button type="button" data-pick="${esc(m.id)}" aria-pressed="${m.id === S.model}"><b>${esc(m.name)}</b><small>${m.pulled ? "" : otherDevice(m) ? esc(deviceName(otherDevice(m))) : size(precisionOf(m.id).download_bytes ?? 0)}</small></button>`;
     const part = (name, models) => models.length ? `<h2>${name}</h2>${models.map(item).join("")}` : "";
     return part("On this computer", all.filter(m => m.pulled)) + part("Download first", all.filter(m => !m.pulled));
   },
@@ -776,7 +787,7 @@ function drawPlaces(text) {
     // The rest shows once something is typed.
     ...words.length ? [
       ...(speech ? voices(speech) : []).map(x => [voiceName(x)[0], "Voice of " + S.models.get(speech.id).name, () => { (S.values[speech.id] ??= {}).voice = x; location.hash = "create"; if (S.kind === "speech") drawBox(); }]),
-      ...models.filter(m => !m.pulled && usable(m).length).map(m => [m.name, "Download", () => { S.find = m.name; S.filter = "all"; $("#models").innerHTML = ""; if (S.page === "models") drawModels(); else location.hash = "models"; }]),
+      ...models.filter(m => !m.pulled && (usable(m).length || otherDevice(m))).map(m => [m.name, "Download", () => { S.find = m.name; S.filter = "all"; $("#models").innerHTML = ""; if (S.page === "models") drawModels(); else location.hash = "models"; }]),
     ] : [],
   ].filter(([name, about]) => words.every(word => `${name} ${about}`.toLowerCase().includes(word)));
   return places.map(([name, about], i) => `<button type="button" role="option" tabindex="-1" id="place-${i}" data-place="${i}" aria-selected="${!i}"><b>${esc(name)}</b><small>${esc(about)}</small></button>`).join("") || "<p>Nothing has that name.</p>";
@@ -830,11 +841,11 @@ function modelRow(m) {
     : S.asking === key ? `Delete ${part ? size(part) : p.download_bytes ? size(p.download_bytes) : esc(tag)}? <button type="button" id="b-${k}" class="danger" data-delete="${k}">Delete</button><button type="button" data-act="keep">Keep</button>`
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">Delete</button>${m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">Use</button>` : ""}`
     : (part ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">Delete</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">${part ? "Resume" : "Download"}</button>`
-    : `<span>${!p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
+    : `<span>${otherDevice(m) ? `Choose ${esc(deviceName(otherDevice(m)))} under Run on` : !p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
   const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
   const loaded = placesOf(m);
-  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${usable(m).length ? runOn(m, "Run on: ") : ""}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
+  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, "Run on: ")}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }
 function rows() {
   const find = S.find.toLowerCase(), shown = [...S.models.values()].filter(m => (S.filter === "all" || m.kind === S.filter) && [m.name, m.id, m.license, KIND[m.kind]].join(" ").toLowerCase().includes(find));

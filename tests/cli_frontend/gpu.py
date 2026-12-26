@@ -209,7 +209,7 @@ esac
                 2,
                 "vieneu:bf16 requires ROCm GPU architecture gfx1100 or gfx1101 or gfx1102 or gfx1103 or "
                 "gfx1150 or gfx1151 or gfx1200 or gfx1201; rocm:0 has gfx1030",
-                "try vieneu:int8 --device cpu",
+                "try vieneu:bf16 --device rocm:1 or vieneu:int8 --device cpu",  # rocm:1 is new enough
             )
             # A model for NVIDIA cards only names the card it needs, also where the device falls back to the CPU.
             # No published model is NVIDIA only on every platform, so the copy lists CUDA alone.

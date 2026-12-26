@@ -5,6 +5,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -155,7 +157,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 configured="flux", mirror=False, gpus=False):
+                 configured="flux", mirror=False, gpus=False, old_card=False, driver=None):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -181,6 +183,30 @@ class Router:
                 manifest = json.loads(path.read_text())
                 manifest["precisions"]["q8_0"].update(change)
                 path.write_text(json.dumps(manifest))
+            path = self.catalog / f"{VOICE}.json"  # and a precision that neither card is new enough for
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
+                                               "default_on": [], "cuda_min_compute_capability": [9, 0]}
+            path.write_text(json.dumps(manifest))
+        if old_card:  # the speech model with a precision for the processor, and one for cards newer than these two
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            manifest["precisions"] = {
+                "q8_0": {**usual, "backends": ["cuda"], "default_on": ["cuda"], "cuda_min_compute_capability": [9, 0]},
+                "small": {**usual, "aliases": [], "backends": ["cpu"], "default_on": ["cpu"]}}
+            # More memory than any computer has, so the server does not move the model to the processor by itself.
+            manifest["precisions"]["small"].update(memory_gb=1e6, memory_by_backend={})
+            path.write_text(json.dumps(manifest))
+        if driver:  # KittenTTS 2's two precisions: q8_0 anywhere, and the default on a new enough card of the Linux package
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            manifest["precisions"] = {
+                "q8_0": {**usual, "backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]},
+                "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
+                            "cuda_min_compute_capability": [7, 5], "backend_platforms": {"cuda": ["linux-x86_64"]}}}
+            path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
             for model in (VOICE, "whisper"):
@@ -207,14 +233,17 @@ class Router:
         )
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
-        if gpus:  # a test build stands in for the CUDA package on a computer with two unlike cards
+        if gpus or driver:  # a test build stands in for the CUDA package, and a script for nvidia-smi
             smi = state / "bin" / "nvidia-smi"
             smi.parent.mkdir()
-            smi.write_text(f"#!{sys.executable}\n" + STAND_IN_SMI)
+            smi.write_text(f"#!{sys.executable}\n" + (driver or STAND_IN_SMI))
             smi.chmod(0o700)
             env.pop("CUDA_VISIBLE_DEVICES", None)
-            env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"],
-                       MULTIMODAL_TEST_CUDA_ORDER="GPU-fast,GPU-slow")  # CUDA counts the card in the second slot first
+            env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"])
+        if gpus:  # a computer with two unlike cards, where CUDA counts the card in the second slot first
+            env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
+        if driver:
+            env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -1834,6 +1863,39 @@ for card in cards:
 """
 
 
+FAILING_SMI = "raise SystemExit(9)\n"
+
+# nvidia-smi that does not answer until the file `awake` is there, and then lists one card.
+LATE_SMI = """import os, sys, time
+from pathlib import Path
+state = Path(os.environ["MM_SERVE_TEST_STATE"])
+with (state / "queries").open("a") as log:
+    print(sys.argv[1], file=log)
+if not (state / "awake").exists():
+    time.sleep(30)
+card = {"uuid": "GPU-late", "name": "Late GPU", "memory.total": "24564", "memory.free": "24000", "compute_cap": "8.9"}
+print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
+"""
+
+
+def devices_late(router):
+    """A nvidia-smi that does not answer in time has not said that there is no GPU: it is asked again."""
+    def seen():
+        listed = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+        cards = [d["id"] for d in expect_ok(router.request("/v1/system"))["devices"]]
+        return cards, [p["id"] for p in listed["precisions"] if p["available"]]
+
+    assert seen() == (["cpu"], ["q8_0"])
+    asked = (router.state / "queries").read_text()
+    assert seen() == (["cpu"], ["q8_0"]) and (router.state / "queries").read_text() == asked, "waited for it again"
+    (router.state / "awake").touch()
+    deadline = time.monotonic() + 25
+    while (found := seen()) != (["cuda:0", "cpu"], ["q8_0", "ternary"]):
+        assert time.monotonic() < deadline, found
+        time.sleep(0.5)
+    print("The card was found once nvidia-smi answered, without a restart")
+
+
 def devices(router):
     models = lambda query="": {model["id"]: model for model in expect_ok(router.request("/v1/models" + query))["data"]}
     listing = models()
@@ -1841,6 +1903,9 @@ def devices(router):
     assert models("?device=auto") == listing
     assert listing["whisper"]["devices"] == ["cpu"], "a device that has no precision of the model was offered"
     assert listing["flux"]["devices"] == [], "a device without an installed runner was offered"
+    assert [p["available"] for p in listing[VOICE]["precisions"] if p["id"] == "newer"] == [False], listing[VOICE]
+    refused = expect_error(router.request("/v1/models/pull", {"model": VOICE + ":newer"}), 400)
+    assert "requires CUDA compute capability 9.0+" in refused["message"], refused
     for query in ("", "?device=cpu", "?device=cuda:0"):
         assert not any(p["available"] for p in models(query)["flux"]["precisions"]), query
     assert models("?device=cpu")[VOICE]["device"] == "cpu"
@@ -2006,6 +2071,95 @@ def page_off(router):
     assert "open " not in router.log.read_text()
 
 
+@contextmanager
+def in_browser(browser, url):
+    """The page in a headless browser. Yields a function that waits until an expression of JavaScript is truthy there,
+    and returns it (Chrome DevTools Protocol)."""
+    with tempfile.TemporaryDirectory(prefix="mm-page-", ignore_cleanup_errors=True) as profile:
+        tab = subprocess.Popen([browser, "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run",
+                                f"--user-data-dir={profile}", "--remote-debugging-port=0", url],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 60  # a shared build machine can take 20 s to start the browser
+            pages = []
+            while not pages:
+                assert time.monotonic() < deadline, "the browser did not open the page"
+                time.sleep(0.1)
+                try:
+                    port = int((Path(profile) / "DevToolsActivePort").read_text().split()[0])
+                    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                        conn.request("GET", "/json/list")
+                        pages = [t for t in json.loads(conn.getresponse().read()) if t["url"] == url]
+                except (OSError, IndexError, ValueError):
+                    pass
+            with ws_connect(SimpleNamespace(port=port), urlsplit(pages[0]["webSocketDebuggerUrl"]).path) as (conn, stream):
+                ids = itertools.count(1)
+
+                def until(expression):
+                    end = time.monotonic() + 30
+                    while True:
+                        ws_send(conn, 1, json.dumps({"id": next(ids), "method": "Runtime.evaluate",
+                                                     "params": {"expression": expression, "returnByValue": True}}).encode())
+                        result = json.loads(ws_frame(stream)[1])["result"]
+                        value = result["result"].get("value")
+                        if value and "exceptionDetails" not in result:
+                            return value
+                        assert time.monotonic() < end, (expression, result, until("document.body.innerText"))
+                        time.sleep(0.1)
+
+                yield until
+        finally:
+            tab.kill()
+            tab.wait()
+
+
+def page_old_card(router):
+    """A card too old for a model's GPU precision, and a processor precision that main memory does not hold: the page
+    still offers the model, on the processor."""
+    listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
+    assert (listed["device"], listed["devices"]) == ("cuda:0", ["cpu"]), listed
+    assert not any(precision["available"] for precision in listed["precisions"]), listed
+    refused = expect_error(router.request("/v1/models/pull", {"model": VOICE + ":small"}), 400)  # nor does `pull` take it
+    assert "not available on CUDA" in refused["message"], refused
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+        row = f"""document.querySelector('#rows [data-run-on="{VOICE}"]')?.closest("li")"""
+        text = until(f"{row}?.textContent")
+        assert "Choose Processor under Run on" in text and "Not for this device" not in text, text
+        # Search finds it before anything is chosen.
+        until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true})),
+                 !!document.querySelector("#go-to")""")
+        until(f"""(field => (field.value = "{VOICE}", field.dispatchEvent(new Event("input", {{bubbles: true}})),
+                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === "{VOICE}Download")))
+                   (document.querySelector("#go-to"))""")
+        # The list of models offers it, and picking it there puts it on the processor.
+        until("""location.hash = "create", document.querySelector("#c-model") && document.querySelector("#alert").textContent.includes(
+                 "Choose Processor under Run on, in Settings.")""")
+        picked = until(f"""(document.querySelector("#menu:popover-open [data-pick]") || document.querySelector("#c-model").click(),
+                           document.querySelector('#menu [data-pick="{VOICE}"] small')?.textContent)""")
+        assert picked == "Processor", picked
+        until(f"""(document.querySelector('#menu [data-pick="{VOICE}"]').click(), true)""")
+        until("""document.querySelector('#go[data-act="pull-go"]') && document.querySelector("#note").textContent.includes(
+                 "Run on is now Processor")""")
+        until(f"""location.hash = "models", !!document.querySelector('#rows [data-pull="{VOICE}:small"]')""")
+
+
+def page_no_gpu(router):
+    """nvidia-smi fails on a CUDA package: the server still names the GPU's precision as the default, and the page offers
+    the one that runs."""
+    listed = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert listed["default_precision"] == "ternary", listed
+    assert [p["id"] for p in listed["precisions"] if p["available"]] == ["q8_0"], listed
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+        until(f"""!!document.querySelector('#rows [data-pull="{VOICE}:q8_0"]')""")
+        until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
@@ -2060,6 +2214,9 @@ def main():
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
+        "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
+        "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
+        "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),

@@ -60,12 +60,14 @@ std::string utf8(const std::filesystem::path& path);
 // tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
 // no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU if main memory holds it.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
-// Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked once.
-const std::vector<Choice>& device_choices();
+// Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
+std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().
 Device chosen_device(const std::string& requested);
-// Whether this install has what it takes to run the precision on the device.
+// Whether `pull` and `run` accept the precision on the device.
 bool runs_on(const Precision& precision, const Device& device);
+// Whether they accept it on any device of this computer, or of the iPhone named as --device iphone[:UDID].
+bool runs_here(const Model& model, const Precision& precision, const std::string& phone = {});
 // GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.
 json system_info(const Device& device, const std::filesystem::path& home);
 json offload_value(const std::string& value);
