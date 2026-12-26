@@ -21,6 +21,9 @@
 #if defined(__linux__)
 #include <sched.h>
 #endif
+#if defined(__GLIBC__)
+#include <malloc.h>  // malloc_trim
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -116,9 +119,16 @@ class KokoroCpu final : public vc::ModelInstance {
       if (rc != 0) return Status::Error(MM_ERR_INTERNAL, std::string("kokoro cpu: load failed: ") + vck_last_error(), "pack");
       shared_bytes_ += ex_[i].shared_bytes;
     }
+#if defined(__GLIBC__)
+    // Each shared load dropped its own copy of the weights and glibc keeps those pages resident. Trimmed once, after the
+    // last load: a trim between two loads would make the next one fault the same pages in again.
+    if (ex_.size() > 1) malloc_trim(0);
+#endif
     load_s_ = double(now_ns() - t0) / 1e9;
     Status ws = warm(warmup);
     if (!ws.ok()) return ws;
+    idle_.reserve(ex_.size());
+    for (size_t i = ex_.size(); i-- > 0;) idle_.push_back(i);  // executor 0 on top
     for (size_t i = 0; i < ex_.size(); ++i) engine_threads_.emplace_back([this, i] { engine_loop(i); });
     for (int i = 0; i < g2p_->instances(); ++i) g2p_threads_.emplace_back([this] { g2p_loop(); });
     return Status::Ok();
@@ -370,7 +380,7 @@ class KokoroCpu final : public vc::ModelInstance {
         }
       }
       if (drop) finish(job, MM_ERR_CANCELLED, "cancelled");
-      else eng_cv_.notify_one();
+      else eng_cv_.notify_all();  // only the executor on top of idle_ takes it
     }
   }
 
@@ -414,19 +424,24 @@ class KokoroCpu final : public vc::ModelInstance {
       std::shared_ptr<Job> job;
       {
         std::unique_lock<std::mutex> lk(mu_);
-        eng_cv_.wait(lk, [&] { return stopping_ || !readyq_.empty(); });
+        // The executor that finished last takes the next request. An executor keeps working memory sized to the longest
+        // text it has spoken, so requests that arrive one at a time must reuse one and not go round all of them.
+        eng_cv_.wait(lk, [&] { return stopping_ || (!readyq_.empty() && !idle_.empty() && idle_.back() == slot); });
         if (stopping_) return;
+        idle_.pop_back();
         job = readyq_.front();
         readyq_.pop_front();
         job->running = true;
         ++active_;
         max_active_ = std::max(max_active_, active_);
         ++requests_;
+        if (!readyq_.empty() && !idle_.empty()) eng_cv_.notify_all();
       }
       run_job(m, *job, job);
       {
         std::lock_guard<std::mutex> lk(mu_);
         --active_;
+        idle_.push_back(slot);
       }
     }
   }
@@ -540,6 +555,7 @@ class KokoroCpu final : public vc::ModelInstance {
   std::condition_variable g2p_cv_, eng_cv_;
   std::map<uint64_t, std::shared_ptr<Job>> jobs_;
   std::deque<std::shared_ptr<Job>> g2pq_, readyq_;
+  std::vector<size_t> idle_;  // executors waiting for a request, the one that finished last at the back
   std::atomic<bool> stopping_{false};
   int active_ = 0, max_active_ = 0;
   uint64_t requests_ = 0, segments_ = 0;

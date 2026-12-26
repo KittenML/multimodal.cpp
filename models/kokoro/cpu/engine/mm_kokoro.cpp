@@ -258,6 +258,11 @@ struct HookInstaller {
         // kokoro-phone updated: VCK_WINO_BLOCK=N runs Winograd convs as per-thread blocks of N output rows (same bytes;
         // scratch per thread instead of per conv). VCK_DYN=N|auto: tts08's dynamic tile split (N chunks per thread;
         // auto = 4 when the cores this process may run on differ in cpu_capacity, e.g. the S24's X4 + A720 pair).
+        // On by default on Arm, where the convs run Winograd: without it one conv of the vocoder needs working memory
+        // that grows with the sentence (0.75 GB at 450 characters) in every executor. VCK_WINO_BLOCK=0 turns it off.
+#if defined(__aarch64__) || defined(_M_ARM64)
+        kt_wino_block_rows = 320;
+#endif
         if (const char* wb = std::getenv("VCK_WINO_BLOCK")) kt_wino_block_rows = std::atoi(wb);
         if (const char* dy = std::getenv("VCK_DYN")) g_dyn_request = dy;
     }
@@ -304,6 +309,17 @@ int vck_load(const char* arch_json, const char* weights, int threads, vck_model*
         vck_apply_dyn(threads);
         // kokoro-phone: VCK_MEMORY_MODE = latency (default) | low | extreme (tts08 memory modes; on ARM the low modes
         // also pack kernel-3 convs for direct conv instead of Winograd, and free working memory after each call).
+#if defined(__APPLE__)
+        // Working buffers of 1 MiB and more come from mmap, so one that is replaced by a larger one (a longer sentence)
+        // leaves the process footprint at once. macOS libmalloc keeps freed large blocks and counts them: one executor
+        // that has spoken 24 sentences holds 2.6 GB with malloc and 1.3 GB with mmap. The tts08 allocator reads this on
+        // its first use; a value already in the environment wins, and 0 turns it off.
+        setenv("KITTEN_MMAP_ALLOC_MIN", "1048576", 0);
+        // With that variable set the allocator would also remap the pages of large blocks just before freeing them.
+        // Every executor's load then faults its buffers in again (0.4 s later ready with 12 executors) for about 0.1 GB
+        // less at peak, so that step is off here.
+        setenv("KITTEN_FREE_HINT", "0", 0);
+#endif
         InferenceMemoryMode mode = InferenceMemoryMode::Latency;
         if (const char* mm = std::getenv("VCK_MEMORY_MODE")) {
             if (!std::strcmp(mm, "low")) mode = InferenceMemoryMode::LowMemory;
