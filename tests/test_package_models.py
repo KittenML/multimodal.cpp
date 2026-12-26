@@ -107,27 +107,10 @@ GAPS = {
     ("linux-arm64-cpu", "z-image-turbo", "q8_0"),
     ("linux-arm64-cpu", "z-image-turbo", "q4_k"),
 
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "f32"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "bf16"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "f16"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "q8_0"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "q4_k"),
 
     ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "bf16"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "f16"),
     ("macos-arm64-metal", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-metal", "flux-2-klein-4b", "nvfp4"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q8_0"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q6_k"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q5_k"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q5_1"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q5_0"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q4_k"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q4_1"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q4_0"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q3_k"),
-    ("macos-arm64-metal", "flux-2-klein-4b", "q2_k"),
 
     ("macos-arm64-metal", "indic-conformer-nemo-hi", "f32"),
 
@@ -159,10 +142,7 @@ GAPS = {
     ("macos-arm64-metal", "nemotron-3-diarization", "q8_0"),
 
     ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "bf16"),
     ("macos-arm64-metal", "qwen-image-2.1-turbo", "f16"),
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "q8_0"),
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "q4_k"),
 
     ("macos-arm64-metal", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-metal", "vieneu-v3-turbo", "bf16"),
@@ -171,27 +151,12 @@ GAPS = {
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "f16"),
     ("macos-arm64-metal", "wespeaker-resnet34-lm", "bf16"),
 
-    ("macos-arm64-metal", "z-image-turbo", "bf16"),
-    ("macos-arm64-metal", "z-image-turbo", "f32"),
-    ("macos-arm64-metal", "z-image-turbo", "f16"),
-    ("macos-arm64-metal", "z-image-turbo", "q8_0"),
-    ("macos-arm64-metal", "z-image-turbo", "q4_k"),
-
     ("macos-arm64-cpu", "ast-audioset", "f32"),
     ("macos-arm64-cpu", "ast-audioset", "f16"),
     ("macos-arm64-cpu", "ast-audioset", "bf16"),
     ("macos-arm64-cpu", "ast-audioset", "q8_0"),
 
-    ("macos-arm64-cpu", "chatterbox-turbo", "f32"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "bf16"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "f16"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "q4_k"),
 
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
     ("macos-arm64-cpu", "cohere-transcribe-2.0", "bf16"),
     ("macos-arm64-cpu", "cohere-transcribe-2.0", "q8_0"),
@@ -202,20 +167,8 @@ GAPS = {
     ("macos-arm64-cpu", "cohere-transcribe-2.0-nano", "q4_k"),
 
     ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "bf16"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "f16"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "fp8"),
     ("macos-arm64-cpu", "flux-2-klein-4b", "nvfp4"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q8_0"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q6_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q5_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q5_1"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q5_0"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_1"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q4_0"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q3_k"),
-    ("macos-arm64-cpu", "flux-2-klein-4b", "q2_k"),
 
     ("macos-arm64-cpu", "indic-conformer-nemo-hi", "f32"),
 
@@ -254,8 +207,6 @@ GAPS = {
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f16"),
-    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "q8_0"),
-    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "q4_k"),
 
     ("macos-arm64-cpu", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-cpu", "vieneu-v3-turbo", "bf16"),
@@ -267,8 +218,6 @@ GAPS = {
     ("macos-arm64-cpu", "z-image-turbo", "bf16"),
     ("macos-arm64-cpu", "z-image-turbo", "f32"),
     ("macos-arm64-cpu", "z-image-turbo", "f16"),
-    ("macos-arm64-cpu", "z-image-turbo", "q8_0"),
-    ("macos-arm64-cpu", "z-image-turbo", "q4_k"),
 
     ("windows-x64-cpu", "ast-audioset", "f32"),
     ("windows-x64-cpu", "ast-audioset", "f16"),
@@ -311,7 +260,6 @@ GAPS = {
     ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
 
 
-    ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
@@ -356,7 +304,6 @@ GAPS = {
     ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "q8_0"),
 
 
-    ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),
@@ -399,9 +346,6 @@ GAPS = {
     ("android-arm64", "nemotron-3-diarization", "bf16"),
     ("android-arm64", "nemotron-3-diarization", "f16"),
     ("android-arm64", "nemotron-3-diarization", "q8_0"),
-
-    ("android-arm64", "qwen-image-2.1-turbo", "bf16"),
-    ("android-arm64", "qwen-image-2.1-turbo", "f16"),
 
     ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),

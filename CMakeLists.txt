@@ -91,4 +91,23 @@ if(MM_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
+# Windows reads a program's arguments, paths and environment variables in the machine's ANSI code page unless its
+# manifest asks for UTF-8, so a user folder such as C:\Users\jörg cannot be opened. Every program built here asks.
+function(mm_utf8_programs directory)
+  get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(type ${target} TYPE)
+    if(type STREQUAL "EXECUTABLE")
+      target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tools/multimodal/utf8.manifest")
+    endif()
+  endforeach()
+  get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+  foreach(subdirectory IN LISTS subdirectories)
+    mm_utf8_programs("${subdirectory}")
+  endforeach()
+endfunction()
+if(WIN32)
+  mm_utf8_programs("${PROJECT_SOURCE_DIR}")  # last, so that every target exists
+endif()
+
 mm_print_summary()

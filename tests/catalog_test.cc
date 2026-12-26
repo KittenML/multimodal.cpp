@@ -495,9 +495,10 @@ int main(int argc, char** argv) {
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
     }
-    // Z-Image ships for x86-64 Linux and the Windows CPU, and its q4_k for Android, as its page says. q8_0 and the
-    // larger precisions ran a 16 GB phone out of memory: with no memory check on a phone's CPU, offering them let
-    // pull download about 20 GB. Arm64 Linux keeps the GPUs, for a source build on an Arm machine with a large GPU.
+    // Z-Image ships for x86-64 Linux and the Windows CPU, its q8_0 and q4_k for the Mac and its q4_k for Android, as its
+    // page says: no other package lists it. q8_0 and the larger precisions ran a 16 GB phone out of memory: with no
+    // memory check on a phone's CPU, offering them let pull download about 20 GB. Arm64 Linux keeps the GPUs, for a
+    // source build on an Arm machine with a large GPU.
     for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -507,13 +508,16 @@ int main(int argc, char** argv) {
         if (platform == "linux-x86_64") expected = {"cpu", "cuda", "rocm"};
         if (platform == "linux-arm64") expected = {"cuda", "rocm"};
         if (tag == "f32" && !expected.empty()) expected.pop_back();
+        if (platform == "darwin-arm64" && (tag == "q8_0" || tag == "q4_k")) expected = {"cpu", "metal"};
+        // Metal streams their layers; on a 16 GB Mac's CPU they swap.
+        if (platform == "darwin-arm64" && (tag == "bf16" || tag == "f32" || tag == "f16")) expected = {"metal"};
         if (platform == "windows" || (platform == "android-arm64" && tag == "q4_k")) expected = {"cpu"};
         require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
     }
     // On a phone, the image models offer the precisions that ran on a 16 GB one, and default to the largest that ran
-    // every time.
+    // every time. Qwen Turbo's bf16 and f16 peak at more than a 12 GB phone has, so q8_0 stays its default.
     {
       mm::override_cpu_platform("android-arm64");
       const auto phone = mm::Catalog::load(argv[1]);
@@ -521,7 +525,7 @@ int main(int argc, char** argv) {
       for (const auto& [id, tags, fallback] : std::initializer_list<std::tuple<const char*, std::string, const char*>>{
                {"z-image-turbo", "q4_k", "q4_k"},
                {"flux-2-klein-4b", "f16 q2_k q3_k q4_0 q4_1 q4_k q5_0 q5_1 q5_k q6_k q8_0", "q8_0"},
-               {"qwen-image-2.1-turbo", "f32 q4_k q8_0", "q8_0"}}) {
+               {"qwen-image-2.1-turbo", "bf16 f16 f32 q4_k q8_0", "q8_0"}}) {
         std::string offered;
         for (const auto& [tag, precision] : find(phone, id).precisions)
           if (std::find(precision.backends.begin(), precision.backends.end(), "cpu") != precision.backends.end())
@@ -530,8 +534,7 @@ int main(int argc, char** argv) {
         require(mm::default_precision(find(phone, id), "cpu") == fallback, std::string(id) + " has the wrong phone default");
       }
     }
-    // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
-    // only in the Linux packages.
+    // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack.
     for (const auto* arm : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64"})
       require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);
     require(cpu_here("linux-x86_64", "vieneu-v3-turbo", "int8") && cpu_here("windows", "vieneu-v3-turbo", "int8"),
@@ -542,8 +545,9 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
-            "VieNeu BF16 should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} &&
+                gpu_here("windows") == std::vector<std::string>{"cuda", "cpu"},
+            "VieNeu BF16 should run on the x86-64 CPU and NVIDIA GPUs of Linux and Windows, and on AMD GPUs of Linux");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {

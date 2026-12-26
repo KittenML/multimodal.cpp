@@ -155,10 +155,16 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto& [model, tags] = *found;
   auto tag = colon == std::string::npos ? std::string(catalog.alias_precision(name)) : name.substr(colon + 1);
   const bool chosen = !tag.empty();
-  if (!chosen) tag = default_precision(*model, select_device("", model).backend);
+  const auto usual = select_device("", model).backend;
+  if (!chosen) tag = default_precision(*model, usual);
   if (std::find(tags.begin(), tags.end(), tag) == tags.end()) {
     if (chosen) throw CliError(1, name + " is not downloaded", pull);
-    tag = tags.front();
+    // One that runs where the default would, before one that only the CPU can run.
+    const auto here = std::find_if(tags.begin(), tags.end(), [&](const auto& one) {
+      const auto& backends = model->precisions.at(one).backends;
+      return std::find(backends.begin(), backends.end(), usual) != backends.end();
+    });
+    tag = here == tags.end() ? tags.front() : *here;
   }
 
   std::vector<std::string> args{utf8(frontend_binary()), "run", model->id + ":" + tag, "--quiet"};

@@ -23,7 +23,7 @@ namespace {
 constexpr int64_t kDepth = 512;
 constexpr int64_t kRows = 128;
 constexpr int64_t kTokens = 32;
-constexpr std::array kTypes{GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_BF16};
+constexpr std::array kTypes{GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_BF16, GGML_TYPE_F16};
 using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 
@@ -35,6 +35,8 @@ void write_fixture(const char* path, const std::vector<float>& values) {
     ggml_set_name(tensor, ggml_type_name(type));
     if (type == GGML_TYPE_BF16) {
       ggml_fp32_to_bf16_row(values.data(), static_cast<ggml_bf16_t*>(tensor->data), kDepth * kRows);
+    } else if (type == GGML_TYPE_F16) {
+      ggml_fp32_to_fp16_row(values.data(), static_cast<ggml_fp16_t*>(tensor->data), kDepth * kRows);
     } else {
       ggml_quantize_chunk(type, values.data(), tensor->data, 0, kRows, kDepth, nullptr);
     }
@@ -152,8 +154,9 @@ int main(int argc, char** argv) {
     const vc::media::MiniMaxH3Weights weights(argv[1], true);
     for (auto stored : kTypes) {
       const auto* name = ggml_type_name(stored);
-      const auto expected = stored == GGML_TYPE_BF16 ? GGML_TYPE_F32 : stored;
+      const bool sixteen = stored == GGML_TYPE_BF16 || stored == GGML_TYPE_F16;
       const auto selected = vc::media::qwen_image_21_cpu_weight_type(weights.at(name).type);
+      // A 16-bit weight is kept as stored and widened inside the graph: the same products as a widened copy.
       const auto reference = project(cpu.get(), weights, name, GGML_TYPE_F32, activations);
       const auto actual = project(cpu.get(), weights, name, selected, activations);
       float error = 0, peak = 0;
@@ -162,12 +165,12 @@ int main(int argc, char** argv) {
         error = std::isfinite(difference) ? std::max(error, difference) : std::numeric_limits<float>::infinity();
         peak = std::max(peak, std::abs(reference.values[i]));
       }
-      const double tolerance = stored == GGML_TYPE_BF16 ? 1e-6 : 0.01 * peak;
-      const bool ok = selected == expected && actual.bytes == ggml_row_size(expected, kDepth) * kRows &&
+      const double tolerance = sixteen ? 1e-6 : 0.01 * peak;
+      const bool ok = selected == stored && actual.bytes == ggml_row_size(stored, kDepth) * kRows &&
                       reference.bytes == ggml_row_size(GGML_TYPE_F32, kDepth) * kRows && error <= tolerance;
       failures += !ok;
-      std::printf("%s %s -> %s: %zu B vs %zu B widened; max abs error %.9g (limit %.9g); "
-                  "median %.3f us vs %.3f us widened\n", ok ? "PASS" : "FAIL", name, ggml_type_name(selected),
+      std::printf("%s %s -> %s: %zu B vs %zu B in F32; max abs error %.9g (limit %.9g); "
+                  "median %.3f us vs %.3f us with F32 weights\n", ok ? "PASS" : "FAIL", name, ggml_type_name(selected),
                   actual.bytes, reference.bytes, error, tolerance, actual.median_us, reference.median_us);
     }
   }
