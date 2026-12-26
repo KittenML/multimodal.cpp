@@ -448,10 +448,17 @@ def bundle_windows_ggml(runtime, runners):
         (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
 
 
+# Windows looks in System32 before PATH, and an older Microsoft C++ runtime there crashes our programs, so each runner
+# keeps this runtime beside its executable.
+MICROSOFT_RUNTIME = ("concrt140", "msvcp140", "vcomp140", "vcruntime140")
+
+
 def bundle_duplicate_windows_dlls(runtime, runners):
     groups = {}
     for name, _, _ in runners:
         for dll in sorted((runtime.parent / name).glob("*.dll")):
+            if dll.name.casefold().startswith(MICROSOFT_RUNTIME):
+                continue
             groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
     manifests = {}
     group_number = 0

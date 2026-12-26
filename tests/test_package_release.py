@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
 import check_windows_dlls
 from package_runtime import prepare_runtimes
-from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, ios_runners, needs_espeak, only_runners, package,
-                             package_models, prune_catalog)
+from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, bundle_duplicate_windows_dlls, ios_runners, needs_espeak,
+                             only_runners, package, package_models, prune_catalog)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
@@ -249,3 +249,17 @@ with mock.patch("platform.system", return_value="Windows"):
         assert "release_windows_deps.ps1 -RuntimeFiles" in str(error), error
     else:
         raise AssertionError("missing runtime folders were accepted")
+
+# Two Windows runners share one copy of a library, but each keeps Microsoft's C++ runtime: System32 comes before PATH.
+with TemporaryDirectory() as directory:
+    runtime = Path(directory) / "runtime"
+    for name in ("video", "video-cpu"):
+        (runtime.parent / name).mkdir()
+        for library in ("avcodec-63.dll", "MSVCP140.dll", "vcruntime140_1.dll"):
+            (runtime.parent / name / library).write_bytes(library.encode())
+    bundle_duplicate_windows_dlls(runtime, [("video", {}, "cuda"), ("video-cpu", {}, "cpu")])
+    for name in ("video", "video-cpu"):
+        kept = sorted(path.name for path in (runtime.parent / name).glob("*.dll"))
+        assert kept == ["MSVCP140.dll", "vcruntime140_1.dll"], kept
+        assert (runtime.parent / name / "shared-dlls.txt").read_text() == "1/avcodec-63.dll\n"
+    assert (runtime / "dlls/1/avcodec-63.dll").is_file()
