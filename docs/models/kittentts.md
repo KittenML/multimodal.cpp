@@ -108,6 +108,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 The compact 0.8 and KittenTTS 2 packs here read English text. The examples also work with the other compact sizes in the table below.
 
+Times, prices, telephone numbers, years and house numbers are read the way they are said: `9am` is "nine a.m.", and in `221B Baker Street` or `flat 4B` the B is a letter. Elsewhere `175B` is billions.
+
 ```sh
 multimodal run kitten-tts-nano-0.8 'Good morning.' -o nano.wav
 ```

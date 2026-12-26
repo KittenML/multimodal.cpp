@@ -29,6 +29,7 @@ public:
         Regex re;
         Repl fn;
         bool strip_after = false;
+        bool then_numbers = false;  // spoken_numbers.cpp runs on the text after this rule
     };
 
 private:

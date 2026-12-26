@@ -650,7 +650,8 @@ if(KITTEN_BUILD_C_LIBRARY)
         src/frontend/tiny_en/tiny_en.cpp
         src/frontend/tiny_en/tts_norm.cpp
         src/frontend/tiny_en/num_words.cpp
-        src/frontend/tiny_en/bart.cpp)
+        src/frontend/tiny_en/bart.cpp
+        src/frontend/spoken_numbers.cpp)
     target_include_directories(kitten_tiny_en PRIVATE src)
     target_compile_options(kitten_tiny_en PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math -ffp-contract=off>)
     set_target_properties(kitten_tiny_en PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden
