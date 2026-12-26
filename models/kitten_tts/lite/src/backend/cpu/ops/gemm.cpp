@@ -3654,13 +3654,19 @@ void gemm_int8_dequant_accum(
     constexpr bool use_avx_vnni = false;
 #endif
 
-    auto store_float = [&](const __m256i acc, int m_row, int n0, int nv,
+    // The last column block has nv = N % 8 channels when N is not a multiple of 8, and w_scales, bias and the last
+    // output row end after them: every float load of a block reads only its first nv lanes (the others give zero).
+    auto block_lanes = [](int nv) {
+        return _mm256_cmpgt_epi32(_mm256_set1_epi32(nv), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    };
+
+    auto store_float = [&](const __m256i acc, int m_row, int n0, int nv, const __m256i lanes,
                            const __m256 vscale, const __m256 vbias) {
         __m256 vf = _mm256_mul_ps(_mm256_cvtepi32_ps(acc),
                                   _mm256_mul_ps(vscale, _mm256_set1_ps(row_scales[m_row])));
         float* out = C + (size_t)m_row * N + n0;
         if (accumulate) {
-            vf = _mm256_add_ps(vf, _mm256_loadu_ps(out));
+            vf = _mm256_add_ps(vf, _mm256_maskload_ps(out, lanes));
         } else if (bias) {
             vf = _mm256_add_ps(vf, vbias);
         }
@@ -3688,8 +3694,9 @@ void gemm_int8_dequant_accum(
             const int8_t* b_co = B_packed + (size_t)co_blk * K4 * 32;
             const int n0 = co_blk * 8;
             const int nv = std::min(8, N - n0);
-            const __m256 vscale = _mm256_loadu_ps(w_scales + n0);
-            const __m256 vbias = bias ? _mm256_loadu_ps(bias + n0) : _mm256_setzero_ps();
+            const __m256i lanes = block_lanes(nv);
+            const __m256 vscale = _mm256_maskload_ps(w_scales + n0, lanes);
+            const __m256 vbias = bias ? _mm256_maskload_ps(bias + n0, lanes) : _mm256_setzero_ps();
 #if defined(__AVXVNNI__)
             alignas(32) int32_t corr_buf[8] = {};
             if (use_avx_vnni) {
@@ -3749,14 +3756,14 @@ void gemm_int8_dequant_accum(
                 acc6=_mm256_sub_epi32(acc6, vcorr); acc7=_mm256_sub_epi32(acc7, vcorr);
             }
 #endif
-            store_float(acc0, m+0, n0, nv, vscale, vbias);
-            store_float(acc1, m+1, n0, nv, vscale, vbias);
-            store_float(acc2, m+2, n0, nv, vscale, vbias);
-            store_float(acc3, m+3, n0, nv, vscale, vbias);
-            store_float(acc4, m+4, n0, nv, vscale, vbias);
-            store_float(acc5, m+5, n0, nv, vscale, vbias);
-            store_float(acc6, m+6, n0, nv, vscale, vbias);
-            store_float(acc7, m+7, n0, nv, vscale, vbias);
+            store_float(acc0, m+0, n0, nv, lanes, vscale, vbias);
+            store_float(acc1, m+1, n0, nv, lanes, vscale, vbias);
+            store_float(acc2, m+2, n0, nv, lanes, vscale, vbias);
+            store_float(acc3, m+3, n0, nv, lanes, vscale, vbias);
+            store_float(acc4, m+4, n0, nv, lanes, vscale, vbias);
+            store_float(acc5, m+5, n0, nv, lanes, vscale, vbias);
+            store_float(acc6, m+6, n0, nv, lanes, vscale, vbias);
+            store_float(acc7, m+7, n0, nv, lanes, vscale, vbias);
         }
     }
 
@@ -3766,8 +3773,9 @@ void gemm_int8_dequant_accum(
             const int8_t* b_co = B_packed + (size_t)co_blk * K4 * 32;
             const int n0 = co_blk * 8;
             const int nv = std::min(8, N - n0);
-            const __m256 vscale = _mm256_loadu_ps(w_scales + n0);
-            const __m256 vbias = bias ? _mm256_loadu_ps(bias + n0) : _mm256_setzero_ps();
+            const __m256i lanes = block_lanes(nv);
+            const __m256 vscale = _mm256_maskload_ps(w_scales + n0, lanes);
+            const __m256 vbias = bias ? _mm256_maskload_ps(bias + n0, lanes) : _mm256_setzero_ps();
             __m256i acc = _mm256_setzero_si256();
 #if defined(__AVXVNNI__)
             if (use_avx_vnni) {
@@ -3820,7 +3828,7 @@ void gemm_int8_dequant_accum(
                     acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_set1_epi32(p23), bvhi));
                 }
             }
-            store_float(acc, m_row, n0, nv, vscale, vbias);
+            store_float(acc, m_row, n0, nv, lanes, vscale, vbias);
         }
     }
 #else
