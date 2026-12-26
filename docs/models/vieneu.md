@@ -2,7 +2,7 @@
 
 ## Run it
 
-CUDA requires compute capability 8.0 or newer. ROCm requires RDNA3, RDNA3.5, or RDNA4. On other GPUs, use `--device cpu`. On Linux this model needs glibc 2.39 or newer (Ubuntu 24.04 has it).
+CUDA requires compute capability 8.0 or newer on Linux and 8.9 or newer (GeForce RTX 40 series) on Windows. ROCm requires RDNA3, RDNA3.5, or RDNA4. With an older GPU the model runs on the CPU. On Linux this model needs glibc 2.39 or newer (Ubuntu 24.04 has it).
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, Windows x86-64 CPU, a Linux ARM64 CPU, a Mac with Apple silicon or an Android phone.
+Choose a voice such as Hải Đăng. The voices are the same on every platform.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' --voice 'Hải Đăng' -o speech.wav
@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-The CPU pack on Linux, Android and Apple silicon Macs accepts Vietnamese and English in the same prompt.
+The same prompt can mix Vietnamese and English.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào. Today is a good day.' --voice 'Hải Đăng' -o speech.wav
@@ -58,7 +58,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Expression tags
 
-Put cues such as `[cười]` in the text on a Linux, Android or Mac CPU.
+Put cues such as `[cười]` in the text.
 
 ```sh
 multimodal run vieneu-v3-turbo '[cười] Xin chào.' --voice 'Hải Đăng' -o speech.wav
@@ -73,7 +73,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-On a Linux, Android or Mac CPU, request raw 48 kHz PCM as the model generates speech.
+Request raw 48 kHz PCM as the model generates speech.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào. Hôm nay trời rất đẹp.' --voice 'Hải Đăng' --stream -o speech.pcm
@@ -92,6 +92,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on x86-64 and ARM64 Linux CPUs, about as fast as `int8` for one request at a time. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
+CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on x86-64 CPUs and ARM64 Linux CPUs, about as fast as `int8` for one request at a time. `vieneu-v3-turbo:int8` runs on the CPU, also on a computer with a GPU. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
 
-The CPU pack runs on x86-64 Linux and Windows, on ARM64 Linux (an Armv8.2 CPU with dot-product), on Apple silicon Macs and on Android phones, and the GPU packs on x86-64 Linux.
+The CPU pack runs on x86-64 Linux and Windows, on ARM64 Linux (an Armv8.2 CPU with dot-product), on Apple silicon Macs and on Android phones, the CUDA pack on x86-64 Linux and Windows, and the ROCm pack on x86-64 Linux.
