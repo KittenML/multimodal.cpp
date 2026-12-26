@@ -47,9 +47,6 @@ GAPS = {
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
 
-    ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
-    ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
-    ("linux-arm64-cpu", "ltx-2.5-distilled", "q4_k"),
 
     ("linux-arm64-cpu", "moonshine-streaming-medium", "f32"),
     ("linux-arm64-cpu", "moonshine-streaming-medium", "bf16"),
