@@ -136,8 +136,15 @@ bool regular_file(const fs::path& path) {
 }
 
 std::string sha256(const fs::path& path, const DownloadOptions& options) {
+#ifdef _WIN32
+  std::vector<char> buffer(1 << 20);  // must outlive the stream
+#endif
   std::ifstream input(path, std::ios::binary);
   if (!input) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
+#ifdef _WIN32
+  // Without a buffer set after opening, Microsoft's stream reads 4 KB at a time, whatever read() asks for. That is slow from disk.
+  input.rdbuf()->pubsetbuf(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+#endif
   vcvn::Sha256 digest;
   std::array<char, 1 << 16> block;
   for (input.read(block.data(), block.size()); input.gcount(); input.read(block.data(), block.size())) {
