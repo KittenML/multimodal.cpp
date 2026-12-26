@@ -1070,9 +1070,10 @@ struct ZImage::Impl {
     std::vector<Denoiser> denoisers;
     Allocator shared{nullptr, &ggml_gallocr_free};  // the graphs run one after another, so they share their memory
     const int64_t longest = image_padded + std::max(captions[0], captions[1]);
+    const int64_t size_key = longest * 2 + int64_t(exact);
     if (lender) {  // bring back what a picture of this size did not need
       lender->free_places();
-      auto& before = lent_for[longest];
+      auto& before = lent_for[size_key];
       // Another program may have given memory back since: then start again with every layer on the card.
       if (before.room && lender->room() >= before.room + lender->block_bytes()) before = {};
       lender->restore(before.blocks);
@@ -1091,8 +1092,10 @@ struct ZImage::Impl {
           if (!lendable) return;
           if (lender && !lender->reserve_places()) throw std::runtime_error("Z-Image lent layers do not fit on the device");
           for (auto& d : denoisers) compute(d.graph, shared);
-          // A graph with FP32 sums can take more than one that ran before, which GpuScratch does not check again.
-          if (lender && card_free() < kSpareRoom) throw std::runtime_error("Z-Image scratch memory does not fit on the device");
+          // A graph with FP32 sums can take more than one with F16 sums that ran before, which GpuScratch does not check
+          // again: keep some memory spare for it.
+          if (exact && lender && card_free() < kSpareRoom)
+            throw std::runtime_error("Z-Image scratch memory does not fit on the device");
         },
         true);
 
@@ -1156,7 +1159,7 @@ struct ZImage::Impl {
     tail_buffer.reset();  // before the decode, which is the peak of the request
     if (lender) {  // what there is room for now, with nothing kept, for the check above
       lender->free_places();
-      lent_for[longest] = {lender->lent(), lender->room()};
+      lent_for[size_key] = {lender->lent(), lender->room()};
     }
     if (cancel) cancel();
 
@@ -1208,7 +1211,7 @@ struct ZImage::Impl {
   struct Lent {
     size_t blocks = 0, room = 0;  // what a denoiser graph borrowed, and LentBlocks::room() after it
   };
-  std::unordered_map<int64_t, Lent> lent_for;  // by the tokens of the graph
+  std::unordered_map<int64_t, Lent> lent_for;  // by the tokens of the graph and whether it sums in FP32
   ggml_tensor *time_in, *time_in_bias, *time_out, *time_out_bias, *caption_norm, *caption_in, *caption_bias, *image_in,
       *image_bias, *image_pad, *caption_pad, *final_modulation, *final_modulation_bias, *final_out, *final_bias;
 };
