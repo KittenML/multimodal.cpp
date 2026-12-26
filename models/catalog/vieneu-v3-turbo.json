@@ -55,10 +55,11 @@
     },
     "bf16": {
       "backends": ["cuda", "rocm", "cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "windows", "linux-arm64", "android-arm64"],
       "default_on": ["cuda", "rocm"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "cuda_min_compute_capability": [8, 0],
+      "cuda_min_compute_capability_by_platform": {"linux-x86_64": [8, 0], "windows": [8, 9]},
       "rocm_gfx": ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201"],
       "files": [
         "VieNeu-TTS-v3-Turbo-GGUF/cuda/vieneu-cuda.gguf",

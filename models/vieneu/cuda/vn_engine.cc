@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -72,7 +73,7 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
     if (prop.major < 8) return "vieneu-cuda needs compute capability 8.0+ (bf16 tensor cores); device is " +
                                std::to_string(prop.major) + "." + std::to_string(prop.minor);
   }
-  std::ifstream f(path, std::ios::binary);
+  std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
   if (!f) return "cannot open pack " + path;
   char pre[16];
   f.read(pre, 16);

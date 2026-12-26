@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
 import check_windows_dlls
 from package_runtime import prepare_runtimes
-from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, ios_runners, needs_espeak, only_runners, package,
-                             package_models, prune_catalog)
+from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, bundle_duplicate_windows_dlls, ios_runners,
+                             needs_espeak, only_runners, package, package_models, prune_catalog)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
@@ -114,6 +114,17 @@ with TemporaryDirectory(prefix="mm-dlls-") as tmp:
         assert str(error).splitlines()[1:-1] == [
             "video/engine.dll: needs libomp140.x86_64.dll, which neither the package nor Windows has",
             "video/engine.dll: needs vulkan-1.dll, which neither the package nor Windows has"], error
+
+# Runners share the DLLs that they have in common, except those that VieNeu loads by name from its own folder.
+with TemporaryDirectory(prefix="mm-shared-dlls-") as tmp:
+    runtime = Path(tmp) / "runtime"
+    for name in ("vieneu", "vieneu-cpu"):
+        (Path(tmp) / name).mkdir()
+        for dll in ("soxr.dll", "libomp.dll"):
+            (Path(tmp) / name / dll).write_bytes(dll.encode())
+    bundle_duplicate_windows_dlls(runtime, [("vieneu", {}, "cuda"), ("vieneu-cpu", {}, "cpu")])
+    assert sorted(path.relative_to(tmp).as_posix() for path in Path(tmp).rglob("*.dll")) == [
+        "runtime/dlls/1/libomp.dll", "vieneu-cpu/soxr.dll", "vieneu/soxr.dll"]
 
 manifest = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))
 
