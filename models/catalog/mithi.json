@@ -30,7 +30,7 @@
   "precisions": {
     "f32": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
       "default_on": ["cpu", "cuda", "rocm"],
       "files": ["Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
@@ -44,6 +44,11 @@
         "quant": "none",
         "default_voice": "charvi",
         "options": {"assets": "$file:frontend/assets", "helper_python": "$file:../../.setup/mithi-cpu-runtime/bin/python"},
+        "$cpu_platform": {
+          "android-arm64": {
+            "options": {"assets": null, "helper_python": null}
+          }
+        },
         "$backend": {
           "cuda": {
             "options": {"helper_python": "$file:../../.setup/mithi-cuda/bin/python"}
@@ -63,5 +68,5 @@
   },
   "source": "convert",
   "convert_command": "python3 tools/get_model.py mithi --backend $backend",
-  "convert_reason": "The desktop pack needs a Python text front end (misaki, spaCy, sentencepiece and the mithi_fe_helper.py helper) at run time; a native front end exists only in the phone build. Not shipped as a ready pack under the no-Python rule."
+  "convert_reason": "The desktop pack needs a Python text front end (misaki, spaCy, sentencepiece and the mithi_fe_helper.py helper) at run time; a native front end exists only in the Android build, which reads its own pack. Not shipped as a ready pack under the no-Python rule."
 }
