@@ -2805,6 +2805,7 @@ static void nchw_to_nhwc_int8(const int8_t* nchw, int8_t* nhwc, int HW, int C)
 void conv1d_int8_ksplit(
     const float*         A_base,          // padded input [T_padded, C_in_g]
     const int8_t* const* w_per_k_packed,  // [kernel_size] packed INT8 weights
+    const int32_t* const* w_per_k_row_sums,  // [kernel_size][C_out] sums of those weights
     const int64_t*       eff_zeros,       // [C_out]
     const float*         req_scale,       // [C_out] dequant scales
     const float*         bias,            // [C_out] or nullptr
@@ -2861,7 +2862,7 @@ void conv1d_int8_ksplit(
                       req_scale, 0, dst, /*is_float=*/true,
                       T_out, C_in_g, C_out,
                       /*nchw_out=*/false, /*in_parallel=*/true,
-                      /*b_row_sums=*/nullptr, nullptr);
+                      w_per_k_row_sums[k], nullptr);
 #ifdef _OPENMP
 #pragma omp barrier
 #endif

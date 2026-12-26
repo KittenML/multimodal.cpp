@@ -86,6 +86,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DKITTEN_BUILD_C_LIBRARY=ON \
             -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF -DENABLE_X86_AVX2=ON -DENABLE_CUDA=OFF
           cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 2
+          cmake --build build/lite-sdk-build --target kt_x86_isa_test --parallel 2
+          ctest --test-dir build/lite-sdk-build --output-on-failure
           cmake --install build/lite-sdk-build --component c_library --prefix "$sdk"
           cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \
             -DMM_KITTEN_NATIVE_ROOT="$sdk"
@@ -212,7 +214,10 @@ jobs:
           git init -q build/ggml-source
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
-          if [[ $RUNNER_OS == macOS ]]; then git -C build/ggml-source apply "$PWD/tools/ggml_metal_report_failure.patch"; fi
+          git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch"
+          if [[ $RUNNER_OS == macOS ]]; then
+            git -C build/ggml-source apply "$PWD/tools/ggml_metal_on_demand.patch" "$PWD/tools/ggml_metal_report_failure.patch"
+          fi
           cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
           cmake --build build/ggml-build --parallel ${{ matrix.jobs }}
@@ -235,6 +240,22 @@ jobs:
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
           ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|wespeaker' --no-tests=error --output-on-failure
+      - name: Compile the KittenTTS 2 engine on this ggml
+        if: matrix.name == 'linux-x64'
+        run: |
+          tools/build_kt2n_text_deps.sh "$PWD/build/kt2n-text"
+          cmake --preset cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
+            -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
+          cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server
+      - name: Compile the KittenTTS 2 engine on this ggml (Windows)
+        if: matrix.name == 'windows-x64'
+        run: |
+          cmake -S models/kitten_tts/kt2n/text_deps -B build/kt2n-text-build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_INSTALL_PREFIX="$PWD/build/kt2n-text"
+          cmake --build build/kt2n-text-build --config Release --parallel ${{ matrix.jobs }} --target install
+          cmake --preset windows-cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
+            -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+            ${{ matrix.cohere_options }}
+          cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server --config Release
 
   gpu-compile:
     runs-on: ubuntu-24.04

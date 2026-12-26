@@ -43,7 +43,8 @@
     "ternary": {
       "runner": "kitten2",
       "stream": true,
-      "backends": ["cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm"],
+      "cpu_platforms": ["linux-x86_64", "windows"],
       "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": ["cuda", "rocm"],
       "cuda_min_compute_capability": [7, 5],
@@ -64,7 +65,7 @@
         "KittenTTS-2-GGUF/ternary/native/voices.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.3, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kitten-tts-2-gguf",
         "backend": "multimodal",
@@ -74,7 +75,11 @@
         "dtype": "bf16",
         "quant": "ternary2",
         "default_voice": "Bruno",
-        "options": {"max_streams": 1}
+        "options": {"max_streams": 1},
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}},
+          "windows": {"options": {"threads": "$cpu_limit:cores:8"}}
+        }
       }
     }
   },

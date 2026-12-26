@@ -13,7 +13,7 @@
 | NVIDIA RTX 4090 | word times, 205 to 208 s recordings, 16-bit | Multimodal.cpp<br>PyTorch | **371 ms**<br>939 ms | **1.62 GiB**<br>3.37 GiB | – |
 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>213 ms<br>413 ms | **1.30 GiB**<br>1.55 GiB<br>1.33 GiB | **190**<br>100<br>– |
 | AMD Radeon RX 7900 XTX | 16-bit, audio.cpp 8-bit | Multimodal.cpp<br>audio.cpp | – | 1.28 GiB<br>**1.19 GiB** | – |
-| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **876 ms**<br>1.54 s | **711 MiB**<br>803 MiB | **14**<br><12 |
+| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **572 ms**<br>910 ms | **739 MiB**<br>841 MiB | **15**<br>8 |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **319 ms**<br>378 ms | – | **57**<br>45 |
-| Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **620 ms**<br>9.39 s<br>4.43 s | **1.00 GiB**<br>1.97 GiB<br>1.40 GiB | **36**<br>1<br>3 |
+| Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **726 ms**<br>5.94 s<br>– | **1.07 GiB**<br>2.07 GiB<br>– | **27**<br>1<br>– |
 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **178 ms**<br>225 ms<br>288 ms | – | **118**<br>92<br>– |

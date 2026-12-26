@@ -49,7 +49,10 @@ struct GenerationResult {
 
 // The session.config of live transcription: a recording's parameters, under the names that the WebSocket takes.
 json live_session(const Model& model, const json& params);
-std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
+// turns: the request is for speaker turns, which are then written as subtitles unless the output says otherwise.
+std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
+                          bool turns = false);
+bool wants_turns(const json& params);
 void probe_output(const std::string& output);
 // The file of image number `index`, from 0, of several: kite.png, then kite-2.png, kite-3.png.
 std::string numbered_output(const std::string& output, int index);

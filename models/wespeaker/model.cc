@@ -14,6 +14,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <new>
@@ -46,6 +47,7 @@ constexpr int kStatistics = 2 * 256 * (kMels / 8);
 
 // One convolution with its batch normalisation folded in: conv(x) + bias.
 struct Layer {
+  std::string conv_name, norm_name;  // in the pack
   int in = 0, out = 0, k = 3, stride = 1;
   std::vector<float> weights, bias;  // weights [out][in][k][k], as the publisher stores them
   vc::cpu::FloatBuf packed;          // for the CPU kernels, as Conv::weights describes
@@ -57,6 +59,77 @@ struct Layer {
 struct Block {
   Layer first, second;
   std::unique_ptr<Layer> shortcut;
+};
+
+// The GGUF file. Tensors are read one at a time, so that a load never holds the model twice.
+class Pack {
+ public:
+  // What the pack stores the convolution and head weights as. Loading widens them to F32; a ggml backend takes them back
+  // to this type and multiplies in it. The CPU kernels compute in F32, except BF16 packs' Winograd products where the
+  // CPU has VDPBF16PS.
+  ggml_type type = GGML_TYPE_F32;
+
+  explicit Pack(const std::filesystem::path& path) : file_(path, std::ios::binary) {
+    const auto utf8 = path.u8string();
+    ggml_context* data = nullptr;
+    gguf_.reset(gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &data}));
+    data_.reset(data);
+    if (!gguf_) fail("not a GGUF file");
+    const auto arch = gguf_find_key(gguf_.get(), "general.architecture");
+    if (arch < 0 || gguf_get_kv_type(gguf_.get(), arch) != GGUF_TYPE_STRING ||
+        std::strcmp(gguf_get_val_str(gguf_.get(), arch), "wespeaker_resnet")) {
+      fail("not a WeSpeaker ResNet pack");
+    }
+    if (const ggml_tensor* t = ggml_get_tensor(data, "conv1.weight")) type = t->type;
+    if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16) fail("weights must be F32, F16 or BF16");
+  }
+
+  std::vector<float> tensor(const std::string& name, std::array<int64_t, 4> shape, ggml_type want = GGML_TYPE_F32) {
+    const ggml_tensor* t = ggml_get_tensor(data_.get(), name.c_str());
+    if (!t || t->type != want || t->ne[0] != shape[0] || t->ne[1] != shape[1] || t->ne[2] != shape[2] ||
+        t->ne[3] != shape[3]) {
+      fail("tensor " + name + " is missing or has the wrong type or shape");
+    }
+    const int64_t n = ggml_nelements(t);
+    std::vector<float> values(static_cast<size_t>(n));
+    std::vector<uint16_t> half(want == GGML_TYPE_F32 ? 0 : static_cast<size_t>(n));
+    file_.seekg(static_cast<std::streamoff>(gguf_get_data_offset(gguf_.get()) +
+                                            gguf_get_tensor_offset(gguf_.get(), gguf_find_tensor(gguf_.get(), name.c_str()))));
+    file_.read(half.empty() ? reinterpret_cast<char*>(values.data()) : reinterpret_cast<char*>(half.data()),
+               static_cast<std::streamsize>(ggml_nbytes(t)));
+    if (!file_) fail("the file ends inside tensor " + name);
+    if (want == GGML_TYPE_F16) ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(half.data()), values.data(), n);
+    if (want == GGML_TYPE_BF16) ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(half.data()), values.data(), n);
+    return values;
+  }
+
+  // Fills a layer's weights and bias, the batch normalisation folded in.
+  void load(Layer& l) {
+    l.weights = tensor(l.conv_name + ".weight", {l.k, l.k, l.in, l.out}, type);
+    const auto gamma = tensor(l.norm_name + ".weight", {l.out, 1, 1, 1});
+    const auto beta = tensor(l.norm_name + ".bias", {l.out, 1, 1, 1});
+    const auto mean = tensor(l.norm_name + ".running_mean", {l.out, 1, 1, 1});
+    const auto variance = tensor(l.norm_name + ".running_var", {l.out, 1, 1, 1});
+    l.bias.resize(l.out);
+    const size_t each = l.weights.size() / l.out;
+    for (int c = 0; c < l.out; ++c) {
+      const float scale = gamma[c] / std::sqrt(variance[c] + 1e-5f);
+      for (size_t i = 0; i < each; ++i) l.weights[c * each + i] *= scale;
+      l.bias[c] = beta[c] - mean[c] * scale;
+    }
+  }
+
+  std::vector<float> head() { return tensor("seg_1.weight", {kStatistics, kEmbedding, 1, 1}, type); }
+  std::vector<float> head_bias() { return tensor("seg_1.bias", {kEmbedding, 1, 1, 1}); }
+
+ private:
+  struct Free {
+    void operator()(gguf_context* p) const { gguf_free(p); }
+    void operator()(ggml_context* p) const { ggml_free(p); }
+  };
+  std::ifstream file_;
+  std::unique_ptr<gguf_context, Free> gguf_;
+  std::unique_ptr<ggml_context, Free> data_;
 };
 
 // Under load the activations are what a process holds, so long recordings queue for them: together, the recordings
@@ -165,11 +238,7 @@ class Admission {
 struct Model::Net {
   Layer stem;
   std::vector<Block> blocks;
-  std::vector<float> head, head_bias;  // [256][5120]
-  // What the pack stores the convolution and head weights as. Loading widens them to F32; a ggml backend takes them back
-  // to this type and multiplies in it. The CPU kernels compute in F32, except BF16 packs' Winograd products where the
-  // CPU has VDPBF16PS.
-  ggml_type type = GGML_TYPE_F32;
+  std::vector<float> head_bias;
 
   // CPU kernels
   const Kernels* kernels = nullptr;
@@ -188,6 +257,7 @@ struct Model::Net {
   ggml_backend_buffer_t weights_buffer = nullptr;
   ggml_gallocr_t allocator = nullptr;
   ggml_tensor *head_w = nullptr, *head_b = nullptr;
+  std::unique_ptr<vc::platform::ThreadPool> front;  // ROCm only: threads for the front end of a long recording
 
   ~Net() {
     if (allocator) ggml_gallocr_free(allocator);
@@ -206,78 +276,29 @@ struct Model::Net {
     }
   }
 
-  void read(const std::filesystem::path& pack) {
-    struct Gguf {
-      gguf_context* p = nullptr;
-      ggml_context* data = nullptr;
-      ~Gguf() {
-        if (p) gguf_free(p);
-        if (data) ggml_free(data);
-      }
-    } gguf;
-    const auto utf8 = pack.u8string();
-    gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {false, &gguf.data});
-    if (!gguf.p) fail("not a GGUF file");
-    const auto arch = gguf_find_key(gguf.p, "general.architecture");
-    if (arch < 0 || gguf_get_kv_type(gguf.p, arch) != GGUF_TYPE_STRING ||
-        std::strcmp(gguf_get_val_str(gguf.p, arch), "wespeaker_resnet")) {
-      fail("not a WeSpeaker ResNet pack");
-    }
-    if (const ggml_tensor* t = ggml_get_tensor(gguf.data, "conv1.weight")) type = t->type;
-    if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16) fail("weights must be F32, F16 or BF16");
-    const auto tensor = [&](const std::string& name, std::array<int64_t, 4> shape, ggml_type want = GGML_TYPE_F32) {
-      const ggml_tensor* t = ggml_get_tensor(gguf.data, name.c_str());
-      if (!t || t->type != want || t->ne[0] != shape[0] || t->ne[1] != shape[1] || t->ne[2] != shape[2] ||
-          t->ne[3] != shape[3]) {
-        fail("tensor " + name + " is missing or has the wrong type or shape");
-      }
-      std::vector<float> values(static_cast<size_t>(ggml_nelements(t)));
-      const int64_t n = ggml_nelements(t);
-      if (want == GGML_TYPE_F16) ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(t->data), values.data(), n);
-      else if (want == GGML_TYPE_BF16) ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(t->data), values.data(), n);
-      else std::memcpy(values.data(), t->data, ggml_nbytes(t));
-      return values;
+  // The network's shape; the weights follow layer by layer, from a Pack.
+  void shape() {
+    const auto layer = [](std::string conv, std::string norm, int in, int out, int k, int stride) {
+      Layer l;
+      l.conv_name = std::move(conv), l.norm_name = std::move(norm);
+      l.in = in, l.out = out, l.k = k, l.stride = stride;
+      return l;
     };
-    const auto layer = [&](Layer* l, const std::string& conv, const std::string& norm, int in, int out, int k,
-                           int stride) {
-      l->in = in;
-      l->out = out;
-      l->k = k;
-      l->stride = stride;
-      l->weights = tensor(conv + ".weight", {k, k, in, out}, type);
-      const auto gamma = tensor(norm + ".weight", {out, 1, 1, 1});
-      const auto beta = tensor(norm + ".bias", {out, 1, 1, 1});
-      const auto mean = tensor(norm + ".running_mean", {out, 1, 1, 1});
-      const auto variance = tensor(norm + ".running_var", {out, 1, 1, 1});
-      l->bias.resize(out);
-      const size_t each = l->weights.size() / out;
-      for (int c = 0; c < out; ++c) {
-        const float scale = gamma[c] / std::sqrt(variance[c] + 1e-5f);
-        for (size_t i = 0; i < each; ++i) l->weights[c * each + i] *= scale;
-        l->bias[c] = beta[c] - mean[c] * scale;
-      }
-    };
-
-    layer(&stem, "conv1", "bn1", 1, 32, 3, 1);
+    stem = layer("conv1", "bn1", 1, 32, 3, 1);
     int in = 32;
     for (int stage = 0; stage < 4; ++stage) {
       const int out = 32 << stage;
       for (int i = 0; i < kStageBlocks[stage]; ++i) {
         const std::string p = "layer" + std::to_string(stage + 1) + "." + std::to_string(i) + ".";
         const int stride = stage > 0 && i == 0 ? 2 : 1;
-        Block block;
-        layer(&block.first, p + "conv1", p + "bn1", in, out, 3, stride);
-        layer(&block.second, p + "conv2", p + "bn2", out, out, 3, 1);
+        Block block{layer(p + "conv1", p + "bn1", in, out, 3, stride), layer(p + "conv2", p + "bn2", out, out, 3, 1), nullptr};
         if (in != out) {
-          block.shortcut = std::make_unique<Layer>();
-          layer(block.shortcut.get(), p + "shortcut.0", p + "shortcut.1", in, out, 1, stride);
+          block.shortcut = std::make_unique<Layer>(layer(p + "shortcut.0", p + "shortcut.1", in, out, 1, stride));
         }
         blocks.push_back(std::move(block));
         in = out;
       }
     }
-    head = tensor("seg_1.weight", {kStatistics, kEmbedding, 1, 1}, type);
-    head_bias = tensor("seg_1.bias", {kEmbedding, 1, 1, 1});
   }
 
   // [out / 16][in][k * k][16]
@@ -333,14 +354,15 @@ struct Model::Net {
     }
   }
 
-  void prepare_cpu(int threads) {
+  void prepare_cpu(Pack& pack, int threads) {
     each_layer([&](Layer& l) {
+      pack.load(l);
       if (l.winograd()) pack_winograd(l, kernels->step);
       else pack_direct(l);
-      l.weights = {};
+      std::vector<float>().swap(l.weights);  // `= {}` would keep the memory
     });
-    head_packed = vc::cpu::pack_b(head.data(), kStatistics, kEmbedding, kStatistics, true);
-    head = {};
+    head_packed = vc::cpu::pack_b(pack.head().data(), kStatistics, kEmbedding, kStatistics, true);
+    head_bias = pack.head_bias();
     vc::platform::PoolOptions options;
     options.n_threads = threads;
     // One request's kernels leave a core to the HTTP threads: when one wakes on a core a kernel thread holds, that
@@ -351,38 +373,51 @@ struct Model::Net {
     pool = std::make_unique<vc::platform::ThreadPool>(options);
   }
 
-  void prepare_ggml() {
+  void prepare_ggml(Pack& pack, int threads) {
+    const ggml_type type = pack.type;
+    // ggml's HIP backend has no BF16 convolution, so a BF16 pack is held in F16 there, whose mantissa is wider.
+    const bool hip = !std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend))),
+                                  "ROCm");
+    const ggml_type held = hip && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
+    if (hip) {
+      // On one core the front end of 30 s of audio is as long as a sixth of the graph on a Radeon; four share it.
+      vc::platform::PoolOptions options;
+      options.n_threads = std::min(threads, 4);
+      options.pin_caller = false;
+      front = std::make_unique<vc::platform::ThreadPool>(options);
+    }
     weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
-    std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
     each_layer([&](Layer& l) {
-      l.w = ggml_new_tensor_4d(weights_context, type, l.k, l.k, l.in, l.out);
+      l.w = ggml_new_tensor_4d(weights_context, held, l.k, l.k, l.in, l.out);
       l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
-      values.emplace_back(l.w, &l.weights);
-      values.emplace_back(l.b, &l.bias);
     });
-    head_w = ggml_new_tensor_2d(weights_context, type, kStatistics, kEmbedding);
+    head_w = ggml_new_tensor_2d(weights_context, held, kStatistics, kEmbedding);
     head_b = ggml_new_tensor_1d(weights_context, GGML_TYPE_F32, kEmbedding);
-    values.emplace_back(head_w, &head);
-    values.emplace_back(head_b, &head_bias);
     weights_buffer = ggml_backend_alloc_ctx_tensors(weights_context, backend);
     if (!weights_buffer) throw std::bad_alloc();
     ggml_backend_buffer_set_usage(weights_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    if (type == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
+    if (held == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
       ggml_tensor* map = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 8, 8, 1, 1);
       if (!ggml_backend_supports_op(backend, ggml_conv_2d_direct(weights_context, stem.w, map, 1, 1, 1, 1, 1, 1))) {
         fail("this ggml backend has no BF16 convolution");
       }
     }
-    for (const auto& [t, data] : values) {
+    const auto upload = [&](ggml_tensor* t, const std::vector<float>& data) {
       const int64_t n = ggml_nelements(t);
       std::vector<uint16_t> half(t->type == GGML_TYPE_F32 ? 0 : n);
-      if (t->type == GGML_TYPE_F16) ggml_fp32_to_fp16_row(data->data(), reinterpret_cast<ggml_fp16_t*>(half.data()), n);
-      if (t->type == GGML_TYPE_BF16) ggml_fp32_to_bf16_row(data->data(), reinterpret_cast<ggml_bf16_t*>(half.data()), n);
-      ggml_backend_tensor_set(t, half.empty() ? static_cast<const void*>(data->data()) : half.data(), 0, ggml_nbytes(t));
-    }
+      if (t->type == GGML_TYPE_F16) ggml_fp32_to_fp16_row(data.data(), reinterpret_cast<ggml_fp16_t*>(half.data()), n);
+      if (t->type == GGML_TYPE_BF16) ggml_fp32_to_bf16_row(data.data(), reinterpret_cast<ggml_bf16_t*>(half.data()), n);
+      ggml_backend_tensor_set(t, half.empty() ? static_cast<const void*>(data.data()) : half.data(), 0, ggml_nbytes(t));
+    };
+    each_layer([&](Layer& l) {
+      pack.load(l);
+      upload(l.w, l.weights);
+      upload(l.b, l.bias);
+      std::vector<float>().swap(l.weights);  // it is on the device now; `= {}` would keep the memory
+    });
+    upload(head_w, pack.head());
+    upload(head_b, pack.head_bias());
     ggml_backend_synchronize(backend);
-    each_layer([](Layer& l) { l.weights = {}; });
-    head = {};
     allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
   }
 
@@ -461,7 +496,7 @@ struct Model::Net {
     return out;
   }
 
-  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames) {
+  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames, int count) {
     const std::lock_guard lock(graph_mutex);
     constexpr size_t kNodes = 512;
     static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
@@ -470,14 +505,15 @@ struct Model::Net {
                                                                    ggml_free);
     ggml_context* c = context.get();
 
-    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, 1);
+    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, count);
     ggml_set_input(input);
     const auto apply = [&](const Layer& l, ggml_tensor* x) {
       const int pad = l.k / 2;
       ggml_tensor* y = ggml_conv_2d_direct(c, l.w, x, l.stride, l.stride, pad, pad, 1, 1);
       // F32 packs multiply in F32, as the publisher computes: CUDA otherwise multiplies in FP16. Read by
       // tools/ggml_cuda_conv2d_f32.patch, which the CUDA packages apply; it also adds the convolution for BF16 packs.
-      // shortcut: a ggml built without the patch ignores this and runs FP16 (same EER, cosine 0.999998).
+      // shortcut: a ggml built without the patch, and the ROCm backend, ignore this and run FP16 (same EER, cosine
+      // 0.999998).
       y->op_params[7] = GGML_PREC_F32;
       return ggml_add(c, y, l.b);
     };
@@ -488,11 +524,11 @@ struct Model::Net {
       x = ggml_relu(c, ggml_add(c, apply(block.second, middle), residual));
     }
     const int64_t time = x->ne[0], values = x->ne[1] * x->ne[2];
-    ggml_tensor* rows = ggml_reshape_2d(c, x, time, values);  // channel major, as the publisher flattens
+    ggml_tensor* rows = ggml_reshape_3d(c, x, time, values, count);  // channel major, as the publisher flattens
     ggml_tensor* mean = ggml_mean(c, rows);
     ggml_tensor* spread = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, rows, mean)));
     spread = ggml_sqrt(c, ggml_scale_bias(c, spread, 1.0f / static_cast<float>(time - 1), 1e-7f));
-    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, 1);
+    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, count);
     ggml_tensor* out = ggml_add(c, ggml_mul_mat(c, head_w, statistics), head_b);
     ggml_set_output(out);
 
@@ -504,17 +540,20 @@ struct Model::Net {
       allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
       throw std::runtime_error("cannot allocate the WeSpeaker graph");
     }
-    std::vector<float> mels(static_cast<size_t>(frames) * kMels);
-    for (int m = 0; m < kMels; ++m) {
-      for (int t = 0; t < frames; ++t) {
-        mels[static_cast<size_t>(m) * frames + t] = feats[static_cast<size_t>(t) * kMels + m];
+    std::vector<float> mels(static_cast<size_t>(frames) * kMels * count);
+    for (int w = 0; w < count; ++w) {
+      const size_t first = static_cast<size_t>(w) * frames * kMels;
+      for (int m = 0; m < kMels; ++m) {
+        for (int t = 0; t < frames; ++t) {
+          mels[first + static_cast<size_t>(m) * frames + t] = feats[first + static_cast<size_t>(t) * kMels + m];
+        }
       }
     }
     ggml_backend_tensor_set(input, mels.data(), 0, ggml_nbytes(input));
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("WeSpeaker graph compute failed");
     }
-    std::vector<float> result(kEmbedding);
+    std::vector<float> result(static_cast<size_t>(kEmbedding) * count);
     ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
     return result;
   }
@@ -522,22 +561,35 @@ struct Model::Net {
 
 Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads) : net_(std::make_unique<Net>()) {
   net_->backend = backend;  // owned from here on
-  net_->read(pack);
+  net_->shape();
+  Pack file(pack);
   if (backend) {
-    net_->prepare_ggml();
+    net_->prepare_ggml(file, threads);
   } else {
-    net_->kernels = cpu_kernels(net_->type == GGML_TYPE_BF16);
+    net_->kernels = cpu_kernels(file.type == GGML_TYPE_BF16);
     if (!net_->kernels) throw std::runtime_error("WeSpeaker has no CPU kernel for this processor");
-    net_->prepare_cpu(threads);
+    net_->prepare_cpu(file, threads);
   }
 }
 
 Model::~Model() = default;
 
-std::vector<float> Model::embed(const std::vector<float>& feats) {
-  const int frames = static_cast<int>(feats.size() / kMels);
-  if (frames < kMinFrames || feats.size() % kMels) throw std::invalid_argument("WeSpeaker needs at least 9 frames");
-  return net_->backend ? net_->embed_ggml(feats, frames) : net_->embed_cpu(feats, frames);
+std::vector<float> Model::features(const std::vector<float>& pcm, bool subtract_mean) {
+  if (!net_->front) return fbank(pcm, nullptr, subtract_mean);
+  const vc::platform::ThreadPool::RequestScope scope(*net_->front);
+  return fbank(pcm, net_->front.get(), subtract_mean);
+}
+
+// Batched graphs were measured on CUDA alone: on ROCm, which has a front-end pool, recordings go one at a time.
+bool Model::batches() const { return net_->backend != nullptr && !net_->front; }
+
+std::vector<float> Model::embed(const std::vector<float>& feats, int count) {
+  if (count < 1 || (count > 1 && !net_->backend)) throw std::invalid_argument("WeSpeaker batches need a ggml backend");
+  const int frames = static_cast<int>(feats.size() / kMels / count);
+  if (frames < kMinFrames || feats.size() % (static_cast<size_t>(kMels) * count)) {
+    throw std::invalid_argument("WeSpeaker needs at least 9 frames");
+  }
+  return net_->backend ? net_->embed_ggml(feats, frames, count) : net_->embed_cpu(feats, frames);
 }
 
 }  // namespace mm_wespeaker

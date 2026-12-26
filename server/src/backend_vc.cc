@@ -431,16 +431,18 @@ class VcBackend final : public Backend {
     if (!beam && p.beam_size != 0)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
-    const bool speech_only = p.vad.value_or(false);
+    const bool wespeaker = plugin_.starts_with("wespeaker-");
+    // For every model but WeSpeaker, vad cuts the recording into the stretches with speech, each transcribed by itself.
+    // WeSpeaker gets the whole recording and, from the server, the times of its speech.
+    const bool speech_only = p.vad.value_or(false) && !wespeaker;
     // A diarizer finds speech itself and must hear a recording whole: cut into parts, it loses who is who.
     if (speech_only && plugin_ == "nemotron-3-diarization")
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "this model finds speech itself: leave vad off",
                          "vad");
-    // Parts of a recording (speech only, or a live session's) would each give an embedding, joined as if they were text.
-    if ((speech_only || stream) && plugin_.starts_with("wespeaker-"))
+    // Parts of a live session would each give an embedding, joined as if they were text.
+    if (stream && wespeaker)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
-                         "a speaker embedding needs the whole recording: no vad, stream or live session",
-                         speech_only ? "vad" : "stream");
+                         "a speaker embedding needs the whole recording: no stream or live session", "stream");
     // Whisper can also look for speech itself, with the load option vad_model.
     if (p.vad && !speech_only && plugin_ == "whisper-turbo") p.control["vad"] = false;
     auto req = std::make_shared<Req>();
@@ -457,11 +459,13 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
     if (too_long || (speech_only && !stream)) {
+      // In parts of 60 seconds Parakeet can leave out long stretches of speech, so a longer recording gets parts of 30.
+      const size_t part = plugin_ == "parakeet" && too_long ? std::min<size_t>(limit, 30 * 16000) : limit;
       std::vector<AudioPiece> stretches{{0, p.pcm.size()}};
       if (speech_only) stretches = std::move(p.speech);
       for (const auto& [from, to] : stretches)
         for (const auto& [begin, end] : split_audio(std::span<const float>(p.pcm).subspan(from, to - from),
-                                                    limit ? limit : to - from, std::min<size_t>(limit / 2, 10 * 16000)))
+                                                    part ? part : to - from, std::min<size_t>(part / 2, 10 * 16000)))
           req->pieces.push_back({from + begin, from + end});
       req->asr = std::move(p);
       req->want_words = req->asr.word_timestamps;

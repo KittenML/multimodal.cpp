@@ -1,10 +1,6 @@
 add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc mcp.cc request.cc runner.cc voices.cc)
-if(NOT WIN32 AND NOT ANDROID)
-  target_sources(multimodal PRIVATE listen.cc)  # their packaged FFmpeg cannot read a microphone yet
-endif()
-if(WIN32)
-  # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
-  target_sources(multimodal PRIVATE utf8.manifest)
+if(NOT ANDROID)
+  target_sources(multimodal PRIVATE listen.cc)  # the packaged Android FFmpeg cannot read a microphone yet
 endif()
 target_link_libraries(multimodal PRIVATE mm_core_iface nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_include_directories(multimodal PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -58,7 +54,7 @@ if(OpenSSL_FOUND)
 endif()
 if(WIN32)
   target_compile_definitions(multimodal PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-  target_link_libraries(multimodal PRIVATE ws2_32)
+  target_link_libraries(multimodal PRIVATE ws2_32 winmm)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

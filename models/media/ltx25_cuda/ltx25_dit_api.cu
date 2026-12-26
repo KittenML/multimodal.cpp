@@ -30,7 +30,11 @@ public:
                 if (now() < due_) continue;
                 fprintf(stderr, "LTX fused denoiser: another program keeps the GPU busy and its memory full, so this step "
                                 "does not finish. This process ends now.\n");
+#ifdef _WIN32
+                TerminateProcess(GetCurrentProcess(), code);  // _exit would first call the driver's DLL, which can wait too
+#else
                 _exit(code);
+#endif
             }
         }).detach();
     }
@@ -81,10 +85,24 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
 #ifndef __HIP__
         // The kernels need 8.0. Add a version here once tests/kernel_test.cu and a clip pass on such a card.
         const int version = major * 10 + minor;
-        if (version != 89 && version != 120 && version != (is_kquant(d->m->type()) ? 86 : 90))
+        const bool k = is_kquant(d->m->type());
+#ifdef _WIN32
+        const bool older = false;  // Q8_0 and BF16 on 8.0 and 8.6 have had no clip on native Windows
+#else
+        // Q8_0 and BF16 on 8.0 and 8.6: only on cards as large as those that had clips. Smaller ones, and the A10 and
+        // A30, stay on edge-dit.cpp's denoiser.
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        const bool older = !k && ((version == 80 && card >= size_t{38} << 30) ||
+                                  (version == 86 && card >= size_t{23} << 30));
+#endif
+        if (version != 89 && version != 120 && version != (k ? 86 : 90) && !older)
             throw std::runtime_error(std::string("not tested with ") + ggml_type_name((ggml_type)d->m->type()) +
                                      " weights on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
+        // Kept open beside edge-dit.cpp's denoiser it would only hold card memory (cuBLAS workspaces, streams).
+        if (!d->m->can_run())
+            throw std::runtime_error("the weights do not fit in the card's memory or --offload (bf16 can read them in parts)");
 #endif
         return d.release();
     } catch (const std::exception& e) {
@@ -120,6 +138,10 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                         for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = p[k][e];
                     c.v_mark[i] = t == 0;
                 }
+        if (q->positions)  // the caller's, stored per axis here
+            for (int i = 0; i < c.tv; ++i)
+                for (int k = 0; k < 3; ++k)
+                    for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = q->positions[(i * 3 + k) * 2 + e];
         auto sec = [](int i) { return std::max(0.f, (float)(i * 4 - 3)) * 160.f / 16000.f; };
         for (int i = 0; i < c.ta; ++i) {
             c.a_pos.push_back(sec(i));
@@ -151,7 +173,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         Dit& m = *d->m;
         m.drop_request();
         m.other_phase = q->other_phase;
-        bool kept = m.loaded(), fits = false;
+        bool kept = m.loaded() || m.gave(), fits = false;
         for (;; kept = fits = false) {
             try {
                 m.check_room(q->whole);
@@ -163,6 +185,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                 fits = true;
                 t1 = now();
                 if (!kept) m.load_weights();
+                else if (m.gave()) m.load_tail();
                 m.record();
                 break;
             } catch (const OutOfMemory& e) {

@@ -58,8 +58,17 @@ if(MM_EDGE_WAN_SDK)
   find_library(_vc_edge_wan_library edgedit
     PATHS "${MM_EDGE_WAN_SDK}/lib" "${MM_EDGE_WAN_SDK}/lib64" NO_DEFAULT_PATH NO_CACHE REQUIRED)
   find_package(PNG REQUIRED)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(MM_EDGE_WAN_CODEC REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
+  if(WIN32)  # vcpkg
+    find_package(FFMPEG REQUIRED)
+    add_library(mm_edge_wan_codec INTERFACE)
+    target_include_directories(mm_edge_wan_codec SYSTEM INTERFACE ${FFMPEG_INCLUDE_DIRS})
+    target_link_directories(mm_edge_wan_codec INTERFACE ${FFMPEG_LIBRARY_DIRS})
+    target_link_libraries(mm_edge_wan_codec INTERFACE ${FFMPEG_LIBRARIES})
+    add_library(PkgConfig::MM_EDGE_WAN_CODEC ALIAS mm_edge_wan_codec)
+  else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(MM_EDGE_WAN_CODEC REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
+  endif()
   target_sources(mm_server_host PRIVATE src/backend_edge_wan.cc)
   target_include_directories(mm_server_host SYSTEM PRIVATE "${_vc_edge_wan_include}")
   target_link_libraries(mm_server_host PUBLIC "${_vc_edge_wan_library}" PNG::PNG PkgConfig::MM_EDGE_WAN_CODEC)
@@ -95,6 +104,12 @@ if(MM_SERVER_WITH_MINIMAX_H3_IMAGE OR MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_
 endif()
 if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3)
   target_sources(mm_server_host PRIVATE "${media_root}/qwen_image_21.cc" "${media_root}/cpu_gemm.cc" "${media_root}/qwen3_vl_text.cc")
+  # clang's __builtin_cpu_supports reads symbols from compiler-rt, which the Windows linker does not add by itself.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:--print-libgcc-file-name /clang:--rtlib=compiler-rt
+      OUTPUT_VARIABLE compiler_rt OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    target_link_libraries(mm_server_host PUBLIC "${compiler_rt}")
+  endif()
 endif()
 if(MM_SERVER_WITH_QWEN_IMAGE_21)
   target_sources(mm_server_host PRIVATE src/backend_qwen_image_21.cc
@@ -187,6 +202,20 @@ else()
   # server.cc can pass the default MSVC object section limit (C1128) in the Cohere build.
   if(MSVC)
     target_compile_options(multimodal-server PRIVATE /bigobj)
+  endif()
+  if(APPLE)
+    # macOS keeps one cache of compiled Metal kernels per bundle id, and programs without an id share one. In there the
+    # kernels of other programs push ours out, and a start compiles them again.
+    set(MM_BUNDLE_ID "ai.kittenml.multimodal.$<IF:$<BOOL:${MM_INSTALL_RUNNER}>,${MM_INSTALL_RUNNER},server>")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/server-Info.plist" CONTENT
+"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>
+<key>CFBundleIdentifier</key><string>${MM_BUNDLE_ID}</string>
+<key>CFBundleName</key><string>multimodal-server</string>
+</dict></plist>
+")
+    target_link_options(multimodal-server PRIVATE
+      "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/server-Info.plist")
   endif()
   set_target_properties(multimodal-server PROPERTIES BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "${MM_EXE_INSTALL_RPATH}")
   install(TARGETS multimodal-server RUNTIME DESTINATION ${MM_EXE_INSTALL_DIR})

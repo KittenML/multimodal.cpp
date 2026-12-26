@@ -82,10 +82,83 @@ inline bool valid_request_id(std::string_view s) {
   return true;
 }
 
+// Whether arrays and objects lie more than `most` levels deep in this JSON text.
+inline bool json_deeper_than(std::string_view text, int most) {
+  int depth = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '[' || text[i] == '{') {
+      if (++depth > most) return true;
+    } else if (text[i] == ']' || text[i] == '}') {
+      --depth;
+    } else if (text[i] == '"') {  // skip the string: a quote after an odd number of backslashes is part of it
+      for (bool escaped = true; escaped;) {
+        i = text.find('"', i + 1);
+        if (i == text.npos) return false;
+        size_t slashes = i;
+        while (text[slashes - 1] == '\\') --slashes;
+        escaped = (i - slashes) % 2;
+      }
+    }
+  }
+  return false;
+}
+
+// JSON from a client; discarded if it is invalid or has more than the 64 levels that the engines read (json_lite.h).
+// nlohmann reads any depth, but copying or writing a value takes one call a level, more than a thread's stack may hold.
+inline nlohmann::json parse_client_json(std::string_view text) {
+  if (json_deeper_than(text, 64)) return nlohmann::json::value_t::discarded;
+  return nlohmann::json::parse(text, nullptr, false);
+}
+
 // JSON that carries text from a model: a byte that is not UTF-8 becomes U+FFFD. nlohmann's plain dump() throws instead,
 // and an exception in the reply path ends the process.
 inline std::string dump_text(const nlohmann::json& j) {
   return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+// The same bytes as dump_text for the reply of a picture or a clip, with its base64 ("image_b64", "video_b64" and the
+// "b64_json" of "data") copied as it stands. nlohmann::json writes a string a byte at a time and checks each one for
+// UTF-8 and escapes, which base64 never needs: that was tens of milliseconds for the megabytes of one picture.
+inline std::string dump_media(const nlohmann::json& reply) {
+  const auto encoded = [](const std::string& name, const nlohmann::json& value) {
+    return value.is_string() && (name == "image_b64" || name == "video_b64" || name == "b64_json");
+  };
+  std::string out;
+  const auto write = [&](const nlohmann::json& object, const auto& self) -> void {
+    out += '{';
+    for (const auto& [name, value] : object.items()) {
+      if (out.back() != '{') out += ',';
+      (out += dump_text(name)) += ':';
+      if (encoded(name, value)) {
+        ((out += '"') += value.template get_ref<const std::string&>()) += '"';
+      } else if (name == "data" && value.is_array()) {
+        out += '[';
+        for (const auto& item : value) {
+          if (out.back() != '[') out += ',';
+          if (item.is_object()) self(item, self);
+          else out += dump_text(item);
+        }
+        out += ']';
+      } else {
+        out += dump_text(value);
+      }
+    }
+    out += '}';
+  };
+  if (!reply.is_object()) return dump_text(reply);
+  // Room for the base64 from the start: a string that grows would copy the megabytes again.
+  size_t size = 4096;
+  const auto count = [&](const nlohmann::json& object) {
+    if (object.is_object())
+      for (const auto& [name, value] : object.items())
+        if (encoded(name, value)) size += value.get_ref<const std::string&>().size();
+  };
+  count(reply);
+  if (const auto data = reply.find("data"); data != reply.end() && data->is_array())
+    for (const auto& item : *data) count(item);
+  out.reserve(size);
+  write(reply, write);
+  return out;
 }
 
 // One JSON object per line on stderr. Never pass request text or audio here.

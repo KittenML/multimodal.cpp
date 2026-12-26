@@ -2,6 +2,7 @@
 
 #include "iphone.h"
 #include "request.h"
+#include "request_timeout.h"
 
 #include "httplib.h"
 
@@ -296,6 +297,8 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
                (mentions(text, ".gguf") && (mentions(text, "invalid") || mentions(text, "could not open") ||
                                            mentions(text, "no such file")))) {
         hint = "verify that the model files match this catalog revision with multimodal pull " + std::string(model);
+    } else if (mentions(text, "nvidia driver r570 or newer")) {  // the KittenTTS GPU engine; its models all run on a CPU
+        hint = "to run it on the processor, choose Run on: Processor in Settings, or add --device cpu in a terminal";
     } else if (mentions(text, "compute capability") || mentions(text, "requires gfx") ||
                mentions(text, "unsupported gpu") || mentions(text, "no kernel image") ||
                mentions(text, "invalid kernel file")) {
@@ -740,6 +743,15 @@ fs::path runner_ffmpeg_path() {
     return bundled;
 }
 
+std::chrono::seconds request_timeout() {
+    // main() has refused a value that does not parse.
+    static const auto limit = [] {
+        const char* text = std::getenv("MULTIMODAL_REQUEST_TIMEOUT");
+        return (text ? parse_request_timeout(text) : std::nullopt).value_or(default_request_timeout);
+    }();
+    return limit;
+}
+
 RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
     if (!options.phone.empty()) return iphone::start_runner(runner, config, options);
     RunnerHandle handle;
@@ -771,8 +783,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     std::vector<std::string> args{path_arg(binary), "--config", config_arg, "--host", "127.0.0.1", "--port",
                                   std::to_string(handle.port), "--allow-no-auth", "--exit-on-stdin-eof",
                                   "--drain-timeout-s", "2",
-                                  // Match the CLI's one-hour read timeout; the runner's own 600 s default cut long CPU jobs.
-                                  "--request-timeout-s", "3600",
+                                  // The runner's own 600 s default cut long CPU jobs.
+                                  "--request-timeout-s", std::to_string(request_timeout().count()),
                                   // The router and the CLI have checked the size of a request before it comes here.
                                   "--max-body-mb", std::to_string(max_recording_mb + 1),
                                   "--max-speech-body-mb", "9", "--ffmpeg", path_arg(runner_ffmpeg_path())};
@@ -811,7 +823,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     health.set_connection_timeout(100ms);
     health.set_read_timeout(200ms);
     health.set_write_timeout(200ms);
-    const auto deadline = Clock::now() + options.load_timeout;
+    const auto started = Clock::now(), deadline = started + options.load_timeout;
     while (!cancelled() && Clock::now() < deadline) {
         if (!runner_alive(handle)) {
             throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
@@ -819,7 +831,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
         }
         const auto result = health.Get("/health");
         if (result && result->status == 200 && runner_alive(handle)) return handle;
-        std::this_thread::sleep_for(5ms);  // a small model loads in well under a second; 50 ms here shows in that
+        // A small model is ready in under 100 ms, where a wait of 5 ms shows.
+        std::this_thread::sleep_for(Clock::now() - started < 500ms ? 1ms : 5ms);
     }
     if (cancelled()) throw RunnerError("interrupted", handle.log_path);
     auto message = runner_log_error(handle.log_path);

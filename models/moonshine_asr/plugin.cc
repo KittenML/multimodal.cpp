@@ -33,7 +33,7 @@ using vc::Status;
 using mm_moonshine::kSampleRate;
 
 constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_CROSS_REQUEST_BATCHING;
-constexpr int kMaxPartSeconds = 60;                        // the longest recording transcribed in one piece
+constexpr int kMaxPartSeconds = 30;                        // longest piece; past about 40 s the model stops writing
 constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;   // live audio that may wait to be transcribed
 constexpr size_t kMinSamples = kSampleRate / 40;           // 25 ms
@@ -54,6 +54,8 @@ struct Job {
   int limit = 0;      // tokens the part may still take
   std::string text;   // of this part
   size_t sent = 0;    // its bytes already published
+  int max_tokens = 0;     // the request's own cap on the tokens of a part; 0 = none
+  int max_part_s = kMaxPartSeconds;  // the request's longest part
   int segments = 0;
 };
 
@@ -88,7 +90,7 @@ bool ends_quiet(const std::vector<float>& pcm) {
 // How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part: when the
 // speaker pauses, or at its quietest point once 20 s have arrived without a pause.
 size_t ready_part(Job& job) {
-  const size_t n = job.pcm.size(), longest = static_cast<size_t>(kMaxPartSeconds) * kSampleRate;
+  const size_t n = job.pcm.size(), longest = static_cast<size_t>(job.max_part_s) * kSampleRate;
   float ratio = 1.f;
   if (job.closed) {
     if (n < kMinSamples) return 0;
@@ -96,10 +98,11 @@ size_t ready_part(Job& job) {
   }
   if (!job.stream || n < kSampleRate || n < job.scanned + kSampleRate / 5) return 0;
   job.scanned = n;
-  if (n < 20u * kSampleRate && ends_quiet(job.pcm)) return n;  // a phrase of any length, then a pause
-  if (n < 4u * kSampleRate) return 0;
-  const size_t at = quietest(job.pcm, 3u * kSampleRate, std::min<size_t>(n, 20u * kSampleRate), &ratio);
-  return ratio < 0.02f || n >= 20u * kSampleRate ? at : 0;
+  const size_t cut = std::min<size_t>(20u * kSampleRate, longest);  // where a phrase without a pause is cut
+  if (n < cut && ends_quiet(job.pcm)) return n;  // a phrase of any length, then a pause
+  if (n < std::min<size_t>(4u * kSampleRate, cut)) return 0;
+  const size_t at = quietest(job.pcm, std::min<size_t>(3u * kSampleRate, cut / 2), std::min(n, cut), &ratio);
+  return ratio < 0.02f || n >= cut ? at : 0;
 }
 
 // Bytes of `text` that end on a whole UTF-8 character.
@@ -267,14 +270,27 @@ class Instance final : public vc::ModelInstance {
     if (params.language && *params.language && std::strcmp(params.language, "en") != 0) {
       return Status::Error(MM_ERR_INVALID_LANGUAGE, "Moonshine Streaming transcribes English (en) only", "language");
     }
+    auto job = std::make_shared<Job>();
     if (params.control_json && *params.control_json) {
       vc::json::Value control;
       std::string error;
-      if (!vc::json::parse(params.control_json, &control, &error) || !control.is_object() || !control.obj.empty()) {
-        return Status::Error(MM_ERR_INVALID_REQUEST, "Moonshine has no controls", "control");
+      if (!vc::json::parse(params.control_json, &control, &error) || !control.is_object()) {
+        return Status::Error(MM_ERR_INVALID_REQUEST, "Moonshine control must be a JSON object", "control");
+      }
+      for (const auto& [key, value] : control.obj) {
+        const bool whole = value.is_number() && std::floor(value.num) == value.num;
+        if (key == "max_tokens" && whole && value.num >= 1 && value.num <= 1000) {
+          job->max_tokens = static_cast<int>(value.num);
+        } else if (key == "max_chunk_sec" && whole && value.num >= 1 && value.num <= kMaxPartSeconds) {
+          job->max_part_s = static_cast<int>(value.num);
+        } else {
+          return Status::Error(MM_ERR_INVALID_REQUEST,
+                               "Moonshine takes the controls max_tokens (1 to 1000) and max_chunk_sec (1 to 30), "
+                               "whole numbers",
+                               "control");
+        }
       }
     }
-    auto job = std::make_shared<Job>();
     job->id = handle.id;
     job->deadline = params.deadline_ns;
     job->partial = (params.flags & MM_REQ_PARTIAL_TEXT) != 0;
@@ -389,6 +405,7 @@ class Instance final : public vc::ModelInstance {
         job->part = part;
         job->limit = std::max<int>(1, static_cast<int>(static_cast<int64_t>(part) * mm_moonshine::kTokensPerSecondX10 /
                                                        (10 * kSampleRate)) - 1);
+        if (job->max_tokens) job->limit = std::min(job->limit, job->max_tokens);
         used[free] = true;
         copies.emplace_back(job->pcm.begin(), job->pcm.begin() + part);
         admitted.push_back(job);
@@ -542,7 +559,8 @@ class Plugin final : public vc::ModelPlugin {
     if (!backend) {
       return Status::Error(MM_ERR_NO_BACKEND,
                            std::string("Moonshine cannot use ") + (wanted ? wanted : "CPU") + " device " +
-                               std::to_string(ctx.device) + ". Check the driver or use --device-kind cpu.",
+                               std::to_string(ctx.device) + ". Check the driver or "
+                               "run on the CPU (multimodal: --device cpu).",
                            "backend");
     }
     try {
