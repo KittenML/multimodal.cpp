@@ -11,7 +11,7 @@ multimodal serve --device cpu
 
 ### Text to speech
 
-Send a complete prompt to the CPU pack, on Linux x86-64 or an Android phone.
+Send a complete prompt to the CPU pack, on Linux x86-64 or ARM64, or an Android phone.
 
 ```sh
 multimodal run kyutai 'Hello there.' -o speech.wav
@@ -73,5 +73,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length. On a Galaxy S25 with 12 GB, one sentence peaks at about 3.8 GB and takes two to
 three times as long to generate as to play, so streamed playback pauses. Phones with less than 12 GB have not been run.
+
+On an 8-core ARM64 Linux server, peak resident memory is about 4.0 GB for one sentence or a 1,900-character text. With a warm server, or on the long text, generation takes about 1.2 times as long as playback. A one-sentence `multimodal run` that has to read the weights from disk takes two to three times as long. Under a 3600 MiB memory limit without swap it still runs, because the weights are read from disk as needed, but the long text then takes about 1.5 times as long to generate as to play. It has not been run on a Raspberry Pi.
 
 [Build from source](../build.md#development-builds).
