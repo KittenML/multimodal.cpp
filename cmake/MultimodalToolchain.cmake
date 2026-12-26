@@ -62,7 +62,10 @@ endif()
 function(mm_target target)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
     # clang-cl ignores -ffp-contract=off and reads -Wall as every warning. Its floating-point model is precise by default.
-    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/W4;/utf-8;/clang:-ffp-contract=off>")
+    # Windows aligns stacks to 16 bytes only and Clang keeps 32- and 64-byte registers there: without -mstackrealign a
+    # value that lies across a 4 KB page slows the thread's kernel for as long as the thread lives.
+    target_compile_options(${target} PRIVATE
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/W4;/utf-8;/clang:-ffp-contract=off;/clang:-mstackrealign>")
   elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE
       $<$<COMPILE_LANGUAGE:C,CXX>:-Wall -Wextra -Wno-unused-parameter -ffp-contract=off>)
