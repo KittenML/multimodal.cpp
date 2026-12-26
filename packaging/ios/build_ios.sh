@@ -326,7 +326,7 @@ cohere-asr|kitten2)
   # Metal, the Arm CPU backend and Accelerate. The plugins link them through find_package(ggml).
   [[ -n $framework ]] || { echo "$route is a runner framework: use $0 app OUT $route" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
-  for patch in ggml_arm_f16_f32 ggml_cpu_repack; do
+  for patch in ggml_arm_f16_f32 ggml_cpu_repack ggml_cpu_attention_tiles; do
     git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
       git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
   done

@@ -111,7 +111,7 @@ struct Decoder::Impl {
     return ggml_view_3d(c, store, kHead, seen, kHeads, store->nb[1], ggml_row_size(store->type, kHead), 0);
   }
   ggml_tensor* store(ggml_tensor* qkv, int part, ggml_tensor* cache, int64_t past);
-  ggml_tensor* chunk_mask(int64_t past, int64_t fresh, int chunk, ggml_type type);
+  ggml_tensor* chunk_mask(int64_t past, int64_t fresh, int chunk, ggml_type type, int64_t padded = 0);
   ggml_tensor* conformer(ggml_tensor* x, size_t layer, FlowState* state, int64_t past, ggml_tensor* mask);
   ggml_tensor* residual(ggml_tensor* x, const Residual& r, int kernel);
   std::vector<std::pair<ggml_tensor*, std::vector<float>>> mask_inputs;
@@ -402,13 +402,15 @@ ggml_tensor* Decoder::Impl::store(ggml_tensor* qkv, int part, ggml_tensor* cache
   return cache;
 }
 
-// A position sees every earlier chunk and all of its own. Null when the new positions are one chunk.
-ggml_tensor* Decoder::Impl::chunk_mask(int64_t past, int64_t fresh, int chunk, ggml_type type) {
+// A position sees every earlier chunk and all of its own. Null when the new positions are one chunk. Rows up to `padded`
+// belong to no position.
+ggml_tensor* Decoder::Impl::chunk_mask(int64_t past, int64_t fresh, int chunk, ggml_type type, int64_t padded) {
   const int64_t seen = past + fresh;
   if (past / chunk == (seen - 1) / chunk) return nullptr;
-  ggml_tensor* mask = ggml_new_tensor_2d(c, type, seen, fresh);
+  const int64_t lines = std::max(fresh, padded);
+  ggml_tensor* mask = ggml_new_tensor_2d(c, type, seen, lines);
   ggml_set_input(mask);
-  std::vector<float> values(size_t(seen * fresh), 0.0f);
+  std::vector<float> values(size_t(seen * lines), 0.0f);
   for (int64_t q = 0; q < fresh; ++q)
     for (int64_t k = ((past + q) / chunk + 1) * chunk; k < seen; ++k) values[size_t(q * seen + k)] = -INFINITY;
   mask_inputs.emplace_back(mask, std::move(values));
@@ -477,7 +479,9 @@ std::vector<float> Decoder::Impl::flow(FlowState* state, const FlowInput& in) {
   ggml_tensor* mu = linear(norm(rows(x, 0, frames), after_norm, 1e-5f), project);
 
   // ---- estimator: two Euler steps
-  mask = state ? chunk_mask(2 * past, frames, render::kMelChunk, GGML_TYPE_F16) : nullptr;
+  // ggml's CPU attention computes 64 queries at a time and takes fewer one by one, so a short chunk is padded to 64.
+  const int64_t asked = device.cpu() && frames >= 16 ? std::max<int64_t>(frames, 64) : frames;
+  mask = state ? chunk_mask(2 * past, frames, render::kMelChunk, GGML_TYPE_F16, asked) : nullptr;
   ggml_tensor* mel = noise;
   for (int step = 0; step < kSteps; ++step) {
     int convolution = 0, layer = 0;
@@ -500,8 +504,9 @@ std::vector<float> Decoder::Impl::flow(FlowState* state, const FlowInput& in) {
       ggml_tensor* keys = heads(store(qkv, 1, cache.k, 2 * past), 2 * past + frames);
       ggml_tensor* values = heads(store(qkv, 2, cache.v, 2 * past), 2 * past + frames);
       ggml_tensor* query = ggml_permute(c, ggml_view_3d(c, qkv, kHead, kHeads, frames, kHead * sizeof(float), qkv->nb[1], 0), 0, 2, 1, 3);
+      if (asked > frames) query = ggml_pad(c, query, 0, int(asked - frames), 0, 0);
       ggml_tensor* a = ggml_flash_attn_ext(c, query, keys, values, mask, 1.0f / 8.0f, 0, 0);
-      y = ggml_add(c, y, linear(ggml_reshape_2d(c, a, kKeys, frames), w.out));
+      y = ggml_add(c, y, linear(rows(ggml_reshape_2d(c, a, kKeys, asked), 0, frames), w.out));
       return ggml_add(c, y, linear(gelu(c, linear(norm(y, w.norm3, 1e-5f), w.ff1), device.cpu()), w.ff2));
     };
     ggml_tensor* y = ggml_concat(c, ggml_concat(c, mel, mu, 0), condition, 0);

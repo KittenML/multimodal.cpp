@@ -67,6 +67,9 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   mm_add_test(mm_ggml_cpu_repack_test
     SOURCES ggml_cpu_repack_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
     LIBS ggml::ggml mm_platform LABELS cpu)
+  mm_add_test(mm_ggml_cpu_attention_test
+    SOURCES ggml_cpu_attention_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
+    LIBS ggml::ggml mm_platform LABELS cpu)
 endif()
 
 if(TARGET mm_model_cohere_asr)

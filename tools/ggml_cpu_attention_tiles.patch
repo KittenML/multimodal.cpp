@@ -1,0 +1,26 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index d960e94..3b0879d 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -9704,11 +9704,19 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+ #endif
+         use_tiled &= (DV % f32_epr == 0);
+ #endif
++        // A tile costs the same for any number of rows, so a chunk is one tile of one head.
++        const bool by_tile = use_tiled && !disable_chunking;
++        const int64_t head_tiles = (neq1 + Q_TILE_SZ - 1) / Q_TILE_SZ;
++        if (by_tile) {
++            nchunk = head_tiles * neq2 * neq3;
++        }
++
+         int current_chunk = ith;
+ 
+         while (current_chunk < nchunk) {
+-            const int64_t ir0 = dr * current_chunk;
+-            const int64_t ir1 = MIN(ir0 + dr, nr);
++            const int64_t row = (current_chunk % head_tiles) * Q_TILE_SZ;
++            const int64_t ir0 = by_tile ? (current_chunk / head_tiles) * neq1 + row : dr * current_chunk;
++            const int64_t ir1 = by_tile ? ir0 + MIN(Q_TILE_SZ, neq1 - row) : MIN(ir0 + dr, nr);
+ 
+             if (use_tiled) {
+                 ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
