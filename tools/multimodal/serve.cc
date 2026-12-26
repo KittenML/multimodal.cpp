@@ -899,7 +899,7 @@ json proxy_json(const httplib::Request& request) {
     auto body = vc::parse_client_json(request.body);
     if (body.is_discarded()) {  // nested deeper than the engines read, or not JSON
         if (vc::json_deeper_than(request.body, 64))
-            invalid_proxy_input("the body is nested too deeply", "send at most 64 nested levels");
+            invalid_proxy_input("the JSON body is nested too deeply", "send at most 64 nested levels");
         invalid_proxy_input("the body is not valid JSON", "send a JSON object as the body");
     }
     if (!body.is_object()) invalid_proxy_input("expected a JSON object", "send a JSON object as the body");

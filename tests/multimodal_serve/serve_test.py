@@ -1436,7 +1436,7 @@ def deep_json(router):
     broken = expect_error(router.request(SPEECH, b'{"model":'), 400)
     assert broken["message"] == "the body is not valid JSON" and "Content-Type" not in broken["hint"], broken
     too_deep = expect_error(router.request(SPEECH, deep(65, model=VOICE, input="hi")), 400)
-    assert too_deep["message"] == "the body is nested too deeply" and too_deep["hint"] == "send at most 64 nested levels", too_deep
+    assert too_deep["message"] == "the JSON body is nested too deeply" and too_deep["hint"] == "send at most 64 nested levels", too_deep
     for levels in (65, 200000):
         for path, fields in ((SPEECH, {"model": VOICE, "input": "hello"}), (IMAGES, {"model": "flux", "prompt": "kite"}),
                              ("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}),
