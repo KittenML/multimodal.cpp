@@ -144,7 +144,8 @@ jobs:
           - name: macos-arm64
             runner: macos-15
             jobs: 3
-            ggml_options: -DGGML_METAL=ON -DGGML_LLAMAFILE=ON
+            # -mcpu=native on the virtual macOS runner turns on instructions it cannot run (BF16); releases build with it off too.
+            ggml_options: -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_LLAMAFILE=ON
             cohere_options: -DCMAKE_OSX_ARCHITECTURES=arm64 -DMM_CPU_ISA=NEON
           - name: windows-x64
             runner: windows-2022
