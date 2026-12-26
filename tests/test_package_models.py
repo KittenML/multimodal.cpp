@@ -22,10 +22,6 @@ GAPS = {
 
 
 
-    ("linux-arm64-cpu", "ast-audioset", "f32"),
-    ("linux-arm64-cpu", "ast-audioset", "f16"),
-    ("linux-arm64-cpu", "ast-audioset", "bf16"),
-    ("linux-arm64-cpu", "ast-audioset", "q8_0"),
 
 
     ("linux-arm64-cpu", "flux-2-klein-4b", "f32"),
@@ -51,30 +47,10 @@ GAPS = {
     ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
 
-    ("linux-arm64-cpu", "moonshine-streaming-medium", "f32"),
-    ("linux-arm64-cpu", "moonshine-streaming-medium", "bf16"),
-    ("linux-arm64-cpu", "moonshine-streaming-medium", "f16"),
-    ("linux-arm64-cpu", "moonshine-streaming-medium", "q8_0"),
 
-    ("linux-arm64-cpu", "moonshine-streaming-small", "f32"),
-    ("linux-arm64-cpu", "moonshine-streaming-small", "bf16"),
-    ("linux-arm64-cpu", "moonshine-streaming-small", "f16"),
-    ("linux-arm64-cpu", "moonshine-streaming-small", "q8_0"),
 
-    ("linux-arm64-cpu", "moonshine-streaming-tiny", "f32"),
-    ("linux-arm64-cpu", "moonshine-streaming-tiny", "bf16"),
-    ("linux-arm64-cpu", "moonshine-streaming-tiny", "f16"),
-    ("linux-arm64-cpu", "moonshine-streaming-tiny", "q8_0"),
 
-    ("linux-arm64-cpu", "nemotron-3-diarization", "f32"),
-    ("linux-arm64-cpu", "nemotron-3-diarization", "bf16"),
-    ("linux-arm64-cpu", "nemotron-3-diarization", "f16"),
-    ("linux-arm64-cpu", "nemotron-3-diarization", "q8_0"),
 
-    ("linux-arm64-cpu", "nemotron-3.5-asr-streaming", "f32"),
-    ("linux-arm64-cpu", "nemotron-3.5-asr-streaming", "f16"),
-    ("linux-arm64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
-    ("linux-arm64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
 
     ("linux-arm64-cpu", "parakeet", "f32"),
     ("linux-arm64-cpu", "parakeet", "bf16"),
@@ -97,9 +73,6 @@ GAPS = {
     ("linux-arm64-cpu", "vieneu-v3-turbo", "int8"),
     ("linux-arm64-cpu", "vieneu-v3-turbo", "bf16"),
 
-    ("linux-arm64-cpu", "wespeaker-resnet34-lm", "f32"),
-    ("linux-arm64-cpu", "wespeaker-resnet34-lm", "f16"),
-    ("linux-arm64-cpu", "wespeaker-resnet34-lm", "bf16"),
 
     ("linux-arm64-cpu", "z-image-turbo", "bf16"),
     ("linux-arm64-cpu", "z-image-turbo", "f32"),

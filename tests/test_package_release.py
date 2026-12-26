@@ -194,8 +194,8 @@ phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].it
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
 # Ternary KittenTTS 2 needs an x86-64 machine; a precision limited to other platforms, and a model that a platform's
 # recipe leaves out, are not offered there.
-for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
-                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
+for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "vieneu-v3-turbo:int8"),
+                  ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
     assert refusal(key, only).startswith(f"{only} cannot run from a {key} package\n"), (key, only)
 assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
 assert refusal("linux-arm64-cpu", "kokoro:int3").startswith("kokoro:int3 cannot run from a linux-arm64-cpu package\n")
