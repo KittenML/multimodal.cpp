@@ -666,11 +666,23 @@ def devices_seats(router):
 
 def overload(router):
     limit = 24
+    admitted = 0
     with ExitStack() as connections:
         def send(prompt, model=VOICE):
             conn = connections.enter_context(closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=3)))
             conn.request("POST", SPEECH, json.dumps({"model": model, "input": prompt}),
                          {"Content-Type": "application/json"})
+            return conn
+
+        def enqueue(prompt):
+            nonlocal admitted
+            conn = send(prompt)
+            admitted += 1
+            # A send on a separate connection can reach the router before an earlier send.
+            deadline = time.monotonic() + 3
+            while router.log.read_text(encoding="utf-8", errors="replace").count("test: model request queued") < admitted:
+                assert router.process.poll() is None and time.monotonic() < deadline, f"the router did not queue {prompt}"
+                time.sleep(0.01)
             return conn
 
         def expect_overloaded():
@@ -688,8 +700,7 @@ def overload(router):
         waiting = {}
         for i in range(limit):
             prompt = f"queued-{i}"
-            waiting[prompt] = send(prompt)
-            time.sleep(0.025)
+            waiting[prompt] = enqueue(prompt)
         expect_overloaded()
         for path in ("/health", "/v1/models"):
             start = time.monotonic()
@@ -705,8 +716,7 @@ def overload(router):
         assert router.log.read_text().count("status=499") == 20, "the router kept disconnected waiters"
         for i in range(20):
             prompt = f"replacement-{i}"
-            waiting[prompt] = send(prompt)
-            time.sleep(0.025)
+            waiting[prompt] = enqueue(prompt)
         expect_overloaded()
         (router.state / "release").touch()
         assert stream.read() == b"last"
