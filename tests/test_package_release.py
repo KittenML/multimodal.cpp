@@ -220,6 +220,10 @@ for key, profile in platforms.items():
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
 
+# A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
+for name, recipe in platforms["linux-arm64-cpu"].items():
+    assert bool(recipe.get("needs_armv8_2")) == ("armv8.2-a+dotprod" in json.dumps(recipe)), name
+
 # The iPhone app takes --only too, by engine or by model, and a smaller app is named for its runners.
 assert {"whisper", "kokoro", "sano", "mithi"} <= {name for name, _, _ in iphone} and len(iphone) == len({n for n, _, _ in iphone})
 for only in ("whisper, kokoro", "whisper-turbo:q4_k,kokoro"):
