@@ -123,6 +123,12 @@ def main(executable, published_catalog=None, backend="cpu"):
             MULTIMODAL_CATALOG_DIR=str(catalog),
         )
         check_errors(executable, env, cases)
+        # A bad time limit stops a command before it loads anything.
+        refused = (1, "MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to 604800",
+                   "unset it for the default of four hours")
+        for value in ("0", "4h", "604801"):
+            check_errors(executable, {**env, "MULTIMODAL_REQUEST_TIMEOUT": value},
+                         [(["run", "kokoro", "Hello"], *refused), (["serve"], *refused)])
         if published_catalog:
             (path / "blank.txt").write_text(" \t\n", encoding="utf-8")
             (path / "latin1.txt").write_bytes(b"caf\xe9 is open\n")
