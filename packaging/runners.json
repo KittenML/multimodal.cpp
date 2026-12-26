@@ -1057,6 +1057,10 @@
           ["git", "-C", "${downloads}/audio.cpp", "fetch", "--depth", "1", "origin", "b913f2e4cfc731eb97712af5545d80f3dbd68cad"],
           ["git", "-C", "${downloads}/audio.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/audio.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-apple-cpu-sgemm.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-apple-cpu-chatterbox.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-metal.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-clone.patch"],
           ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "audiocpp"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
@@ -1080,7 +1084,7 @@
         ]
       },
       "turbo": {
-        "models": ["chatterbox-turbo"],
+        "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_owner": "ggml-tts"
