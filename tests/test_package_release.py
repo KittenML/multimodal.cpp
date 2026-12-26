@@ -260,3 +260,17 @@ with mock.patch("platform.system", return_value="Windows"):
         assert "release_windows_deps.ps1 -RuntimeFiles" in str(error), error
     else:
         raise AssertionError("missing runtime folders were accepted")
+
+# Two Windows runners share one copy of a library, but each keeps Microsoft's C++ runtime: System32 comes before PATH.
+with TemporaryDirectory() as directory:
+    runtime = Path(directory) / "runtime"
+    for name in ("video", "video-cpu"):
+        (runtime.parent / name).mkdir()
+        for library in ("avcodec-63.dll", "MSVCP140.dll", "vcruntime140_1.dll"):
+            (runtime.parent / name / library).write_bytes(library.encode())
+    bundle_duplicate_windows_dlls(runtime, [("video", {}, "cuda"), ("video-cpu", {}, "cpu")])
+    for name in ("video", "video-cpu"):
+        kept = sorted(path.name for path in (runtime.parent / name).glob("*.dll"))
+        assert kept == ["MSVCP140.dll", "vcruntime140_1.dll"], kept
+        assert (runtime.parent / name / "shared-dlls.txt").read_text() == "1/avcodec-63.dll\n"
+    assert (runtime / "dlls/1/avcodec-63.dll").is_file()
