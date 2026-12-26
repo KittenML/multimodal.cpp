@@ -157,7 +157,17 @@ esac
                 "could not download '",
                 warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)",
             )
-            # `pull` counts the whole card: 24 GB on cuda:1, and 48 GB on the HIP stand-in.
+            # LTX streams its weights by default, so `pull` does not judge the card by the estimate.
+            check(["pull", "ltx-2.5:q8_0", "--device", device], 3, "could not download '")
+            # Without that setting `pull` counts the whole card: 24 GB on cuda:1, and 48 GB on the HIP stand-in.
+            resident = root / "resident-catalog"
+            resident.mkdir()
+            video = json.loads((catalog / "ltx-2.5-dev.json").read_text())
+            for precision in video["precisions"].values():
+                options = precision["server_config"]["options"]
+                options["dit_offload"] = options["mapped_weights"] = False
+            (resident / "ltx-2.5-dev.json").write_text(json.dumps(video))
+            env["MULTIMODAL_CATALOG_DIR"] = str(resident)
             check(
                 ["pull", "ltx-2.5:q8_0", "--device", device],
                 3,
@@ -165,6 +175,13 @@ esac
                 warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB (try ltx-2.5:q4_k or --offload auto)"
                 if backend == "cuda" else None,
             )
+            env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
+        if backend == "cuda":
+            # MiniMax-H3 streams by default on CUDA: its 24 GB estimate says nothing about a 16 GB card. It is converted,
+            # so `pull` prints the command and downloads nothing.
+            result = subprocess.run([binary, "pull", "minimax-h3-image", "--device", "cuda:0"], env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            assert result.returncode == 0 and "warning:" not in result.stderr, result
         if backend == "rocm":
             for device in ("rocm:2", "rocm:3"):
                 check(["pull", "vieneu:bf16", "--device", device], 3, "could not download '")

@@ -150,6 +150,11 @@ def main(executable):
         small = dict(manifest["precisions"]["q8_0"], aliases=[])
         manifest["precisions"] = {"q8_0": dict(small, memory_gb=100000), "f16": dict(small, memory_gb=0.5, default_on=[])}
         (catalog / "fixture-big.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # As large, and it reads its weights from the file on the CPU by default.
+        manifest["id"] = "fixture-mapped"
+        config = dict(small["server_config"], **{"$backend": {"cpu": {"options": {"mapped_weights": True}}}})
+        manifest["precisions"] = {"q8_0": dict(small, memory_gb=100000, server_config=config)}
+        (catalog / "fixture-mapped.json").write_text(json.dumps(manifest), encoding="utf-8")
         # More than any disk or memory holds: the largest file of the release, a thousand times, and no memory estimate.
         manifest["id"] = "fixture-huge"
         del small["memory_gb"]
@@ -257,7 +262,9 @@ def main(executable):
                                     r" \(try fixture-big:f16\)" "\n", warned), warned
                 assert warned in cli("run", "fixture-big", "Hello", "--device", "cpu", code=4).stderr
                 assert not cli("pull", "fixture-one", "--device", "cpu").stderr
-                cli("rm", "fixture-big")  # it names the same file as fixture-one
+                assert not cli("pull", "fixture-mapped", "--device", "cpu").stderr
+                cli("rm", "fixture-big")  # both name the same file as fixture-one
+                cli("rm", "fixture-mapped")
                 calls = len(seen)
                 for name in ("fixture-one", "fixture-two"):
                     result = json.loads(cli("pull", name, "--json").stdout)

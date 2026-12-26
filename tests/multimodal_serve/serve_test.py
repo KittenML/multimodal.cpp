@@ -864,6 +864,19 @@ def run_uses_server(router):
     assert "using    multimodal serve" in log and "loaded " in log and "loaded " not in again_log, (log, again_log)
     named, _ = run_command(router, "--device", "cpu")
     assert named == first and loads() == 1, "the server's own device is the same copy of the model"
+    # A model too large for this computer is warned about once, however many recordings the server takes.
+    path = Path(router.start["env"]["MULTIMODAL_CATALOG_DIR"]) / "whisper.json"
+    manifest = path.read_text(encoding="utf-8")
+    large = json.loads(manifest)
+    large["precisions"]["q8_0"]["memory_gb"] = 100000
+    path.write_text(json.dumps(large), encoding="utf-8")
+    command = [str(router.cli), "run", "whisper", "-o", str(router.state / ".json")]
+    for name in ("one.wav", "two.wav"):
+        (router.state / name).write_bytes(b"RIFF")
+        command.append(str(router.state / name))
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15, env=router.start["env"])
+    path.write_text(manifest, encoding="utf-8")
+    assert result.returncode == 0 and result.stderr.count("warning:") == 1 and loads() == 1, result
     # Settings the server does not have, a graphics card list it does not have, and the model's own log: all run alone.
     for args, env, why in ((["--threads", "1"], None, "started with other settings"),
                            ([], {"CUDA_VISIBLE_DEVICES": "7"}, "started with other settings"),

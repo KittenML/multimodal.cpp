@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -1003,6 +1004,13 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   // A card that loads the model now counts what is free. Everything else follows the web page: the whole memory, a near
   // miss passes, and a precision without an estimate counts the size of its download.
   const bool free_memory = card && loading;
+  // Nothing to judge when the model's own settings here keep weights out of memory until they are used.
+  if (!free_memory) {
+    const auto options = runner_config(model, precision, device.backend, ".").at("models").at(0).value("options", json::object());
+    if (options.value("offload", json("none")) != "none" || options.value("dit_offload", false) ||
+        options.value("mapped_weights", false))
+      return;
+  }
   const auto needs = [&](const Precision& candidate) {
     const auto estimate = minimum_memory_gb(candidate, device.backend);
     return estimate > 0 || free_memory ? estimate : gib(download_size(candidate.files));
@@ -1017,6 +1025,8 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   }
   const double limit = free_memory ? have : have * 1.05;
   if (have <= 0 || required <= limit) return;
+  static std::set<std::string> said;  // several recordings come through here one after the other
+  if (!said.insert(model.id + ':' + precision.tag).second) return;
   const std::string id(display_id);
   const auto preferred = default_precision(model, device.backend);
   std::vector<std::string> alternatives;
