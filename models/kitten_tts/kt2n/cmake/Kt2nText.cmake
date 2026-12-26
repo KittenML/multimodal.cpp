@@ -28,6 +28,10 @@ if(KT2N_BUILD_TEXT)
   else()
     target_compile_options(kt2n_text PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
   endif()
+  if(APPLE)
+    # OpenFst 1.8.3 calls std::shared_ptr::unique(), which libc++ leaves out of C++20 unless asked.
+    target_compile_definitions(kt2n_text PUBLIC _LIBCPP_ENABLE_CXX20_REMOVED_SHARED_PTR_UNIQUE)
+  endif()
   target_link_libraries(kt2n_text PUBLIC "${_kt2n_fst_lib}" "${_kt2n_pcre2_lib}"
     ${CMAKE_DL_LIBS} Threads::Threads)
 
@@ -45,7 +49,9 @@ if(KT2N_BUILD_TEXT)
     target_compile_options(kt2n_text_shared PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
     target_link_libraries(kt2n_text_shared PRIVATE "${_kt2n_fst_lib}" "${_kt2n_pcre2_lib}"
       ${CMAKE_DL_LIBS} Threads::Threads)
-    target_link_options(kt2n_text_shared PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic)
+    if(NOT APPLE)
+      target_link_options(kt2n_text_shared PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic)
+    endif()
   endif()
   if(KT2N_BUILD_VOICE_NORMALIZATION)
     find_package(ICU 72 REQUIRED COMPONENTS i18n uc)

@@ -125,7 +125,9 @@ if(KT2N_HAVE_CUDA OR KT2N_GGML)
     target_compile_definitions(kt2n_engine PRIVATE KT2N_BUILDING_ENGINE)
     target_compile_definitions(kt2n_engine_rt PUBLIC KT2N_ENGINE_STATIC)
   else()
-    target_link_options(kt2n_engine PRIVATE "LINKER:--exclude-libs,ALL")
+    if(NOT APPLE)  # a macOS library binds each symbol to the library it was linked from, so nothing needs hiding
+      target_link_options(kt2n_engine PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
   endif()
 
 

@@ -13,6 +13,9 @@
 
 namespace kt2n::json {
 
+// Reads [first, last) as one finite number; false when it is not one.
+bool read_real(const char* first, const char* last, double& value);
+
 class ParseError : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;

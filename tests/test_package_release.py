@@ -181,16 +181,22 @@ assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
-# Ternary KittenTTS 2 needs an x86-64 machine; a precision limited to other platforms, and a model that a platform's
+# Ternary KittenTTS 2 does not run on ARM64 Linux; a precision limited to other platforms, and a model that a platform's
 # recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
-                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
+                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8")):
     assert refusal(key, only).startswith(f"{only} cannot run from a {key} package\n"), (key, only)
 assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
 assert refusal("linux-arm64-cpu", "kokoro:int3").startswith("kokoro:int3 cannot run from a linux-arm64-cpu package\n")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
 iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
+# The app takes every Mac runner that is not marked "iphone": false, so each of them needs a route in build_ios.sh.
+cases = (ROOT / "packaging/ios/build_ios.sh").read_text(encoding="utf-8").split("case $framework in", 1)[1].split("esac", 1)[0]
+routes = {name for line in cases.splitlines() for name in line.partition(")")[0].strip().split("|")}
+parts = [platforms[f"macos-arm64-{backend}"] for backend in ("metal", "cpu")]
+in_app = {name for part in parts for name in part if all(other.get(name, {}).get("iphone", True) for other in parts)}
+assert "whisper" in routes and in_app <= routes, f"packaging/ios/build_ios.sh has no route for {sorted(in_app - routes)}"
 # Every model the CLI runs from a package can be asked for by name there (test_package_models.py lists the gaps).
 for key in platforms:
     runners = phone if key == "android-arm64" else package_runners(key)

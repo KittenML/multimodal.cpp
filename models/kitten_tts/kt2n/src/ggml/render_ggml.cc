@@ -60,7 +60,12 @@ class GgmlRender final : public engine::RenderBackend {
       if (!demo) {
         build_prefix(v);
         // Room for twice the budget, where a row's speech must end; memory is taken as the row reaches it.
-        row.state = decoder_.make_state(int(v.tokens.size()) + 2 * budget + 2 * render::kLookahead);
+        try {
+          row.state = decoder_.make_state(int(v.tokens.size()) + 2 * budget + 2 * render::kLookahead);
+        } catch (const OutOfMemory&) {
+          if (rows_.empty()) throw;
+          return engine::kRenderBackpressure;  // the request waits for an open row to end
+        }
         if (v.prefix.past > 0) decoder_.copy_prefix(v.prefix, row.state);
       }
       rows_.insert_or_assign(key, std::move(row));

@@ -70,7 +70,7 @@ bool Device::windows_in_place(const ggml_tensor* weight) const {
 Buffer Device::allocate(ggml_context* tensors, ggml_backend_buffer_type* type) const {
   Buffer buffer(ggml_backend_alloc_ctx_tensors_from_buft(
       tensors, type ? type : ggml_backend_get_default_buffer_type(backend_.get())));
-  if (!buffer) throw std::runtime_error("not enough memory for the model");
+  if (!buffer) throw OutOfMemory("not enough memory for the model");
   return buffer;
 }
 
