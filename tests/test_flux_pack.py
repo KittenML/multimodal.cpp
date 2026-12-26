@@ -114,7 +114,8 @@ class FluxPackTest(unittest.TestCase):
 
     def test_conversion_failure_can_retry_same_destination(self):
         with TemporaryDirectory() as folder:
-            destination = Path(folder) / "flux/cpu"
+            # get_model.py writes resolved paths, and the macOS temporary folder is behind a symlink.
+            destination = Path(folder).resolve() / "flux/cpu"
             argv = ["get_model.py", "flux", "--convert", "--data-dir", folder]
             fail = True
 

@@ -447,11 +447,16 @@ def main(executable):
                 retry_window = 181
                 with socket.socket() as unlistening:
                     unlistening.bind(("127.0.0.1", 0))
+                    refused_port = unlistening.getsockname()[1]
+                    # macOS does not refuse a connection to a port that is bound but not listening: it drops it, and each
+                    # attempt then waits out the 15 s connect timeout. There the port is let go, so that it refuses.
+                    if sys.platform == "darwin":
+                        unlistening.close()
                     refused_start = time.monotonic()
                     refused = subprocess.Popen(
                         [executable, "pull", "fixture-one"],
                         env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
-                             "HF_ENDPOINT": f"http://127.0.0.1:{unlistening.getsockname()[1]}"},
+                             "HF_ENDPOINT": f"http://127.0.0.1:{refused_port}"},
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
