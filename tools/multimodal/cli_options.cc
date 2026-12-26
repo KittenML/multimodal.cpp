@@ -1004,8 +1004,15 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   // A card that loads the model now counts what is free. Everything else follows the web page: the whole memory, a near
   // miss passes, and a precision without an estimate counts the size of its download.
   const bool free_memory = card && loading;
-  // Nothing to judge when the model's own settings here keep weights out of memory until they are used.
-  if (!free_memory) {
+  // Nothing to judge when the model's own settings here keep weights out of memory until they are used. On a CPU a
+  // measured figure still counts, unless it is a resident (RSS) peak without a minimum: that counts mapped file pages.
+  // Such a figure says so in its scope.
+  const auto peak = precision.memory_by_backend.find(device.backend);
+  const bool measured = device.backend == "cpu" && peak != precision.memory_by_backend.end() &&
+                        peak->second.source == "measured" &&
+                        (peak->second.minimum_gb > 0 || (peak->second.scope.find("RSS") == std::string::npos &&
+                                                         peak->second.scope.find("resident") == std::string::npos));
+  if (!free_memory && !measured) {
     const auto options = runner_config(model, precision, device.backend, ".").at("models").at(0).value("options", json::object());
     if (options.value("offload", json("none")) != "none" || options.value("dit_offload", false) ||
         options.value("mapped_weights", false))

@@ -155,6 +155,12 @@ def main(executable):
         config = dict(small["server_config"], **{"$backend": {"cpu": {"options": {"mapped_weights": True}}}})
         manifest["precisions"] = {"q8_0": dict(small, memory_gb=100000, server_config=config)}
         (catalog / "fixture-mapped.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # Mapped too: a measured need still counts, but not a resident peak, which includes the mapped pages.
+        peak = {"memory_gb": 100000, "memory_gb_source": "measured"}
+        for name, figure in (("fixture-need", peak), ("fixture-rss", dict(peak, memory_gb_scope="host RSS"))):
+            manifest["id"] = name
+            manifest["precisions"]["q8_0"]["memory_by_backend"] = {"cpu": figure}
+            (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
         # More than any disk or memory holds: the largest file of the release, a thousand times, and no memory estimate.
         manifest["id"] = "fixture-huge"
         del small["memory_gb"]
@@ -263,8 +269,10 @@ def main(executable):
                 assert warned in cli("run", "fixture-big", "Hello", "--device", "cpu", code=4).stderr
                 assert not cli("pull", "fixture-one", "--device", "cpu").stderr
                 assert not cli("pull", "fixture-mapped", "--device", "cpu").stderr
-                cli("rm", "fixture-big")  # both name the same file as fixture-one
-                cli("rm", "fixture-mapped")
+                assert not cli("pull", "fixture-rss", "--device", "cpu").stderr
+                assert "warning: fixture-need:q8_0 needs about 110000 GB" in cli("pull", "fixture-need", "--device", "cpu").stderr
+                for name in ("fixture-big", "fixture-mapped", "fixture-need", "fixture-rss"):
+                    cli("rm", name)  # they name the same file as fixture-one
                 calls = len(seen)
                 for name in ("fixture-one", "fixture-two"):
                     result = json.loads(cli("pull", name, "--json").stdout)
