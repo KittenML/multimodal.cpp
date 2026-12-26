@@ -212,7 +212,7 @@ jobs:
           git init -q build/ggml-source
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
-          git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch"
+          git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch" "$PWD/tools/ggml_amx_buffer_free.patch"
           if [[ $RUNNER_OS == macOS ]]; then git -C build/ggml-source apply "$PWD/tools/ggml_metal_report_failure.patch"; fi
           cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
@@ -236,6 +236,16 @@ jobs:
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
           ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|wespeaker' --no-tests=error --output-on-failure
+      # ggml puts weights in AMX buffers only on Intel server CPUs, which only some hosted runners are
+      # (tools/ggml_amx_buffer_free.patch), so this runs the matrix products on an emulated Sapphire Rapids as well.
+      - name: Matrix products on an emulated Sapphire Rapids CPU
+        if: matrix.name == 'windows-x64'
+        run: |
+          curl -fsSL --retry 3 https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-win.tar.xz -o sde.tar.xz
+          echo '5a05e671bee9fbc9fd834078d014ff63f97915e13eab4d42ae8ba2c99dfe6f82 *sde.tar.xz' | sha256sum -c
+          tar -xf sde.tar.xz
+          export PATH="$PWD/build/ggml-sdk/bin:$PATH"
+          sde-external-10.17.0-2026-12-02-win/sde.exe -spr -- build/cohere/bin/Release/mm_ggml_cpu_repack_test.exe
       - name: Compile the KittenTTS 2 engine on this ggml
         if: matrix.name == 'linux-x64'
         run: |
