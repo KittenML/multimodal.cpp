@@ -185,7 +185,7 @@ Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capab
 If not every block of `bf16` fits, our denoiser can keep as many blocks as its share of the card allows and read the others from the model file in every step, while the card computes. The clip is the same, byte for byte, as with every block on the card. On cards with 30 GiB or more, for example an RTX 5090, this is the default. On a smaller card set `--offload SIZE`, below the card's memory (`--offload auto` does not turn it on). It is not the default there because one image-to-video run on an RTX 4090 took more than twice as long as on edge-dit.cpp's denoiser: if your clips take minutes with it, leave `--offload` out.
 
 - By default, on a card with 30 GiB or more, the share is 5 GiB. A clip that loads the text encoder onto the card in one piece, as a new prompt does on an RTX 5090 with nothing else running, needs that memory anyway, and the denoiser uses as much, about 24 GB. A repeated prompt does not load the text encoder and gets 5 GiB. On that RTX 5090 it then takes 35 s instead of 24 s with `ltx-2.5:bf16`, and 20 s instead of 14 s with `ltx-2.5-distilled:bf16`.
-- `--offload SIZE` gives LTX that much of the card instead. More makes `bf16` faster, because every block on the card is one less to read in every step. Use a SIZE below the card's memory.
+- `--offload SIZE` gives LTX that much of the card instead. More makes `bf16` faster, because every block on the card is one less to read in every step. On A100, A40 and RTX 30 cards it takes no more than the default share, whatever the SIZE. Use a SIZE below the card's memory.
 
   `ltx-2.5:bf16`, 768x448, 49 frames. Peak card memory, then seconds per clip with a new and with a repeated prompt:
 
