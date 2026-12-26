@@ -1,0 +1,32 @@
+diff --git a/src/framework/io/filesystem.cpp b/src/framework/io/filesystem.cpp
+index a7f36b2..43f740a 100644
+--- a/src/framework/io/filesystem.cpp
++++ b/src/framework/io/filesystem.cpp
+@@ -1,8 +1,9 @@
+ #include "engine/framework/io/filesystem.h"
+ 
+ #include <fstream>
+-#include <sstream>
+ #include <stdexcept>
++#include <string>
++#include <vector>
+ 
+ namespace engine::io {
+ 
+@@ -61,9 +62,13 @@ std::string read_text_file(const std::filesystem::path & path) {
+     if (!input) {
+         throw std::runtime_error("failed to open text file: " + path.string());
+     }
+-    std::ostringstream buffer;
+-    buffer << input.rdbuf();
+-    return buffer.str();
++    // In blocks: Apple's C++ library copies `stream << input.rdbuf()` one character at a time.
++    std::string text;
++    std::vector<char> block(1 << 16);
++    while (input.read(block.data(), static_cast<std::streamsize>(block.size())) || input.gcount() > 0) {
++        text.append(block.data(), static_cast<size_t>(input.gcount()));
++    }
++    return text;
+ }
+ 
+ }  // namespace engine::io

@@ -84,7 +84,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
         "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
-        "ggml_cpu_repack.patch")]
+        "ggml_cpu_repack.patch", "ggml_arm_tiled_float.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -92,12 +92,14 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
-            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch")]
+            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_mul_mat_f.patch")]
         if sys.platform.startswith("linux"):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
             # Linux ships that model.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
     if variables["backend"] == "metal":
+        # Compile the Metal kernels a graph uses, not all of them at every start whose kernels macOS has not cached.
+        patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
@@ -448,10 +450,16 @@ def bundle_windows_ggml(runtime, runners):
         (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
 
 
+# VieNeu's CUDA runner loads these by name, and from its own folder only.
+WINDOWS_DLLS_BESIDE_RUNNER = {"sea_g2p_rs.dll", "soxr.dll"}
+
+
 def bundle_duplicate_windows_dlls(runtime, runners):
     groups = {}
     for name, _, _ in runners:
         for dll in sorted((runtime.parent / name).glob("*.dll")):
+            if dll.name.casefold() in WINDOWS_DLLS_BESIDE_RUNNER:
+                continue
             groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
     manifests = {}
     group_number = 0

@@ -21,6 +21,11 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
 if [[ ";$models;" == *";kokoro_tts;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
 fi
+if [[ $(uname -s) == Darwin ]]; then
+  # A load read a GGUF's embedded files (voices, dictionaries) many times, on macOS one character at a time.
+  patches+=("$tool_dir/../models/ggml_tts/sdk-read-files-in-blocks.patch"
+            "$tool_dir/../models/ggml_tts/sdk-read-gguf-header-once.patch")
+fi
 case "$backend" in
   cpu)
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON)
@@ -79,6 +84,10 @@ git -C "$source" submodule update --init --recursive --depth=1
 if [[ $variant == patched ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
   if [[ $backend == metal ]]; then
+    # Compile the Metal kernels a graph uses, not all of them at a first start. Made for the ggml of edge-dit, which has
+    # the same code around it with LF line ends.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C1 --directory=external/ggml \
+      "$tool_dir/ggml_metal_on_demand_single.patch"
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
       "$tool_dir/ggml_metal_report_failure.patch"
