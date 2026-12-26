@@ -375,21 +375,26 @@ LentBlocks::Source FluxImage3Checkpoint::lend_source() {
                          weights.attention_out, weights.mlp_in, weights.mlp_out, weights.fused_in})
       if (tensor) tensors.push_back(tensor);
   }
-  result.release = [this] {
-    for (const auto& own : storage_->blocks)
-      for (auto* tensor = ggml_get_first_tensor(own.context.get()); tensor; tensor = ggml_get_next_tensor(own.context.get(), tensor)) {
-        tensor->buffer = nullptr;
-        tensor->data = nullptr;
-      }
+  const auto forget = [](ggml_context* context) {  // the tensors leave their buffer, so that they can get another
+    for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor))
+      tensor->buffer = nullptr, tensor->data = nullptr;
+  };
+  result.release = [this, forget] {
+    for (const auto& own : storage_->blocks) forget(own.context.get());
     storage_->blocks_buffer.reset();
   };
-  result.load = [this, order](size_t i) {
+  result.load = [this, forget, order](size_t i) {
     const auto& own = storage_->blocks[order[i]];
+    forget(own.context.get());
     LentBlocks::Buffer card(ggml_backend_alloc_ctx_tensors(own.context.get(), storage_->backend), &ggml_backend_buffer_free);
     if (!card) return card;
     ggml_backend_buffer_set_usage(card.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     load(storage_->path, storage_->backend, own.locations, nullptr, false);
-    bfloat16_to_float16_in_place(storage_->backend, own.bfloat16_bytes);
+    try {
+      bfloat16_to_float16_in_place(storage_->backend, own.bfloat16_bytes);
+    } catch (const std::runtime_error&) {
+      card.reset();  // the conversion's kernel found no room beside the block: the caller makes more
+    }
     return card;
   };
   return result;

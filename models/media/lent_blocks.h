@@ -24,14 +24,16 @@ namespace vc::media {
 // system memory. While a graph runs, the lent blocks take turns in two places on the card, and a second queue copies the
 // next one in while the blocks before it compute. The graph runs in parts (tools/ggml_cuda_graph_part.patch) with the same
 // kernels on the same numbers, so results do not change. Until a graph finds no room, the blocks share one buffer and
-// nothing is different.
+// nothing is different. A failure to load or place a block leaves the others where they are, and the next call tries again.
 class LentBlocks {
  public:
   using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
   struct Source {
     std::vector<std::vector<ggml_tensor*>> tensors;  // the weights of each block, in the order in which they are lent
     std::function<void()> release;                   // frees the one buffer that holds them all
-    std::function<Buffer(size_t)> load;              // block i into a buffer of its own; null when the card has no room
+    // Block i into a buffer of its own; null when the card has no room. It takes the block's tensors out of the buffer
+    // they were in first: that one may be gone, also when an earlier call failed part way.
+    std::function<Buffer(size_t)> load;
   };
 
   // NVIDIA cards, with a ggml that can compute a graph in parts.
@@ -51,11 +53,15 @@ class LentBlocks {
 
   // Moves three more blocks off the card. False when none is left.
   bool lend() {
-    check();
     drain();
+    shortage_ = true;
     const auto before = lent_;
-    if (!divided_) divide();
-    else move_out(kStep);
+    if (!divided_) {
+      divide();
+    } else {
+      place_all();
+      move_out(kStep);
+    }
     if (lent_ != before && !told_) {
       told_ = true;
       std::fprintf(stderr, "note: GPU memory is short for this request: part of the model waits in system memory and is "
@@ -66,8 +72,8 @@ class LentBlocks {
 
   // Brings lent blocks back, the last lent first, until `keep` are left or the card has no room.
   void restore(size_t keep) {
-    check();
     drain();
+    place_all();
     for (size_t i = blocks_.size(); i-- > 0 && lent_ > keep;) {
       auto& block = blocks_[i];
       if (block.card) continue;
@@ -87,7 +93,7 @@ class LentBlocks {
 
   // The places for the lent blocks. Call before a graph that reads them; false when the card has no room for them.
   bool reserve_places() {
-    check();
+    place_all();
     if (lent_ == 0 || !places_.empty()) return true;
     const size_t count = std::min<size_t>(2, lent_);
     for (size_t i = 0; i < count; ++i) {
@@ -123,6 +129,27 @@ class LentBlocks {
     places_.clear();
     return true;
   }
+
+  // Drops the copies in system memory once every block is on the card again and none was lent since the last call: the
+  // shortage is over. For the end of a request.
+  void trim() {
+    if (lent_ == 0 && !shortage_) {
+      free_places();
+      for (auto& block : blocks_)
+        if (block.card) block.host.reset(), block.host_context.reset(), block.host_tensors.clear();
+    }
+    shortage_ = false;
+  }
+
+  // The card memory that the blocks and the graphs can have: what is free, and what the blocks on the card hold.
+  size_t room() const {
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
+    for (const auto& block : blocks_)
+      if (block.card) free += block.bytes;
+    return free;
+  }
+  size_t block_bytes() const { return place_bytes_; }  // of the largest one, once the blocks are divided
 
   // Computes a graph that reads lent blocks, after reserve_places().
   bool compute(ggml_cgraph* graph) {
@@ -253,32 +280,34 @@ class LentBlocks {
     }
   }
 
-  // Frees the blocks' one buffer and loads each into its own, the first kStep of them on to system memory. A card too
-  // full for the rounding of so many buffers lends more.
+  // Frees the blocks' one buffer and gives each a place of its own, the first kStep of them in system memory.
   void divide() {
     divided_ = true;
-    broken_ = true;  // until every block has its place again: a full card or a failed read leaves some without one
     source_.release();
+    place_all();
+  }
+
+  // Loads the blocks that have no place yet. A card too full for them, or for the rounding of so many buffers, lends
+  // more. When one still has no room, or fails to load, this throws; nothing reads the blocks until a later call succeeds.
+  void place_all() {
+    if (!divided_) return;
     for (size_t b = 0; b < blocks_.size(); ++b) {
       auto& block = blocks_[b];
+      if (block.card || block.host) continue;
       while (!(block.card = source_.load(b))) {
         const auto before = lent_;
         move_out(1);
-        if (lent_ == before) check();
+        if (lent_ == before && !free_places())
+          throw std::runtime_error("no room on the GPU for part of the model: free some GPU memory and try again");
       }
       const auto* base = static_cast<const char*>(ggml_backend_buffer_get_base(block.card.get()));
+      block.offsets.clear();
       for (const auto* tensor : block.tensors)
         block.offsets.push_back(size_t(static_cast<const char*>(tensor->data) - base));
       block.bytes = ggml_backend_buffer_get_size(block.card.get());
       place_bytes_ = std::max(place_bytes_, block.bytes);
       if (lent_ < kStep) move_out(1);
     }
-    broken_ = false;
-  }
-
-  // Some weights have no place any more: nothing may run.
-  void check() const {
-    if (broken_) throw std::runtime_error("part of the model was lost while GPU memory was short: restart the server");
   }
 
   // Copies a block into a place on the second queue, once the graph parts that read the place are done.
@@ -308,7 +337,8 @@ class LentBlocks {
   std::vector<Place> places_;
   std::unique_ptr<ggml_backend, Free> copies_;
   size_t place_bytes_ = 0, lent_ = 0, turn_ = 0;
-  bool told_ = false, divided_ = false, broken_ = false;
+  bool told_ = false, divided_ = false;
+  bool shortage_ = false;  // lend() was called since the last trim()
 };
 
 }  // namespace vc::media
