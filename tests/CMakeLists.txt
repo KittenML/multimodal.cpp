@@ -36,6 +36,18 @@ mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
+# The Lite engine's int8 GEMM with channel counts that leave a partial vector block, on both copies of the engine and
+# whatever MM_MODELS is, so that the cpu-asan build covers them.
+if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND MM_CPU_ISA STREQUAL "AVX2")
+  foreach(_engine IN ITEMS models/kitten_tts/lite subbackends/tts08)
+    get_filename_component(_name "${_engine}" NAME)
+    mm_add_test(mm_${_name}_gemm_tail_test SOURCES kitten_gemm_tail_test.cc
+      "${PROJECT_SOURCE_DIR}/${_engine}/src/backend/cpu/ops/gemm.cpp" LABELS cpu)
+    target_include_directories(mm_${_name}_gemm_tail_test PRIVATE "${PROJECT_SOURCE_DIR}/${_engine}/src")
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/${_engine}/src/backend/cpu/ops/gemm.cpp"
+      PROPERTIES COMPILE_OPTIONS -Wno-unused-variable)  # the engine builds without -Wall
+  endforeach()
+endif()
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
