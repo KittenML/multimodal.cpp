@@ -44,8 +44,16 @@
     {
       "name": "windows-cohere-cpu",
       "inherits": "windows-cpu",
-      "displayName": "Windows x64 Cohere Transcribe CPU",
+      "displayName": "Windows x64 Cohere Transcribe CPU (clang-cl)",
+      "generator": "Ninja",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
         "MM_MODELS": "stub;cohere_asr"
       }
     },

@@ -8,7 +8,10 @@ set(_vc_cpu_root "${PROJECT_SOURCE_DIR}")
 set(_vc_cpu_opts -O3 -ffp-contract=off -fno-math-errno -Wall -Wextra -Wno-unused-parameter)
 
 function(_vc_cpu_lib_flags target)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
+    # clang-cl ignores both flags spelled that way (and contracts by default); CMake's /O2 already gives it -O3.
+    target_compile_options(${target} PRIVATE /clang:-ffp-contract=off /clang:-fno-math-errno)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE ${_vc_cpu_opts})
     if(MM_SANITIZE_FLAGS)
       target_compile_options(${target} PRIVATE ${MM_SANITIZE_FLAGS} -fno-omit-frame-pointer)

@@ -94,8 +94,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
             "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_mul_mat_f.patch")]
         if sys.platform.startswith("linux"):
-            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
-            # Linux ships that model.
+            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
+            # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
     if variables["backend"] == "metal":
         # Compile the Metal kernels a graph uses, not all of them at every start whose kernels macOS has not cached.
