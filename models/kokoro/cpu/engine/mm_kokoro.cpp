@@ -22,9 +22,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#if defined(__GLIBC__)
-#include <malloc.h>  // malloc_trim
-#endif
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -364,9 +361,6 @@ int vck_load_shared(const char* arch_json, const char* weights, int threads, vck
     try {
         std::lock_guard<std::mutex> lk(g_load_mutex);
         const auto st = (*out)->m->share_weights_from(*donor->m);
-#if defined(__GLIBC__)
-        malloc_trim(0);  // glibc keeps the pages of the copy of the weights just dropped resident otherwise
-#endif
         if (shared_bytes) *shared_bytes = st.bytes;
         return 0;
     } catch (const std::exception& e) {

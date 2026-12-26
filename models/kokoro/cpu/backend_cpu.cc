@@ -21,6 +21,9 @@
 #if defined(__linux__)
 #include <sched.h>
 #endif
+#if defined(__GLIBC__)
+#include <malloc.h>  // malloc_trim
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -116,6 +119,11 @@ class KokoroCpu final : public vc::ModelInstance {
       if (rc != 0) return Status::Error(MM_ERR_INTERNAL, std::string("kokoro cpu: load failed: ") + vck_last_error(), "pack");
       shared_bytes_ += ex_[i].shared_bytes;
     }
+#if defined(__GLIBC__)
+    // Each shared load dropped its own copy of the weights and glibc keeps those pages resident. Trimmed once, after the
+    // last load: a trim between two loads would make the next one fault the same pages in again.
+    if (ex_.size() > 1) malloc_trim(0);
+#endif
     load_s_ = double(now_ns() - t0) / 1e9;
     Status ws = warm(warmup);
     if (!ws.ok()) return ws;
