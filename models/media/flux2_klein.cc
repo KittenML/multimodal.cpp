@@ -69,6 +69,11 @@ bool has_fp8_ops(ggml_backend* backend) {
       backend, dit_op(c.get(), "ggml_internal_dit_fp8_mul_mat", GGML_TYPE_BF16, {16, 1, 1}, {weight, row, scales}));
 }
 
+bool is_metal(ggml_backend* backend) {
+  auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+  return registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL";
+}
+
 bool has_dit_ops(ggml_backend* backend) {
   auto c = context(1 << 16);
   auto* vector = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 128);
@@ -475,6 +480,24 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
   return ggml_add(c, in.noise, ggml_mul(c, velocity, in.delta));
 }
 
+// Metal reads a matmul's activations at the width they have, and with packed weights most of a matmul's time is that
+// read, so it gets them at the weights' width, as z_image.cc does. A single vector (the timestep's) keeps FP32, as
+// does a product Metal has no kernel for at that width (packed weights take F16 activations for many rows only).
+void narrow_matmul_inputs(ggml_backend_t backend, ggml_context* c, ggml_tensor* output) {
+  auto* graph = ggml_new_graph_custom(c, 16384, false);
+  ggml_build_forward_expand(graph, output);
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    if (node->op != GGML_OP_MUL_MAT) continue;
+    const auto* weight = node->src[0]->view_src ? node->src[0]->view_src : node->src[0];
+    auto* input = node->src[1];
+    if (weight->op != GGML_OP_NONE || weight->type == GGML_TYPE_F32 || input->type != GGML_TYPE_F32 || input->ne[1] == 1)
+      continue;
+    node->src[1] = ggml_cast(c, input, weight->type == GGML_TYPE_BF16 ? GGML_TYPE_BF16 : GGML_TYPE_F16);
+    if (!ggml_backend_supports_op(backend, node)) node->src[1] = input;
+  }
+}
+
 // Allocates and runs one graph whose inputs live in `data`.
 class Graph {
  public:
@@ -703,6 +726,7 @@ struct Flux2Klein::Model {
     in.positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, kHeadWidth / 2);
     if (fused_kernels) in.rope = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kHeadWidth, tokens);
     auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning);
+    if (is_metal(backend)) narrow_matmul_inputs(backend, operations.get(), next);
     Graph execution(operations.get(), data.get(), next, backend, scratch, nullptr, float16_sums);
     set(in.noise, noise.data());
     if (in.references) set(in.references, references.data());

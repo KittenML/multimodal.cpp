@@ -83,8 +83,10 @@ Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`ch
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash ‡, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Sound classification | AST AudioSet |
-| Image | FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
+| Image | FLUX.2 Klein 4B §, FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
+
+§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran.
 
 ‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
 

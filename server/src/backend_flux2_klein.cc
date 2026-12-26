@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 
 namespace vc {
@@ -45,9 +46,31 @@ Error invalid(std::string field, std::string detail) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_flux2_request", std::move(detail), std::move(field));
 }
 
+// Whether the model's files and 2 GiB of working memory exceed what Metal lets this process use (a 16 GB Mac). Metal
+// shares the host's memory, so everything it keeps is wired and the request fails past that.
+bool over_working_set(const json& assets, const std::string& device) {
+  ggml_backend_load_all();
+  auto* found = ggml_backend_dev_by_name(device.c_str());
+  auto* registry = found ? ggml_backend_dev_backend_reg(found) : nullptr;
+  if (!registry || std::string_view(ggml_backend_reg_name(registry)) != "MTL") return false;
+  size_t free = 0, total = 0, needed = size_t(2) << 30;
+  ggml_backend_dev_memory(found, &free, &total);
+  for (const char* part : {"diffusion", "text", "vae"}) {
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(assets.at(part).get<std::string>(), error);
+    if (!error) needed += bytes;  // a directory of safetensors is left to the load to report
+  }
+  return needed > free;
+}
+
 // "offload": automatic keeps the text encoder in host memory and streams it, "none" keeps every weight on the device.
-json flux2_options(json options) {
-  if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
+// Without it, a Mac whose Metal working set is too small for the whole model streams the text encoder too.
+json flux2_options(json options, const json& assets) {
+  const auto offload = parse_offload(options);
+  if (offload.streams() ||
+      (offload.mode == Offload::Mode::unset && !options.contains("stream_text") &&
+       over_working_set(assets, options.value("device", "CUDA0"))))
+    options["stream_text"] = true;
   else if (offload.mode == Offload::Mode::none)
     options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
   return options;
@@ -71,7 +94,7 @@ media::Flux2KleinOptions klein_options(const json& options, ggml_backend* image_
 class Flux2KleinBackend final : public Backend {
  public:
   Flux2KleinBackend(const std::string& name, const json& config)
-      : name_(name), identity_(config.value("identity", json::object())), options_(flux2_options(config.value("options", json::object()))),
+      : name_(name), identity_(config.value("identity", json::object())), options_(flux2_options(config.value("options", json::object()), config.at("assets"))),
         device_(options_.value("device", "CUDA0")), image_backend_(open_device(device_, options_.value("threads", 6))),
         text_backend_(open_device(options_.value("stream_text", false) ? std::string("CPU") : options_.value("text_device", device_),
                                   options_.value("threads", 6))),

@@ -62,6 +62,11 @@ Context context(size_t tensors) {
   return result;
 }
 
+bool is_metal(ggml_backend* backend) {
+  auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+  return registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL";
+}
+
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // The converter moved each head's rotary pairs (2i, 2i + 1) to (i, i + kHead / 2); this moves the items back.
@@ -136,6 +141,16 @@ class Weights {
         file_.release(*source);
       };
     });
+    pending_.clear();
+  }
+
+  // Leaves every declared tensor on its bytes in the mapped file: no buffer and no copy. For weights that are only read
+  // to be copied to the device later. They are file pages, which the OS drops and reads again as it needs memory.
+  void map() {
+    for (const auto& [tensor, source, at, item] : pending_) {
+      if (at || item || ggml_nbytes(tensor) != source->bytes) throw std::logic_error("Z-Image cannot map a changed tensor");
+      tensor->data = const_cast<uint8_t*>(source->data);
+    }
     pending_.clear();
   }
 
@@ -234,10 +249,18 @@ ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale, float rang
 
 // One transformer block on [width, tokens]. cosine and sine are [kHead / 2, 1, tokens] in the half-split layout of the
 // converted query and key weights. With hip (ROCm) they are null, `at` holds the tokens' positions and the q and k
-// weights were loaded with adjacent pairs. time is null for the unmodulated context refiner.
+// weights were loaded with adjacent pairs. time is null for the unmodulated context refiner. halves (Metal): the matmuls
+// read 16-bit activations, except for FP32 weights and publisher_precision.
 ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_tensor* x, ggml_tensor* cosine,
-                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {}) {
+                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {},
+                       bool halves = false) {
   const bool exact = rows != nullptr;
+  // Metal's matrix units then read half the bytes, and reading them is most of the wide products (w2 reads 10,240 values
+  // a token). BF16 weights take BF16, as their kernels have no F16 form.
+  const auto narrow = [&](ggml_tensor* value, const ggml_tensor* weight) {
+    if (!halves || exact || weight->type == GGML_TYPE_F32) return value;
+    return ggml_cast(c, value, weight->type == GGML_TYPE_BF16 ? GGML_TYPE_BF16 : GGML_TYPE_F16);
+  };
   const auto mul_mat = [&](ggml_tensor* weight, ggml_tensor* input) {
     // ROCm's matmuls of quantized weights take F16 activations already, and the CPU kernels BF16 ones (product()).
     if (!hip && kernel == CpuGemm::none) weight = dense(c, weight, rows);
@@ -263,7 +286,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     if (!scale) return rms(c, value, weight);
     return hip ? rms(c, value, ggml_mul(c, weight, scale)) : ggml_mul(c, rms(c, value, weight), scale);
   };
-  auto* input = modulated(x, b.norm1, scale_msa);
+  auto* input = narrow(modulated(x, b.norm1, scale_msa), b.q);
   const auto heads = [&](ggml_tensor* weight) {
     return ggml_reshape_3d(c, mul_mat(weight, input), kHead, kHeads, tokens);
   };
@@ -304,17 +327,17 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
     ggml_prec_set_acc(attended, GGML_PREC_F32);
   }
-  attended = ggml_reshape_2d(c, attended, kWidth, tokens);
+  attended = narrow(ggml_reshape_2d(c, attended, kWidth, tokens), b.out);
   auto* added = rms(c, mul_mat(b.out, attended), b.norm2, kernel != CpuGemm::none ? 1.0f : kRange);  // the values were scaled
   if (time) added = ggml_mul(c, added, gate_msa);
   x = ggml_add(c, x, added);
 
-  auto* both = mul_mat(b.w13, modulated(x, b.ffn_norm1, scale_mlp));
+  auto* both = mul_mat(b.w13, narrow(modulated(x, b.ffn_norm1, scale_mlp), b.w13));
   const auto half_of = [&](int i) {
     return ggml_view_2d(c, both, b.w2->ne[0], tokens, both->nb[1], i * b.w2->ne[0] * both->nb[0]);
   };
   auto* gated = ggml_scale(c, hip ? ggml_swiglu(c, both) : ggml_mul(c, ggml_silu(c, half_of(0)), half_of(1)), kRange);
-  added = rms(c, mul_mat(b.w2, gated), b.ffn_norm2, kRange);
+  added = rms(c, mul_mat(b.w2, narrow(gated, b.w2)), b.ffn_norm2, kRange);
   if (time) added = ggml_mul(c, added, gate_mlp);
   return ggml_add(c, x, added);
 }
@@ -439,11 +462,14 @@ struct ZImage::Impl {
         tokenizer(tokenizer_path),
         scratch(device), trace(std::getenv("MM_ZIMAGE_TRACE") != nullptr) {
     hip = std::string_view(ggml_backend_name(device)).starts_with("ROCm");
+    metal = is_metal(device);
     // Offload: the text encoder's layers stay in host memory and pass over the card one at a time, and
     // the last transformer layers are copied in for the denoising steps, when the three parts
     // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
+    // Metal has no host buffers, as its memory is the host's: there each text layer is copied straight from the mapped
+    // file, and the transformer stays as it is, because moving its layers within one memory would free nothing.
     auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
-    if (offload_budget_mib >= 0 && host &&
+    if (offload_budget_mib >= 0 && (host || metal) &&
         ggml_backend_dev_type(ggml_backend_get_device(device)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
       size_t free = 0, total = 0;
       ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
@@ -454,16 +480,14 @@ struct ZImage::Impl {
       const size_t resident = std::filesystem::file_size(transformer) + encoder + std::filesystem::file_size(vae_path) +
                               (hip ? kWorkspaceHip : kWorkspace);
       if (resident > budget) {
+        streamed_text = true;
         uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
         if (uploads && !create_queue(uploads.get())) uploads.reset();
-      } else {
-        host = nullptr;
       }
-    } else {
-      host = nullptr;
     }
-    streamed_text = host != nullptr;
-    offloaded = !streamed_text ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
+    if (!streamed_text || metal) host = nullptr;
+    mapped_text = streamed_text && metal;
+    offloaded = !host ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
     time_out = denoiser.at("t_embedder.mlp.2.weight");
@@ -530,7 +554,8 @@ struct ZImage::Impl {
             ggml_backend_supports_op(device, dit_op(probe.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16,
                                                     {kHead, 1, 1}, {row, weight}));
     double start = now();
-    text.load(host);
+    if (mapped_text) text.map();
+    else text.load(host);
     log("load text", start);
     start = now();
     denoiser.load();
@@ -648,7 +673,7 @@ struct ZImage::Impl {
       caption = ggml_concat(c.get(), caption,
                             ggml_repeat_4d(c.get(), caption_pad, kWidth, *padded - tokens, 1, 1), 1);
     for (const auto& b : context_refiner)
-      caption = run_block(c.get(), kernel, b, caption, cap_cos, cap_sin, nullptr, hip, rows, cap_at);
+      caption = run_block(c.get(), kernel, b, caption, cap_cos, cap_sin, nullptr, hip, rows, cap_at, metal);
     ggml_set_output(caption);
     auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
     ggml_build_forward_expand(graph, caption);
@@ -693,6 +718,7 @@ struct ZImage::Impl {
       return result;
     };
     vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get());
+    if (mapped_text) stream.drop_staging();  // one memory: a second copy of the layer would gain nothing
     stream.prefetch(sources(0));
     for (size_t layer = 0; layer < text_layers.size(); ++layer) {
       stream.take();
@@ -883,9 +909,9 @@ struct ZImage::Impl {
       } else {
         auto *image_cos = part(d.cosine, 0, image_padded), *image_sin = part(d.sine, 0, image_padded);
         for (const auto& b : noise_refiner)
-          hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time, hip, d.rows, d.image_at);
+          hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time, hip, d.rows, d.image_at, metal);
         hidden = ggml_concat(c, hidden, d.caption, 1);
-        for (const auto& b : layers) hidden = run_block(c, kernel, b, hidden, d.cosine, d.sine, time, hip, d.rows, d.at);
+        for (const auto& b : layers) hidden = run_block(c, kernel, b, hidden, d.cosine, d.sine, time, hip, d.rows, d.at, metal);
       }
       auto* kept = ggml_view_2d(c, hidden, kWidth, image_tokens, hidden->nb[1], 0);
       if (fused) kept = ggml_cast(c, kept, GGML_TYPE_F32);
@@ -996,6 +1022,7 @@ struct ZImage::Impl {
   GpuScratch scratch;
   bool trace, fused, sums16 = false;
   bool hip = false;  // ROCm: build the chains ggml-hip's fused kernels match, and ask for its WMMA matmuls
+  bool metal = false;
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Vae> vae;
   std::vector<Block> noise_refiner, context_refiner, layers;
@@ -1004,6 +1031,7 @@ struct ZImage::Impl {
   std::vector<int32_t> indices;            // 0, 1, 2, ..., kMaxRows - 1
   std::vector<Qwen3VLTextWeights> text_layers;
   bool streamed_text = false;
+  bool mapped_text = false;  // Metal: the streamed layers are read from the mapped file
   int offloaded = 0;  // the last layers that are copied in for each request
   std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> uploads{nullptr, &ggml_backend_free};  // copies text layers
   ggml_tensor *time_in, *time_in_bias, *time_out, *time_out_bias, *caption_norm, *caption_in, *caption_bias, *image_in,
