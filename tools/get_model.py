@@ -1714,7 +1714,9 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
     talker_precision = "BF16" if bf16 else "Q8_0" if q8 else precision
     if precision_flag:  # --precision: the talker and code predictor change, the codec keeps the default precision
         talker_precision = {"f32": "F32", "bf16": "BF16", "f16": "F32", "q8_0": "Q8_0", "q4_k": "Q4_K_M"}[precision_flag]
-        q8 = x86_custom = False
+        q8 = False
+        # Windows CPU CustomVoice: BF16 requantizes the code predictor, as the x86 Linux default does.
+        x86_custom = precision_flag == "bf16" and backend == "cpu" and sys.platform == "win32" and variant == "customvoice"
     talker = f"qwen-talker-0.6b-{variant}-{talker_precision}.gguf"
     codec = f"qwen-tokenizer-12hz-{precision}.gguf"
     directory = f"{model.removesuffix('-native')}/native"
@@ -1734,6 +1736,8 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
         quant = "q8_0-talker" if q8 else "code-predictor-q8_0" if x86_custom else "none"
         if precision_flag:
             dtype, quant = dtype_quant(precision_flag)
+            if x86_custom:
+                quant = "code-predictor-q8_0"
             if precision_flag == "f16" and not use_ready_f16:
                 talker = retype_gguf(destination.parents[1] / ".setup", pack / talker, ready_f16, "f16").name
             dtype = dtype + "+fp32-codec"

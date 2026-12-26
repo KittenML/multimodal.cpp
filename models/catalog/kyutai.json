@@ -27,7 +27,7 @@
   "precisions": {
     "bf16": {
       "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "darwin-arm64"],
       "default_on": ["cpu"],
       "files": [
         "Kyutai-TTS-1.6B-GGUF/kyutai_pack.json",
