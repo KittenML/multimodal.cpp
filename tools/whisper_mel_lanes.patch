@@ -1,0 +1,304 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 8b6e140..7cbed23 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -3118,22 +3118,33 @@ struct whisper_global_cache {
+ }
+ 
++// The FFT works on several frames at once, one per lane, so that the compiler can vectorize it.
++// Each frame gets the operations of a plain recursive FFT in the same order, and so the same bits.
++#define WHISPER_FFT_LANES 16
++typedef float whisper_lanes[WHISPER_FFT_LANES];
++
+ // naive Discrete Fourier Transform
+ // input is real-valued
+ // output is complex-valued
+-static void dft(const float* in, int N, float* out) {
++static void dft(const whisper_lanes * in, int N, whisper_lanes * out) {
+     const int sin_cos_step = SIN_COS_N_COUNT / N;
+ 
+     for (int k = 0; k < N; k++) {
+-        float re = 0;
+-        float im = 0;
++        whisper_lanes re = { 0 };
++        whisper_lanes im = { 0 };
+ 
++        int idx = 0; // t = 2*M_PI*k*n/N
+         for (int n = 0; n < N; n++) {
+-            int idx = (k * n * sin_cos_step) % (SIN_COS_N_COUNT); // t = 2*M_PI*k*n/N
+-            re += in[n]*global_cache.cos_vals[idx]; // cos(t)
+-            im -= in[n]*global_cache.sin_vals[idx]; // sin(t)
++            const float c = global_cache.cos_vals[idx]; // cos(t)
++            const float s = global_cache.sin_vals[idx]; // sin(t)
++            for (int l = 0; l < WHISPER_FFT_LANES; l++) {
++                re[l] += in[n][l]*c;
++                im[l] -= in[n][l]*s;
++            }
++            idx += k*sin_cos_step;
++            idx -= idx >= SIN_COS_N_COUNT ? SIN_COS_N_COUNT : 0;
+         }
+ 
+-        out[k*2 + 0] = re;
+-        out[k*2 + 1] = im;
++        memcpy(out[k*2 + 0], re, sizeof(re));
++        memcpy(out[k*2 + 1], im, sizeof(im));
+     }
+ }
+@@ -3143,11 +3154,5 @@ static void dft(const float* in, int N, float* out) {
+ // input is real-valued
+ // output is complex-valued
+-static void fft(float* in, int N, float* out) {
+-    if (N == 1) {
+-        out[0] = in[0];
+-        out[1] = 0;
+-        return;
+-    }
+-
++static void fft(whisper_lanes * in, int N, whisper_lanes * out) {
+     const int half_N = N / 2;
+     if (N - half_N*2 == 1) {
+@@ -3156,16 +3161,16 @@ static void fft(float* in, int N, float* out) {
+     }
+ 
+-    float* even = in + N;
++    whisper_lanes * even = in + N;
+     for (int i = 0; i < half_N; ++i) {
+-        even[i]= in[2*i];
++        memcpy(even[i], in[2*i], sizeof(whisper_lanes));
+     }
+-    float* even_fft = out + 2 * N;
++    whisper_lanes * even_fft = out + 2 * N;
+     fft(even, half_N, even_fft);
+ 
+-    float* odd = even;
++    whisper_lanes * odd = even;
+     for (int i = 0; i < half_N; ++i) {
+-        odd[i] = in[2*i + 1];
++        memcpy(odd[i], in[2*i + 1], sizeof(whisper_lanes));
+     }
+-    float* odd_fft = even_fft + N;
++    whisper_lanes * odd_fft = even_fft + N;
+     fft(odd, half_N, odd_fft);
+ 
+@@ -3173,79 +3178,100 @@ static void fft(float* in, int N, float* out) {
+     for (int k = 0; k < half_N; k++) {
+         int idx = k * sin_cos_step; // t = 2*M_PI*k/N
+-        float re = global_cache.cos_vals[idx]; // cos(t)
+-        float im = -global_cache.sin_vals[idx]; // sin(t)
+-
+-        float re_odd = odd_fft[2*k + 0];
+-        float im_odd = odd_fft[2*k + 1];
++        const float re = global_cache.cos_vals[idx]; // cos(t)
++        const float im = -global_cache.sin_vals[idx]; // sin(t)
+ 
+-        out[2*k + 0] = even_fft[2*k + 0] + re*re_odd - im*im_odd;
+-        out[2*k + 1] = even_fft[2*k + 1] + re*im_odd + im*re_odd;
++        whisper_lanes res[4];
++        for (int l = 0; l < WHISPER_FFT_LANES; l++) {
++            const float re_even = even_fft[2*k + 0][l];
++            const float im_even = even_fft[2*k + 1][l];
++            const float re_odd  = odd_fft [2*k + 0][l];
++            const float im_odd  = odd_fft [2*k + 1][l];
+ 
+-        out[2*(k + half_N) + 0] = even_fft[2*k + 0] - re*re_odd + im*im_odd;
+-        out[2*(k + half_N) + 1] = even_fft[2*k + 1] - re*im_odd - im*re_odd;
++            res[0][l] = re_even + re*re_odd - im*im_odd;
++            res[1][l] = im_even + re*im_odd + im*re_odd;
++            res[2][l] = re_even - re*re_odd + im*im_odd;
++            res[3][l] = im_even - re*im_odd - im*re_odd;
++        }
++        memcpy(out[2*k],            res[0], 2*sizeof(whisper_lanes));
++        memcpy(out[2*(k + half_N)], res[2], 2*sizeof(whisper_lanes));
+     }
+ }
+ 
+ static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const std::vector<float> & samples,
+-                                              int n_samples, int frame_size, int frame_step, int n_threads,
++                                              int n_samples, int frame_size, int frame_step, int n_frames, int n_threads,
+                                               const whisper_filters & filters, whisper_mel & mel) {
+-    std::vector<float> fft_in(frame_size * 2, 0.0);
+-    std::vector<float> fft_out(frame_size * 2 * 2 * 2);
++    std::vector<float> buf(frame_size * (2 + 2 * 2 * 2) * WHISPER_FFT_LANES);
+ 
+-    int n_fft = filters.n_fft;
+-    int i = ith;
++    whisper_lanes * fft_in  = (whisper_lanes *) buf.data();
++    whisper_lanes * fft_out = fft_in + frame_size * 2;
++
++    const int n_fft = filters.n_fft;
+ 
+     // make sure n_fft == 1 + (WHISPER_N_FFT / 2), bin_0 to bin_nyquist
+     assert(n_fft == 1 + (frame_size / 2));
+ 
+-    // calculate FFT only when fft_in are not all zero
+-    for (; i < std::min(n_samples / frame_step + 1, mel.n_len); i += n_threads) {
+-        const int offset = i * frame_step;
+-
+-        // apply Hann window (~10% faster)
+-        for (int j = 0; j < std::min(frame_size, n_samples - offset); j++) {
+-            fft_in[j] = hann[j] * samples[offset + j];
++    // a mel filter covers a few bins, the others are zero
++    std::vector<std::pair<int, int>> bins(mel.n_mel);
++    for (int j = 0; j < mel.n_mel; j++) {
++        const float * filter = filters.data.data() + j * n_fft;
++        auto & range = bins[j];
++        range = { 0, n_fft };
++        while (range.first < range.second && filter[range.first] == 0.0f) {
++            range.first++;
+         }
++        while (range.first < range.second && filter[range.second - 1] == 0.0f) {
++            range.second--;
++        }
++    }
+ 
+-        // fill the rest with zeros
+-        if (n_samples - offset < frame_size) {
+-            std::fill(fft_in.begin() + (n_samples - offset), fft_in.end(), 0.0);
++    for (int i = ith*WHISPER_FFT_LANES; i < n_frames; i += n_threads*WHISPER_FFT_LANES) {
++        const int n_lanes = std::min(WHISPER_FFT_LANES, n_frames - i);
++
++        // apply Hann window (~10% faster), and fill the rest with zeros
++        for (int l = 0; l < WHISPER_FFT_LANES; l++) {
++            const int offset = (i + l) * frame_step;
++            const int n = l < n_lanes ? std::min(frame_size, n_samples - offset) : 0;
++            for (int j = 0; j < frame_size; j++) {
++                fft_in[j][l] = j < n ? hann[j] * samples[offset + j] : 0.0f;
++            }
+         }
+ 
+         // FFT
+-        fft(fft_in.data(), frame_size, fft_out.data());
++        fft(fft_in, frame_size, fft_out);
+ 
+         // Calculate modulus^2 of complex numbers
+         // Use pow(fft_out[2 * j + 0], 2) + pow(fft_out[2 * j + 1], 2) causes inference quality problem? Interesting.
+         for (int j = 0; j < n_fft; j++) {
+-            fft_out[j] = (fft_out[2 * j + 0] * fft_out[2 * j + 0] + fft_out[2 * j + 1] * fft_out[2 * j + 1]);
++            for (int l = 0; l < WHISPER_FFT_LANES; l++) {
++                fft_out[j][l] = (fft_out[2 * j + 0][l] * fft_out[2 * j + 0][l] + fft_out[2 * j + 1][l] * fft_out[2 * j + 1][l]);
++            }
+         }
+ 
+         // mel spectrogram
+         for (int j = 0; j < mel.n_mel; j++) {
+-            double sum = 0.0;
++            const float * filter = filters.data.data() + j * n_fft;
++            const int k1 = bins[j].second;
++
++            double sum[WHISPER_FFT_LANES] = { 0.0 };
+             // unroll loop (suggested by GH user @lunixbochs)
+-            int k = 0;
+-            for (k = 0; k < n_fft - 3; k += 4) {
+-                sum +=
+-                        fft_out[k + 0] * filters.data[j * n_fft + k + 0] +
+-                        fft_out[k + 1] * filters.data[j * n_fft + k + 1] +
+-                        fft_out[k + 2] * filters.data[j * n_fft + k + 2] +
+-                        fft_out[k + 3] * filters.data[j * n_fft + k + 3];
++            int k = bins[j].first & ~3;
++            for (; k < std::min(k1, n_fft - 3); k += 4) {
++                for (int l = 0; l < WHISPER_FFT_LANES; l++) {
++                    sum[l] +=
++                            fft_out[k + 0][l] * filter[k + 0] +
++                            fft_out[k + 1][l] * filter[k + 1] +
++                            fft_out[k + 2][l] * filter[k + 2] +
++                            fft_out[k + 3][l] * filter[k + 3];
++                }
+             }
+             // handle n_fft remainder
+-            for (; k < n_fft; k++) {
+-                sum += fft_out[k] * filters.data[j * n_fft + k];
++            for (; k < k1; k++) {
++                for (int l = 0; l < WHISPER_FFT_LANES; l++) {
++                    sum[l] += fft_out[k][l] * filter[k];
++                }
++            }
++            for (int l = 0; l < n_lanes; l++) {
++                mel.data[j * mel.n_len + i + l] = log10(std::max(sum[l], 1e-10));
+             }
+-            sum = log10(std::max(sum, 1e-10));
+-            mel.data[j * mel.n_len + i] = sum;
+-        }
+-    }
+-
+-    // Otherwise fft_out are all zero
+-    double sum = log10(1e-10);
+-    for (; i < mel.n_len; i += n_threads) {
+-        for (int j = 0; j < mel.n_mel; j++) {
+-            mel.data[j * mel.n_len + i] = sum;
+         }
+     }
+@@ -3277,10 +3303,7 @@ static bool log_mel_spectrogram(
+     // Initialize a vector and copy data from C array to it.
+     std::vector<float> samples_padded;
+-    samples_padded.resize(n_samples + stage_1_pad + stage_2_pad * 2);
++    samples_padded.resize(n_samples + stage_2_pad * 2);
+     std::copy(samples, samples + n_samples, samples_padded.begin() + stage_2_pad);
+ 
+-    // pad 30 seconds of zeros at the end of audio (480,000 samples) + reflective pad 200 samples at the end of audio
+-    std::fill(samples_padded.begin() + n_samples + stage_2_pad, samples_padded.begin() + n_samples + stage_1_pad + 2 * stage_2_pad, 0);
+-
+     // reflective pad up to 200 samples at the beginning of audio
+     // clamp the reflected count to the available input so very short audio (n_samples <= stage_2_pad)
+@@ -3293,5 +3316,8 @@ static bool log_mel_spectrogram(
+     // https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/SpectralOps.cpp#L936
+     // Calculate number of frames + remove the last frame
+-    mel.n_len     = (samples_padded.size() - frame_size) / frame_step;
++    // with 30 seconds of zeros at the end of audio (480,000 samples), which are not stored
++    mel.n_len     = (samples_padded.size() + stage_1_pad - frame_size) / frame_step;
++    // the frames after these are all zero
++    const int n_frames = std::min(int(n_samples + stage_2_pad) / frame_step + 1, mel.n_len);
+     // Calculate semi-padded sample length to ensure compatibility
+     mel.n_len_org = 1 + (n_samples + stage_2_pad - frame_size) / frame_step;
+@@ -3304,10 +3330,10 @@ static bool log_mel_spectrogram(
+             workers[iw] = std::thread(
+                     log_mel_spectrogram_worker_thread, iw + 1, hann, std::cref(samples_padded),
+-                    n_samples + stage_2_pad, frame_size, frame_step, n_threads,
++                    n_samples + stage_2_pad, frame_size, frame_step, n_frames, n_threads,
+                     std::cref(filters), std::ref(mel));
+         }
+ 
+         // main thread
+-        log_mel_spectrogram_worker_thread(0, hann, samples_padded, n_samples + stage_2_pad, frame_size, frame_step, n_threads, filters, mel);
++        log_mel_spectrogram_worker_thread(0, hann, samples_padded, n_samples + stage_2_pad, frame_size, frame_step, n_frames, n_threads, filters, mel);
+ 
+         for (int iw = 0; iw < n_threads - 1; ++iw) {
+@@ -3317,8 +3343,13 @@ static bool log_mel_spectrogram(
+ 
+     // clamping and normalization
+-    double mmax = -1e20;
+-    for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
+-        if (mel.data[i] > mmax) {
+-            mmax = mel.data[i];
++    const float silence = log10(1e-10);
++
++    double mmax = silence;
++    for (int j = 0; j < mel.n_mel; j++) {
++        const float * row = mel.data.data() + j * mel.n_len;
++        for (int i = 0; i < n_frames; i++) {
++            if (row[i] > mmax && row[i] < INFINITY) { // a sample too loud for a float spoils its own frames only
++                mmax = row[i];
++            }
+         }
+     }
+@@ -3326,10 +3357,17 @@ static bool log_mel_spectrogram(
+     mmax -= 8.0;
+ 
+-    for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
+-        if (mel.data[i] < mmax) {
+-            mel.data[i] = mmax;
++    const auto normalize = [mmax](float x) -> float {
++        if (x < mmax) {
++            x = mmax;
+         }
++        return (x + 4.0)/4.0;
++    };
+ 
+-        mel.data[i] = (mel.data[i] + 4.0)/4.0;
++    for (int j = 0; j < mel.n_mel; j++) {
++        float * row = mel.data.data() + j * mel.n_len;
++        for (int i = 0; i < n_frames; i++) {
++            row[i] = normalize(row[i]);
++        }
++        std::fill(row + n_frames, row + mel.n_len, normalize(silence));
+     }
+ 

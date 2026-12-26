@@ -109,6 +109,7 @@ struct MediaParams {
   std::string audio_reference;  // WAV bytes for LTX audio-to-video conditioning
   double audio_start_time = 0;
   std::vector<std::string> image_references;
+  std::string mask;  // PNG: which part of the reference an inpainting request repaints
   json settings;
   int count = 1;  // the images of one request ("n")
   int64_t deadline_ns = 0;
@@ -129,6 +130,7 @@ class Backend {
   virtual Error finalize_asr_stream(uint64_t handle);
 #ifdef MM_GGML_MEDIA
   virtual Error start_media(MediaParams&&, std::shared_ptr<Sink>, uint64_t* handle);
+  virtual bool takes_mask() const { return false; }  // an image model that repaints where MediaParams::mask says
 #endif
   virtual void cancel(uint64_t handle, int reason) = 0;  // reason: 0 client, 1 deadline, 2 shutdown
   // Whether another process has a model on the same device, or loads one. A model that holds more device memory than it needs

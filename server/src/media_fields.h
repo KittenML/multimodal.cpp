@@ -19,8 +19,8 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
   using Names = std::vector<std::string_view>;
   static const Names image{
       "model", "prompt", "image", "size", "width", "height", "steps", "seed", "guidance_scale", "negative_prompt",
-      "output_resolution", "min_generation_area", "boxes", "prompt_upsampling", "flow_shift", "sigmas", "task",
-      "cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision",
+      "mask", "strength", "output_resolution", "min_generation_area", "boxes", "prompt_upsampling", "flow_shift", "sigmas", "task",
+      "cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision", "pack_weights",
       "n", "response_format", "model_revision", "dtype", "quant", "embed_settings"};
   static const Names video{
       "model", "prompt", "task", "image", "end_image", "audio_reference", "audio_start_time", "size", "width", "height",

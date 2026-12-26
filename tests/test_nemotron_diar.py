@@ -98,6 +98,12 @@ def main():
     assert segments == sorted(segments, key=lambda s: (s[0], s[2])), "turns are not in order"
     check("upload", segments, UPLOADED)
 
+    # The same turns as an RTTM file, one line of ten fields each.
+    rttm = [line.split() for line in upload(args.url, audio, response_format="rttm").decode().splitlines()]
+    assert all(len(f) == 10 and f[0] == "SPEAKER" and f[2] == "1" for f in rttm), rttm[:3]
+    lines = [(float(f[3]), float(f[3]) + float(f[4]), int(f[7].removeprefix("speaker_"))) for f in rttm]
+    assert len(lines) == len(segments) and differing(lines, segments) == 0, "rttm gives different turns"
+
     streamed = [json.loads(line[6:]) for line in upload(args.url, audio, stream="true").decode().splitlines()
                 if line.startswith("data: ")]
     assert streamed[-1]["type"] == "transcript.text.done", streamed[-1]
@@ -114,6 +120,16 @@ def main():
     try:
         upload(args.url, audio, {"attention": "fast"})
         raise AssertionError("attention=fast was accepted")
+    except urllib.error.HTTPError as error:
+        assert error.code == 400, error.code
+
+    # One 80 ms frame a step, chosen by name or by the settings it stands for.
+    lowest = json.loads(upload(args.url, audio, {"latency": "asr_la0"}))["segments"]
+    by_hand = json.loads(upload(args.url, audio, {"latency": "low", "chunk_length": 1, "right_context": 0}))["segments"]
+    assert lowest == by_hand and len(lowest) > len(segments), "asr_la0 is not one frame a step"
+    try:
+        upload(args.url, audio, {"cache_length": 8})
+        raise AssertionError("cache_length=8 was accepted")
     except urllib.error.HTTPError as error:
         assert error.code == 400, error.code
 
