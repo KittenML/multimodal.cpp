@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 
 using mm::json;
 
@@ -365,6 +366,9 @@ int main(int argc, char** argv) {
     const auto& custom = find(catalog, "qwen3-tts-custom");
     const auto& base = find(catalog, "qwen3-tts-base");
     for (const auto backend : {"cpu", "cuda", "rocm", "metal"}) {
+#if !defined(__linux__) || !defined(__x86_64__)
+      if (std::string_view(backend) == "cuda") continue;  // CUDA only from the Linux x86-64 package
+#endif
       require(mm::default_precision(custom, backend) == "q8_0",
               "Qwen3-TTS CustomVoice should use the Q8_0 default on " + std::string(backend));
       require(mm::default_precision(base, backend) == "q8_0",
@@ -449,7 +453,7 @@ int main(int argc, char** argv) {
             "KittenTTS 2 show should list both runners");
 
     // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
-    // download: the iPhone app has neither, and Mithi stays on desktop Arm, where its runner ships.
+    // download: the iPhone app has neither.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -462,7 +466,8 @@ int main(int argc, char** argv) {
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
       require(cpu_here(phone, "kyutai", "bf16") == (std::string(phone) == "android-arm64"),
               std::string("Of the phones, only Android should run Kyutai: ") + phone);
-      require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
+      require(cpu_here(phone, "mithi", "f32") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should run Mithi: ") + phone);
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
@@ -490,9 +495,10 @@ int main(int argc, char** argv) {
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
     }
-    // Z-Image ships for x86-64 Linux, and its q8_0 and q4_k for the Mac: no other package lists it. Offering it elsewhere
-    // let pull download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source
-    // build on an Arm machine with a large GPU.
+    // Z-Image ships for x86-64 Linux and the Windows CPU, its q8_0 and q4_k for the Mac and its q4_k for Android, as its
+    // page says: no other package lists it. q8_0 and the larger precisions ran a 16 GB phone out of memory: with no
+    // memory check on a phone's CPU, offering them let pull download about 20 GB. Arm64 Linux keeps the GPUs, for a
+    // source build on an Arm machine with a large GPU.
     for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -503,8 +509,27 @@ int main(int argc, char** argv) {
         if (platform == "linux-arm64") expected = {"cuda", "rocm"};
         if (tag == "f32" && !expected.empty()) expected.pop_back();
         if (platform == "darwin-arm64" && (tag == "q8_0" || tag == "q4_k")) expected = {"cpu", "metal"};
+        if (platform == "windows" || (platform == "android-arm64" && tag == "q4_k")) expected = {"cpu"};
         require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
+      }
+    }
+    // On a phone, the image models offer the precisions that ran on a 16 GB one, and default to the largest that ran
+    // every time.
+    {
+      mm::override_cpu_platform("android-arm64");
+      const auto phone = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto& [id, tags, fallback] : std::initializer_list<std::tuple<const char*, std::string, const char*>>{
+               {"z-image-turbo", "q4_k", "q4_k"},
+               {"flux-2-klein-4b", "f16 q2_k q3_k q4_0 q4_1 q4_k q5_0 q5_1 q5_k q6_k q8_0", "q8_0"},
+               {"qwen-image-2.1-turbo", "f32 q4_k q8_0", "q8_0"}}) {
+        std::string offered;
+        for (const auto& [tag, precision] : find(phone, id).precisions)
+          if (std::find(precision.backends.begin(), precision.backends.end(), "cpu") != precision.backends.end())
+            offered += (offered.empty() ? "" : " ") + tag;
+        require(offered == tags, std::string(id) + " offers \"" + offered + "\" on a phone");
+        require(mm::default_precision(find(phone, id), "cpu") == fallback, std::string(id) + " has the wrong phone default");
       }
     }
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
@@ -594,6 +619,16 @@ int main(int argc, char** argv) {
       }
       require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
               "Mithi show printed a placeholder");
+    }
+    // Android's Mithi reads its own pack: the printed command builds that one, with no Python environment to copy.
+    {
+      mm::override_cpu_platform("android-arm64");
+      const auto there = mm::Catalog::load(argv[1]);
+      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
+      mm::override_cpu_platform("");
+      require(hint.find("get_model.py mithi --backend android;") != std::string::npos &&
+                  hint.find("mithi-cpu-runtime") == std::string::npos,
+              "Mithi's setup command does not match Android");
     }
     // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
     // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.

@@ -121,7 +121,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -209,7 +209,8 @@
       ],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows"
       ],
       "backend_platforms": {
         "metal": [
@@ -287,7 +288,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -364,7 +367,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -440,7 +443,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -518,7 +521,12 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "cpu_default_platforms": [
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -596,7 +604,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -674,7 +684,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -752,7 +764,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -830,7 +844,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -908,7 +924,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -987,7 +1005,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -1065,7 +1085,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -1143,7 +1165,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
@@ -1221,7 +1245,9 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "backend_platforms": {
         "metal": [
