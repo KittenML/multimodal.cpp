@@ -2,7 +2,7 @@
 
 ## Run it
 
-Mithi uses a Python text frontend on desktop. Follow the instructions from `pull` to prepare the model pack.
+Mithi uses a Python text frontend on desktop. On Android the frontend is native and comes with the package. On both, follow the instructions from `pull` to prepare the model pack on a computer.
 
 ```sh
 multimodal pull mithi
@@ -75,4 +75,4 @@ jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
 
 The pack uses `f32`. Peak memory depends on the backend and text length.
 
-For Android text input, use the native pronunciation helper. See [Android setup](../hardware/android.md).
+On Android the text front end does not yet spell out times, dates, money, percentages, ordinals, fractions, web addresses or e-mail addresses: write them as words.
