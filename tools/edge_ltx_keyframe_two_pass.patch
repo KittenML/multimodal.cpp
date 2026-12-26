@@ -1,0 +1,46 @@
+First and last frame in two passes: the x2 upscaler gets the clip's frames only, not the appended end-image keyframe (its
+convolutions run over time), and the second pass appends the keyframe again at full size, as in the publisher's pipeline.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 37f19f9..d9b73b8 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -831,6 +831,7 @@ bool LTX2Pipeline::prepare_latents(const ed_video_generation_params_t& params,
+     }
+     latents->denoise_mask = pack_audio_video_mask(video_mask, video, audio, frozen_audio_ ? 0.f : 1.f);
+     latents->init = pack_audio_video(video, audio);
++    appended_frames_ = latents->video_conditioning_frame_count;
+     return !latents->init.empty();
+ }
+ 
+@@ -1577,6 +1578,11 @@ sd::Tensor<float> LTX2Pipeline::upscale_latent(const sd::Tensor<float>& packed_l
+                                   ? packed_latent
+                                   : sd::ops::slice(packed_latent, 3, 0, kVideoChannels);
+     sd::Tensor<float> audio = unpack_audio(packed_latent, audio_length);
++    // The upscaler convolves over time, so it gets the clip's frames only, as in the publisher's pipeline, which drops
++    // the keyframe tokens first. The second pass encodes the keyframes again at full size.
++    if (appended_frames_ > 0) {
++        video = sd::ops::slice(video, 2, 0, video.shape()[2] - appended_frames_);
++    }
+     sd::Tensor<float> unnormalized = video_vae_->un_normalize_latents(runtime_->n_threads(), video);
+     if (unnormalized.empty()) {
+         set_error(error, "LTX-2.3 failed to un-normalize video latent before spatial upscale");
+@@ -1600,6 +1606,11 @@ sd::Tensor<float> LTX2Pipeline::upscale_latent(const sd::Tensor<float>& packed_l
+              static_cast<long long>(upscaled.shape()[0]),
+              static_cast<long long>(upscaled.shape()[1]),
+              static_cast<long long>(upscaled.shape()[2]));
++    if (appended_frames_ > 0) {  // room for the keyframes: the second pass's denoise mask puts them there
++        auto shape = upscaled.shape();
++        shape[2] = appended_frames_;
++        upscaled = sd::ops::concat(upscaled, sd::zeros<float>(shape), 2);
++    }
+     return pack_audio_video(upscaled, audio);
+ }
+ 
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index 8fb0749..1c0a01a 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -85,2 +85,3 @@ private:
+     bool has_audio_vae_ = false;
++    int appended_frames_ = 0;  // set by prepare_latents: keyframe latents after the clip's own
+     bool frozen_audio_ = false;  // set per request: the reference audio is frozen A2V conditioning
