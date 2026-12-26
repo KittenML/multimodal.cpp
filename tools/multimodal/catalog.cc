@@ -70,9 +70,12 @@ std::string host_python(std::string command) {
 }
 
 Model load_model(const std::filesystem::path& path) {
-  std::ifstream stream(path);
+  std::ifstream stream(path, std::ios::binary);
   if (!stream) throw std::runtime_error("cannot open manifest");
-  auto doc = json::parse(stream);
+  // Every command reads all manifests before it does anything: from one block of memory, not character by character.
+  std::string text(std::filesystem::file_size(path), '\0');
+  stream.read(text.data(), static_cast<std::streamsize>(text.size()));
+  auto doc = json::parse(text);
   if (doc.value("schema", "") != "multimodal.model.v1")
     throw std::runtime_error("expected schema multimodal.model.v1");
 
@@ -114,6 +117,7 @@ Model load_model(const std::filesystem::path& path) {
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
     param.values = entry.value("values", std::vector<std::string>{});
     param.status = entry.value("status", "");
+    param.load = entry.value("load", false);
     model.params.emplace(name, std::move(param));
   }
   std::vector<std::string> own_cpu_default;  // platforms that already have a cpu_default_platforms precision
@@ -750,6 +754,13 @@ void set_threads(json& model_config, int threads) {
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
+}
+
+json load_options(const Model& model, const json& request) {
+  auto options = json::object();
+  for (const auto& [name, param] : model.params)
+    if (const auto value = param.load ? request.find(param.server) : request.end(); value != request.end()) options[param.server] = *value;
+  return options;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,

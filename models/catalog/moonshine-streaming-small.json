@@ -33,6 +33,18 @@
       "flag": "--language",
       "server": "language"
     },
+    "max_tokens": {
+      "type": "int",
+      "min": 1,
+      "max": 1000,
+      "server": "control.max_tokens"
+    },
+    "max_chunk_sec": {
+      "type": "int",
+      "min": 1,
+      "max": 30,
+      "server": "control.max_chunk_sec"
+    },
     "timestamps": {
       "type": "enum",
       "values": [
