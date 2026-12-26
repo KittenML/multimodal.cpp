@@ -6,6 +6,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -2000,6 +2001,15 @@ def page(router):
                 tab.wait()
 
 
+def default_budget(router):
+    """Without --max-memory: 24 GB, or what this computer has when that is less."""
+    system = expect_ok(router.request("/v1/system"))
+    want = min(24, max(system["ram_gb"], system["device"].get("memory_gb", 0)))
+    step = 10 ** (math.floor(math.log10(want)) - 1)  # the banner shows two digits
+    said = float(re.search(r"runner memory (\S+) GB", router.log.read_text()).group(1))
+    assert abs(said - round(want / step) * step) < 1e-6, (said, system)
+
+
 def page_off(router):
     assert get(router, "/")[0] == get(router, "/ui/app.js")[0] == 404
     expect_ok(router.request("/v1/models"))
@@ -2067,6 +2077,7 @@ def main():
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
+        "default_budget": (default_budget, [], {}),
         "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
                                             "--allow-origin", "https://app.example.com:8443"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),

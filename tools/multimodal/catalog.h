@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -91,6 +92,9 @@ unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
 inline constexpr double gib_in_gb = 1.073741824;
 double memory_gb(const Precision&, std::string_view backend);
 double minimum_memory_gb(const Precision&, std::string_view backend);
+// serve's budget without --max-memory, in GiB: 24 GB, or what this computer has when that is less. A graphics card's
+// models are counted against the card, so the larger of main memory (`ram`, bytes; 0: unknown) and the card counts.
+double default_max_memory_gib(std::uint64_t ram, double card_gib);
 std::string format_memory_gb(double gib);
 json runner_config(const Model&, const Precision&, std::string_view backend,
                    const std::filesystem::path& files_dir);
