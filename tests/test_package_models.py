@@ -140,7 +140,6 @@ GAPS = {
     ("macos-arm64-metal", "nemotron-3-diarization", "q8_0"),
 
     ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f16"),
 
     ("macos-arm64-metal", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-metal", "vieneu-v3-turbo", "bf16"),
