@@ -58,6 +58,12 @@ if(MM_VIENEU_CPU AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
     target_link_libraries(mm_model_vieneu PUBLIC "${_vn_fe_lib}" "${MM_SOXR_LIB}")
     message(STATUS "vieneu: cpu backend vcn-x86 enabled (cargo ${MM_CARGO}, soxr ${MM_SOXR_LIB})")
   else()
+    # A runner built for packaging must not ship without this backend: its model would not load.
+    if(MM_INSTALL_RUNNER STREQUAL "vieneu")
+      message(FATAL_ERROR "vieneu: the vcn-x86 CPU backend needs Rust with Cargo on your path (https://rustup.rs/) "
+        "and libsoxr (cargo: '${MM_CARGO}', libsoxr: '${MM_SOXR_LIB}'). Install them, then build the runner again. "
+        "docs/build.md lists the setup.")
+    endif()
     message(STATUS "vieneu: cpu backend vcn-x86 disabled (cargo: '${MM_CARGO}', libsoxr: '${MM_SOXR_LIB}')")
   endif()
 endif()

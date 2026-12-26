@@ -73,7 +73,7 @@ bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
 bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 ```
 
-Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
+Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, the Linux x86-64 `vieneu` package build stops and says that Rust is needed.
 
 On Linux and Mac, unpack and run it:
 
