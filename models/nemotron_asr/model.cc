@@ -324,6 +324,8 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
 
     auto* device = ggml_backend_get_device(backend_);
     gpu_ = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    // Only a pack stored in F16: the F16 convolution kernels of a Q8_0 pack gain nothing from it and would change words.
+    f16_activations_ = !gpu_ && w_->layers[0].q->type == GGML_TYPE_F16;
     if (!gpu_) {
       auto* base = const_cast<uint8_t*>(mapping_->data);
       weights_buffer_ = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping_->size - data, largest);
@@ -441,7 +443,7 @@ void Model::load_tables(int chunk) {
   }
   std::unique_ptr<ggml_gallocr, void (*)(ggml_gallocr_t)> allocator(
       ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), ggml_gallocr_free);
-  if (!gpu_) allow_f16_activations(graph);
+  if (f16_activations_) allow_f16_activations(graph);
   if (!ggml_gallocr_alloc_graph(allocator.get(), graph)) throw std::bad_alloc();
   ggml_backend_tensor_set(input, sinusoids.data(), 0, ggml_nbytes(input));
   if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
@@ -685,7 +687,7 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   e->out = x;
   ggml_set_output(x);
   ggml_build_forward_expand(graph, x);
-  if (!gpu_) allow_f16_activations(graph);
+  if (f16_activations_) allow_f16_activations(graph);
   allocate(encoder_alloc_, graph);
   // CUDA takes more memory when it launches a captured graph, and ggml ends the process if there is none. So several
   // requests in one step must leave some; without it they count as too many.
@@ -808,7 +810,7 @@ void Model::build_decoder(int streams, int window) {
     ggml_set_output(t);
     ggml_build_forward_expand(d->graph, t);
   }
-  if (!gpu_) allow_f16_activations(d->graph);
+  if (f16_activations_) allow_f16_activations(d->graph);
   allocate(decoder_alloc_, d->graph);
   decoder_ = std::move(d);
 }
