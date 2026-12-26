@@ -17,7 +17,7 @@ multimodal serve
 
 ### Transcription
 
-Give Parakeet a recording of any length. It hears 60 seconds at a time, so the server cuts a longer one at quiet moments and returns one transcript.
+Give Parakeet a recording of any length. It takes up to 60 seconds at once. The server cuts a longer recording at quiet moments into parts of at most 30 seconds, in which Parakeet misses fewer words, and returns one transcript.
 
 ```sh
 multimodal run parakeet speech.wav
