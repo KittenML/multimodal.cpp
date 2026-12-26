@@ -1,0 +1,124 @@
+diff --git a/src/framework/assets/tensor_source.cpp b/src/framework/assets/tensor_source.cpp
+index a7d5f70..b141b18 100644
+--- a/src/framework/assets/tensor_source.cpp
++++ b/src/framework/assets/tensor_source.cpp
+@@ -1775,6 +1775,30 @@ std::shared_ptr<const TensorSource> make_prefixed_tensor_source(
+ 
+ namespace {
+ 
++// The GGUF at this path as it is now.
++std::string gguf_file_version(const std::filesystem::path & canonical) {
++    return canonical.string() + ":" + std::to_string(std::filesystem::file_size(canonical)) + ":" +
++        std::to_string(static_cast<long long>(std::filesystem::last_write_time(canonical).time_since_epoch().count()));
++}
++
++// What was read from the header of a GGUF, kept until the file changes. A load asks for its embedded names, files and model
++// spec about twenty times, and gguf_init_from_file copies the embedded files each time (38 MB for the Kokoro package).
++template <class Value>
++class PerGguf {
++public:
++    template <class Read>
++    Value get(const std::filesystem::path & path, Read read) {
++        const auto version = gguf_file_version(std::filesystem::weakly_canonical(path));
++        const std::lock_guard<std::mutex> lock(mutex_);
++        const auto found = values_.find(version);
++        return found != values_.end() ? found->second : values_.emplace(version, read()).first->second;
++    }
++
++private:
++    std::mutex mutex_;
++    std::unordered_map<std::string, Value> values_;
++};
++
+ // `with_contents == false` validates the same metadata but skips copying each
+ // sidecar's bytes out of the blob -- 38 MB for the Kokoro package, per call, when
+ // the caller only wants the names. Validation is deliberately not skipped with it:
+@@ -1865,18 +1889,21 @@ std::vector<std::pair<std::string, std::string>> read_gguf_embedded_sidecars(
+ }  // namespace
+ 
+ bool gguf_has_embedded_sidecars(const std::filesystem::path & path) {
+-    return !read_gguf_embedded_sidecars(path, false).empty();
++    return !gguf_embedded_sidecar_names(path).empty();
+ }
+ 
+ std::vector<std::string> gguf_embedded_sidecar_names(const std::filesystem::path & path) {
+-    const auto sidecars = read_gguf_embedded_sidecars(path, false);
+-    std::vector<std::string> names;
+-    names.reserve(sidecars.size());
+-    for (const auto & sidecar : sidecars) names.push_back(sidecar.first);
+-    return names;
++    static PerGguf<std::vector<std::string>> kept;
++    return kept.get(path, [&] {
++        const auto sidecars = read_gguf_embedded_sidecars(path, false);
++        std::vector<std::string> names;
++        names.reserve(sidecars.size());
++        for (const auto & sidecar : sidecars) names.push_back(sidecar.first);
++        return names;
++    });
+ }
+ 
+-std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec(const std::filesystem::path & path) {
++static std::optional<GgufEmbeddedModelSpec> read_model_spec(const std::filesystem::path & path) {
+     ggml_context * tensor_context = nullptr;
+     gguf_context * gguf = gguf_init_from_file(path.string().c_str(), gguf_init_params{true, &tensor_context});
+     if (gguf == nullptr) {
+@@ -1921,21 +1948,48 @@ std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec(const std::fi
+     return result;
+ }
+ 
++std::optional<GgufEmbeddedModelSpec> read_gguf_embedded_model_spec(const std::filesystem::path & path) {
++    static PerGguf<std::optional<GgufEmbeddedModelSpec>> kept;
++    return kept.get(path, [&] { return read_model_spec(path); });
++}
++
++namespace {
++
++struct WrittenSidecars {
++    std::filesystem::path root;
++    std::vector<std::pair<std::string, uintmax_t>> files;
++
++    bool present() const {
++        return std::all_of(files.begin(), files.end(), [&](const auto & file) {
++            std::error_code error;
++            return std::filesystem::file_size(root / file.first, error) == file.second && !error;
++        });
++    }
++};
++
++}  // namespace
++
+ std::filesystem::path materialize_gguf_sidecars(const std::filesystem::path & path) {
+     const auto canonical = std::filesystem::weakly_canonical(path);
++    static std::mutex mutex;
++    static std::unordered_map<std::string, WrittenSidecars> written;
++    const std::lock_guard<std::mutex> lock(mutex);
++    if (const auto found = written.find(gguf_file_version(canonical)); found != written.end() && found->second.present()) {
++        return found->second.root;
++    }
+     const auto sidecars = read_gguf_embedded_sidecars(canonical, true);
+     if (sidecars.empty()) {
+         throw std::runtime_error("GGUF does not contain embedded model sidecars: " + canonical.string());
+     }
+-    const auto fingerprint_source =
+-        canonical.string() + ":" + std::to_string(std::filesystem::file_size(canonical)) + ":" +
+-        std::to_string(static_cast<long long>(std::filesystem::last_write_time(canonical).time_since_epoch().count()));
++    const auto fingerprint_source = gguf_file_version(canonical);
+     std::ostringstream fingerprint;
+     fingerprint << std::hex << std::hash<std::string>{}(fingerprint_source);
+     const auto root = std::filesystem::temp_directory_path() / "audiocpp-gguf" / fingerprint.str();
+     std::filesystem::create_directories(root);
++    WrittenSidecars result{root, {}};
+     for (const auto & [name, content] : sidecars) {
+         const auto output_path = root / name;
++        result.files.emplace_back(name, content.size());
+         if (engine::io::is_existing_file(output_path) && engine::io::read_text_file(output_path) == content) {
+             continue;
+         }
+@@ -1947,6 +2001,7 @@ std::filesystem::path materialize_gguf_sidecars(const std::filesystem::path & pa
+         if (!output)
+             throw std::runtime_error("failed to write GGUF sidecar: " + output_path.string());
+     }
++    written.insert_or_assign(fingerprint_source, std::move(result));
+     return root;
+ }
+ 

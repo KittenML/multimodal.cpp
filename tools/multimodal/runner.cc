@@ -823,7 +823,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     health.set_connection_timeout(100ms);
     health.set_read_timeout(200ms);
     health.set_write_timeout(200ms);
-    const auto deadline = Clock::now() + options.load_timeout;
+    const auto started = Clock::now(), deadline = started + options.load_timeout;
     while (!cancelled() && Clock::now() < deadline) {
         if (!runner_alive(handle)) {
             throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
@@ -831,7 +831,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
         }
         const auto result = health.Get("/health");
         if (result && result->status == 200 && runner_alive(handle)) return handle;
-        std::this_thread::sleep_for(5ms);  // a small model loads in well under a second; 50 ms here shows in that
+        // A small model is ready in under 100 ms, where a wait of 5 ms shows.
+        std::this_thread::sleep_for(Clock::now() - started < 500ms ? 1ms : 5ms);
     }
     if (cancelled()) throw RunnerError("interrupted", handle.log_path);
     auto message = runner_log_error(handle.log_path);
