@@ -1029,11 +1029,15 @@ def recover_load(router):
 
 
 def listed(router, error, status=200):
+    # The router lists a request after it has answered it, so the newest entry can still be the request before, with
+    # the same error. A WebSocket (101) is listed when its session ends: the session before it can be listed after it.
     deadline = time.monotonic() + 6
-    while (entry := expect_ok(router.request("/v1/requests"))["data"][0]).get("error") != error:
-        assert time.monotonic() < deadline, entry
+    while True:
+        entries = expect_ok(router.request("/v1/requests"))["data"]
+        if any((entry.get("error"), entry["status"]) == (error, status) for entry in entries[:None if status == 101 else 1]):
+            break
+        assert time.monotonic() < deadline, entries[0]
         time.sleep(0.02)
-    assert entry["status"] == status, entry
 
 
 def router_cli(router, *args, code=0, port=None):
