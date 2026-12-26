@@ -1,4 +1,4 @@
-# x86-64, for the GGML_LLAMAFILE=ON build: the flag alone made three kinds of matmul slower than ggml's own loop.
+# x86-64, for the GGML_LLAMAFILE=ON build: the flag alone made four kinds of matmul slower than ggml's own loop.
 #
 # llamafile's kernels for quantized weights (Q8_0, Q4_0, Q5_0, IQ4_NL) give each thread one fixed share of a matmul, so
 # the slowest thread sets the time. They now take 16x16 blocks of outputs from the threadpool's shared counter, as
@@ -11,6 +11,9 @@
 # ggml lets llamafile's x86 float kernel take any depth, finishing with a partial vector. For the 9 weights of a 3x3
 # convolution that was slower than ggml's loop, so a float matmul goes to llamafile only when its depth is a whole
 # number of vectors, llamafile's own rule.
+#
+# f16 weights stay on ggml's loop. llamafile's f16 kernel is faster at most thread counts, but not at 9 threads on Sapphire
+# Rapids (Parakeet's default on a 9.9-CPU allowance), where its 1024x1024 projections took up to 1.8 times as long.
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
 index e3e1f27..f11f146 100644
 --- a/src/ggml-cpu/ggml-cpu.c
@@ -38,7 +41,7 @@ index e3e1f27..f11f146 100644
          const size_t row_size = ggml_row_size(vec_dot_type, ne10);
  
 diff --git a/src/ggml-cpu/llamafile/sgemm.cpp b/src/ggml-cpu/llamafile/sgemm.cpp
-index d28840a..1798cde 100644
+index d28840a..9902610 100644
 --- a/src/ggml-cpu/llamafile/sgemm.cpp
 +++ b/src/ggml-cpu/llamafile/sgemm.cpp
 @@ -566,10 +566,9 @@ class tinyBLAS {
@@ -94,7 +97,19 @@ index d28840a..1798cde 100644
  #endif // __AVX__
  
  //PPC Implementation
-@@ -4137,8 +4163,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+@@ -4046,6 +4072,11 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+     }
+ 
+     case GGML_TYPE_F16: {
++#if defined(__AVX__)
++        // f16 weights stay on ggml's loop on x86: with 9 threads on Sapphire Rapids, Parakeet's 1024x1024 projections took
++        // up to 1.8 times as long on the f16 kernel here
++        return false;
++#endif
+ #if defined(__AVX512F__)
+         if (Btype == GGML_TYPE_F16) {
+             tinyBLAS<16, __m512, __m512, ggml_fp16_t, ggml_fp16_t, float> tb{ params, k,
+@@ -4137,8 +4168,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
              k, (const block_q8_0 *)A, lda,
              (const block_q8_0 *)B, ldb,
              (float *)C, ldc,
@@ -105,7 +120,7 @@ index d28840a..1798cde 100644
          return true;
  #elif defined(__ARM_FEATURE_DOTPROD)
          tinyBLAS_Q0_ARM<block_q8_0> tb{
-@@ -4174,8 +4200,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+@@ -4174,8 +4205,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
              k, (const block_q4_0 *)A, lda,
              (const block_q8_0 *)B, ldb,
              (float *)C, ldc,
@@ -116,7 +131,7 @@ index d28840a..1798cde 100644
          return true;
  #elif defined(__ARM_FEATURE_DOTPROD)
          tinyBLAS_Q0_ARM<block_q4_0> tb{
-@@ -4211,8 +4237,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+@@ -4211,8 +4242,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
              k, (const block_q5_0 *)A, lda,
              (const block_q8_0 *)B, ldb,
              (float *)C, ldc,
@@ -127,7 +142,7 @@ index d28840a..1798cde 100644
          return true;
  #else
          return false;
-@@ -4227,8 +4253,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+@@ -4227,8 +4258,8 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
              k, (const block_iq4_nl *)A, lda,
              (const block_q8_0 *)B, ldb,
              (float *)C, ldc,
