@@ -139,7 +139,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < 
   | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
 ```
 
-Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on 24 and 48 GB NVIDIA cards, a Radeon RX 7900 XTX and a server CPU. The Windows package has it too, but it has not been run on Windows.
+Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on 24 and 48 GB NVIDIA cards (with `q8_0`, not with `bf16` or under WSL2), a Radeon RX 7900 XTX and a server CPU. The Windows package has it too, but it has not been run on Windows.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o fast-audio.mp4
