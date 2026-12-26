@@ -1087,7 +1087,7 @@ void HttpSession::transcriptions() {
   if (files.empty())
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "file is required", "file"));
   if (std::any_of(files.begin(), files.end(), [](const vc::Part& f) { return f.data.empty(); }))
-    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "the file is empty", "file"));
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "the audio file is empty", "file"));
   static const std::set<std::string> kFormats = {"json", "text", "verbose_json", "srt", "vtt"};
   if (!kFormats.count(asr_format_))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_response_format",
