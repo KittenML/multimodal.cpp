@@ -459,8 +459,8 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
     if (too_long || (speech_only && !stream)) {
-      // In a part of 60 seconds Parakeet can leave out long stretches of speech. Parts of 30 seconds keep them.
-      const size_t part = plugin_ == "parakeet" ? std::min<size_t>(limit, 30 * 16000) : limit;
+      // In parts of 60 seconds Parakeet can leave out long stretches of speech, so a longer recording gets parts of 30.
+      const size_t part = plugin_ == "parakeet" && too_long ? std::min<size_t>(limit, 30 * 16000) : limit;
       std::vector<AudioPiece> stretches{{0, p.pcm.size()}};
       if (speech_only) stretches = std::move(p.speech);
       for (const auto& [from, to] : stretches)
