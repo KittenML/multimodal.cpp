@@ -464,7 +464,6 @@ GAPS = {
     ("android-arm64", "ltx-2.5-distilled", "bf16"),
     ("android-arm64", "ltx-2.5-distilled", "q8_0"),
 
-    ("android-arm64", "mithi", "f32"),
 
     ("android-arm64", "moonshine-streaming-medium", "f32"),
     ("android-arm64", "moonshine-streaming-medium", "bf16"),
