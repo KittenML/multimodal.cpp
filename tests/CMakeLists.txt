@@ -210,7 +210,9 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300)  # about 110 s under ThreadSanitizer
+    # About 110 s under ThreadSanitizer, where a request takes up to 8 of the 10 s it is given: run it alone, and
+    # first under ctest -j (before anything else is running).
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 RUN_SERIAL TRUE COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
