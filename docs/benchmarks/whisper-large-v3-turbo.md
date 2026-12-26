@@ -24,5 +24,5 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory |
 |---|---|---|---|---|
-| NVIDIA RTX 4090 | 16-bit, transcript | Multimodal.cpp<br>CTranslate2<br>PyTorch | **162 ms**<br>218 ms<br>606 ms | 2.45 GiB<br>**2.18 GiB**<br>5.27 GiB |
-| NVIDIA RTX 4090 | 16-bit, word timestamps | Multimodal.cpp<br>CTranslate2<br>PyTorch | **173 ms**<br>227 ms<br>703 ms | 2.45 GiB<br>**2.18 GiB**<br>5.60 GiB |
+| NVIDIA RTX 4090 | 16-bit, transcript | Multimodal.cpp<br>CTranslate2<br>PyTorch | **109 ms**<br>211 ms<br>479 ms | 2.45 GiB<br>**2.18 GiB**<br>5.27 GiB |
+| NVIDIA RTX 4090 | 16-bit, word timestamps | Multimodal.cpp<br>CTranslate2<br>PyTorch | **130 ms**<br>221 ms<br>549 ms | 2.45 GiB<br>**2.18 GiB**<br>5.61 GiB |
