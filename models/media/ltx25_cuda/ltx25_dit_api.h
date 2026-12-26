@@ -17,6 +17,8 @@ typedef struct {
     int whole;                   // 1: return 2 if not every block fits, instead of reading some again in every step
     size_t other_phase;          // bytes that the clip has on the card in another phase anyway: BF16 blocks that do not
                                  // all fit may use as much
+    const float* positions;      // [tokens][time, height, width][start, end] in seconds and pixels, for a clip with
+                                 // appended keyframe latents; null for the plain grid
     const float* audio_scale;    // [audio_length] timestep factor of each audio latent (retake), or null for 1
     int video_kept, audio_kept;  // 1: that part is clean conditioning (all its factors 0): the other part and its own
                                  // text see sigma 0 for it

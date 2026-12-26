@@ -78,7 +78,7 @@ index b571c7a..e3f15f3 100644
              auto av_ca_factor         = config.av_ca_timestep_scale_multiplier / config.timestep_scale_multiplier;
              auto av_ca_video_scale_shift_timestep =
 diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
-index 37f19f9..e77ccbd 100644
+index e797389..1613d12 100644
 --- a/src/dit_models/pipelines/ltx2_pipeline.cpp
 +++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
 @@ -334,6 +334,57 @@ sd::Tensor<float> make_video_timesteps(const sd::Tensor<float>& init_latent,
@@ -149,7 +149,7 @@ index 37f19f9..e77ccbd 100644
      const int latent_width = params.width / 32;
      const int latent_height = params.height / 32;
      const int latent_frames = 1 + (params.frames - 1) / 8;
-@@ -834,6 +888,140 @@ bool LTX2Pipeline::prepare_latents(const ed_video_generation_params_t& params,
+@@ -835,6 +889,141 @@ bool LTX2Pipeline::prepare_latents(const ed_video_generation_params_t& params,
      return !latents->init.empty();
  }
  
@@ -281,6 +281,7 @@ index 37f19f9..e77ccbd 100644
 +
 +    latents->video_target_frame_count = latent_frames;
 +    latents->video_conditioning_frame_count = 0;
++    appended_frames_ = 0;
 +    latents->audio_length = audio_length;
 +    latents->denoise_mask = pack_audio_video(video_mask * sd::Tensor<float>::ones(video.shape()), audio_mask);
 +    latents->init = pack_audio_video(video, audio);
@@ -290,16 +291,16 @@ index 37f19f9..e77ccbd 100644
  sd::Tensor<float> LTX2Pipeline::encode_reference_audio(const ed_audio_t& source,
                                                         int fps,
                                                         int frames,
-@@ -1073,7 +1261,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+@@ -1074,7 +1263,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
          reason = "this clip got stuck on it";
      } else if (audio_length <= 0) {
          reason = "no audio";
 -    } else if (frozen_audio_) {
 +    } else if (frozen_audio_ && !retake_) {
          reason = "audio conditioning";
-     } else if (!video_positions.empty()) {
-         reason = "keyframe conditioning";
-@@ -1088,6 +1276,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+     } else if (parallel::cfg_parallel_available(runtime_->parallel_context())) {
+         reason = "guidance split over two devices";
+@@ -1087,6 +1276,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
              const sd::Tensor<float> scale = make_video_timesteps(init_latent, denoise_mask, 1.f);
              token_scale.assign(scale.data(), scale.data() + scale.numel());
          }
@@ -310,17 +311,17 @@ index 37f19f9..e77ccbd 100644
          ltx25_request request{};
          // Where this clip loaded the text encoder in one piece (not on a cache hit), the denoiser may use as much.
          request.other_phase = text_loaded_;
-@@ -1102,6 +1294,9 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
-         request.cond = cond.data();
+@@ -1102,6 +1295,9 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
          request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
          request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
+         request.positions = video_positions.empty() ? nullptr : video_positions.data();  // keyframes after the clip
 +        request.audio_scale = audio_scale.empty() ? nullptr : audio_scale.data();
 +        request.video_kept = retake_ && request_->retake_keep_video;
 +        request.audio_kept = retake_ && frozen_audio_;
          // Before BF16 weights are read again in every step, the parts that were to stay leave the card (below).
          request.whole = parts_kept_ && ltx25_dit_weights(fused_dit_.get()) == GGML_TYPE_BF16;
          // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
-@@ -1377,9 +1572,27 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1377,9 +1573,27 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
                                           : make_video_timesteps(init_latent,
                                                                  denoise_mask,
                                                                  base_timestep);
@@ -351,7 +352,7 @@ index 37f19f9..e77ccbd 100644
          sd::Tensor<float> model_input = denoise_mask.empty()
                                              ? x
                                              : x * denoise_mask + init_latent * (1.f - denoise_mask);
-@@ -1463,7 +1676,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1463,7 +1677,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
                  prediction = uncond + (prediction - uncond) * cfg;
              }
          }
@@ -360,7 +361,7 @@ index 37f19f9..e77ccbd 100644
              // Ancestral Euler as the publisher runs it: down to sigma_down, then fresh noise back up to sigma_next. With a
              // start image it blends the clean latent into the prediction, and model_input above blends it into the noised state.
              const auto blend = [&](const sd::Tensor<float>& t) {
-@@ -1771,8 +1984,20 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1781,8 +1995,20 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
          set_error(error, "LTX-2.3 frame count must satisfy 8k + 1");
          return ED_STATUS_INVALID_ARGUMENT;
      }
@@ -382,7 +383,7 @@ index 37f19f9..e77ccbd 100644
          set_error(error, "LTX-2.3 control, reference image/video and multiple reference audio inputs are not supported");
          return ED_STATUS_UNSUPPORTED;
      }
-@@ -1781,7 +2006,8 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1791,7 +2017,8 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
          set_error(error, "LTX-2.3 audio conditioning requires the audio VAE encoder weights");
          return ED_STATUS_UNSUPPORTED;
      }
@@ -392,7 +393,7 @@ index 37f19f9..e77ccbd 100644
      request_ = params;
      const ed_sampler_t sampler = params->sample.sampler == ED_SAMPLER_AUTO
                                       ? default_sample_method()
-@@ -1850,7 +2076,7 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1860,7 +2087,7 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
  
      const bool has_init = params->init_image != nullptr && params->init_image->data != nullptr;
      const bool has_end = params->end_image != nullptr && params->end_image->data != nullptr;
@@ -402,20 +403,20 @@ index 37f19f9..e77ccbd 100644
               mode,
               params->width, params->height, params->frames, fps,
 diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
-index 8fb0749..c3b873a 100644
+index 1c0a01a..30ce5da 100644
 --- a/src/dit_models/pipelines/ltx2_pipeline.hpp
 +++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
-@@ -83,7 +83,8 @@ private:
- 
+@@ -84,7 +84,8 @@ private:
      bool ready_ = false;
      bool has_audio_vae_ = false;
+     int appended_frames_ = 0;  // set by prepare_latents: keyframe latents after the clip's own
 -    bool frozen_audio_ = false;  // set per request: the reference audio is frozen A2V conditioning
 +    bool frozen_audio_ = false;  // set per request: the sound is clean conditioning (A2V, or a retake that keeps it)
 +    bool retake_       = false;  // set per request: ref_videos[0] is redone inside a time window
      const ed_video_generation_params_t* request_ = nullptr;  // set per request
      bool has_video_vae_encoder_ = false;
      bool diffusion_offload_ = false;
-@@ -133,6 +134,7 @@ private:
+@@ -134,6 +135,7 @@ private:
                              Conditions* conditions,
                              std::string* error);
      sd::Tensor<float> encode_reference_audio(const ed_audio_t& source, int fps, int frames, std::string* error);
