@@ -2,7 +2,7 @@
 
 Text to image, image to image and inpainting with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Text to image is verified
 on NVIDIA and AMD GPUs with 24 GB and on x86-64 CPUs, image to image and inpainting on NVIDIA GPUs and x86-64 CPUs. The
-release packages include it for x86-64 Linux.
+release packages include it for x86-64 Linux, and for Windows on the CPU.
 
 ## Run it
 
@@ -111,5 +111,7 @@ are the same and each takes longer than on a card that holds the whole model.
 - On a 24 GB AMD card, `bf16` and `f16` at 1024x1024 need the card nearly free (about 22 GiB at the peak); `q8_0` (17 GiB)
   and `q4_k` (14 GiB) leave room for other programs.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
+- On a Windows CPU a 512x512 picture peaks at about 25 GiB of resident memory with `bf16` and `f16`, 24 GiB with `q8_0` and
+  20 GiB with `q4_k` (the server's peak working set, measured on a 32 GB machine).
 - `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
-- macOS, Arm Linux and Windows packages do not include it yet.
+- macOS and Arm Linux packages do not include it yet. Windows packages run it on the CPU only.

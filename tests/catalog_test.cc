@@ -140,6 +140,9 @@ int main(int argc, char** argv) {
     }
     require(!ltx_fast.params.contains("steps") && !ltx_fast.params.contains("guidance"),
             "the distilled LTX model has fixed steps and no guidance");
+    require(mm::validate_request(ltx_fast, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty() &&
+                mm::validate_request(ltx_fast, {}, {{"end_image", "last.png"}}, "e2v").empty(),
+            "the distilled LTX model rejected a last-frame request");
     const auto& ltx_q4 = ltx.precisions.at("q4_k");
     require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
     for (const auto& [tag, precision] : ltx.precisions) {
@@ -494,9 +497,9 @@ int main(int argc, char** argv) {
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
     }
-    // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
-    // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
-    // Arm machine with a large GPU.
+    // Z-Image ships for x86-64 Linux and the Windows CPU, as its page says: no other package lists it. Offering it
+    // elsewhere let pull download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a
+    // source build on an Arm machine with a large GPU.
     for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -506,6 +509,7 @@ int main(int argc, char** argv) {
         if (platform == "linux-x86_64") expected = {"cpu", "cuda", "rocm"};
         if (platform == "linux-arm64") expected = {"cuda", "rocm"};
         if (tag == "f32" && !expected.empty()) expected.pop_back();
+        if (platform == "windows") expected = {"cpu"};
         require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
