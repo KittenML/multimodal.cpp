@@ -453,7 +453,7 @@ patches+=(edge_wan_unipc.patch)
 [[ $gpu != cuda || $windows == 1 ]] || patches+=(edge_wan_sampling_resident.patch)
 if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windows_files.h
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
-    [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
+    [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch ggml_windows_stack_align.patch)
 fi
 # LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Last: written against the rest.
 patches+=(edge_ltx_keyframe_two_pass.patch)
