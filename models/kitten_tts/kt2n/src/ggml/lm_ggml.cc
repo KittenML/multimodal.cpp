@@ -92,7 +92,7 @@ class GgmlLm final : public engine::LmBackend {
   std::shared_ptr<const Device> device_;
   EngineFile file_;
   int max_rows_, max_context_;
-  Context weights_, projections_;
+  Context weights_, head_context_, projections_;
   std::vector<Buffer> buffers_;
   std::vector<Layer> layers_;
   ggml_tensor *norm_ = nullptr, *head_ = nullptr;
@@ -169,10 +169,18 @@ void GgmlLm::load(const LmConfig& config) {
     throw FormatError("bad embedding table");
   embedding_ = reinterpret_cast<const uint16_t*>(table.data.ptr);
   vocabulary_ = table.rows();
-  // The head is the audio part of the embedding table.
-  head_ = ggml_new_tensor_2d(weights_.get(), GGML_TYPE_BF16, kWidth, kHeadRows);
+  // The head is the audio part of the embedding table. ggml multiplies BF16 one value at a time on Arm CPUs, so there it
+  // is held as F32; on x86-64 BF16 is the faster one.
+#if defined(__aarch64__)
+  const ggml_type head_type = device_->cpu() ? GGML_TYPE_F32 : GGML_TYPE_BF16;
+#else
+  const ggml_type head_type = GGML_TYPE_BF16;
+#endif
+  head_context_.reset(ggml_init({ggml_tensor_overhead(), nullptr, true}));
+  head_ = ggml_new_tensor_2d(head_context_.get(), head_type, kWidth, kHeadRows);
 
   buffers_.push_back(device_->allocate(weights_.get()));
+  buffers_.push_back(device_->allocate(head_context_.get(), device_->weight_buffer_type(head_->type)));
   buffers_.push_back(device_->allocate(projections.get(), device_->weight_buffer_type(config.ternary)));
   for (auto& b : buffers_) ggml_backend_buffer_set_usage(b.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   std::vector<float> values(kWidth);
@@ -180,7 +188,14 @@ void GgmlLm::load(const LmConfig& config) {
     for (int64_t i = 0; i < to->ne[0]; ++i) values[size_t(i)] = bf16_to_f32(from[i]);
     ggml_backend_tensor_set(to, values.data(), 0, ggml_nbytes(to));
   }
-  ggml_backend_tensor_set(head_, embedding_ + int64_t(lm::kSpeechStart) * kWidth, 0, ggml_nbytes(head_));
+  const uint16_t* head = embedding_ + int64_t(lm::kSpeechStart) * kWidth;
+  if (head_->type == GGML_TYPE_F32) {
+    std::vector<float> rows(size_t(ggml_nelements(head_)));
+    for (size_t i = 0; i < rows.size(); ++i) rows[i] = bf16_to_f32(head[i]);
+    ggml_backend_tensor_set(head_, rows.data(), 0, ggml_nbytes(head_));
+  } else {
+    ggml_backend_tensor_set(head_, head, 0, ggml_nbytes(head_));
+  }
   // A plain CPU buffer is written in place; other buffers copy (or repack) each finished matrix.
   const bool in_place = device_->cpu() && ggml_backend_buffer_is_host(buffers_.back().get());
   std::atomic<size_t> next{0};

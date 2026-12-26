@@ -142,6 +142,7 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 | `whisper` | Whisper large-v3-turbo | `whisper` |
 | `indic` | IndicConformer 600M | `indic` |
 | `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced | `kitten-asr` |
+| `kitten2` | KittenTTS 2 GGUF (`ternary`) | — |
 | `video` | Wan2.2 TI2V-5B | `wan` |
 
 ## Benchmarks
@@ -169,3 +170,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | AST AudioSet | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **158 ms**<br>198 ms |
 | AST AudioSet | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **129 ms**<br>174 ms |
 | Wan2.2 TI2V-5B | iPhone 17 Pro | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **104 s**<br>549 s |
+
+`kitten-tts-2-gguf:ternary` streams faster than real time on an iPhone 17 Pro. An iPhone 15 falls behind as it warms up, so playback pauses. Making 10 seconds of speech with a running `multimodal serve --device iphone`:
+
+| | iPhone 17 Pro | iPhone 15 |
+|---|---|---|
+| Time to first audio | 0.3 s | 0.6 to 0.7 s |
+| Time to finish | 3.6 s, 4.7 s once warm | 9 to 10 s |

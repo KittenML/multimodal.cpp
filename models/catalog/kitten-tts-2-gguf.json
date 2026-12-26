@@ -43,9 +43,9 @@
     "ternary": {
       "runner": "kitten2",
       "stream": true,
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "darwin-arm64", "android-arm64", "ios-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64", "ios-arm64"], "cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": ["cuda", "rocm"],
       "cuda_min_compute_capability": [7, 5],
       "cuda_min_compute_capability_by_platform": {"linux-x86_64": [7, 5], "windows": [8, 9]},
@@ -65,7 +65,7 @@
         "KittenTTS-2-GGUF/ternary/native/voices.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 3.3, "memory_gb_source": "measured"}, "cuda": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.3, "memory_gb_source": "measured"}, "metal": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}, "cuda": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "kitten-tts-2-gguf",
         "backend": "multimodal",
@@ -76,10 +76,8 @@
         "quant": "ternary2",
         "default_voice": "Bruno",
         "options": {"max_streams": 1},
-        "$cpu_platform": {
-          "linux-x86_64": {"options": {"threads": "$cpu_limit:cores:8"}},
-          "windows": {"options": {"threads": "$cpu_limit:cores:8"}}
-        }
+        "$backend": {"metal": {"max_inflight": 4, "options": {"max_streams": 4}}},
+        "$cpu_platform": {"other": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
     }
   },

@@ -1,6 +1,5 @@
-// Windows only: the few simple POSIX calls the engine, the command line tool and the tests make, implemented over
-// Win32 (src/core/platform.cc), so that code reads the same on both systems. POSIX builds include the system
-// headers instead and never see this file's declarations.
+// The few Linux and POSIX calls that the engine, the command line tool and the tests make and that a system lacks, so
+// that code reads the same on all of them: over Win32 on Windows (src/core/platform.cc), and thread pinning on macOS and Android.
 #pragma once
 
 #if defined(_WIN32)
@@ -34,4 +33,31 @@ typedef struct {
 // `thread` is std::thread::native_handle() (a HANDLE on MSVC). Returns 0 on success.
 int pthread_setaffinity_np(void* thread, size_t size, const cpu_set_t* set);
 
-#endif  // _WIN32
+#elif defined(__APPLE__)
+
+#include <pthread.h>
+#include <stddef.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
+// macOS cannot pin a thread to a core: the call reports success and does nothing.
+typedef struct {
+  unsigned long long mask;
+} cpu_set_t;
+#define CPU_SETSIZE 64
+#define CPU_ZERO(set) ((set)->mask = 0ull)
+#define CPU_SET(cpu, set) ((set)->mask |= 1ull << (cpu))
+inline int pthread_setaffinity_np(pthread_t, size_t, const cpu_set_t*) { return 0; }
+
+#elif defined(__ANDROID__)
+
+#include <pthread.h>
+#include <sched.h>
+
+// Android's C library pins by thread id only.
+inline int pthread_setaffinity_np(pthread_t thread, size_t size, const cpu_set_t* set) {
+  return sched_setaffinity(pthread_gettid_np(thread), size, set);
+}
+
+#endif

@@ -239,11 +239,12 @@ jobs:
           fi
           ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|wespeaker' --no-tests=error --output-on-failure
       - name: Compile the KittenTTS 2 engine on this ggml
-        if: matrix.name == 'linux-x64'
+        if: runner.os != 'Windows'
         run: |
           tools/build_kt2n_text_deps.sh "$PWD/build/kt2n-text"
           cmake --preset cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
-            -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
+            -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+            ${{ matrix.cohere_options }}
           cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server
       - name: Compile the KittenTTS 2 engine on this ggml (Windows)
         if: matrix.name == 'windows-x64'

@@ -12,6 +12,20 @@
 #include <intrin.h>
 #define KT2N_SHA256_X86 1
 #define KT2N_SHA_TARGET  // MSVC accepts the SHA intrinsics without a target attribute
+#elif defined(__aarch64__) && defined(__ARM_NEON) && (defined(__linux__) || defined(__APPLE__))
+#include <arm_neon.h>
+#define KT2N_SHA256_ARM 1
+#if defined(__ARM_FEATURE_SHA2)
+#define KT2N_SHA_TARGET
+#elif defined(__clang__)
+#define KT2N_SHA_TARGET __attribute__((target("sha2")))
+#else
+#define KT2N_SHA_TARGET __attribute__((target("+sha2")))
+#endif
+#if defined(__linux__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 #endif
 
 namespace kt2n {
@@ -35,11 +49,15 @@ inline uint32_t load_be32(const uint8_t* p) noexcept {
          (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
 }
 
+#if KT2N_SHA256_X86 || KT2N_SHA256_ARM
+#define KT2N_SHA256_CPU 1
+#endif
+
 #if KT2N_SHA256_X86
 // SHA-256 with the x86 SHA extensions (SHA-NI): the same compression function, 4 rounds per sha256rnds2 pair.
 // Measured on the test machine's CPU: 174 MB/s portable vs 1939 MB/s for OpenSSL 3.5 (also SHA-NI) on 1.44 MB.
 // State layout follows Intel's reference: STATE0 = ABEF, STATE1 = CDGH.
-KT2N_SHA_TARGET void compress_shani(uint32_t* state, const uint8_t* data, size_t blocks) {
+KT2N_SHA_TARGET void compress_cpu(uint32_t* state, const uint8_t* data, size_t blocks) {
   const __m128i kMask = _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);  // big-endian words
   __m128i tmp = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state));
   __m128i st1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state + 4));
@@ -72,8 +90,30 @@ KT2N_SHA_TARGET void compress_shani(uint32_t* state, const uint8_t* data, size_t
   _mm_storeu_si128(reinterpret_cast<__m128i*>(state), st0);
   _mm_storeu_si128(reinterpret_cast<__m128i*>(state + 4), st1);
 }
+#elif KT2N_SHA256_ARM
+// The same with Arm's SHA-256 instructions: 4 rounds per sha256h + sha256h2 pair.
+KT2N_SHA_TARGET void compress_cpu(uint32_t* state, const uint8_t* data, size_t blocks) {
+  uint32x4_t abcd = vld1q_u32(state), efgh = vld1q_u32(state + 4);
+  for (; blocks; --blocks, data += 64) {
+    const uint32x4_t first = abcd, second = efgh;
+    uint32x4_t m[4];
+    for (int i = 0; i < 4; ++i) m[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 16 * i)));  // big-endian words
+    for (int g = 0; g < 16; ++g) {  // 16 groups of 4 rounds; m[g % 4] holds W[4g .. 4g+3]
+      const uint32x4_t msg = vaddq_u32(m[g & 3], vld1q_u32(kK + 4 * g)), before = abcd;
+      abcd = vsha256hq_u32(abcd, efgh, msg);
+      efgh = vsha256h2q_u32(efgh, before, msg);
+      if (g < 12) m[g & 3] = vsha256su1q_u32(vsha256su0q_u32(m[g & 3], m[(g + 1) & 3]), m[(g + 2) & 3], m[(g + 3) & 3]);
+    }
+    abcd = vaddq_u32(abcd, first);
+    efgh = vaddq_u32(efgh, second);
+  }
+  vst1q_u32(state, abcd);
+  vst1q_u32(state + 4, efgh);
+}
+#endif
 
-bool use_shani() noexcept {
+#if KT2N_SHA256_CPU
+bool cpu_has_sha() noexcept {
   static const bool on = [] {
     const char* force = std::getenv("KT2N_SHA256_PORTABLE");  // "1": portable path (comparisons, debugging)
     if (force && force[0] == '1') return false;
@@ -86,10 +126,14 @@ bool use_shani() noexcept {
     uint32_t st[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
     uint8_t block[64] = {'a', 'b', 'c', 0x80};
     block[63] = 24;  // message length in bits
-    compress_shani(st, block, 1);
+    compress_cpu(st, block, 1);
     const uint32_t want[8] = {0xba7816bfu, 0x8f01cfeau, 0x414140deu, 0x5dae2223u,
                               0xb00361a3u, 0x96177a9cu, 0xb410ff61u, 0xf20015adu};
     return std::memcmp(st, want, sizeof st) == 0;
+#elif defined(__APPLE__)
+    return true;  // every Apple silicon CPU
+#elif defined(__aarch64__)
+    return (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
 #else
     __builtin_cpu_init();
     return __builtin_cpu_supports("sha") && __builtin_cpu_supports("sse4.1");
@@ -153,19 +197,19 @@ void Sha256::update(const void* data, size_t len) noexcept {
     p += take;
     len -= take;
     if (buf_len_ == 64) {
-#if KT2N_SHA256_X86
-      if (use_shani())
-        compress_shani(h_.data(), buf_.data(), 1);
+#if KT2N_SHA256_CPU
+      if (cpu_has_sha())
+        compress_cpu(h_.data(), buf_.data(), 1);
       else
 #endif
         compress(buf_.data());
       buf_len_ = 0;
     }
   }
-#if KT2N_SHA256_X86
-  if (len >= 64 && use_shani()) {
+#if KT2N_SHA256_CPU
+  if (len >= 64 && cpu_has_sha()) {
     const size_t blocks = len / 64;
-    compress_shani(h_.data(), p, blocks);
+    compress_cpu(h_.data(), p, blocks);
     p += blocks * 64;
     len -= blocks * 64;
   }

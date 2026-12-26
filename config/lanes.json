@@ -87,6 +87,7 @@
     {"model": "kitten2", "lane": "android-arm64", "mode": "default", "backend": "kitten-tq2-ort", "tier": "P", "precision": "TQ2_1 GGUF", "evidence": "", "status": "active"},
     {"model": "kitten2", "lane": "nvidia", "mode": "default", "backend": "kt2n", "tier": "X", "precision": "ternary", "evidence": "", "status": "active"},
     {"model": "kitten2", "lane": "amd", "mode": "default", "backend": "kt2n", "tier": "X", "precision": "ternary", "evidence": "", "status": "active"},
+    {"model": "kitten2", "lane": "metal", "mode": "default", "backend": "kt2n", "tier": "X", "precision": "ternary", "evidence": "", "status": "active"},
     {"model": "stub-tts", "lane": "*", "mode": "default", "backend": "cpu-stub", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "stub-asr", "lane": "*", "mode": "default", "backend": "cpu-stub", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "whisper-turbo", "lane": "amd-rx7900xtx", "mode": "default", "backend": "whisper-cpp-hip", "tier": "X", "precision": "fp16w+fp32acc", "evidence": "", "status": "active", "notes": "GGML route reading the Whisper GGUF pack"},

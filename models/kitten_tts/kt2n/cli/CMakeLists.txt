@@ -9,7 +9,7 @@ target_link_libraries(kt2n_cli_core PUBLIC kt2n_core PRIVATE kt2n_voice_blob)
 target_compile_features(kt2n_cli_core PUBLIC cxx_std_20)
 kt2n_set_warnings(kt2n_cli_core)
 
-if(TARGET kt2n_engine)
+if(TARGET kt2n_engine AND NOT MM_RUNNER_FRAMEWORK)  # an iPhone runner has no programs
   include(GNUInstallDirs)
   add_executable(kitten-tts-native kitten_tts_native.cc)
   target_link_libraries(kitten-tts-native PRIVATE kt2n_cli_core kt2n_engine)

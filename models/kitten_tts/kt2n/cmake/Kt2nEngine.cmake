@@ -87,7 +87,11 @@ if(KT2N_HAVE_CUDA OR KT2N_GGML)
   set_target_properties(kt2n_engine_rt PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE ${KT2N_GPU_LANG})
   kt2n_set_warnings(kt2n_engine_rt)
 
-  add_library(kt2n_engine SHARED ${_kt2n_engine_sources})
+  if(MM_RUNNER_FRAMEWORK)  # an iPhone runner is one library
+    add_library(kt2n_engine STATIC ${_kt2n_engine_sources})
+  else()
+    add_library(kt2n_engine SHARED ${_kt2n_engine_sources})
+  endif()
   if(KT2N_BUILD_TESTS)
     target_compile_definitions(kt2n_engine_rt PRIVATE KT2N_ALLOW_TEST_STUBS=1)
     target_compile_definitions(kt2n_engine PRIVATE KT2N_ALLOW_TEST_STUBS=1)
@@ -125,7 +129,9 @@ if(KT2N_HAVE_CUDA OR KT2N_GGML)
     target_compile_definitions(kt2n_engine PRIVATE KT2N_BUILDING_ENGINE)
     target_compile_definitions(kt2n_engine_rt PUBLIC KT2N_ENGINE_STATIC)
   else()
-    target_link_options(kt2n_engine PRIVATE "LINKER:--exclude-libs,ALL")
+    if(NOT APPLE)  # a macOS library binds each symbol to the library it was linked from, so nothing needs hiding
+      target_link_options(kt2n_engine PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
   endif()
 
 
@@ -165,17 +171,19 @@ if(TARGET kt2n_engine)
   endif()
   set_property(TARGET kt2n_engine PROPERTY INTERFACE_INCLUDE_DIRECTORIES
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>;$<INSTALL_INTERFACE:include>")
-  install(TARGETS kt2n_engine EXPORT kt2nTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-  install(FILES "${PROJECT_SOURCE_DIR}/include/kt2n/engine.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kt2n)
-  install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICE"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/kt2n")
-  install(DIRECTORY "${PROJECT_SOURCE_DIR}/licenses/" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/kt2n")
-  install(EXPORT kt2nTargets NAMESPACE kt2n:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kt2n)
-  configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/kt2nConfig.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/kt2nConfig.cmake" INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kt2n)
-  write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/kt2nConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/kt2nConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/kt2nConfigVersion.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kt2n)
+  if(NOT MM_RUNNER_FRAMEWORK)
+    install(TARGETS kt2n_engine EXPORT kt2nTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(FILES "${PROJECT_SOURCE_DIR}/include/kt2n/engine.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kt2n)
+    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICE"
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/kt2n")
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/licenses/" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/kt2n")
+    install(EXPORT kt2nTargets NAMESPACE kt2n:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kt2n)
+    configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/kt2nConfig.cmake.in"
+      "${CMAKE_CURRENT_BINARY_DIR}/kt2nConfig.cmake" INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kt2n)
+    write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/kt2nConfigVersion.cmake"
+      VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/kt2nConfig.cmake"
+      "${CMAKE_CURRENT_BINARY_DIR}/kt2nConfigVersion.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kt2n)
+  endif()
 endif()
