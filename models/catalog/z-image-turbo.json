@@ -186,7 +186,7 @@
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64", "windows"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64", "windows"]},
+      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",

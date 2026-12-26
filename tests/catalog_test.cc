@@ -502,7 +502,10 @@ int main(int argc, char** argv) {
         if (platform == "linux-x86_64") expected = {"cpu", "cuda", "rocm"};
         if (platform == "linux-arm64") expected = {"cuda", "rocm"};
         if (tag == "f32" && !expected.empty()) expected.pop_back();
-        if (platform == "windows") expected = {"cpu", "cuda"};
+        if (platform == "windows") {
+          expected = {"cpu"};
+          if (tag != "f32") expected.push_back("cuda");  // f32 does not load on a 24 GB card
+        }
         require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }

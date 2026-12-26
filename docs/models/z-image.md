@@ -75,5 +75,5 @@ than the size, the server says so in its log. On a CPU the option does nothing.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
 - On a Windows CPU a 512x512 picture peaks at about 25 GiB of resident memory with `bf16` and `f16`, 24 GiB with `q8_0` and
   20 GiB with `q4_k` (the server's peak working set, measured on a 32 GB machine).
-- `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
+- `f32` needs more than 24 GB of GPU memory; it runs on a CPU, and the Windows packages offer it there only. It has not run on an AMD GPU, so ROCm does not offer it.
 - macOS and Arm Linux packages do not include it yet.
