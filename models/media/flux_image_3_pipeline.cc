@@ -5,6 +5,7 @@
 #include "fast_f16_sums.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
+#include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "phase_memory.h"
 #include "qwen_image_21.h"
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <cstring>
 #include <random>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <list>
@@ -86,13 +88,16 @@ class ImageGemmRoute {
 struct GraphMemory {
   GpuScratch scratch;
   std::unique_ptr<PhaseMemory> kept;
+  LentBlocks* lent = nullptr;  // denoiser blocks whose room on the card a graph may borrow when it finds too little
 };
 
 class Graph {
  public:
+  // blocks: the graph reads the weights of the denoiser's blocks.
   Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GraphMemory& memory,
-        ggml_backend* blas = nullptr, ggml_cgraph* graph = nullptr)
-      : backend_(backend), memory_(memory), graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
+        ggml_backend* blas = nullptr, ggml_cgraph* graph = nullptr, bool blocks = false)
+      : backend_(backend), memory_(memory), blocks_(blocks),
+        graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
         inputs_(memory.kept ? nullptr : ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
         workspace_(nullptr, &ggml_gallocr_free),
         scheduler_(nullptr, &ggml_backend_sched_free) {
@@ -105,7 +110,7 @@ class Graph {
       if (node->op == GGML_OP_MUL_MAT && sums != GGML_PREC_BF16 && sums != GGML_PREC_F16) ggml_prec_set_acc(node, GGML_PREC_F32);
     }
     if (memory.kept) {
-      if (const char* missing = memory.kept->prepare(data, {&graph_, 1}))
+      if (const char* missing = prepare(data))
         throw std::runtime_error("FLUX Image " + std::string(missing) + " allocation failed");
       return;
     }
@@ -134,7 +139,9 @@ class Graph {
     const ImageGemmRoute route;  // the image backend's GEMM handle is created inside its first compute()
     const CoreBinding binding(backend_);
     const auto status = scheduler_ ? ggml_backend_sched_graph_compute(scheduler_.get(), graph_)
-                                   : ggml_backend_graph_compute(backend_, graph_);
+                        : blocks_ && memory_.lent && memory_.lent->lent()
+                            ? memory_.lent->compute(graph_) ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED
+                            : ggml_backend_graph_compute(backend_, graph_);
     if (status != GGML_STATUS_SUCCESS)
       throw std::runtime_error("FLUX Image graph execution failed");
     if (memory_.kept) memory_.kept->ran({&graph_, 1});
@@ -142,8 +149,28 @@ class Graph {
   }
 
  private:
+  // Memory for the graph in what the pipeline keeps. When the card has too little, denoiser blocks are moved to system
+  // memory until it is enough (LentBlocks).
+  const char* prepare(ggml_context* data) {
+    bool released = false;
+    for (;;) {
+      auto* lent = memory_.lent;
+      const bool places = !blocks_ || !lent || lent->reserve_places();
+      const char* missing = places ? memory_.kept->prepare(data, {&graph_, 1}) : "weights";
+      if (!missing || !lent) return missing;
+      if (!places && !released) {  // the memory kept for the last phase may hold the room
+        memory_.kept->release();
+        released = true;
+        continue;
+      }
+      if (!blocks_ && lent->free_places()) continue;  // the places may be all it takes
+      if (!lent->lend()) return missing;
+    }
+  }
+
   ggml_backend* backend_;
   GraphMemory& memory_;
+  bool blocks_;
   ggml_cgraph* graph_;
   Buffer inputs_;
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
@@ -203,7 +230,7 @@ struct FluxImage3Pipeline::Model {
         denoiser(diffusion, device, storage, tuning.cpu_repack,
                  tuning.fused_attention && !is_cpu_backend(device) && !tuning.cpu_repack && !denoiser_blas &&
                      flux_image_3_fused_supported(device),
-                 float16_sums, cpu_kernels),
+                 float16_sums, cpu_kernels, LentBlocks::supported(device)),
         fused_attention(denoiser.fused()), memory{GpuScratch(device), nullptr}, vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
@@ -212,6 +239,10 @@ struct FluxImage3Pipeline::Model {
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
     // Under WSL the first allocation after a large one was freed can take a second.
     if (fused_attention && std::string_view(ggml_backend_name(device)).starts_with("CUDA")) memory.kept = std::make_unique<PhaseMemory>(device);
+    if (auto blocks = memory.kept ? denoiser.lend_source() : LentBlocks::Source{}; !blocks.tensors.empty()) {
+      lender = std::make_unique<LentBlocks>(device, std::move(blocks));
+      memory.lent = lender.get();
+    }
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
     deviation = channel_stats(stats, "bn.running_var");
@@ -333,7 +364,13 @@ struct FluxImage3Pipeline::Model {
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute && !cpu_kernels) flux_image_3_bfloat16_matmuls(operations.get(), next);
     if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
-    Graph execution(operations.get(), data.get(), next, backend, memory, blas);
+    if (memory.lent && memory.lent->lent()) {  // bring back what a graph of this size did not need
+      memory.kept->release();
+      memory.lent->free_places();
+      memory.lent->restore(lent_for[total]);
+    }
+    Graph execution(operations.get(), data.get(), next, backend, memory, blas, nullptr, true);
+    if (memory.lent) lent_for[total] = memory.lent->lent();
     if (stream_rows) {
       std::vector<int32_t> rows;
       int32_t row = 0;
@@ -404,7 +441,24 @@ struct FluxImage3Pipeline::Model {
   FluxImage3Checkpoint denoiser;
   bool fused_attention;
   mutable GraphMemory memory;  // of the image backend; one request runs at a time
+  std::unique_ptr<LentBlocks> lender;
+  mutable std::unordered_map<int64_t, size_t> lent_for;  // tokens of a denoiser graph -> blocks it had to borrow
   FluxImage3Vae vae;
+
+  // Runs work that takes its memory outside of the graphs above. When it finds too little, denoiser blocks leave the card.
+  template <class Work>
+  auto with_room(const Work& work) const {
+    for (;;) {
+      try {
+        return work();
+      } catch (const std::runtime_error& error) {
+        if (!memory.lent || std::string_view(error.what()).find("allocation failed") == std::string_view::npos) throw;
+        memory.kept->release();
+        if (!memory.lent->free_places() && !memory.lent->lend()) throw;
+      }
+    }
+  }
+
   // Same prompt -> same encoding, so a hit returns the identical tensor the encoder would compute.
   std::shared_ptr<const FluxImage3Prompt> encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
     const auto size = [](const FluxImage3Prompt& value) {
@@ -420,7 +474,7 @@ struct FluxImage3Pipeline::Model {
     }
     // The encoder takes its own memory: a layer of weights and, for the longest prompts, over 3 GB of attention scores.
     if (memory.kept) memory.kept->make_room(size_t(4) << 30);
-    auto encoded = std::make_shared<const FluxImage3Prompt>(text.encode(prompt, check_cancel));
+    auto encoded = std::make_shared<const FluxImage3Prompt>(with_room([&] { return text.encode(prompt, check_cancel); }));
     if (size(*encoded) > prompt_cache_bytes) return encoded;
     std::lock_guard lock(cache_mutex);
     cache.emplace_front(std::string(prompt), encoded);
@@ -457,7 +511,7 @@ FluxImage3Pipeline::~FluxImage3Pipeline() = default;
 std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                          float presence_penalty, const std::function<void()>& check_cancel) const {
   if (model_->memory.kept) model_->memory.kept->release();  // its KV cache takes about 1.5 GB
-  return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel);
+  return model_->with_room([&] { return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel); });
 }
 
 FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,

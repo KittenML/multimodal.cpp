@@ -91,6 +91,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
 
+When an NVIDIA card has too little memory for a request, such as a 12 GB card with BF16 or with ten references, part of the denoiser waits in system memory and is copied to the card while it runs. The pictures are the same and each takes a little longer. Keep up to 11 GB of system memory free for it with BF16, or 6 GB with Q8_0.
+
 ### More memory for faster new prompts
 
 On NVIDIA GPUs, `--offload none` keeps the text encoder on the card. Without it, about 6 GB of weights are copied from system memory for every new prompt.

@@ -35,6 +35,7 @@ class PhaseMemory {
         tensor->data = nullptr;
       }
     };
+    forget_places();  // of an earlier call that failed: the size below leaves out tensors that have a place
     const size_t bytes = ggml_backend_alloc_ctx_tensors_from_buft_size(context, ggml_backend_get_default_buffer_type(backend_));
     const auto fit = [&]() -> const char* {
       forget_places();  // of a call that failed

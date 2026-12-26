@@ -111,6 +111,7 @@
         },
         "cuda": {
           "memory_gb": 14.1,
+          "minimum_gb": 11.5,
           "memory_gb_source": "measured"
         },
         "rocm": {
