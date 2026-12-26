@@ -16,15 +16,11 @@ GAPS = {
 
 
 
-    ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
 
 
 
 
-    ("linux-x64-rocm", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-rocm", "ltx-2.5-distilled", "q8_0"),
 
     ("linux-arm64-cpu", "ast-audioset", "f32"),
     ("linux-arm64-cpu", "ast-audioset", "f16"),
@@ -51,7 +47,6 @@ GAPS = {
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("linux-arm64-cpu", "kyutai", "bf16"),
 
     ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
@@ -287,8 +282,6 @@ GAPS = {
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
 
-    ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
-
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
@@ -317,18 +310,6 @@ GAPS = {
     ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "bf16"),
     ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
 
-
-    ("windows-x64-cpu", "qwen3-tts-base", "f32"),
-    ("windows-x64-cpu", "qwen3-tts-base", "bf16"),
-    ("windows-x64-cpu", "qwen3-tts-base", "f16"),
-    ("windows-x64-cpu", "qwen3-tts-base", "q8_0"),
-    ("windows-x64-cpu", "qwen3-tts-base", "q4_k"),
-
-    ("windows-x64-cpu", "qwen3-tts-custom", "f32"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "bf16"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "f16"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "q8_0"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "q4_k"),
 
     ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
@@ -375,18 +356,6 @@ GAPS = {
     ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "q8_0"),
 
 
-    ("windows-x64-cuda", "qwen3-tts-base", "f32"),
-    ("windows-x64-cuda", "qwen3-tts-base", "bf16"),
-    ("windows-x64-cuda", "qwen3-tts-base", "f16"),
-    ("windows-x64-cuda", "qwen3-tts-base", "q8_0"),
-    ("windows-x64-cuda", "qwen3-tts-base", "q4_k"),
-
-    ("windows-x64-cuda", "qwen3-tts-custom", "f32"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "bf16"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "f16"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "q8_0"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "q4_k"),
-
     ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
@@ -421,7 +390,6 @@ GAPS = {
     ("android-arm64", "ltx-2.5-distilled", "bf16"),
     ("android-arm64", "ltx-2.5-distilled", "q8_0"),
 
-    ("android-arm64", "mithi", "f32"),
 
     ("android-arm64", "moonshine-streaming-medium", "f32"),
     ("android-arm64", "moonshine-streaming-medium", "bf16"),
