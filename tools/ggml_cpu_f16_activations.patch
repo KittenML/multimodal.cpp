@@ -55,8 +55,8 @@ index 56943f0..3be0f54 100644
  
      const bool src1_cont = ggml_is_contiguous(src1);
  
--    if (!params->use_ref && src1_cont) {
-+    if (!params->use_ref && src1_cont && !f16_activations) {
+-    if (!params->use_ref && src1_cont && ggml_llamafile_serves(src0, src1)) {
++    if (!params->use_ref && src1_cont && !f16_activations && ggml_llamafile_serves(src0, src1)) {
          for (int64_t i13 = 0; i13 < ne13; i13++)
              for (int64_t i12 = 0; i12 < ne12; i12++)
                  if (!llamafile_sgemm(params,
