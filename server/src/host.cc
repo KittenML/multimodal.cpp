@@ -1,5 +1,7 @@
 #include "host.h"
 
+#include "speech_input.h"
+
 #include "vc/words.h"
 
 #include <algorithm>
@@ -134,11 +136,9 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   auto it = b.find("model");
   if (it == b.end() || !it->is_string() || it->get<std::string>().empty()) return bad("model", "model is required");
   p->model = it->get<std::string>();
-  it = b.find("input");
-  if (it == b.end() || !it->is_string()) return bad("input", "input is required and must be a string");
-  p->input = it->get<std::string>();
-  if (p->input.find_first_not_of(" \t\r\n") == std::string::npos)
-    return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_input", "input must not be blank", "input");
+  if (const auto invalid = validate_speech_input(b))
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, invalid->code, invalid->message, "input");
+  p->input = b.at("input").get<std::string>();
   if (utf8_chars(p->input) > max_input_chars)
     return Error::make(MM_ERR_INVALID_REQUEST, 413, "request_too_large",
                        "input is longer than " + std::to_string(max_input_chars) + " characters", "input");
