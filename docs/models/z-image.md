@@ -103,10 +103,10 @@ size such as `--offload 16GB` turns it on when the model does not fit in that si
 memory and passes through the card one layer at a time. The last layers of the transformer are copied in for each picture; on
 Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead, or up to 15
 when the size or the free memory needs it. The pictures are the same. It costs
-time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
-RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). The weights cross the PCIe link again and again, so
-a slow link costs more: at 3.5 GB/s that card takes 10.1 s (512x512: 8.2 s). It also takes system memory: on AMD
-about 9.5 GiB instead of 1 GiB, and more when more layers take turns.
+time. On an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s). On an
+RX 7900 XTX, BF16 with `--offload 12GB` takes 7.9 s instead of 7.4 s (512x512: 2.8 s instead of 1.9 s). At 3.5 GB/s,
+the same offload setting takes 11.2 s (512x512: 9.2 s) because the weights cross the PCIe link at every step. Offload
+also uses about 9.6 GiB of system memory instead of 1 GiB on the RX 7900 XTX, and more when more layers take turns.
 
 The size is not a hard limit: when what stays on the card is more than the size, the server says so in its log. On those
 Radeon cards a smaller size makes more layers take turns, which saves card memory and costs system memory and time; on other
