@@ -437,10 +437,10 @@ index 0000000..383b324
 +}
 diff --git a/src/ggml-cpu/pool.h b/src/ggml-cpu/pool.h
 new file mode 100644
-index 0000000..12dc818
+index 0000000..37a9ec8
 --- /dev/null
 +++ b/src/ggml-cpu/pool.h
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,324 @@
 +// How ggml-cpu's own pool (GGML_OPENMP=OFF) runs a graph. Included by ggml-cpu.c after ggml_cpu_try_fuse_ops.
 +//
 +// Cutting every node into one slice per thread and ending it with a barrier that waits for all of them makes one
@@ -543,7 +543,10 @@ index 0000000..12dc818
 +    const int node_n = atomic_load(&tp->step[seq & 1].node);
 +
 +    const int n_fused = ggml_pool_compute(state, node_n, ith, nth);
-+    atomic_store(&tp->step[seq & 1].skip, n_fused);
++    // every partition fuses the same way, so one writes it: all of them writing one line is slow with many threads
++    if (ith == 0) {
++        atomic_store(&tp->step[seq & 1].skip, n_fused);
++    }
 +
 +    if (atomic_fetch_add(&tp->n_done, 1) + 1 == nth) {
 +        ggml_pool_advance(state, node_n + 1 + atomic_load(&tp->step[seq & 1].skip), true);
