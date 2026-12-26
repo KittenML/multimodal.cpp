@@ -130,9 +130,9 @@ On Radeon RX 7000 and 9000 cards with up to 24 GB, `--offload auto` or a size su
 | Peak GPU memory, Q8_0 | 7.3 GiB | **6.7 GiB** |
 | Peak system memory, BF16 | **6.8 GiB** | 8.2 GiB |
 | BF16, new prompt | 7.8 s | 7.8 s |
-| The same at 512×512 | **1.92 s** | 1.97 s |
+| BF16, repeated prompt at 512×512 | **1.92 s** | 1.97 s |
 
-At 512×512 an RX 7900 XTX needs 2.54 s instead of 2.35 s. The blocks cross the PCIe link at every step, so a slow link costs more: at 3.5 GB/s that card takes 7.3 s, and 11.8 s instead of 11.0 s at 1024×1024.
+With a repeated prompt at 512×512, an RX 7900 XTX needs 2.54 s instead of 2.35 s. The blocks cross the PCIe link at every step. At 3.5 GB/s, that card takes 7.3 s with a repeated prompt at 512×512 and 11.9 s instead of 11.0 s with a new prompt at 1024×1024.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 
