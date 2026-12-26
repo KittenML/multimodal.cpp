@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm and on x86-64 Linux CPUs, makes clips with sound from text, a first frame, a last frame or both, or your own audio, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm and on x86-64 Linux and Windows CPUs, makes clips with sound from text, a first frame, a last frame or both, or your own audio, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -139,7 +139,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < 
   | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
 ```
 
-Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on a 48 GB NVIDIA card, a Radeon RX 7900 XTX and a server CPU. The Windows package has it too, but it has not been run on Windows, and it has not been tried on a 24 GB NVIDIA card.
+Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on a 48 GB NVIDIA card, a Radeon RX 7900 XTX and a server CPU, and on Windows with `q4_k` on a 24 GB NVIDIA L4 and with `q8_0` on a server CPU.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o fast-audio.mp4
@@ -153,7 +153,7 @@ jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > fast-audio.mp4
 ```
 
-On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. For smaller NVIDIA cards use `ltx-2.5-distilled:q4_k`, which uses about 17 GB when the card has room. With 8 GB free, a 49-frame clip took 6.5-7.2 s, against 5.0-6.1 s with the whole card and 12.0-12.6 s for `q8_0`. Those 8 GB were simulated on a 48 GB card by another program holding the rest; a real 8 GB card has not been tried. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor, and needs about 29 GB of free memory with `q8_0`, 25 GB with `q4_k` and 52 GB with `bf16`; `q4_k` is slower than `q8_0` there. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. For smaller NVIDIA cards use `ltx-2.5-distilled:q4_k`, which uses about 17 GB when the card has room. With 8 GB free, a 49-frame clip took 6.5-7.2 s, against 5.0-6.1 s with the whole card and 12.0-12.6 s for `q8_0`. The first clip after a start also loads the model: 10.3 s with `q4_k`, whole card or 8 GB, and 15.9 s with `q8_0` and 8 GB. Those 8 GB were simulated on a 48 GB card by another program holding the rest; a real 8 GB card has not been tried. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor. For full speed it needs about 29 GB of free memory with `q8_0`, 25 GB with `q4_k` and 52 GB with `bf16`; `q4_k` is slower than `q8_0` there. On Windows with 8 cores of a server processor (Xeon, Sapphire Rapids) it takes 11 minutes with `q8_0`, 13 to 15 with `bf16` and 19 with `q4_k`. A Windows PC with 16 GB of memory can run it too, because the weights are read from the model file: with 4 of these cores the clip takes 32 minutes with `q8_0` and 42 with `q4_k`. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 

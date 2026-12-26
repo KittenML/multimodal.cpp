@@ -51,7 +51,7 @@
   "precisions": {
     "bf16": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "windows"],
       "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
@@ -111,7 +111,7 @@
     },
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "windows"],
       "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [
@@ -171,7 +171,7 @@
     },
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "windows"],
       "backend_platforms": {"rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
