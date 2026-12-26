@@ -144,7 +144,8 @@ jobs:
           - name: macos-arm64
             runner: macos-15
             jobs: 3
-            ggml_options: -DGGML_METAL=ON -DGGML_LLAMAFILE=ON
+            # -mcpu=native on the virtual macOS runner turns on instructions it cannot run (BF16); releases build with it off too.
+            ggml_options: -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_LLAMAFILE=ON
             cohere_options: -DCMAKE_OSX_ARCHITECTURES=arm64 -DMM_CPU_ISA=NEON
           - name: windows-x64
             runner: windows-2022
@@ -213,6 +214,7 @@ jobs:
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
           git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch"
+          git -C build/ggml-source apply "$PWD/tools/ggml_arm_bf16.patch"
           if [[ $RUNNER_OS == macOS ]]; then
             git -C build/ggml-source apply "$PWD/tools/ggml_metal_on_demand.patch" "$PWD/tools/ggml_metal_report_failure.patch"
           fi
