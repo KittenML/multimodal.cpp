@@ -87,7 +87,7 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Streaming
 
-The native Linux and Windows CPU packs can return raw 24 kHz PCM as they generate speech. Use the reference WAV and its `reference.txt` transcript for Base.
+The native Linux and Windows CPU packs and the Windows NVIDIA pack can return raw 24 kHz PCM as they generate speech. Use the reference WAV and its `reference.txt` transcript for Base.
 
 ```sh
 multimodal run qwen3-tts-custom 'Hello there. How are you today?' --voice ryan --stream -o speech.pcm
