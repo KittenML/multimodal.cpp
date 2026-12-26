@@ -592,9 +592,9 @@ double minimum_memory_gb(const Precision& precision, std::string_view backend) {
                                                                                   : memory_gb(precision, backend);
 }
 
-double default_max_memory_gib(std::uint64_t ram, double card_gib) {
+double default_max_memory_gib(std::uint64_t ram, double cards_gib) {
   const double most = 24 / gib_in_gb;
-  const double have = std::max(static_cast<double>(ram) / (std::uint64_t{1} << 30), card_gib);
+  const double have = std::max(static_cast<double>(ram) / (std::uint64_t{1} << 30), cards_gib);
   return ram > 0 ? std::min(most, have) : most;
 }
 

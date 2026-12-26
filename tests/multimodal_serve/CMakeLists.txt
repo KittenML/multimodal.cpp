@@ -31,7 +31,7 @@ endforeach()
 set_tests_properties(mm_serve_page PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
 
 if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
-  foreach(case devices devices_seats devices_card devices_cpu)
+  foreach(case devices devices_seats devices_card devices_cpu default_budget_cards default_budget_card)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"

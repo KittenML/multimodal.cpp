@@ -956,9 +956,16 @@ void set_offload(json& entry, const json& offload, const Device& device) {
   entry["options"].erase("offload");
 }
 
-double default_max_memory(const Device& device) {
-  const auto card = gpu_memory(device);
-  return default_max_memory_gib(total_ram(), card ? card->total : 0);
+double default_max_memory(const std::string& requested) {
+  // serve loads onto every card that it offers, or only onto the one of --device.
+  double cards = 0;
+  if (requested.empty()) {
+    for (const auto& choice : device_choices()) cards += choice.memory_gb;
+  }
+  if (cards == 0) {  // with --device, or with a list of visible cards, when serve offers none to choose from
+    if (const auto card = gpu_memory(select_device(requested))) cards = card->total;
+  }
+  return default_max_memory_gib(total_ram(), cards);
 }
 
 json system_info(const Device& device, const fs::path& home) {

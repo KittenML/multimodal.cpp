@@ -129,7 +129,7 @@
       ],
       "memory_gb": 18,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"cpu": {"memory_gb": 29.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.0}, "cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 18, "memory_gb_source": "estimate", "memory_gb_scope": "the resident peak of 29.8 GiB is mostly mapped weights that can be dropped; it ran under a 7 GiB limit", "minimum_gb": 7.0}, "cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",

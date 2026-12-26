@@ -156,7 +156,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 configured="flux", mirror=False, gpus=False):
+                 configured="flux", mirror=False, gpus=False, card_mib=None):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -216,6 +216,8 @@ class Router:
             env.pop("CUDA_VISIBLE_DEVICES", None)
             env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"],
                        MULTIMODAL_TEST_CUDA_ORDER="GPU-fast,GPU-slow")  # CUDA counts the card in the second slot first
+            if card_mib:  # both cards with this much memory
+                env["MM_SERVE_TEST_CARD_MIB"] = str(card_mib)
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -1827,10 +1829,11 @@ def get(router, path):
 
 
 # nvidia-smi for two unlike cards, which it lists by slot.
-STAND_IN_SMI = """import sys
+STAND_IN_SMI = """import os, sys
 cards = [{"uuid": "GPU-slow", "name": "Small GPU", "memory.total": "8192", "memory.free": "8000", "compute_cap": "8.6"},
          {"uuid": "GPU-fast", "name": "Big GPU", "memory.total": "24564", "memory.free": "24000", "compute_cap": "8.9"}]
 for card in cards:
+    card["memory.total"] = os.environ.get("MM_SERVE_TEST_CARD_MIB", card["memory.total"])
     print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
 """
 
@@ -2002,9 +2005,9 @@ def page(router):
 
 
 def default_budget(router):
-    """Without --max-memory: 24 GB, or what this computer has when that is less."""
+    """Without --max-memory: 24 GB, or what this computer has when that is less. Its cards count together."""
     system = expect_ok(router.request("/v1/system"))
-    want = min(24, max(system["ram_gb"], system["device"].get("memory_gb", 0)))
+    want = min(24, max(system["ram_gb"], sum(device.get("memory_gb", 0) for device in system["devices"])))
     step = 10 ** (math.floor(math.log10(want)) - 1)  # the banner shows two digits
     said = float(re.search(r"runner memory (\S+) GB", router.log.read_text()).group(1))
     assert abs(said - round(want / step) * step) < 1e-6, (said, system)
@@ -2078,6 +2081,9 @@ def main():
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "default_budget": (default_budget, [], {}),
+        # Two 12 GiB cards: 24 GB together, and one of them alone for the server that only uses that one.
+        "default_budget_cards": (default_budget, [], {"gpus": True, "card_mib": 12288}),
+        "default_budget_card": (default_budget, ["--device", "cuda:1"], {"gpus": True, "card_mib": 12288}),
         "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
                                             "--allow-origin", "https://app.example.com:8443"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),

@@ -65,8 +65,8 @@ Device chosen_device(const std::string& requested);
 bool runs_on(const Precision& precision, const Device& device);
 // GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.
 json system_info(const Device& device, const std::filesystem::path& home);
-// serve's budget without --max-memory, in GiB, for a server whose default device is `device`.
-double default_max_memory(const Device& device);
+// serve's budget without --max-memory, in GiB, for a server that was started with --device `requested` (empty: none).
+double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
 const Precision& select_precision(const Model& model, std::string_view precision, const Device& device,
                                   std::string_view display_id = {});
