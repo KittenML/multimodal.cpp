@@ -62,7 +62,7 @@ of 0.8 s), on an RX 7900 XTX about 10.9 s instead of 7.8 s (512x512: 5.2 s inste
 
 On a Mac with 16 GB, Metal runs `q8_0`, the default there, and `q4_k` with the text encoder streamed from the model file
 (`--offload` is on by itself there): a 1024x1024 picture takes about 1.5 minutes on an Apple M6. `bf16` and `f16` also
-stream the transformer's main layers from the file, and take about 2 minutes. On the CPU (`--device cpu`) `q8_0` is also
+stream the transformer's main layers from the file, and take about 2.5 minutes. On the CPU (`--device cpu`) `q8_0` is also
 the default, about 3.5 minutes for a 512x512 picture; a 512x512 `bf16` picture did not finish in an hour there. `f32` is
 not offered on the Mac.
 
