@@ -565,7 +565,7 @@ def write_kokoro_config(pack, destination, backend, filename, precision):
     options = None
     if backend == "cpu" and sys.platform == "linux":
         cpus = len(os.sched_getaffinity(0))
-        options = {"threads": min(8, cpus), "instances": min(4, cpus)}
+        options = {"threads": min(8, cpus), "instances": min(8, cpus)}
     # The hand-tuned GPU kernels compute several requests in one batch.
     limits = {"max_inflight": 16} if backend in ("cuda", "rocm") else None
     write_config(pack, destination, backend, name="kokoro", revision=KOKORO_REVISION, dtype=dtype, quant=quant,
