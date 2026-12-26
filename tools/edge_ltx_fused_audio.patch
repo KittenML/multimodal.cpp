@@ -1,0 +1,22 @@
+LTX audio input on the fused denoiser: the caller's audio stays clean and fixed, so its own timestep is 0 and the video's
+stays the step's sigma, as the ggml graph takes them.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1074,8 +1074,6 @@
+         reason = "this clip got stuck on it";
+     } else if (audio_length <= 0) {
+         reason = "no audio";
+-    } else if (frozen_audio_) {
+-        reason = "audio conditioning";
+     } else if (parallel::cfg_parallel_available(runtime_->parallel_context())) {
+         reason = "guidance split over two devices";
+     } else if (!connected(cond) || (!uncond.empty() && (!connected(uncond) || cond.shape()[1] != uncond.shape()[1]))) {
+@@ -1102,6 +1100,7 @@
+         request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
+         request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
+         request.positions = video_positions.empty() ? nullptr : video_positions.data();  // keyframes after the clip
++        request.frozen_audio = frozen_audio_;                                            // audio input
+         // Before BF16 weights are read again in every step, the parts that were to stay leave the card (below).
+         request.whole = parts_kept_ && ltx25_dit_weights(fused_dit_.get()) == GGML_TYPE_BF16;
+         // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.

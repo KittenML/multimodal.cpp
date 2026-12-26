@@ -110,6 +110,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         c.tc = q->context_tokens;
         c.passes = q->uncond ? 2 : 1;
         c.sigmas.assign(q->sigmas, q->sigmas + q->steps);
+        c.frozen_audio = q->frozen_audio;
         // positions are [start, end) in seconds and pixels; the first latent frame covers one video frame
         auto frame = [](int i) { return std::max(0.f, (float)(i * 8 - 7)); };
         c.v_pos.resize((size_t)c.tv * 6);

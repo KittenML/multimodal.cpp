@@ -1,0 +1,22 @@
+LTX audio input on the fused denoiser (ROCm builds, which keep the keyframe and two-pass refusals): the caller's audio
+stays clean and fixed, so its own timestep is 0 and the video's stays the step's sigma, as the ggml graph takes them.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1012,8 +1012,6 @@
+     const char* reason = nullptr;
+     if (audio_length <= 0) {
+         reason = "no audio";
+-    } else if (frozen_audio_) {
+-        reason = "audio conditioning";
+     } else if (!video_positions.empty()) {
+         reason = "keyframe conditioning";
+     } else if (two_pass) {
+@@ -1043,6 +1041,7 @@
+         request.cond = cond.data();
+         request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
+         request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
++        request.frozen_audio = frozen_audio_;                                            // audio input
+         // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
+         int status = !request.whole && ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
+         if (status == 2) {

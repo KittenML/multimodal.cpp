@@ -19,6 +19,7 @@ typedef struct {
                                  // all fit may use as much
     const float* positions;      // [tokens][time, height, width][start, end] in seconds and pixels, for a clip with
                                  // appended keyframe latents; null for the plain grid
+    int frozen_audio;            // 1: the sound is the caller's, clean and fixed (audio input): its timestep is 0
 } ltx25_request;
 // All return 0 on success, 1 on error (see ltx25_dit_message), 2 when this request is not supported or does not fit:
 // use another engine. 3 is like 2, WSL2 only: a program that computes holds the memory, so do not load all weights.

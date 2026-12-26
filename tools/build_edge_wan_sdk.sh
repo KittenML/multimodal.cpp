@@ -478,6 +478,13 @@ fi
 if grep -q ED_SAMPLER_EULER_A "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
     git -C "$source_dir" apply -C1 "$tools/edge_ltx_audio_two_pass.patch"
 fi
+# LTX audio input on the fused denoiser, in the builds that have it. Last: written against the rest.
+if grep -q ltx25_dit_begin "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
+    # ROCm keeps the keyframe and two-pass refusals around these lines, so it has its own file.
+    fused_audio=edge_ltx_fused_audio.patch
+    [[ $gpu != rocm ]] || fused_audio=edge_ltx_fused_audio_hip.patch
+    git -C "$source_dir" apply "$tools/$fused_audio"
+fi
 
 build="$source_dir/build"
 if [[ $gpu == ios ]]; then

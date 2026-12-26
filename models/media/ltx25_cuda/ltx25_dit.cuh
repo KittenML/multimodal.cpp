@@ -1006,6 +1006,7 @@ struct Clip {
     int passes = 2;  // conditional, or conditional and unconditional in one batch
     std::vector<float> v_pos, a_pos;
     std::vector<float> sigmas;  // sigma of every step
+    bool frozen_audio = false;  // the sound is clean conditioning: its own timestep is 0, the video's stays sigma
     std::vector<float> v_scale{1.f};
     std::vector<int> v_row;
     std::vector<uint8_t> v_mark;  // per-token timestep = sigma * v_scale[v_row[token]]; keyframe marker
@@ -1353,8 +1354,8 @@ class Dit {
             U.copy(d, s, n);
             return d;
         };
-        // timestep networks: [S][K] video timesteps, [S] shared sigma
-        std::vector<float> ev((size_t)S * K * 256), es((size_t)S * 256);
+        // timestep networks: [S][K] video timesteps, [S] shared sigma, [S] sigma of the sound
+        std::vector<float> ev((size_t)S * K * 256), es((size_t)S * 256), ea((size_t)S * 256);
         auto wave = [](float* e, float t) {
             for (int i = 0; i < 128; ++i) {
                 const float a = t * std::exp(-std::log(10000.f) * i / 128.f);
@@ -1364,23 +1365,26 @@ class Dit {
         };
         for (int s = 0; s < S; ++s) {
             wave(&es[(size_t)s * 256], r.sigmas[s] * 1000.f);
+            wave(&ea[(size_t)s * 256], r.frozen_audio ? 0.f : r.sigmas[s] * 1000.f);
             for (int k = 0; k < K; ++k) wave(&ev[((size_t)s * K + k) * 256], r.sigmas[s] * r.v_scale[k] * 1000.f);
         }
         struct Net {
             const char* n;
             int D, P;
-            bool own;
+            bool own, sound;
             size_t off, eoff;
         };
-        const int DV = kDV, DA = kDA;  // own: uses the video tokens' timesteps
-        Net nets[] = {{"adaln_single", DV, 9, true},
-                      {"audio_adaln_single", DA, 9, false},
-                      {"prompt_adaln_single", DV, 2, false},
-                      {"audio_prompt_adaln_single", DA, 2, false},
-                      {"av_ca_video_scale_shift_adaln_single", DV, 4, true},
-                      {"av_ca_audio_scale_shift_adaln_single", DA, 4, false},
-                      {"av_ca_a2v_gate_adaln_single", DV, 1, false},
-                      {"av_ca_v2a_gate_adaln_single", DA, 1, false}};
+        // own: uses the video tokens' timesteps. sound: the sigma of the sound, as the publisher's model gives each
+        // stream's scale and shift its own timestep and each cross-attention gate the other stream's.
+        const int DV = kDV, DA = kDA;
+        Net nets[] = {{"adaln_single", DV, 9, true, false},
+                      {"audio_adaln_single", DA, 9, false, true},
+                      {"prompt_adaln_single", DV, 2, false, false},
+                      {"audio_prompt_adaln_single", DA, 2, false, true},
+                      {"av_ca_video_scale_shift_adaln_single", DV, 4, true, false},
+                      {"av_ca_audio_scale_shift_adaln_single", DA, 4, false, true},
+                      {"av_ca_a2v_gate_adaln_single", DV, 1, false, true},
+                      {"av_ca_v2a_gate_adaln_single", DA, 1, false, false}};
         slot_n_ = 0;
         for (Net& n : nets) {
             const int k = n.own ? K : 1;
@@ -1394,16 +1398,18 @@ class Dit {
         table_ = P.get<float>(slot_n_ * S);
         slot_ = P.get<float>(slot_n_);
         std::vector<float> key = r.sigmas;
-        key.push_back(-1.f);
+        key.push_back(r.frozen_audio ? -2.f : -1.f);
         key.insert(key.end(), r.v_scale.begin(), r.v_scale.end());
         const auto known = tables_.find(key);
         if (known != tables_.end())
             U.copy(table_, known->second.data(), known->second.size() * 4);
         else {
             Pool T;
-            float *dv = (float*)T.raw(ev.size() * 4), *ds = (float*)T.raw(es.size() * 4);
+            float *dv = (float*)T.raw(ev.size() * 4), *ds = (float*)T.raw(es.size() * 4),
+                  *da = (float*)T.raw(ea.size() * 4);
             U.copy(dv, ev.data(), ev.size() * 4);
             U.copy(ds, es.data(), es.size() * 4);
+            U.copy(da, ea.data(), ea.size() * 4);
             LTX_CK(finish(st));
             for (Net& n : nets) {
                 Pool Q;
@@ -1419,7 +1425,7 @@ class Dit {
                 float *h = Q.get<float>((size_t)N * n.D), *e = Q.get<float>((size_t)N * n.D),
                       *a = Q.get<float>((size_t)N * n.D), *o = Q.get<float>((size_t)N * n.P * n.D);
                 LTX_CK(finish(st));
-                linear(w1, n.own ? dv : ds, h, n.D, 256, N);
+                linear(w1, n.own ? dv : n.sound ? da : ds, h, n.D, 256, N);
                 ltx_bias_silu<<<N, 128, 0, st>>>(h, b1, n.D, 1);
                 linear(w2, h, e, n.D, n.D, N);
                 ltx_bias_silu<<<N, 128, 0, st>>>(e, b2, n.D, 0);

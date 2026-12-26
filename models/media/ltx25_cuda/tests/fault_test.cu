@@ -168,11 +168,13 @@ int main(int argc, char** argv) {
         card_size = 0;
     }
     int whole = 1;  // the first clip fails on a card that cannot hold every block: most checks need that
+    int frozen = 0;
     size_t spike = 0;  // how far ltx25_dit_begin went below the free memory it left
     auto clip = [&](float shift, std::vector<float>& out) {
         std::vector<float> s = sigmas;
         s[1] += shift;  // another schedule
         ltx25_request q{W, H, F, A, T, S, 25.f, s.data(), c.data(), u.data(), nullptr, whole};
+        q.frozen_audio = frozen;
         std::atomic<bool> done{false};
         size_t low = free_bytes();
         std::thread watch([&] {
@@ -203,6 +205,15 @@ int main(int argc, char** argv) {
     printf("one pass against two equal ones: %.1e of the size\n", std::sqrt(off / size));
     expect(size > 0 && off <= 1e-6 * size, "one pass is different");
     u = uncond;
+    // Audio input: the sound is fixed, so its modulation takes timestep 0. Neither kind of clip may use the other's
+    // timestep tables.
+    std::vector<float> heard;
+    frozen = 1;
+    if (clip(0, heard)) return 2;
+    frozen = 0;
+    if (clip(0, got)) return 2;
+    expect(heard != got, "frozen audio changed nothing");
+    expect(got == want, "a clip after one with frozen audio is different");
     unsigned long long graph_memory = 0;
     cudaDeviceGetGraphMemAttribute(0, cudaGraphMemAttrReservedMemHigh, &graph_memory);
     ltx25_dit_release(e);
