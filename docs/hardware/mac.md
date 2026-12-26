@@ -38,6 +38,8 @@ These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, 
 
 † Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on Metal. FLUX.3 Klein, Qwen Image 2.1 and Z-Image Turbo use `q8_0` or `q4_k` on Metal, Wan2.2 defaults to `q4_k`, and LTX-2.5 runs only as `ltx-2.5:q4_k` on Metal.
 
+Chatterbox Turbo voice cloning also runs on the CPU.
+
 ## Benchmarks
 
 Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).
