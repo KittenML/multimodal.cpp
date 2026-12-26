@@ -12,7 +12,12 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv", "mpeg", "mpga"], "main": true}},
   "params": {
-    "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low"], "server": "control.latency"},
+    "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low", "asr_la0", "asr_la3", "asr_la6", "asr_la13"], "server": "control.latency"},
+    "chunk_length": {"type": "int", "min": 1, "max": 2048, "server": "control.chunk_length"},
+    "right_context": {"type": "int", "min": 0, "max": 2048, "server": "control.right_context"},
+    "fifo_length": {"type": "int", "min": 0, "max": 2048, "server": "control.fifo_length"},
+    "update_period": {"type": "int", "min": 1, "max": 2048, "server": "control.update_period"},
+    "cache_length": {"type": "int", "min": 16, "max": 2048, "server": "control.cache_length"},
     "attention": {"type": "enum", "values": ["flash", "exact"], "server": "control.attention"},
     "onset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.onset"},
     "offset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.offset"},
@@ -29,7 +34,7 @@
     "f32": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
-      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64", "linux-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"], "metal": ["darwin-arm64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f32.gguf"],
       "memory_gb": 0.89,
@@ -50,7 +55,7 @@
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64", "linux-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"], "metal": ["darwin-arm64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-bf16.gguf"],
       "memory_gb": 0.7,
@@ -71,7 +76,7 @@
     "f16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64", "linux-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"], "metal": ["darwin-arm64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f16.gguf"],
       "memory_gb": 0.7,
@@ -92,7 +97,7 @@
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "android-arm64", "linux-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"], "metal": ["darwin-arm64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf"],
       "memory_gb": 0.62,
