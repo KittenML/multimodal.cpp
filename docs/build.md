@@ -39,7 +39,7 @@ $env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/mu
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`kitten2`, `qwen-tts` and `video` have none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
+`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`qwen-tts` has none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
 
 To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
@@ -107,18 +107,18 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only) |
 | `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux, Windows and Android packages only) |
-| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64, and Windows CUDA |
+| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64 and Windows |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux packages on the CPU, and the iPhone framework with Metal) |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux and macOS packages on the CPU, and the iPhone framework with Metal) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
 Add `--only` to any desktop, Android or iPhone package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
-`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows CUDA. Its archive name ends in `-kitten`.
+`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows. Its archive name ends in `-kitten`.
 
 ## CUDA
 

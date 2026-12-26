@@ -48,16 +48,16 @@ jq -n --rawfile ref1 <(base64 < kite.png | tr -d '\n') \
 
 ### Transparency
 
-The Linux CPU image server writes PNGs with an alpha channel. Ask for a transparent background in the prompt.
+The generated PNGs have an alpha channel. For a transparent background, write the prompt in the form the publisher recommends: `This is an RGBA image with transparency. <your description>. The image has alpha channel and the background is transparent.` A shorter request, such as "a red kite on a transparent background", gives an opaque, pale background, here and in the publisher's own pipeline. Turbo takes the same prompt.
 
 ```sh
-multimodal run qwen-image-2.1 'A red kite on a transparent background' --size 128x128 --steps 4 --seed 42 -o transparent.png
+multimodal run qwen-image-2.1 'This is an RGBA image with transparency. A red paper kite. The image has alpha channel and the background is transparent.' --size 256x256 --seed 42 -o transparent.png
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen-image-2.1","prompt":"A red kite on a transparent background","size":"128x128","steps":4,"seed":42}' \
+  -d '{"model":"qwen-image-2.1","prompt":"This is an RGBA image with transparency. A red paper kite. The image has alpha channel and the background is transparent.","size":"256x256","seed":42}' \
   | jq -er .image_b64 | base64 -d > transparent.png
 ```
 
@@ -67,8 +67,8 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | 32 to 1024, multiples of 32. `auto` gives an edit the shape of its last reference | 512x512; an edit over HTTP: `auto` |
-| `output_resolution` | 32 to 1024, at least 256 for edits. Scales the references of an edit. Without a size, it also sets the size of the picture and must be a multiple of 32 | 1024 |
+| `size`, or `width` and `height` | 32 to 2752, multiples of 32 (to 1024 unless on an NVIDIA GPU under Linux x86-64, see below). `auto` gives an edit the shape of its last reference | 512x512; an edit over HTTP: `auto` |
+| `output_resolution` | 32 to 2048 (to 1024 elsewhere, as above), at least 256 for edits. Scales the references of an edit. Without a size, it also sets the size of the picture and must be a multiple of 32 | 1024 |
 | `steps` | 1 to 100 | 12 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
 | `negative_prompt` | text | none |
@@ -98,6 +98,19 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","sigmas":[1,0.9,0.75,0.5,0.25]}' \
   | jq -er .image_b64 | base64 -d > sigmas.png
 ```
+
+### Largest requests
+
+| Limit | NVIDIA GPU under Linux x86-64 | Everywhere else: AMD, Apple, CPU, Windows, Linux Arm, Android |
+| --- | --- | --- |
+| `width`, `height` | 2752 | 1024 |
+| `output_resolution` | 2048 | 1024 |
+| Prompt | 4096 tokens | 512 tokens for text to image, 4096 for an edit with its references; the template's tokens count |
+| References and picture together | ten references at 1024x1024 and a 2048x2048 picture | about three references at 1024x1024 and a 1024x1024 picture |
+
+The larger sizes have run only on NVIDIA GPUs under Linux x86-64. Elsewhere a request that does not fit in memory may get the server killed instead of returning an error, so it is refused with the limit that applies. A request body is at most 25 MiB, so ten references fit only when they average about 1.8 MB each; send larger sets as JPEG.
+
+Larger pictures and more references need more memory. In BF16 on an RTX 4090, a 2048x2048 or 2752x1536 Turbo picture takes about 24 seconds and 21 GB of GPU memory, and making a 2048x2048 picture from one 1024x1024 reference about 23 GB. On a 24 GB card, add `--offload auto` to `multimodal serve` or `multimodal run` for edits at `output_resolution` 2048, with four or more references at 1024, or for a 2752x2752 picture: a part of the transformer then stays in system memory. Ten references at 1024 need a 48 GB card with `--offload auto`.
 
 ## Precision and memory
 
