@@ -19,7 +19,7 @@ The Linux CUDA package includes CPU support. The installer downloads CUDA librar
 | sm_100 | B200 |
 | sm_120 | RTX 50 series |
 
-GPU support depends on the model. VieNeu V3 Turbo needs compute capability 8.0 or newer. For a single-GPU source build, see [Build from source](../build.md#cuda).
+GPU support depends on the model. VieNeu V3 Turbo needs compute capability 8.0 or newer on Linux and 8.9 or newer on Windows. For a single-GPU source build, see [Build from source](../build.md#cuda).
 
 ## Install
 

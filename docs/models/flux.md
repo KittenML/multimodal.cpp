@@ -89,7 +89,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ## Precision and memory
 
-Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
+Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same, or 7.8 GB and 5.2 GB on Radeon RX 7000 and 9000 cards with up to 24 GB. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
 
 ### More memory for faster new prompts
 
@@ -118,7 +118,21 @@ This is supported, but not the best choice for every server:
 - The flag applies to every model the server runs. Use it on a server that runs only FLUX.
 - While FLUX is busy, another model may not find enough GPU memory. While it is idle, loading another model may unload it; on an RTX 4090 the next image then took 8.8 s.
 
-`--offload auto` and a size such as `12GB` both keep the default, which copies the text encoder for every new prompt.
+On NVIDIA GPUs, `--offload auto` and a size such as `12GB` both keep the default, which copies the text encoder for every new prompt.
+
+### Less graphics memory on AMD
+
+On Radeon RX 7000 and 9000 cards with up to 24 GB, `--offload auto` or a size such as `12GB` also lets six of the denoiser's 28 joint blocks take turns in the memory of one. The images are the same. On an RX 9070 XT at 1024×1024:
+
+| | Default | `--offload auto` |
+| --- | --- | --- |
+| Peak GPU memory, BF16 | 11.9 GiB | **10.8 GiB** |
+| Peak GPU memory, Q8_0 | 7.3 GiB | **6.7 GiB** |
+| Peak system memory, BF16 | **6.8 GiB** | 8.2 GiB |
+| BF16, new prompt | 7.8 s | 7.8 s |
+| The same at 512×512 | **1.92 s** | 1.97 s |
+
+At 512×512 an RX 7900 XTX needs 2.54 s instead of 2.35 s. The blocks cross the PCIe link at every step, so a slow link costs more: at 3.5 GB/s that card takes 7.3 s, and 11.8 s instead of 11.0 s at 1024×1024.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 

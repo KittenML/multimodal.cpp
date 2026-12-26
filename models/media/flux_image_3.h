@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 struct ggml_backend;
 struct ggml_context;
@@ -102,6 +103,14 @@ void flux_image_3_float16_activations(ggml_context* context, ggml_tensor* output
 // weight to FP32 SGEMM. On NVIDIA, GGML accumulates and writes these in FP32. The pipeline keeps FP32 for the rest.
 void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output);
 
+// GPUs of compute capability 8.0 (A100, A30) and 9.0 (H100, H200) have no fused GeForce kernels, and run a matmul with a
+// quantized weight in GGML's quantized kernels, on 8-bit activations. Rebuilding the weight as BF16 on the GPU first and
+// multiplying on BF16 tensor cores is faster there.
+bool flux_image_3_wants_dense_matmuls(ggml_backend* backend);
+
+// Rewrites every such MUL_MAT under output that the backend can rebuild; call before building the real graph.
+void flux_image_3_dense_matmuls(ggml_context* context, ggml_tensor* output, ggml_backend* backend);
+
 // Matmuls over F16 weights and flash attention may add up products in F16 (fast_f16_sums.h).
 void flux_image_3_float16_sums(ggml_context* context, ggml_tensor* output);
 
@@ -111,7 +120,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
-                                 bool fused = false, bool bfloat_conditioning = false);
+                                 bool fused = false, bool bfloat_conditioning = false,
+                                 std::vector<ggml_tensor*>* joint_states = nullptr);  // the hidden state before the first joint block and after each
 
 // The fused denoiser for x86 CPUs, on the kernels of cpu_gemm.h (cpu_gemm_kernel() must not be none). Takes the unfused
 // weights; `rows` (I32) holds for every token of text, target and references, in this order, the number of its stream among

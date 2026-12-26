@@ -107,11 +107,6 @@ GAPS = {
     ("linux-arm64-cpu", "z-image-turbo", "q8_0"),
     ("linux-arm64-cpu", "z-image-turbo", "q4_k"),
 
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "f32"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "bf16"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "f16"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "q8_0"),
-    ("macos-arm64-metal", "chatterbox-turbo-clone", "q4_k"),
 
     ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
     ("macos-arm64-metal", "flux-2-klein-4b", "bf16"),
@@ -133,7 +128,6 @@ GAPS = {
 
     ("macos-arm64-metal", "kitten-tts-2-gguf", "ternary"),
 
-    ("macos-arm64-metal", "kyutai", "bf16"),
 
     ("macos-arm64-metal", "ltx-2.5-distilled", "bf16"),
     ("macos-arm64-metal", "ltx-2.5-distilled", "q8_0"),
@@ -182,16 +176,7 @@ GAPS = {
     ("macos-arm64-cpu", "ast-audioset", "bf16"),
     ("macos-arm64-cpu", "ast-audioset", "q8_0"),
 
-    ("macos-arm64-cpu", "chatterbox-turbo", "f32"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "bf16"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "f16"),
-    ("macos-arm64-cpu", "chatterbox-turbo", "q4_k"),
 
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("macos-arm64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
     ("macos-arm64-cpu", "cohere-transcribe-2.0", "bf16"),
     ("macos-arm64-cpu", "cohere-transcribe-2.0", "q8_0"),
@@ -221,7 +206,6 @@ GAPS = {
 
     ("macos-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("macos-arm64-cpu", "kyutai", "bf16"),
 
     ("macos-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("macos-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
@@ -275,11 +259,6 @@ GAPS = {
     ("windows-x64-cpu", "ast-audioset", "bf16"),
     ("windows-x64-cpu", "ast-audioset", "q8_0"),
 
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "f32"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "bf16"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "f16"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "q8_0"),
-    ("windows-x64-cpu", "chatterbox-turbo-clone", "q4_k"),
 
 
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
@@ -311,7 +290,6 @@ GAPS = {
     ("windows-x64-cpu", "nemotron-3.5-asr-streaming", "q8_0"),
 
 
-    ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
@@ -323,11 +301,6 @@ GAPS = {
     ("windows-x64-cuda", "ast-audioset", "bf16"),
     ("windows-x64-cuda", "ast-audioset", "q8_0"),
 
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "f32"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "bf16"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "f16"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "q8_0"),
-    ("windows-x64-cuda", "chatterbox-turbo-clone", "q4_k"),
 
 
     ("windows-x64-cuda", "moonshine-streaming-medium", "f32"),
@@ -356,7 +329,6 @@ GAPS = {
     ("windows-x64-cuda", "nemotron-3.5-asr-streaming", "q8_0"),
 
 
-    ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),

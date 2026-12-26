@@ -1094,8 +1094,9 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
   const std::string job_id = runner + "-" + std::to_string(Clock::now().time_since_epoch().count());
   std::vector<std::string> args{"--config", std::string(docs_token) + "/job/config.json", "--host", "127.0.0.1",
                                 "--port", std::to_string(device_port), "--allow-no-auth", "--lanes-json",
-                                "@MM_APP@/lanes.json", "--drain-timeout-s", "2", "--request-timeout-s", "3600",
-                                "--max-speech-body-mb", "9", "--max-body-mb", std::to_string(max_body_mb)};
+                                "@MM_APP@/lanes.json", "--drain-timeout-s", "2", "--request-timeout-s",
+                                std::to_string(request_timeout().count()), "--max-speech-body-mb", "9", "--max-body-mb",
+                                std::to_string(max_body_mb)};
   if (options.threads > 0) args.insert(args.end(), {"--threads", std::to_string(options.threads)});
   write_json(scratch / "job.json", {{"job_id", job_id}, {"runners", json::array({{{"runner", runner}, {"args", args},
                                                                                      {"env", env}}})}});
