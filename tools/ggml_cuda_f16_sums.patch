@@ -530,7 +530,7 @@ index fbac41f..89968ad 100644
 +
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
-+    if (strcmp(name, "ggml_backend_dev_block_functions") == 0) {
++    if (strcmp(name, "ggml_backend_dev_packed_block_functions") == 0) {
 +        return (void *)ggml_backend_cuda_dev_block_functions;
 +    }
 +    if (strcmp(name, "ggml_backend_dev_fast_f16_sums") == 0) {
@@ -544,7 +544,7 @@ new file mode 100644
 index 0000000..b2c5ff4
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,1386 @@
+@@ -0,0 +1,1472 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "fattn-h.cuh"
@@ -767,6 +767,15 @@ index 0000000..b2c5ff4
 +    }
 +}
 +
++// BF16 weights in 13 of their 16 bits. A product works with their value as F16. Eight times that value, below 2^16, is an F16
++// number whose last three bits are zero, also where the value itself is too small for a normal F16 number. So 32 values take 13
++// words instead of 16: each of the words has two values, and in place of the zeros three bits of two others. Four steps have
++// 416 bytes: 24 words of the first (12 for 32 values), the last word of every 32 values (the first 32 of the four steps, then the
++// others), and 24 words of each other step. models/media/packed_weights.h packs them.
++#define MMH_PACKED_STEPS  4
++#define MMH_PACKED_VALUES (MMH_PACKED_STEPS*MMH_TILE_K)
++#define MMH_PACKED_BYTES  416
++
 +// The src0 row in row `row` of the tile of the block that starts at row0. For a pair, 32 rows of src0 are followed by the
 +// matching 32 of the other weights, so that one thread has both factors of a result.
 +template <mmh_output OUTPUT, typename T>
@@ -777,15 +786,63 @@ index 0000000..b2c5ff4
 +    return src0 + size_t(min(row0 + row, ne01 - 1))*ne00;
 +}
 +
++// Step k of a block's packed rows to shared memory. Every warp copies its 16 rows to where it unpacks them, six pieces of 16
++// bytes each and in the first of four steps the last words too. The memory delivers 32 bytes at a time: they stay together in
++// two neighbouring lanes and in shared memory, and a row stays in one instruction. Tearing them apart cost a quarter of the speed.
++template <int ROWS0, mmh_output OUTPUT>
++static __device__ __forceinline__ void mmh_packed_fetch(char * tile, const uint8_t * src0, const uint8_t * other, const int row0, const int stride, const int ne01, const int k) {
++    static_assert(MMH_THREADS(ROWS0) == 2*ROWS0 && MMH_TILE_K == 64, "32 values for every thread");
++    const int step   = k % MMH_PACKED_STEPS;
++    const int pieces = step ? 6 : 8;
++#pragma unroll
++    for (int n = 0; n < 4; ++n) {
++        const int row = threadIdx.x/32*16 + n*4 + threadIdx.x % 32/8, piece = threadIdx.x % 8;
++        if (piece < pieces) {
++            f16s_copy(tile + row*MMH_TILE_K*2 + ((piece ^ (row & 7)) << 4),
++                mmh_row0<OUTPUT>(src0, other, row0, row, stride, ne01) + k/MMH_PACKED_STEPS*MMH_PACKED_BYTES + (step ? 32 + 96*step : 0) + 16*piece);
++        }
++    }
++}
++
++// The copies of this warp have arrived. last: the last words of this thread's 32 values, for this step and the next ones.
++template <int ROWS0>
++static __device__ __forceinline__ void mmh_unpack(char * tile, const int k, uint4 & last) {
++    const int row = threadIdx.x/2, half = threadIdx.x % 2;
++    tile += row*MMH_TILE_K*2;
++    uint32_t v[16];
++#pragma unroll
++    for (int n = 0; n < 3; ++n) {
++        const uint4 w = *(const uint4 *) (tile + (((3*half + n) ^ (row & 7)) << 4));
++        v[4*n] = w.x, v[4*n + 1] = w.y, v[4*n + 2] = w.z, v[4*n + 3] = w.w;
++    }
++    last  = k % MMH_PACKED_STEPS ? make_uint4(last.y, last.z, last.w, 0) : *(const uint4 *) (tile + (((6 + half) ^ (row & 7)) << 4));
++    v[12] = last.x;
++    __syncwarp(); // the other thread of the row has its words too
++#pragma unroll
++    for (int n = 0; n < 3; ++n) {
++        const uint32_t * w = v + 4*n;
++        v[13 + n] = (w[0] << 3 & 0x00380038) | (w[1] << 6 & 0x01C001C0) | (w[2] << 9 & 0x0E000E00) | (w[3] << 12 & 0x70007000) | (v[12] << (15 - n) & 0x80008000);
++    }
++#pragma unroll
++    for (int n = 0; n < 16; ++n) {
++        const uint32_t bits = n < 13 ? v[n] & 0xFFF8FFF8 : v[n];
++        asm("mul.f16x2 %0, %1, %2;" : "=r"(v[n]) : "r"(bits), "r"(0x30003000)); // times 1/8, which keeps numbers below 2^-14
++    }
++#pragma unroll
++    for (int n = 0; n < 4; ++n) {
++        *(uint4 *) (tile + (((4*half + n) ^ (row & 7)) << 4)) = make_uint4(v[4*n], v[4*n + 1], v[4*n + 2], v[4*n + 3]);
++    }
++}
++
 +// Step k of the block's rows to shared memory. A row has eight pieces of 16 bytes; they are swapped around by the row's
 +// number, so that the eight rows of a matrix lie in different memory banks.
-+template <int ROWS0, mmh_output OUTPUT, typename T>
++template <int ROWS0, mmh_output OUTPUT, bool PACKED, typename T>
 +static __device__ __forceinline__ void mmh_fetch(char * tile, const T * src0, const T * other, const T * src1, const int row0, const int row1,
 +        const int ne00, const int ne01, const int ne11, const int k, const mmh_window & window) {
 +    constexpr int pieces = (ROWS0 + MMH_ROWS1)*8;
 +    constexpr int values = 16/sizeof(T);
 +#pragma unroll
-+    for (int i = threadIdx.x; i < pieces; i += MMH_THREADS(ROWS0)) {
++    for (int i = threadIdx.x + (PACKED ? ROWS0*8 : 0); i < pieces; i += MMH_THREADS(ROWS0)) {
 +        const int row   = i / 8;
 +        const int piece = i % 8;
 +        const T * src;
@@ -805,7 +862,8 @@ index 0000000..b2c5ff4
 +}
 +
 +// T: ggml_half, with a scale for every src1 row, or int8_t, with one for every MMH_SCALE values of a src1 row: scale[part][row].
-+template <typename T, int ROWS0, mmh_output OUTPUT>
++// PACKED: src0 has 13 bits for every value; a step's rows are unpacked in their place at the end of the step before.
++template <typename T, int ROWS0, mmh_output OUTPUT, bool PACKED>
 +static __global__ __launch_bounds__(MMH_THREADS(ROWS0), 1) void mmh(const mmh_weights weights,
 +        const T * __restrict__ src1, const float * __restrict__ scale, void * dst, const float * residual, const mmh_gate gate, const int ne00, const int ne01, const int ne11, const int first,
 +        const mmh_window window) {
@@ -827,6 +885,8 @@ index 0000000..b2c5ff4
 +    const int warp0 = warp / (MMH_ROWS1/MMH_WARP1) * WARP0;
 +    const int warp1 = warp % (MMH_ROWS1/MMH_WARP1) * MMH_WARP1;
 +    const int steps = ne00/STEP;
++    const int packed_stride = ne00/MMH_PACKED_VALUES*MMH_PACKED_BYTES;
++    uint4     last = {};
 +
 +    uint32_t part[NI][NJ][NP];
 +    float    sum [NI][NJ][4];
@@ -842,13 +902,24 @@ index 0000000..b2c5ff4
 +        }
 +    }
 +
-+    mmh_fetch<ROWS0, OUTPUT>(tiles, src0, other, src1, row0, row1, ne00, ne01, ne11, 0, window);
++    if constexpr (PACKED) {
++        mmh_packed_fetch<ROWS0, OUTPUT>(tiles, (const uint8_t *) weights.data, (const uint8_t *) weights.other, row0, packed_stride, ne01, 0);
++    }
++    mmh_fetch<ROWS0, OUTPUT, PACKED>(tiles, src0, other, src1, row0, row1, ne00, ne01, ne11, 0, window);
++    if constexpr (PACKED) {
++        f16s_wait(0);
++        __syncwarp();
++        mmh_unpack<ROWS0>(tiles, 0, last);
++    }
 +    for (int k = 0; k < steps; ++k) {
 +        f16s_wait(0);
 +        __syncthreads();
 +        // no thread reads the tile of step k - 1 any more: it takes step k + 1 while step k is computed
 +        if (k + 1 < steps) {
-+            mmh_fetch<ROWS0, OUTPUT>(tiles + (~k & 1)*MMH_STEP_BYTES(ROWS0), src0, other, src1, row0, row1, ne00, ne01, ne11, k + 1, window);
++            if constexpr (PACKED) {
++                mmh_packed_fetch<ROWS0, OUTPUT>(tiles + (~k & 1)*MMH_STEP_BYTES(ROWS0), (const uint8_t *) weights.data, (const uint8_t *) weights.other, row0, packed_stride, ne01, k + 1);
++            }
++            mmh_fetch<ROWS0, OUTPUT, PACKED>(tiles + (~k & 1)*MMH_STEP_BYTES(ROWS0), src0, other, src1, row0, row1, ne00, ne01, ne11, k + 1, window);
 +        }
 +
 +        const char * tile0 = tiles + (k & 1)*MMH_STEP_BYTES(ROWS0);
@@ -878,6 +949,13 @@ index 0000000..b2c5ff4
 +                        f16s_mma(part[i][j], a[i], b[j/2][j%2*2], b[j/2][j%2*2 + 1]);
 +                    }
 +                }
++            }
++        }
++        if constexpr (PACKED) {
++            if (k + 1 < steps) {
++                f16s_wait(0);
++                __syncwarp();
++                mmh_unpack<ROWS0>(tiles + (~k & 1)*MMH_STEP_BYTES(ROWS0), k + 1, last);
 +            }
 +        }
 +        if ((k + 1) % SUM == 0 || k + 1 == steps) {
@@ -1050,7 +1128,7 @@ index 0000000..b2c5ff4
 +    }
 +}
 +
-+template <mmh_output OUTPUT, typename T>
++template <mmh_output OUTPUT, typename T, bool PACKED = false>
 +static void mmh_launch(ggml_backend_cuda_context & ctx, const mmh_weights & weights, const T * src1, const float * scale, void * dst,
 +        const float * residual, const mmh_gate & gate, const int ne00, const int ne01, const int ne11, const mmh_window & window = {}) {
 +    const int all  = OUTPUT == MMH_PAIR ? 2*ne01 : ne01; // rows of weights
@@ -1063,7 +1141,7 @@ index 0000000..b2c5ff4
 +    };
 +    if constexpr (std::is_same_v<T, int8_t>) {
 +        // int8 sums take a register each: with more rows of weights the threads run out of them
-+        run(mmh<T, 128, OUTPUT>, 128, (all + 127)/128, 0);
++        run(mmh<T, 128, OUTPUT, PACKED>, 128, (all + 127)/128, 0);
 +    } else {
 +        int processors = 0;
 +        CUDA_CHECK(cudaDeviceGetAttribute(&processors, cudaDevAttrMultiProcessorCount, ctx.device));
@@ -1079,17 +1157,17 @@ index 0000000..b2c5ff4
 +        };
 +        const int plan = std::min_element(cost, cost + 3) - cost;
 +        if (OUTPUT == MMH_PICTURE && all % 192 && all % 144 == 0) {
-+            run(mmh<T, 144, OUTPUT>, 144, all/144, 0);
++            run(mmh<T, 144, OUTPUT, false>, 144, all/144, 0);
 +        } else if (plan == 1) {
-+            run(mmh<T, 128, OUTPUT>, 128, (all + 127)/128, 0);
++            run(mmh<T, 128, OUTPUT, PACKED>, 128, (all + 127)/128, 0);
 +        } else if (plan == 0) {
-+            run(mmh<T, 192, OUTPUT>, 192, (all + 191)/192, 0);
++            run(mmh<T, 192, OUTPUT, PACKED>, 192, (all + 191)/192, 0);
 +        } else {
-+            run(mmh<T, 192, OUTPUT>, 192, all/192, 0);
++            run(mmh<T, 192, OUTPUT, PACKED>, 192, all/192, 0);
 +            if (rest > 64) {
-+                run(mmh<T, 128, OUTPUT>, 128, 1, all - rest);
++                run(mmh<T, 128, OUTPUT, PACKED>, 128, 1, all - rest);
 +            } else {
-+                run(mmh<T, 64, OUTPUT>, 64, 1, all - rest);
++                run(mmh<T, 64, OUTPUT, PACKED>, 64, 1, all - rest);
 +            }
 +        }
 +    }
@@ -1794,6 +1872,9 @@ index 0000000..b2c5ff4
 +    const int tokens = b.hidden->ne[1];
 +    char * const scratch = (char *) b.scratch->data;
 +
++    // values in a row of a matrix, which has 13 bits for each when its type is I8
++    static size_t row_values(const ggml_tensor * matrix) { return matrix->type == GGML_TYPE_I8 ? matrix->ne[0]/MMH_PACKED_BYTES*MMH_PACKED_VALUES : matrix->ne[0]; }
++
 +    // rows of values, then their scales
 +    template <typename T> static size_t rows_bytes(const size_t values, const size_t rows) {
 +        return GGML_PAD(values*rows*sizeof(T), 128) + GGML_PAD((sizeof(T) == 1 ? (values + MMH_SCALE - 1)/MMH_SCALE : 1)*rows*sizeof(float), 128);
@@ -1814,12 +1895,14 @@ index 0000000..b2c5ff4
 +    }
 +    // weight times the rows in scratch; a pair is the product of the second half of its rows, through SiLU, and the first
 +    template <mmh_output OUTPUT, typename T> void product(const ggml_tensor * weight, void * dst, const int gate = 0) const {
-+        const size_t  values = weight->ne[0], rows = OUTPUT == MMH_PAIR ? weight->ne[1]/2 : weight->ne[1];
-+        const T     * data   = (const T *) weight->data;
-+        const float * scale  = (const float *) (data + values*weight->ne[1]);
-+        const mmh_weights weights = OUTPUT == MMH_PAIR ? mmh_weights{data + values*rows, data, scale + rows, scale} : mmh_weights{data, nullptr, scale, nullptr};
-+        mmh_launch<OUTPUT>(ctx, weights, (const T *) scratch, rows_scale<T>(scratch, values, tokens), dst, (const float *) dst,
-+            {(const float *) b.modulation->data + gate*b.hidden->ne[0], (const int32_t *) b.index->data, size_t(6*b.hidden->ne[0])}, values, rows, tokens);
++        const size_t  values = row_values(weight), rows = OUTPUT == MMH_PAIR ? weight->ne[1]/2 : weight->ne[1];
++        const bool    packed = weight->type == GGML_TYPE_I8;
++        const char  * data   = (const char *) weight->data, * second = data + rows*(packed ? size_t(weight->ne[0]) : values*sizeof(T));
++        const float * scale  = std::is_same_v<T, int8_t> ? (const float *) (data + values*weight->ne[1]) : nullptr; // of int8 rows
++        const mmh_weights weights = OUTPUT == MMH_PAIR ? mmh_weights{second, data, scale ? scale + rows : nullptr, scale} : mmh_weights{data, nullptr, scale, nullptr};
++        const auto launch = packed ? mmh_launch<OUTPUT, T, std::is_same_v<T, ggml_half>> : mmh_launch<OUTPUT, T, false>;
++        launch(ctx, weights, (const T *) scratch, rows_scale<T>(scratch, values, tokens), dst, (const float *) dst,
++            {(const float *) b.modulation->data + gate*b.hidden->ne[0], (const int32_t *) b.index->data, size_t(6*b.hidden->ne[0])}, values, rows, tokens, {});
 +    }
 +    template <typename D> void heads(const void * src, const ggml_tensor * weight, D * dst) const {
 +        const int count = b.query->ne[1]/128, rows = count*tokens;
@@ -1828,7 +1911,7 @@ index 0000000..b2c5ff4
 +    }
 +
 +    template <typename T> void run() const {
-+        const size_t width = b.query->ne[1], inner = b.down->ne[0];
++        const size_t width = b.query->ne[1], inner = row_values(b.down);
 +        char  * rest = scratch + rows_bytes<T>(std::max({size_t(b.hidden->ne[0]), width, inner}), tokens);
 +        float * query = (float *) rest, * attended = query + width*tokens;
 +        ggml_half * key = (ggml_half *) (attended + width*tokens), * value = key + width*tokens;
@@ -1867,8 +1950,8 @@ index 0000000..b2c5ff4
 +        ggml_cuda_flash_attn_ext_h(ctx, &result);
 +    }
 +    static size_t bytes(const ggml_cuda_block & b, const size_t tokens) {
-+        const size_t width = b.query->ne[1], inner = b.down->ne[0];
-+        return rows_bytes<ggml_half>(std::max({size_t(b.query->ne[0]), width, inner}), tokens) + std::max(12*width, 4*inner)*tokens;
++        const size_t width = b.query->ne[1], inner = row_values(b.down);
++        return rows_bytes<ggml_half>(std::max({row_values(b.query), width, inner}), tokens) + std::max(12*width, 4*inner)*tokens;
 +    }
 +};
 +
@@ -1878,10 +1961,11 @@ index 0000000..b2c5ff4
 +    ggml_backend_cuda_context & ctx = *(ggml_backend_cuda_context *) backend->context;
 +    ggml_cuda_set_device(ctx.device);
 +    const ggml_tensor * query = block->query;
-+    GGML_ASSERT(query->type == GGML_TYPE_Q8_0 || query->type == GGML_TYPE_BF16 || query->type == GGML_TYPE_F16);
++    const bool packed = query->type == GGML_TYPE_I8;
++    GGML_ASSERT(query->type == GGML_TYPE_Q8_0 || query->type == GGML_TYPE_BF16 || query->type == GGML_TYPE_F16 || packed);
 +    GGML_ASSERT(query->ne[1] % 128 == 0 && ggml_are_same_shape(query, block->key) && ggml_are_same_shape(query, block->value));
 +    for (const ggml_tensor * matrix : {query, block->key, block->value, block->output, block->up, block->down}) {
-+        GGML_ASSERT(matrix->type == query->type && matrix->ne[0] % 256 == 0 && matrix->ne[0] <= MMH_ROW_PASSES*2048);
++        GGML_ASSERT(matrix->type == query->type && matrix->ne[0] % (packed ? MMH_PACKED_BYTES : 256) == 0 && mmh_block::row_values(matrix) <= MMH_ROW_PASSES*2048);
 +    }
 +    GGML_ASSERT(ggml_nbytes(block->scratch) >= mmh_block::bytes(*block, block->hidden->ne[1]));
 +    const mmh_block run{ctx, *block};
@@ -1923,9 +2007,11 @@ index 0000000..b2c5ff4
 +
 +const ggml_cuda_block_functions * ggml_cuda_get_block_functions(const int cc) {
 +#ifndef GGML_USE_HIP
-+    static const ggml_cuda_block_functions functions = {mmh_block_scratch, mmh_block_weights, mmh_block_run};
++    // Packed weights against BF16, RTX 3090 and 4090: 2 to 6 % faster at every size. RTX 5090 and PRO 4000 Blackwell: up to 13 % slower.
++    static const ggml_cuda_block_functions functions = {mmh_block_scratch, mmh_block_weights, mmh_block_run, false};
++    static const ggml_cuda_block_functions packed_fast = {mmh_block_scratch, mmh_block_weights, mmh_block_run, true};
 +    if (ggml_cuda_device_has_fast_f16_sums(cc)) {
-+        return &functions;
++        return cc < GGML_CUDA_CC_BLACKWELL ? &packed_fast : &functions;
 +    }
 +#endif // GGML_USE_HIP
 +    GGML_UNUSED(cc);
@@ -1936,7 +2022,7 @@ new file mode 100644
 index 0000000..fa0f178
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cuh
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -1953,7 +2039,8 @@ index 0000000..fa0f178
 +int ggml_cuda_try_fuse_mmh(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
 +
 +// A block of a diffusion transformer: hidden += gate*attention(norm(hidden)), then the same with a SwiGLU feed forward.
-+// Weights are BF16 or Q8_0 tensors after weights(), or F16; norms are F32 or BF16, everything else is F32.
++// Weights are BF16 or Q8_0 tensors after weights(), F16, or BF16 packed into 13 bits a value: I8 tensors with 416 bytes for every
++// 256 values of a row (see MMH_PACKED_VALUES). Norms are F32 or BF16, everything else is F32.
 +// The program that calls it through ggml_backend_reg_get_proc_address has the same declaration.
 +struct ggml_cuda_block {
 +    const ggml_tensor * attention_norm, * query, * key, * value, * query_norm, * key_norm, * output;
@@ -1969,6 +2056,7 @@ index 0000000..fa0f178
 +    size_t (*scratch)(const ggml_cuda_block * block, size_t tokens);
 +    void   (*weights)(ggml_backend_t backend, const ggml_tensor * matrix, const ggml_tensor * scratch);
 +    void   (*run)(ggml_backend_t backend, const ggml_cuda_block * block);
++    bool   packed_fast; // run() is no slower with packed weights on this GPU
 +};
 +// nullptr for a GPU without fast F16 sums
 +const ggml_cuda_block_functions * ggml_cuda_get_block_functions(int cc);

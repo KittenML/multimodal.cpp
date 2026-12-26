@@ -123,6 +123,12 @@ def main(executable, published_catalog=None, backend="cpu"):
             MULTIMODAL_CATALOG_DIR=str(catalog),
         )
         check_errors(executable, env, cases)
+        # A bad time limit stops a command before it loads anything.
+        refused = (1, "MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to 604800",
+                   "unset it for the default of four hours")
+        for value in ("0", "4h", "604801"):
+            check_errors(executable, {**env, "MULTIMODAL_REQUEST_TIMEOUT": value},
+                         [(["run", "kokoro", "Hello"], *refused), (["serve"], *refused)])
         if published_catalog:
             (path / "blank.txt").write_text(" \t\n", encoding="utf-8")
             (path / "latin1.txt").write_bytes(b"caf\xe9 is open\n")
@@ -156,6 +162,29 @@ def main(executable, published_catalog=None, backend="cpu"):
                  f"install the {unsupported} package or use --device cpu"),
                 (["run", "kokoro:q8_0", "Hello", "--device", "cpu"], 2, "kokoro:q8_0 is not available on CPU",
                  "available here: f32 (default), bf16, f16, f32-multilingual, q4_k"),
+            ])
+            # Lists of recordings, in Kaldi's and NeMo's forms: a bad line stops the run before any model is fetched.
+            (path / "bad.scp").write_text("onlyname\n", encoding="utf-8")
+            (path / "bad.jsonl").write_text('\n{"offset": 1}\n', encoding="utf-8")
+            (path / "late.json").write_text('{"audio_filepath": "a.wav", "offset": -1}\n', encoding="utf-8")
+            (path / "empty.jsonl").write_text("\n", encoding="utf-8")
+            (path / "gone.scp").write_text("talk gone.wav\n", encoding="utf-8")
+            (path / "upper.SCP").write_text("onlyname\n", encoding="utf-8")
+            (path / "dots.jsonl").write_text('{"audio_filepath": "a.wav", "uniq_id": ".."}\n', encoding="utf-8")
+            (path / "zerobyte.jsonl").write_text('{"audio_filepath": "a\\u0000.wav"}\n', encoding="utf-8")
+            scp = "write a name and a file a line, such as: talk talk.wav"
+            manifest = 'write one JSON object a line, such as {"audio_filepath": "talk.wav"}'
+            check_errors(executable, env, [
+                (["run", "parakeet", "bad.scp"], 1, "no file on line 1 of 'bad.scp'", scp),
+                (["run", "parakeet", "bad.jsonl"], 1, "no audio_filepath on line 2 of 'bad.jsonl'", manifest),
+                (["run", "parakeet", "late.json"], 1, "offset is not a number of seconds on line 1 of 'late.json'",
+                 manifest),
+                (["run", "parakeet", "empty.jsonl"], 1, "'empty.jsonl' lists no recordings", "give one recording a line"),
+                (["run", "parakeet", "gone.scp"], 1, "cannot read input file 'gone.wav'",
+                 "provide an existing audio file"),
+                (["run", "parakeet", "upper.SCP"], 1, "no file on line 1 of 'upper.SCP'", scp),
+                (["run", "parakeet", "dots.jsonl"], 1, "a name of dots only on line 1 of 'dots.jsonl'", manifest),
+                (["run", "parakeet", "zerobyte.jsonl"], 1, "a file name with a NUL character on line 1 of 'zerobyte.jsonl'", manifest),
             ])
             assert not (path / "models").exists(), "invalid input touched the model cache"
             # "-", /dev/stdin and a pipe with no text read standard input: blank input is refused, and text gets as far

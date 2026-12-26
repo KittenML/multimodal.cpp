@@ -32,7 +32,7 @@
     "f32": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64", "darwin-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 4.0,
@@ -84,20 +84,13 @@
               "render_workers": 1
             }
           }
-        },
-        "$cpu_platform": {
-          "darwin-arm64": {
-            "plugin": null,
-            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf", "slots": 8},
-            "max_inflight": 8
-          }
         }
       }
     },
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64", "darwin-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
@@ -133,20 +126,13 @@
               "render_workers": 1
             }
           }
-        },
-        "$cpu_platform": {
-          "darwin-arm64": {
-            "plugin": null,
-            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf", "slots": 8},
-            "max_inflight": 8
-          }
         }
       }
     },
     "f16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64", "darwin-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
@@ -182,13 +168,6 @@
               "max_slots": 8,
               "render_workers": 1
             }
-          }
-        },
-        "$cpu_platform": {
-          "darwin-arm64": {
-            "plugin": null,
-            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf", "slots": 8},
-            "max_inflight": 8
           }
         }
       }
@@ -247,7 +226,7 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64", "ios-arm64", "darwin-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
@@ -282,13 +261,6 @@
               "max_slots": 8,
               "render_workers": 1
             }
-          }
-        },
-        "$cpu_platform": {
-          "darwin-arm64": {
-            "plugin": null,
-            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf", "slots": 8},
-            "max_inflight": 8
           }
         }
       }

@@ -23,6 +23,7 @@ usage: export_mithi_decoder.py --assets assets/mithi --out path/to/native
 import argparse
 import io
 import json
+import locale
 import math
 import os
 import struct
@@ -245,6 +246,8 @@ def export_weights(dec, w):
 
 
 def main():
+    if sys.platform == "win32":
+        locale.setlocale(locale.LC_CTYPE, ".UTF8")  # sentencepiece opens narrow paths, as under C:\\Users\\jörg
     ap = argparse.ArgumentParser()
     ap.add_argument("--assets", required=True)
     ap.add_argument("--out", required=True)

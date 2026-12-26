@@ -1,0 +1,52 @@
+# ggml turns llamafile's tiled matmul off in every Arm build with SVE or i8mm, for all weight types (upstream
+# llama.cpp still does, 25 Dec 2026). Float weights then run one dot product per output. The CPU library that is
+# picked on a Neoverse V2 or V1 (Axion, Graviton, Grace) has SVE, so Whisper's encoder took 1.7 times as long there.
+# Keep the tiled kernel for float weights with F32 activations; quantized weights and F16 x F16 run as before.
+# Whisper large-v3-turbo f16, 4.5 s clip, 8 threads, c4a-standard-8: 15.1 s -> 8.7 s.
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -43,12 +43,22 @@
+ #include <omp.h>
+ #endif
+ 
+-#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
+-#undef GGML_USE_LLAMAFILE
+-#endif
+-
+ #ifdef GGML_USE_LLAMAFILE
+ #include "llamafile/sgemm.h"
++
++// llamafile has no SVE or MMLA kernels, so SVE and i8mm builds keep ggml's own for quantized weights. Float weights
++// with F32 activations stay on the tiled kernel, like every other Arm build: without it each output is one dot product
++// that reads its whole weight row again, and Whisper on a Neoverse V2 takes 1.7 times as long.
++// F16 x F16 stays as it was, because the tiled kernel adds it up in FP16.
++static inline bool ggml_llamafile_serves(const struct ggml_tensor * src0, const struct ggml_tensor * src1) {
++#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
++    return !ggml_is_quantized(src0->type) && src1->type == GGML_TYPE_F32;
++#else
++    (void) src0;
++    (void) src1;
++    return true;
++#endif
++}
+ #endif
+ 
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+@@ -1395,7 +1405,7 @@
+ 
+     const bool src1_cont = ggml_is_contiguous(src1);
+ 
+-    if (!params->use_ref && src1_cont) {
++    if (!params->use_ref && src1_cont && ggml_llamafile_serves(src0, src1)) {
+         for (int64_t i13 = 0; i13 < ne13; i13++)
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+@@ -1473,7 +1483,7 @@
+     ggml_barrier(params->threadpool);
+ 
+ #if GGML_USE_LLAMAFILE
+-    if (!params->use_ref && src1->type != vec_dot_type) {
++    if (!params->use_ref && src1->type != vec_dot_type && ggml_llamafile_serves(src0, src1)) {
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
