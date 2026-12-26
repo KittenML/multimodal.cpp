@@ -3,6 +3,7 @@
 // some text rows of real requests.
 #include "gpu_block.h"
 #include "minimax_h3_image.h"
+#include "packed_weights.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -11,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <random>
 #include <string>
 #include <vector>
@@ -20,7 +23,7 @@ namespace {
 constexpr int64_t kHidden = 5376, kHeads = 56, kHeadWidth = 128, kGated = 14336, kTokens = 165, kRows = 1021;
 
 std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const vc::media::GpuBlockFunctions* kernels = nullptr,
-                       ggml_type norm = GGML_TYPE_F32, bool broken = false) {
+                       ggml_type norm = GGML_TYPE_F32, bool broken = false, bool packed = false) {
   ggml_context* ctx = ggml_init({size_t(8) << 20, nullptr, true});
   std::mt19937 rng(7);
   std::normal_distribution<float> normal(0.f, 1.f);
@@ -29,9 +32,22 @@ std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const
   const auto matrix = [&](int64_t inputs, int64_t outputs, float mean) {
     std::vector<float> values(inputs * kRows);
     for (auto& value : values) value = mean + 0.02f * normal(rng);
+    if (type == GGML_TYPE_BF16)  // sizes from below the smallest FP16 number to eight, of which few FP16 bits are left at the lower end
+      for (size_t i = 0; i < values.size(); i += 61) values[i] = std::ldexp(values[i], int(i / 61 % 40) - 28);
     std::vector<char> rows(ggml_row_size(type, inputs) * kRows);
     ggml_quantize_chunk(type, values.data(), rows.data(), 0, kRows, inputs, nullptr);
-    auto* tensor = ggml_new_tensor_2d(ctx, type, inputs, outputs);
+    if (packed) {
+      const auto* from = reinterpret_cast<const uint16_t*>(rows.data());
+      std::vector<char> small(rows.size() / (2 * vc::media::kPackedValues) * vc::media::kPackedBytes);
+      auto* to = reinterpret_cast<uint8_t*>(small.data());
+      for (size_t group = 0; group < rows.size() / (2 * vc::media::kPackedValues); ++group)
+        if (!vc::media::pack_bf16(std::span<const uint16_t, vc::media::kPackedValues>(from + group * vc::media::kPackedValues, vc::media::kPackedValues),
+                                  std::span<uint8_t, vc::media::kPackedBytes>(to + group * vc::media::kPackedBytes, vc::media::kPackedBytes)))
+          std::puts("FAIL a weight cannot be packed"), std::exit(1);
+      rows = std::move(small);
+    }
+    auto* tensor = packed ? ggml_new_tensor_2d(ctx, GGML_TYPE_I8, inputs / vc::media::kPackedValues * vc::media::kPackedBytes, outputs)
+                          : ggml_new_tensor_2d(ctx, type, inputs, outputs);
     std::vector<char> bytes(ggml_nbytes(tensor));
     for (size_t at = 0; at < bytes.size(); at += rows.size())
       std::copy_n(rows.data(), std::min(rows.size(), bytes.size() - at), bytes.data() + at);
@@ -91,9 +107,9 @@ std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const
                             weights.attention_output, weights.feed_forward_norm, weights.feed_forward_input, weights.feed_forward_output,
                             hidden, modulation, rows, cosine, sine, nullptr, 1e-5f};
   if (kernels) block.scratch = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, std::max(kernels->scratch(&block, kTokens), size_t(1) << 20));
-  auto* output = vc::media::minimax_h3_image_block(ctx, hidden, modulation, rows, cosine, sine, weights, false, fused);
+  auto* output = kernels ? nullptr : vc::media::minimax_h3_image_block(ctx, hidden, modulation, rows, cosine, sine, weights, false, fused);
   auto* graph = ggml_new_graph(ctx);
-  ggml_build_forward_expand(graph, output);
+  if (output) ggml_build_forward_expand(graph, output);
   std::vector<float> result;
   if (auto* buffer = ggml_backend_alloc_ctx_tensors(ctx, backend)) {
     for (const auto& [tensor, bytes] : data) ggml_backend_tensor_set(tensor, bytes.data(), 0, bytes.size());
@@ -155,6 +171,12 @@ int main() {
     for (const auto norm : {GGML_TYPE_F32, GGML_TYPE_BF16})
       check(norm == GGML_TYPE_F32 ? "BF16, block kernels" : "BF16 with BF16 norms, block kernels",
             run(cpu, GGML_TYPE_BF16, false, nullptr, norm), run(gpu, GGML_TYPE_BF16, true, kernels, norm), 0.01);
+    for (const auto norm : {GGML_TYPE_F32, GGML_TYPE_BF16}) {
+      const auto plain = run(gpu, GGML_TYPE_BF16, true, kernels, norm), packed = run(gpu, GGML_TYPE_BF16, true, kernels, norm, false, true);
+      const bool pass = !plain.empty() && plain.size() == packed.size() && !std::memcmp(plain.data(), packed.data(), plain.size() * sizeof(float));
+      std::printf("%s BF16 weights in 13 bits: the same %zu values\n", pass ? "PASS" : "FAIL", plain.size());
+      ok &= pass;
+    }
     check("F16, block kernels", run(cpu, GGML_TYPE_F16, false), run(gpu, GGML_TYPE_F16, true, kernels), 0.01);
     for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_BF16, GGML_TYPE_F16}) {  // one NaN must not turn into a finite, wrong picture
       const auto got = run(gpu, type, true, kernels, GGML_TYPE_F32, true);

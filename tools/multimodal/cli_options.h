@@ -34,6 +34,9 @@ struct CliOptions {
        list_mics = false;
   std::vector<Assignment> params, inputs;
   std::vector<std::string> more;  // recordings after the first one
+  std::string listed_path;  // the file that a list named, when the upload is a copy of it
+  std::string listed_name;  // the name that a list gave the recording
+  double listed_offset = 0;  // where in that file the upload starts, in seconds
 };
 
 struct Device {
@@ -43,6 +46,8 @@ struct Device {
   std::string phone{};
   // For a GPU that a request chose: what CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES shows its runner. Empty: all.
   std::string visible{};
+  // Why the CPU was chosen on a computer whose GPU cannot run the model, or "".
+  std::string cpu_reason{};
 };
 
 // A GPU or the processor of this computer, which a request or the page can choose.
@@ -55,7 +60,8 @@ CliOptions parse_cli(int argc, char** argv);
 void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
-// tag (a requested precision) only matters for --device iphone, which uses the phone's CPU for CPU-only precisions.
+// tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
+// no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU if main memory holds it.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked once.
 const std::vector<Choice>& device_choices();

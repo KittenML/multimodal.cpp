@@ -27,7 +27,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large, or 25 MiB when the server listens on a network address. Audio that is still being recorded goes over the [WebSocket route](#live-audio).
+In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. For the RTTM file that diarization tools read, with the recording's name in every line, use `-o meeting.rttm` or `response_format=rttm`. An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large, or 25 MiB when the server listens on a network address. Audio that is still being recorded goes over the [WebSocket route](#live-audio).
 
 ### Turns as they are found
 

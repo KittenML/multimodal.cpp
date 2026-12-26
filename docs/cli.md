@@ -35,7 +35,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
+| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
@@ -59,6 +59,8 @@ Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's n
 ## What you see
 
 Stage timings go to standard error. Progress displays appear in a terminal. The output path or transcript goes to standard output.
+
+A request stops after four hours, or for a recording after its own length if that is longer. To set another limit, give `MULTIMODAL_REQUEST_TIMEOUT` in seconds to `run` or `serve`.
 
 ```sh
 multimodal run kokoro "Hello" -o hello.wav
@@ -170,6 +172,12 @@ multimodal run whisper-turbo talks/*.mp3 -o subtitles/.srt
 In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`.
 
 Without `-o`, the texts go to standard output, each under a line with the name of its file. With `--json`, each recording is one line with its name in `input`. A recording that fails does not stop the others. The last line on standard error names it, and the exit code is that of the first failure.
+
+The recordings can also come from a list, in the two forms that the publishers' tools read. A `.scp` file, as Kaldi and WeSpeaker write it, has a name and a file on each line. A `.json` or `.jsonl` file, a NeMo manifest, has one JSON object on each line with `audio_filepath`, and optionally `uniq_id` for the name and `offset` and `duration` in seconds for a part of the file (a part needs ffmpeg). Each result takes its recording's name (`name` in `--json`), with `_` for a character that a file name cannot have. A part's times are those of the whole file, as NeMo's diarizer gives them. A relative path is looked for from the current folder, then beside the list. A missing file stops the run before it starts, and a Kaldi command in place of a file is not run.
+
+```sh
+multimodal run nemotron-3-diarization meetings.jsonl -o results/.srt
+```
 
 ## Errors and exit codes
 
