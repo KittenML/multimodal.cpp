@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts.
+A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts. `max_chunk_sec`, from 1 to 30, makes the parts shorter; each is cut at its quietest point, and very short parts can split a word. `max_tokens` caps the words of each part, in tokens of the model; without it a part gets up to 6.5 tokens for each second of audio, as the publisher sets it. On the command line use `--set`; over HTTP, `control={"max_chunk_sec":10}`.
 
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav
@@ -55,7 +55,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 4 on a CPU, and lets further ones wait. Send them in parallel; there is nothing to set. Requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
+`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 4 on a CPU, and lets further ones wait. Send them in parallel; there is nothing to set. On a GPU, requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
 
 On a CPU the model computes on one thread per physical core, up to 8, unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
 

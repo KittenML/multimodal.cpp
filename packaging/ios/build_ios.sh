@@ -131,6 +131,8 @@ ggml-tts)
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
+  # Kokoro only (its framework builds its own ggml copy): serial Metal dispatch, less peak memory on long text.
+  [[ $framework != kokoro ]] || git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-kokoro-ios-serial.patch"
   report_failures "$S/audio" external/ggml
   espeak_data=
   mecab_library=
