@@ -113,7 +113,10 @@ def check_live(port):
     pause = rising(24)
     pause[224000:232000] = array("f", bytes(4 * 8000))  # half a second, 14 seconds in
     assert live(port, pause, 1600)[-1]["text"] == " ".join(parts(228800, 158400))
-    assert live(port, rising(25), 1600)[-1]["text"] == " ".join(parts(320000, 83200)), "no quiet moment"
+    # Without a quiet moment a part ends at its limit. The next one starts 0.2 seconds before that all the same, but as
+    # silence: what was said there is not said again. (Sample 0 of the first part is zero.)
+    heard = [f"{text}, {zeros} of them zero" for text, zeros in zip(parts(320000, 83200), (1, 3200))]
+    assert live(port, rising(25), 1600, prompt="zeros")[-1]["text"] == " ".join(heard), "no quiet moment"
     done = live(port, silence, 1600, prompt="silence")[-1]
     assert (done["text"], done["segments"]) == ("", []), done
     for _ in range(40):  # some of them come while the next part starts

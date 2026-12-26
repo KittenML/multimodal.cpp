@@ -334,6 +334,8 @@ struct AsrJob {
   bool early = false;   // with the prompt "early", live audio gets some text before its end
   bool slow = false;    // the prompt "slow" takes half a second
   bool words = false;   // with the prompt "words", the transcript comes with three timed words
+  bool zeros = false;   // with the prompt "zeros", the transcript says how many samples of live audio were zero
+  uint64_t silent_samples = 0;
   std::string read;     // the prompt "read ..." gives the rest of the prompt as the text
   uint64_t id = 0;
   int32_t input = 0;
@@ -375,6 +377,10 @@ class StubAsr final : public vc::ModelInstance {
     if (it->second->closed) return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already finalized", "audio");
     if (!audio && len) return Status::Error(MM_ERR_INVALID_ARGUMENT, "audio is NULL");
     it->second->bytes += len;
+    if (it->second->zeros) {
+      const auto* samples = static_cast<const float*>(audio);
+      it->second->silent_samples += uint64_t(std::count(samples, samples + len / sizeof(float), 0.f));
+    }
     if (std::exchange(it->second->early, false))
       worker_.post([this, id] {
         EventRecord text;
@@ -437,6 +443,7 @@ class StubAsr final : public vc::ModelInstance {
     job->early = p.prompt && std::string_view(p.prompt) == "early";
     job->slow = p.prompt && std::string_view(p.prompt) == "slow";
     job->words = p.prompt && std::string_view(p.prompt) == "words";
+    job->zeros = p.prompt && std::string_view(p.prompt) == "zeros";
     if (p.prompt && std::string_view(p.prompt).starts_with("read ")) job->read = p.prompt + 5;
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
@@ -460,6 +467,7 @@ class StubAsr final : public vc::ModelInstance {
     t.is_final = 1;
     t.segment_index = 0;
     if (!job->silent) t.text = "stub transcript: " + std::to_string(samples) + " samples at " + std::to_string(job->rate) + " Hz";
+    if (job->zeros) t.text += ", " + std::to_string(job->silent_samples) + " of them zero";
     if (!job->read.empty()) t.text = job->read;
     t.t0_ms = 0;
     t.t1_ms = job->rate > 0 ? int64_t(samples * 1000 / uint64_t(job->rate)) : -1;

@@ -62,6 +62,20 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_moonshine_asr AND (NOT GGML_BACKEND_DL OR TARGET mm_model_cohere_asr))  # which brings the CPU modules
+  # The plugin's part cutting, with a stand-in for its model.
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  find_package(Threads REQUIRED)
+  mm_add_test(mm_moonshine_parts_test
+    SOURCES moonshine_parts_test.cc ../models/moonshine_asr/plugin.cc ../core/src/abi/errors.cc
+      ../core/src/platform/platform.cc ../core/src/registry/json_lite.cc
+    LIBS ggml::ggml mm_core_iface mm_platform Threads::Threads LABELS cpu)
+  target_compile_definitions(mm_moonshine_parts_test PRIVATE MM_STATIC)
+  if(GGML_BACKEND_DL)
+    target_compile_definitions(mm_moonshine_parts_test PRIVATE MM_COHERE_GGML_DISPATCH)
+  endif()
+endif()
+
 if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   # Kernels of tools/ggml_cpu_repack.patch; on a ggml without them the test fails.
   find_package(ggml 1.2 CONFIG REQUIRED)

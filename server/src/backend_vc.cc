@@ -744,6 +744,7 @@ class VcBackend final : public Backend {
     r.fed += take;
     const size_t keep = std::min(r.fed, kOverlap);
     r.waiting.erase(r.waiting.begin(), r.waiting.begin() + ptrdiff_t(r.fed - keep));
+    if (cut) r.live.silence_speech(std::span(r.waiting).first(keep));
     r.fed = cut ? 0 : keep;
     return st == MM_OK ? Error{} : from_vc(st, &e);
   }
