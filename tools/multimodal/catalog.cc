@@ -61,6 +61,21 @@ std::string number(double value) {
   return out.str();
 }
 
+// On Windows, also under WSL, the driver moves GPU memory to system memory before it refuses an allocation.
+bool gpu_memory_pages() {
+#ifdef _WIN32
+  return true;
+#else
+  static const bool wsl = [] {
+    std::ifstream file("/proc/sys/kernel/osrelease");
+    std::string release;
+    file >> release;
+    return release.find("icrosoft") != std::string::npos;  // "Microsoft" (WSL 1) or "microsoft" (WSL 2)
+  }();
+  return wsl;
+#endif
+}
+
 // The python.org installer for Windows provides python, not python3.
 std::string host_python(std::string command) {
 #ifdef _WIN32
@@ -149,7 +164,7 @@ Model load_model(const std::filesystem::path& path) {
       for (const auto& [backend, peak] : peaks->items())
         precision.memory_by_backend.emplace(backend, MemoryPeak{
             peak.at("memory_gb").get<double>(), peak.at("memory_gb_source").get<std::string>(),
-            peak.value("memory_gb_scope", ""), peak.value("minimum_gb", 0.0)});
+            peak.value("memory_gb_scope", ""), peak.value("minimum_gb", 0.0), peak.value("minimum_gb_linux_only", false)});
     }
     precision.server_config = entry.value("server_config", json::object());
     if (!precision.server_config.is_object())
@@ -588,8 +603,10 @@ double memory_gb(const Precision& precision, std::string_view backend) {
 
 double minimum_memory_gb(const Precision& precision, std::string_view backend) {
   const auto peak = precision.memory_by_backend.find(backend);
-  return peak != precision.memory_by_backend.end() && peak->second.minimum_gb > 0 ? peak->second.minimum_gb
-                                                                                  : memory_gb(precision, backend);
+  if (peak == precision.memory_by_backend.end() || peak->second.minimum_gb <= 0 ||
+      (peak->second.minimum_gb_linux_only && gpu_memory_pages()))
+    return memory_gb(precision, backend);
+  return peak->second.minimum_gb;
 }
 
 std::string format_memory_gb(double gib) {
