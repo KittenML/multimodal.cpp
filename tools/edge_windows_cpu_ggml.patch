@@ -1,0 +1,119 @@
+diff --git a/src/ggml-cpu/CMakeLists.txt b/src/ggml-cpu/CMakeLists.txt
+index 485c8b2..2cfd548 100644
+--- a/src/ggml-cpu/CMakeLists.txt
++++ b/src/ggml-cpu/CMakeLists.txt
+@@ -87,7 +87,9 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+ 
+     if (GGML_CPU_SGEMM_BLAS)
+         # F32 SGEMM route for large-batch MUL_MAT (see ggml_compute_forward_mul_mat_sgemm)
+-        find_package(BLAS REQUIRED)
++        if (NOT BLAS_LIBRARIES)
++            find_package(BLAS REQUIRED)
++        endif()
+         find_path(GGML_CPU_CBLAS_INCLUDE cblas.h PATH_SUFFIXES openblas openblas-pthread x86_64-linux-gnu/openblas-pthread aarch64-linux-gnu/openblas-pthread)
+         target_include_directories(${GGML_CPU_NAME} PRIVATE ${GGML_CPU_CBLAS_INCLUDE})
+         target_link_libraries(${GGML_CPU_NAME} PRIVATE ${BLAS_LIBRARIES})
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index 7674cd8..96ef2ac 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -105,6 +105,7 @@ struct ggml_riscv_arch_features_type {
+     #define NOMINMAX
+ #endif
+ #include <windows.h>
++#include <psapi.h>
+ 
+ #if defined(_MSC_VER) && !defined(__clang__)
+ #define GGML_CACHE_ALIGN __declspec(align(GGML_CACHE_LINE))
+@@ -1253,7 +1254,9 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+ // AVX2; the SGEMM path keeps F32 activations and runs packed FMA micro-kernels. Off when
+ // GGML_CPU_SGEMM_MIN_N=0; small batches (N < min, e.g. 10 audio tokens) keep the stock path.
+ #include <cblas.h>
++#if !defined(_WIN32)
+ #include <pthread.h>
++#endif
+ 
+ static int ggml_cpu_sgemm_min_n(void) {
+     static int value = -1;
+@@ -1288,6 +1291,14 @@ static void ggml_cpu_sgemm_blas_single_thread(void) {
+     openblas_set_num_threads(1);
+ }
+ 
++#if defined(_WIN32)
++static BOOL CALLBACK ggml_cpu_sgemm_blas_once(PINIT_ONCE once, PVOID parameter, PVOID * context) {
++    UNUSED(once); UNUSED(parameter); UNUSED(context);
++    ggml_cpu_sgemm_blas_single_thread();
++    return TRUE;
++}
++#endif
++
+ static bool ggml_cpu_sgemm_eligible(const struct ggml_tensor * dst) {
+     const struct ggml_tensor * src0 = dst->src[0];
+     const struct ggml_tensor * src1 = dst->src[1];
+@@ -1335,8 +1346,13 @@ static bool ggml_compute_forward_mul_mat_sgemm(const struct ggml_compute_params
+     if (params->use_ref || !ggml_cpu_sgemm_eligible(dst)) {
+         return false;
+     }
++#if defined(_WIN32)
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    InitOnceExecuteOnce(&once, ggml_cpu_sgemm_blas_once, NULL, NULL);
++#else
+     static pthread_once_t once = PTHREAD_ONCE_INIT;
+     pthread_once(&once, ggml_cpu_sgemm_blas_single_thread);
++#endif
+     const struct ggml_tensor * src0 = dst->src[0];
+     const struct ggml_tensor * src1 = dst->src[1];
+     const int64_t K = src0->ne[0];
+@@ -3342,6 +3358,35 @@ static void ggml_ed_cpu_profile_print_reset(void) {
+     }
+ }
+ 
++#if defined(_WIN32)
++// Windows reads a mapped weights file in small pieces when threads touch it, at a third of the disk's speed. So thread 0
++// asks for whole weights up to 64 operations ahead. For weights that are in memory this is one query each.
++static int ggml_ed_prefetch_weights(const struct ggml_cgraph * cgraph, int node_n, int next) {
++    enum { SAMPLES = 8 };
++    for (next = MAX(next, node_n); next < MIN(cgraph->n_nodes, node_n + 64); next++) {
++        const struct ggml_tensor * node = cgraph->nodes[next];
++        const struct ggml_tensor * w = node->op == GGML_OP_MUL_MAT ? node->src[0] : NULL;
++        if (w == NULL || w->op != GGML_OP_NONE || ggml_nbytes(w) < 1024 * 1024) {
++            continue;
++        }
++        const size_t size = ggml_nbytes(w);
++        PSAPI_WORKING_SET_EX_INFORMATION pages[SAMPLES];
++        for (int i = 0; i < SAMPLES; i++) {
++            pages[i].VirtualAddress = (char *) w->data + (size - 1) * i / (SAMPLES - 1);
++        }
++        bool present = K32QueryWorkingSetEx(GetCurrentProcess(), pages, sizeof(pages)) != 0;
++        for (int i = 0; i < SAMPLES; i++) {
++            present = present && pages[i].VirtualAttributes.Valid;
++        }
++        if (!present) {
++            WIN32_MEMORY_RANGE_ENTRY range = { w->data, size };
++            PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
++        }
++    }
++    return next;
++}
++#endif
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
+@@ -3370,8 +3415,16 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
++#if defined(_WIN32)
++    int prefetched = 0;
++#endif
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+         struct ggml_tensor * node = cgraph->nodes[node_n];
++#if defined(_WIN32)
++        if (state->ith == 0) {
++            prefetched = ggml_ed_prefetch_weights(cgraph, node_n, prefetched);
++        }
++#endif
+ 
+         if (ggml_op_is_empty(node->op)) {
+             // skip NOPs

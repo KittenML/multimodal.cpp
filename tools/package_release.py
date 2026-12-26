@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 
 from check_glibc_floor import check_glibc_floor
+from check_windows_dlls import check_windows_dlls
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
@@ -82,7 +83,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
-        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch")]
+        "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
+        "ggml_cpu_repack.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -98,10 +100,14 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "metal":
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+    # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
+    patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     flags = [expand(flag, variables) for flag in profile]
+    system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
         # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
-        flags = [flag for flag in flags if not flag.endswith(("_COMPILER=gcc-14", "_COMPILER=g++-14"))]
+        kept = [flag for flag in flags if not flag.endswith(("_COMPILER=gcc-14", "_COMPILER=g++-14"))]
+        system_compiler, flags = kept != flags, kept
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
         "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
@@ -118,6 +124,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
 
     cache.mkdir(parents=True, exist_ok=True)
     print("  ggml           building shared SDK", flush=True)
+    if system_compiler:
+        print("  ggml           no g++-14: using the system compiler; GCC older than 14 leaves out the SME CPU variants",
+              flush=True)
     with tempfile.TemporaryDirectory(prefix="ggml-", dir=cache) as working:
         source = Path(working) / "src"
         build = Path(working) / "bld"
@@ -203,6 +212,14 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
+        # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
+        steps = json.dumps(sdk_recipe)
+        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.sh", steps)}
+        if "build_ggml_tts_sdk.sh" in steps:
+            inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+        for source in sorted(path for path in inputs if path.is_file()):
+            fingerprint.update(source.relative_to(ROOT).as_posix().encode())
+            fingerprint.update(source.read_bytes())
         if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
@@ -345,16 +362,23 @@ def only_runners(runners, only, key):
     """The runners named by --only, each with its CPU fallback. A name is a runner; otherwise it is a catalog model, an
     alias or name:precision, and stands for the runners this package uses for it."""
     wanted = {name.strip() for name in only.split(",")} - {""}
-    choices = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
     models, names = package_models(runners, key)
+
+    def meant(name):
+        model, _, precision = name.partition(":")
+        model, implied = names.get(model, (model, ""))
+        return model, precision or implied
+
+    packaged = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
+    # A runner that can run no model here (VieNeu outside x86-64 Linux and Windows) would make a package of no use.
+    usable = {runner for held in models.values() for runner in held.values()}
+    choices = [name for name in packaged if name in usable]
     chosen, unknown, held_there = set(), [], []
     for name in sorted(wanted):
         if name in choices:
             chosen.add(name)
             continue
-        model, _, precision = name.partition(":")
-        model, implied = names.get(model, (model, ""))
-        precision = precision or implied
+        model, precision = meant(name)
         held = models.get(model, {})
         found = {held[tag] for tag in held if tag == precision or not precision}
         if not found:
@@ -363,9 +387,20 @@ def only_runners(runners, only, key):
                 held_there.append(f"\n{model} has these precisions there: {', '.join(held)}")
         chosen |= found
     if not wanted or unknown:
-        raise ValueError(f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}\n"
+        known = wanted and all(name in packaged or name.partition(":")[0] in names for name in unknown)
+        problem = f"{', '.join(unknown)} cannot run from a {key} package" if known else (
+            f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}")
+        raise ValueError(f"{problem}\n"
                          f"hint: choose from {', '.join(choices)}\nor a model: {', '.join(models)}{''.join(held_there)}")
     return [runner for runner in runners if runner[0].removesuffix("-cpu") in chosen]
+
+
+def ios_runners(profiles):
+    """The runners of the iPhone app: the Mac release's, without those marked "iphone": false."""
+    metal, cpu = profiles["macos-arm64-metal"], profiles["macos-arm64-cpu"]
+    return [(name, metal.get(name, cpu.get(name)), "metal" if name in metal else "cpu")
+            for name in dict.fromkeys([*metal, *cpu])
+            if metal.get(name, {}).get("iphone", True) and cpu.get(name, {}).get("iphone", True)]
 
 
 def needs_espeak(runners):
@@ -413,10 +448,16 @@ def bundle_windows_ggml(runtime, runners):
         (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
 
 
+# VieNeu's CUDA runner loads these by name, and from its own folder only.
+WINDOWS_DLLS_BESIDE_RUNNER = {"sea_g2p_rs.dll", "soxr.dll"}
+
+
 def bundle_duplicate_windows_dlls(runtime, runners):
     groups = {}
     for name, _, _ in runners:
         for dll in sorted((runtime.parent / name).glob("*.dll")):
+            if dll.name.casefold() in WINDOWS_DLLS_BESIDE_RUNNER:
+                continue
             groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
     manifests = {}
     group_number = 0
@@ -525,9 +566,14 @@ def split_cuda_runtime(stage, companion, paths):
     (stage / licences).replace(companion / licences)
 
 
-def archive_release(output, name, stage, windows, backend, jobs):
+def archive_release(output, name, stage, windows, backend, jobs, quick=False):
     if windows:
         return [Path(shutil.make_archive(str(output / name), "zip", stage))]
+    if quick:  # for a package installed right where it was built: one archive, compressed lightly
+        gzip = output / f"{name}.tar.gz"
+        with tarfile.open(gzip, "w:gz", compresslevel=1) as archive:
+            archive.add(stage, arcname=".")
+        return [gzip]
     gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
     if not shutil.which("xz"):
         return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
@@ -673,6 +719,36 @@ def unpack_runner_parts(directory, stage, key, fallback, runners):
             print(f"  {target:<14} unpacked from {path.name}", flush=True)
 
 
+def package_ios(args, profiles):
+    """Build the iPhone runner app: one app for every runner, or only the ones --only names."""
+    if args.backend != "metal":
+        raise ValueError("ios-arm64 is built for Metal and the CPU together\nhint: pass metal as the backend")
+    if args.runners is not None or args.assemble or args.export_runners or args.glibc_floor or args.vck_sdk or args.vck_only:
+        raise ValueError("ios-arm64 is built as one app\nhint: pass only --only or --kitten")
+    if platform.system() != "Darwin":
+        raise ValueError("ios-arm64 requires a macOS host with Xcode")
+    runners = ios_runners(profiles)
+    if args.kitten:
+        runners = [runner for runner in runners if runner[0] in KITTEN_RUNNERS]
+    if args.only is not None:
+        runners = only_runners(runners, args.only, "ios-arm64-metal")
+    build_dir = ROOT / "build" / "packaging" / "ios-arm64-metal"
+    subprocess.run(["bash", ROOT / "tools" / "package_ios_release.sh", build_dir, *(name for name, _, _ in runners)],
+                   cwd=ROOT, check=True)
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    # The CLI reads the description beside the app under the app's own name.
+    basename = archive_basename(args.version, "ios-arm64", runners, args.kitten, args.only)
+    entries = []
+    for suffix in (".ipa", ".json"):
+        archive = out / (basename + suffix)
+        shutil.copy2(build_dir / f"MultimodalRunner{suffix}", archive)
+        with archive.open("rb") as stream:
+            entries.append(f"{sha256_stream(stream)}  {archive.name}\n")
+        print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes)", flush=True)
+    (out / "SHA256SUMS").write_text("".join(entries), encoding="ascii")
+
+
 def package(args):
     android = args.platform == "android-arm64"
     if android and args.backend != "cpu":
@@ -685,6 +761,10 @@ def package(args):
     key = args.platform if android else f"{args.platform}-{args.backend}"
     manifest = json.loads((ROOT / "packaging/runners.json").read_text())
     profiles = manifest["platforms"]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
+        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
+    if args.platform == "ios-arm64":
+        return package_ios(args, profiles)
     if key not in profiles:
         raise ValueError(f"unsupported package {key}\nhint: choose from {', '.join(profiles)}")
     systems = {"linux-x64": "Linux", "linux-arm64": "Linux", "macos-arm64": "Darwin", "windows-x64": "Windows",
@@ -694,8 +774,20 @@ def package(args):
     if systems[args.platform] != platform.system() or platform.machine() not in machine[args.platform]:
         host = "Linux x86-64 cross-compilation" if android else f"native {args.platform} build"
         raise ValueError(f"{key} requires a {host} host")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
-        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
+
+    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
+    fallback = manifest["cpu_fallbacks"].get(key)
+    if fallback:
+        for name, recipe in profiles[fallback].items():
+            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
+    if args.kitten:
+        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
+    if args.only is not None:
+        # install.sh builds for this computer and names its AMD GPUs; a release is built for every GPU.
+        runners = only_runners(runners, args.only, key)
+    if args.check_only:  # what install.sh asks before it installs anything: nothing is written
+        print(", ".join(dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)))
+        return
 
     cache_home = ROOT / ".mmhome"
     cache = cache_home / "packaging" / key
@@ -724,6 +816,9 @@ def package(args):
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
     if args.backend == "rocm":
         env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
+        # With that option ccache's direct mode records no headers (clang preprocesses into a compressed bundle), and would
+        # serve an object made with an older header.
+        env["CCACHE_NODIRECT"] = "1"
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
     variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs, python=sys.executable)
     args.android = None
@@ -735,15 +830,6 @@ def package(args):
     if args.vck_only:
         build_vck_sdk(args.backend, variables["arch"], build_dir, out, env, jobs)
         return
-    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
-    fallback = manifest["cpu_fallbacks"].get(key)
-    if fallback:
-        for name, recipe in profiles[fallback].items():
-            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
-    if args.kitten:
-        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
-    if args.only is not None:
-        runners = only_runners(runners, args.only, key)
     to_build = runners
     if args.assemble:
         to_build = []
@@ -788,8 +874,9 @@ def package(args):
                                                       with_espeak=needs_espeak(runners))
         elif args.runners is not None:
             # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
+            # On Windows that links vcpkg's FFmpeg.
             ffmpeg = None
-            if any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
+            if os.name != "nt" and any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
                 print("  runtimes       preparing LGPL FFmpeg for the video runner", flush=True)
                 ffmpeg = prepare_runtimes(runtime_sources, stage / ".runtime", run, env, log)
                 shutil.rmtree(stage / ".runtime")
@@ -878,8 +965,10 @@ def package(args):
         silero = stage / "share" / "licenses" / "silero-vad"
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
-        # Header libraries compiled into the CLI and the runners.
-        for name, notice in (("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+        # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan.
+        for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
+                             ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
+                             ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")
@@ -894,12 +983,28 @@ def package(args):
                 f"Corresponding source: https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n",
                 encoding="utf-8",
             )
+        if android and any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
+            # The phone's native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
+            mithi = stage / "share" / "licenses" / "mithi"
+            mithi.mkdir(parents=True)
+            shutil.copy2(ROOT / "models" / "kitten_tts" / "lite" / "licenses" / "spaCy.txt", mithi)
+            shutil.copy2(ROOT / "packaging" / "licenses" / "nlohmann-json.txt", mithi)
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            (mithi / "source.txt").write_text(
+                "multimodal-gpl-g2p is GPL-3.0-or-later. Corresponding source, with its build scripts "
+                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.sh):\n"
+                f"https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n"
+                "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz\n",
+                encoding="utf-8",
+            )
         notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
         if notes:
             (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
         if args.glibc_floor:
             count = check_glibc_floor(stage, args.glibc_floor)
             print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
+        if os.name == "nt":
+            print(f"  windows        {check_windows_dlls(stage)} programs and DLLs need nothing that Windows lacks", flush=True)
         basename = archive_basename(args.version, key, runners, args.kitten, args.only)
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
@@ -909,7 +1014,8 @@ def package(args):
                 split_cuda_runtime(stage, companion, cuda_files)
                 archives.append((basename + "-runtime", companion))
             pending = [file for name, root in archives
-                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs)]
+                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs,
+                                                   args.quick_archive)]
             entries = []
             for archive in pending:
                 with archive.open("rb") as stream:
@@ -935,6 +1041,10 @@ if __name__ == "__main__":
     smaller.add_argument("--only", metavar="NAME,NAME",
                          help="package only these runners or the runners of these models (a name, alias or "
                               "name:precision), with their CPU fallbacks and catalog entries (see docs/build.md)")
+    parser.add_argument("--check-only", action="store_true",
+                        help="print the runners the package would hold, or why it cannot be built, and stop")
+    parser.add_argument("--quick-archive", action="store_true",
+                        help="write only a lightly compressed tar.gz, for a package installed where it is built")
     parser.add_argument("--glibc-floor", metavar="VERSION",
                         help="fail if a Linux file needs a newer glibc, or a library the package does not bundle")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")

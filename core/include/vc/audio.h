@@ -90,9 +90,10 @@ inline std::vector<float> resample(const std::vector<float>& in, int from, int t
 }
 
 // RIFF/WAVE PCM 8/16/24/32-bit int or 32-bit float, any channel count -> mono float. Returns false if not WAV.
-// With `channels` set, keeps every channel interleaved instead of averaging them and reports the count.
+// With `channels` set, keeps every channel interleaved instead of averaging them and reports the count. `pcm16`, when
+// given, says whether the file holds 16-bit integer samples.
 inline bool decode_wav(std::string_view d, std::vector<float>* out, int* rate, std::string* err,
-                       int* channels = nullptr) {
+                       int* channels = nullptr, bool* pcm16 = nullptr) {
   err->clear();
   if (d.size() < 12 || d.substr(0, 4) != "RIFF" || d.substr(8, 4) != "WAVE") return false;
   auto u16 = [&](size_t o) { return uint16_t(uint8_t(d[o]) | (uint8_t(d[o + 1]) << 8)); };
@@ -124,6 +125,7 @@ inline bool decode_wav(std::string_view d, std::vector<float>* out, int* rate, s
         *err = "unsupported WAV sample size";
         return true;
       }
+      if (pcm16) *pcm16 = fmt == 1 && bits == 16;
       const size_t frames = len / size_t(bps * ch);
       const int kept = channels ? ch : 1;
       if (channels) *channels = ch;

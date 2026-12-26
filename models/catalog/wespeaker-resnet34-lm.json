@@ -36,13 +36,51 @@
       "type": "bool",
       "default": false,
       "server": "control.similarity"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
+    },
+    "diarization": {
+      "type": "bool",
+      "default": false,
+      "server": "control.diarization"
+    },
+    "diar_min_duration": {
+      "type": "float",
+      "default": 0.255,
+      "min": 0,
+      "max": 10,
+      "server": "control.diar_min_duration"
+    },
+    "diar_window_secs": {
+      "type": "float",
+      "default": 1.5,
+      "min": 0.2,
+      "max": 10,
+      "server": "control.diar_window_secs"
+    },
+    "diar_period_secs": {
+      "type": "float",
+      "default": 0.75,
+      "min": 0.1,
+      "max": 10,
+      "server": "control.diar_period_secs"
+    },
+    "diar_subseg_cmn": {
+      "type": "bool",
+      "default": true,
+      "server": "control.diar_subseg_cmn"
     }
   },
   "outputs": {
     "formats": [
       "txt",
       "json",
-      "verbose_json"
+      "verbose_json",
+      "srt",
+      "vtt"
     ],
     "default": "txt",
     "stream": false
@@ -52,17 +90,22 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "cpu_platforms": [
         "linux-x86_64"
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -77,14 +120,15 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f32",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
     "f16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -92,6 +136,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -106,14 +153,15 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -121,6 +169,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -135,7 +186,7 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "bf16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     }
@@ -144,7 +195,7 @@
     "speaker_embedding": "now",
     "speaker_similarity": "now",
     "batch": "now",
-    "voice_activity_detection": "planned",
-    "speaker_diarization": "planned"
+    "voice_activity_detection": "now",
+    "speaker_diarization": "now"
   }
 }

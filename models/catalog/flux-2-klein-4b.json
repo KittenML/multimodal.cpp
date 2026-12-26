@@ -115,9 +115,14 @@
   "precisions": {
     "f32": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -154,11 +159,39 @@
               "stream_text": true,
               "pin_text_weights": true
             }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0",
+              "stream_text": true,
+              "pin_text_weights": true
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
           }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 18.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 20.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "bf16": {
       "backends": [
@@ -172,7 +205,7 @@
         "rocm"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -222,14 +255,30 @@
       "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
       "rocm_gfx": [
         "gfx1100"
-      ]
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 16.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 13.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "f16": {
       "backends": [
+        "cpu",
         "cuda",
         "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -265,6 +314,12 @@
             "options": {
               "device": "ROCm0"
             }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
           }
         }
       },
@@ -272,13 +327,30 @@
       "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
       "rocm_gfx": [
         "gfx1100"
-      ]
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 16.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 13.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "fp8": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -312,16 +384,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 16.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 13.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "nvfp4": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -355,10 +460,38 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 16.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 13.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q8_0": {
       "backends": [
@@ -368,7 +501,7 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64", "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -418,13 +551,30 @@
       "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
       "rocm_gfx": [
         "gfx1100"
-      ]
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 13.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 10.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q6_k": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -454,16 +604,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 12.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 9.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q5_k": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -493,16 +676,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.7,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 8.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q5_1": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -532,16 +748,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.9,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 8.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q5_0": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -571,17 +820,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.7,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 8.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q4_k": {
       "backends": [
+        "cpu",
         "cuda",
         "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -617,6 +898,12 @@
             "options": {
               "device": "ROCm0"
             }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
           }
         }
       },
@@ -624,13 +911,30 @@
       "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
       "rocm_gfx": [
         "gfx1100"
-      ]
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 8.3,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q4_1": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -660,16 +964,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 8.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q4_0": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -699,16 +1036,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 11.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 8.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q3_k": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -738,16 +1108,49 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 10.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 7.7,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     },
     "q2_k": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64", "windows"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
@@ -777,10 +1180,38 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ],
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 10.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak GPU memory, 1024x1024 generation and editing on an AMD Radeon RX 7900 XTX"
+        },
+        "cpu": {
+          "memory_gb": 7.3,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        }
+      }
     }
   },
   "features": {
