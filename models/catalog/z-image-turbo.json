@@ -12,7 +12,8 @@
   "license_url": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md",
   "gated": false,
   "tasks": [
-    "t2i"
+    "t2i",
+    "i2i"
   ],
   "inputs": {
     "prompt": {
@@ -21,6 +22,29 @@
       ],
       "main": true,
       "server": "prompt"
+    },
+    "image": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "tasks": [
+        "i2i"
+      ],
+      "required": true,
+      "server": "image"
+    },
+    "mask": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "tasks": [
+        "i2i"
+      ],
+      "server": "mask"
     }
   },
   "params": {
@@ -50,6 +74,12 @@
         "auto"
       ],
       "flag": "--size"
+    },
+    "strength": {
+      "type": "float",
+      "server": "strength",
+      "min": 0,
+      "max": 1
     },
     "steps": {
       "type": "int",
@@ -413,6 +443,8 @@
     }
   },
   "features": {
-    "text_to_image": "now"
+    "text_to_image": "now",
+    "image_to_image": "now",
+    "inpainting": "now"
   }
 }

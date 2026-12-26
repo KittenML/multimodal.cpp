@@ -50,7 +50,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Text in pieces
 
-`kitten-tts-2-gguf:ternary` can start speaking before the whole text is there, for example while a chat model is still writing. Send the pieces over the [speech socket](../server.md#websocket-speech-and-live-transcription) with `"model":"kitten-tts-2-gguf:ternary"`. It needs an NVIDIA or AMD GPU and was tried on NVIDIA.
+`kitten-tts-2-gguf:ternary` can start speaking before the whole text is there, for example while a chat model is still writing. Send the pieces over the [speech socket](../server.md#websocket-speech-and-live-transcription) with `"model":"kitten-tts-2-gguf:ternary"`. It was tried on NVIDIA GPUs and x86-64 CPUs.
 
 ### Preset voices
 
@@ -132,7 +132,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-The `ternary` pack streams raw 24 kHz PCM on Linux x86-64 with supported CUDA or ROCm GPUs. Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer, and ROCm requires a supported Radeon RX 7000 or 9000 GPU.
+The `ternary` pack streams raw 24 kHz PCM on Linux x86-64 and Windows, on the CPU and on supported GPUs (CUDA, and ROCm on Linux). Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer (8.9 on Windows), and ROCm requires a supported Radeon RX 7000 or 9000 GPU. On Windows, GPUs newer than 8.9, such as GeForce RTX 50, default to `q8_0`: `ternary` is not tested on them there, though `kitten-tts-2-gguf:ternary` selects it.
 
 ```sh
 multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --device cuda:0 --stream -o kitten.pcm
@@ -149,7 +149,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 | Model | Precision |
 | --- | --- |
-| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux CUDA and ROCm) |
+| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux x86-64 and Windows; the default on supported GPUs, except [the newest on Windows](#streaming)) |
 | `kitten-tts-2-mini`, `kitten-tts-2-nano`, `kitten-tts-2-pico` | `f32`, `int8` (default), `int4` |
 | `kitten-tts-mini-0.8`, `kitten-tts-micro-0.8`, `kitten-tts-nano-0.8` | `f32` (default), `int8` |
 
@@ -161,6 +161,6 @@ multimodal run kitten-tts-nano-0.8:int8 'Hello from KittenTTS.' -o nano.wav
 
 The 0.8 models use two threads by default. On Linux x86-64 `f32` is the faster precision: the `int8` models take about twice as long (nano `int8` 1.12 s against `f32` 0.47 s for a 20-word sentence on 8 AMD EPYC vCPUs), so choose `int8` there for the smaller download (mini 119 MB against 296 MB). On Arm64 Linux and Apple silicon `int8` is about twice as fast as `f32` (Apple M6: nano 0.16 s against 0.30 s, mini 0.38 s against 0.80 s; Arm64 Linux, 8 vCPUs: mini 0.67 s against 1.30 s), with the same download saving. Armv8.0 CPUs, such as the Raspberry Pi 4, lack the dot-product instructions that make `int8` fast, so start with `f32` there.
 
-`kitten-tts-2-gguf` downloads 3.3 GB and peaked at about 8 GB of memory on an Apple silicon Mac (5.5 GB with `--device cpu`). `kitten-tts-2-gguf:ternary` downloads 2.0 GB and reserves about 13.5 GB of GPU memory on a 24 GB card; on a GPU with less free memory it switches to a smaller profile that needs about 4.3 GB. On Linux ARM64, peak memory for a 20-word sentence and for 1,000 characters of text was about 290 MB and 310 MB with `kitten-tts-nano-0.8`. With `kitten-tts-2-mini` on Linux x86-64 it was about 580 MB and 770 MB. Both fit on 8 GB machines.
+`kitten-tts-2-gguf` downloads 3.3 GB and peaked at about 8 GB of memory on an Apple silicon Mac (5.5 GB with `--device cpu`). `kitten-tts-2-gguf:ternary` downloads 2.0 GB and reserves about 13.5 GB of GPU memory on a 24 GB card; on a GPU with less free memory it switches to a smaller profile that needs about 4.3 GB. On an x86-64 CPU it peaks at about 3.3 GB and speaks about 1.4 times faster than real time on 4 AMD EPYC cores with AVX-512, where `q8_0` takes about 3 times as long as the speech lasts. On Linux ARM64, peak memory for a 20-word sentence and for 1,000 characters of text was about 290 MB and 310 MB with `kitten-tts-nano-0.8`. With `kitten-tts-2-mini` on Linux x86-64 it was about 580 MB and 770 MB. Both fit on 8 GB machines.
 
 Send up to 8,192 UTF-8 bytes per request to compact packs. [Build from source](../build.md#development-builds)

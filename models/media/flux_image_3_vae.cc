@@ -47,6 +47,7 @@ class VaeGraph {
                         : plain_convolution(ggml_pad(context_, hidden, 1, 1, 0, 0), down, 2);
     }
     hidden = middle(hidden, "encoder");
+    if (!weights_.count("quant_conv.weight")) return output(hidden, "encoder", true);  // FLUX.1 VAEs have none
     return convolution(output(hidden, "encoder", maps_), "quant_conv", true);
   }
 
@@ -370,7 +371,7 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
       if (level < 3) add(block + (encoder ? ".downsamplers.0.conv" : ".upsamplers.0.conv"));
     }
   }
-  // FLUX.2 VAEs have quantization convolutions, FLUX.1 VAEs (Z-Image, decode only) do not.
+  // FLUX.2 VAEs have quantization convolutions, FLUX.1 VAEs (Z-Image) do not.
   if (checkpoint_weights.contains("post_quant_conv.weight")) add("quant_conv"), add("post_quant_conv");
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX VAE weight allocation failed");

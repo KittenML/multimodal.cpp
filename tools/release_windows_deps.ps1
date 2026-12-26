@@ -1,5 +1,15 @@
 param([switch]$RuntimeFiles, [switch]$RuntimeOnly)
 $ErrorActionPreference = 'Stop'
+# Say these now: the vcpkg build below takes a long time before either one shows up.
+# Windows PowerShell 5.1 stops the script at `ffmpeg -L 2>&1`, the licence check.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    [Console]::Error.WriteLine('error: PowerShell 7 is needed: run "winget install --id Microsoft.PowerShell -e" and run this script in pwsh')
+    exit 1
+}
+if (-not $RuntimeOnly -and -not (Get-Command rustup -CommandType Application -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine('error: rustup is missing: run "winget install --id Rustlang.Rustup -e" and open a new PowerShell window')
+    exit 1
+}
 
 if (-not $RuntimeOnly) {
     if (-not (Test-Path build/vcpkg/.git)) {
@@ -70,7 +80,7 @@ $data = Get-ChildItem $extracted -Filter espeak-ng-data -Directory -Recurse | Se
 if (!$dll -or !$data -or !(Test-Path "$($data.FullName)/phontab")) { throw 'eSpeak NG library or data is missing from the MSI.' }
 $license = New-Item -ItemType Directory -Force "$espeak/share/licenses/espeak-ng"
 Get-ChildItem $dll.DirectoryName -Filter *.dll | Copy-Item -Destination $espeak
-Copy-Item $data.FullName $espeak -Recurse
+Copy-Item $data.FullName $espeak -Recurse -Force
 foreach ($notice in 'COPYING', 'COPYING.APACHE', 'COPYING.BSD2', 'COPYING.UCD') {
   curl.exe --fail --silent --show-error --retry 3 --location `
     "https://raw.githubusercontent.com/espeak-ng/espeak-ng/1.52.0/$notice" --output "$license/$notice"

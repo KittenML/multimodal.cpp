@@ -1,6 +1,6 @@
 # Engine library and its wiring: text normaliser and planning, audio post-processing, voices (voices.kt2n), LM, decoder backend.
 #   kt2n_engine_policy   CPU: the reference timing decisions as pure functions (src/engine/policy.*)
-#   kt2n_engine          static: the runtime (needs CUDA for the LM)
+#   kt2n_engine          static: the runtime (needs CUDA, HIP or ggml for the LM)
 #   libkt2n_engine.so    shared: the C ABI
 # Included at the end of the top-level CMakeLists.txt (every component target exists by then).
 
@@ -31,17 +31,37 @@ if(KT2N_BUILD_TESTS)
   gtest_discover_tests(test_voice_cache DISCOVERY_MODE PRE_TEST PROPERTIES LABELS cpu)
 endif()
 
-if(KT2N_HAVE_CUDA)
+if(KT2N_HAVE_CUDA OR KT2N_GGML)
   set(_kt2n_engine_sources src/engine/engine.cc src/engine/backends.cc src/engine/text_front.cc
     src/engine/voice_cache.cc)
+  set(_kt2n_engine_backend kt2n_cuda)
+  if(KT2N_GGML)
+    if(KT2N_HAVE_CUDA)
+      message(FATAL_ERROR "KT2N_GGML replaces the CUDA and HIP backends: configure with KT2N_CUDA=OFF and KT2N_HIP=OFF")
+    endif()
+    find_package(ggml 1.2 CONFIG REQUIRED)
+    set(KT2N_GPU_LANG CXX)
+    list(APPEND _kt2n_engine_sources src/ggml/backends_ggml.cc src/ggml/decoder.cc src/ggml/device.cc
+      src/ggml/lm_ggml.cc src/ggml/render_ggml.cc src/ggml/sampler.cc src/ggml/ternary.cc src/ggml/vector_ops.cc)
+    add_library(kt2n_ggml INTERFACE)
+    target_include_directories(kt2n_ggml BEFORE INTERFACE "${PROJECT_SOURCE_DIR}/src/ggml/host_shim")
+    target_link_libraries(kt2n_ggml INTERFACE kt2n_render ggml::ggml)
+    target_compile_definitions(kt2n_ggml INTERFACE KT2N_GGML=1 KT2N_ENGINE_WITH_L7=1)
+    if(MSVC)  # the x64 packages need AVX2, as their ggml does; other compilers pick the version at run time
+      set_property(SOURCE src/ggml/vector_ops.cc APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
+    endif()
+    # GCC keeps loops with std::min and std::max scalar unless told that no floating-point exception is watched.
+    set_property(SOURCE src/ggml/vector_ops.cc APPEND PROPERTY COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-trapping-math>")
+    set(_kt2n_engine_backend kt2n_ggml)
+  endif()
   if(TARGET kt2n_render_cuda)
     list(APPEND _kt2n_engine_sources src/engine/backend_l7.cu)
   endif()
   add_library(kt2n_engine_rt STATIC ${_kt2n_engine_sources})
   target_include_directories(kt2n_engine_rt PUBLIC "${PROJECT_SOURCE_DIR}/include"
     PRIVATE "${PROJECT_SOURCE_DIR}/src/engine" "${PROJECT_SOURCE_DIR}/src/voice" "${PROJECT_SOURCE_DIR}/src/core")
-  target_link_libraries(kt2n_engine_rt PUBLIC kt2n_engine_policy kt2n_textplan kt2n_post kt2n_voice_blob kt2n_cuda
-    Threads::Threads)
+  target_link_libraries(kt2n_engine_rt PUBLIC kt2n_engine_policy kt2n_textplan kt2n_post kt2n_voice_blob
+    ${_kt2n_engine_backend} Threads::Threads)
   if(TARGET kt2n_text)
     target_compile_definitions(kt2n_engine_rt PRIVATE KT2N_ENGINE_WITH_TEXT=1)
     target_include_directories(kt2n_engine_rt PRIVATE "${PROJECT_SOURCE_DIR}/src/text" "${KT2N_TEXT_DEPS}/include")
@@ -74,8 +94,8 @@ if(KT2N_HAVE_CUDA)
   endif()
   target_include_directories(kt2n_engine PUBLIC "${PROJECT_SOURCE_DIR}/include"
     PRIVATE "${PROJECT_SOURCE_DIR}/src/engine" "${PROJECT_SOURCE_DIR}/src/voice" "${PROJECT_SOURCE_DIR}/src/core")
-  target_link_libraries(kt2n_engine PRIVATE kt2n_engine_policy kt2n_textplan kt2n_post kt2n_voice_blob kt2n_cuda
-    Threads::Threads)
+  target_link_libraries(kt2n_engine PRIVATE kt2n_engine_policy kt2n_textplan kt2n_post kt2n_voice_blob
+    ${_kt2n_engine_backend} Threads::Threads)
   if(TARGET kt2n_text)
     target_compile_definitions(kt2n_engine PRIVATE KT2N_ENGINE_WITH_TEXT=1)
     target_include_directories(kt2n_engine PRIVATE "${PROJECT_SOURCE_DIR}/src/text" "${KT2N_TEXT_DEPS}/include")

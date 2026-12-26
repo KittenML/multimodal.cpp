@@ -1,8 +1,11 @@
 #include "fbank.h"
 
+#include "vc/platform/thread_pool.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <numbers>
 
@@ -118,13 +121,15 @@ void power_spectra(const Lanes* x, const Tables& t, Lanes* power) {
 
 }  // namespace
 
-std::vector<float> fbank(const std::vector<float>& pcm) {
+std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool* pool, bool subtract_mean) {
   static const Tables tables;
   const int64_t frames = frame_count(pcm.size());
   std::vector<float> out(static_cast<size_t>(frames) * kMels);
-  Lanes frame[kFft] = {}, power[kBins];  // samples past the window stay zero
-  for (int64_t first = 0; first < frames; first += kLanes) {
+  const auto batch = [&](int64_t index, int) {  // frames [first, first + kLanes), independent of every other batch
+    const int64_t first = index * kLanes;
     const int live = static_cast<int>(std::min<int64_t>(kLanes, frames - first));
+    Lanes frame[kFft], power[kBins];
+    std::memset(frame + kWindow, 0, sizeof(Lanes) * (kFft - kWindow));  // samples past the window stay zero
     for (int i = 0; i < kWindow; ++i) {
       for (int l = 0; l < kLanes; ++l) {
         frame[i][l] = l < live ? pcm[static_cast<size_t>(first + l) * kShift + i] * 32768.f : 0.f;
@@ -159,8 +164,14 @@ std::vector<float> fbank(const std::vector<float>& pcm) {
       for (int l = 0; l < kLanes; ++l) energy[l] = log_positive(energy[l]);
       for (int l = 0; l < live; ++l) out[static_cast<size_t>(first + l) * kMels + b] = energy[l];
     }
+  };
+  const int64_t batches = (frames + kLanes - 1) / kLanes;
+  if (pool) {
+    pool->parallel_for(batches, batch);
+  } else {
+    for (int64_t i = 0; i < batches; ++i) batch(i, 0);
   }
-  for (int b = 0; b < kMels; ++b) {
+  for (int b = 0; subtract_mean && b < kMels; ++b) {
     double sum = 0;
     for (int64_t t = 0; t < frames; ++t) sum += out[static_cast<size_t>(t) * kMels + b];
     const float mean = static_cast<float>(sum / static_cast<double>(std::max<int64_t>(frames, 1)));

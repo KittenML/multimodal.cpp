@@ -4,19 +4,23 @@ from argparse import Namespace
 import json
 from pathlib import Path
 import shutil
+import struct
 import sys
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
-from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, package, package_models,
-                             prune_catalog)
+import check_windows_dlls
+from package_runtime import prepare_runtimes
+from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, ios_runners, needs_espeak, only_runners, package,
+                             package_models, prune_catalog)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
 kitten = {path.stem for path in (ROOT / "models/catalog").glob("kitten-*.json")}
-# The full-size Kitten TTS 2 runs on the CPU through a runner that serves other models too, so a CPU package lacks it.
-for platform, absent in (("linux-x64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-cuda", set())):
+# On an ARM64 CPU the full-size Kitten TTS 2 runs only through a runner that serves other models too.
+for platform, absent in (("linux-arm64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-cpu", set()), ("linux-x64-cuda", set())):
     runners = [(name, recipe, "cpu") for name, recipe in platforms[platform].items() if name in KITTEN_RUNNERS]
     with TemporaryDirectory(prefix="mm-kitten-package-") as tmp:
         catalog = Path(tmp) / "share/multimodal/catalog"
@@ -69,6 +73,48 @@ assert floor_problems("GLIBC_2.38", "GLIBCXX_3.4.34", "libc.so.6", "libgomp.so.1
     "runner: needs GLIBCXX_3.4.34, which the bundled libstdc++.so.6 lacks",
 ]
 
+
+def pe_file(imports, delayed):
+    """A 64-bit PE file with one section: only the headers and tables that the loader reads for DLL names."""
+    start = 0x1000  # the section's address; its data follow the headers
+    tables, names = 20 * (len(imports) + 1) + 32 * (len(delayed) + 1), b""
+    entries = {20: b"", 32: b""}
+    for size, field, dlls in ((20, 12, imports), (32, 4, delayed)):
+        for name in dlls:
+            entry = bytearray(size)
+            struct.pack_into("<I", entry, field, start + tables + len(names))
+            entries[size] += entry
+            names += name.encode() + b"\0"
+        entries[size] += bytes(size)
+    data = entries[20] + entries[32] + names
+    header = bytearray(0x40 + 24 + 240 + 40)
+    header[:2], header[0x40:0x44] = b"MZ", b"PE\0\0"
+    struct.pack_into("<I", header, 0x3C, 0x40)
+    struct.pack_into("<H12xH", header, 0x40 + 6, 1, 240)
+    struct.pack_into("<H", header, 0x40 + 24, 0x20B)
+    struct.pack_into("<I", header, 0x40 + 24 + 112 + 8, start)
+    struct.pack_into("<I", header, 0x40 + 24 + 112 + 8 * 13, start + len(entries[20]))
+    struct.pack_into("<4I", header, 0x40 + 24 + 240 + 8, len(data), start, len(data), len(header))
+    return bytes(header) + data
+
+
+# A Windows package brings every DLL that is not part of Windows.
+with TemporaryDirectory(prefix="mm-dlls-") as tmp:
+    runner = Path(tmp) / "video"
+    runner.mkdir()
+    (runner / "server.exe").write_bytes(pe_file(["KERNEL32.dll", "Engine.dll", "api-ms-win-crt-heap-l1-1-0.dll"], []))
+    (runner / "engine.dll").write_bytes(pe_file(["libomp.dll"], ["WS2_32.dll"]))
+    (runner / "libomp.dll").write_bytes(pe_file([], []))
+    assert check_windows_dlls.check_windows_dlls(Path(tmp)) == 3
+    (runner / "engine.dll").write_bytes(pe_file(["libomp140.x86_64.dll"], ["vulkan-1.dll"]))
+    try:
+        check_windows_dlls.check_windows_dlls(Path(tmp))
+        raise AssertionError("missing DLLs were accepted")
+    except ValueError as error:
+        assert str(error).splitlines()[1:-1] == [
+            "video/engine.dll: needs libomp140.x86_64.dll, which neither the package nor Windows has",
+            "video/engine.dll: needs vulkan-1.dll, which neither the package nor Windows has"], error
+
 manifest = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))
 
 
@@ -114,8 +160,8 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
     assert [path.stem for path in catalog.glob("*.json")] == ["kokoro"]
 
 for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2"), ("kokoro:int3", "kokoro:int3")):
-    message = refusal("linux-x64-cpu", only)
-    assert message.startswith(f"unknown runner or model {unknown} for linux-x64-cpu\nhint: choose from kokoro, "), message
+    message = refusal("linux-arm64-cpu", only)
+    assert message.startswith(f"unknown runner or model {unknown} for linux-arm64-cpu\nhint: choose from kokoro, "), message
     assert "\nor a model: " in message and "kitten-tts-nano-0.8" in message, message
 
 
@@ -127,22 +173,22 @@ def chosen(key, only, runners=None):
 assert chosen("linux-x64-cpu", "kitten-tts-nano-0.8") == ["kitten-tts"]
 assert chosen("linux-x64-cpu", "kitten-tts-nano-0.8-int8") == ["kitten-tts"]  # a precision's alias
 assert chosen("linux-x64-cpu", "whisper-1") == ["whisper"]  # a model's alias
-assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:ternary") == ["kitten2"]
-assert chosen("linux-x64-cuda", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2", "ggml-tts-cpu"]
+assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:ternary") == ["kitten2", "kitten2-cpu"]
+assert chosen("linux-x64-cuda", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2", "ggml-tts-cpu", "kitten2-cpu"]
 assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:q8_0") == ["ggml-tts", "ggml-tts-cpu"]
-assert chosen("linux-x64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
+assert chosen("linux-x64-cpu", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2"]
+assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
-# Ternary KittenTTS 2 runs only on Linux GPUs; a precision limited to other platforms, and a model that a platform's
+# Ternary KittenTTS 2 needs an x86-64 machine; a precision limited to other platforms, and a model that a platform's
 # recipe leaves out, are not offered there.
-for key, only in (("linux-x64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
+for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
                   ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
     assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
-assert refusal("linux-x64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
+assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
-mac = (platforms["macos-arm64-metal"], platforms["macos-arm64-cpu"])
-iphone = [(name, mac[0].get(name, mac[1].get(name)), "metal" if name in mac[0] else "cpu") for name in {**mac[0], **mac[1]}]
+iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
 # Every model the CLI runs from a package can be asked for by name there (test_package_models.py lists the gaps).
 for key in platforms:
@@ -156,6 +202,23 @@ for key, profile in platforms.items():
         assert "../../" not in json.dumps(recipe), (key, name, "borrows an SDK that only another runner's build makes")
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
+
+# The iPhone app takes --only too, by engine or by model, and a smaller app is named for its runners.
+assert {"whisper", "kokoro", "sano", "mithi"} <= {name for name, _, _ in iphone} and len(iphone) == len({n for n, _, _ in iphone})
+for only in ("whisper, kokoro", "whisper-turbo:q4_k,kokoro"):
+    picked = only_runners(iphone, only, "ios-arm64-metal")
+    assert archive_basename("v1", "ios-arm64", picked, False, only) == "multimodal-v1-ios-arm64-kokoro+whisper", only
+assert archive_basename("v1", "ios-arm64", iphone, False, None) == "multimodal-v1-ios-arm64"
+ios = dict(platform="ios-arm64", backend="metal", version="v1", only="nope", kitten=False, runners=None, assemble=None,
+           export_runners=None, glibc_floor=None, vck_sdk=None, vck_only=False)
+for wrong, message in ((dict(backend="cpu"), "ios-arm64 is built for Metal"),
+                       (dict(only=None, runners="whisper"), "ios-arm64 is built as one app")):
+    try:
+        package(Namespace(**ios | wrong))
+    except ValueError as error:
+        assert str(error).startswith(message), error
+    else:
+        raise AssertionError(f"ios-arm64 accepted {wrong}")
 
 # Runner parts of a smaller package would take a full export's name, and assembling takes no choice.
 for option in ("assemble", "export_runners"):
@@ -171,3 +234,12 @@ for option in ("assemble", "export_runners"):
 page = (ROOT / "docs/build.md").read_text(encoding="utf-8")
 missing = sorted({name for runners in platforms.values() for name in runners if f"| `{name}` |" not in page})
 assert not missing, f"docs/build.md, Smaller builds, lacks {missing}"
+
+# On Windows the packager needs the folders release_windows_deps.ps1 prepares, and says so.
+with mock.patch("platform.system", return_value="Windows"):
+    try:
+        prepare_runtimes(Path("cache"), Path("stage"), None, {}, None)
+    except ValueError as error:
+        assert "release_windows_deps.ps1 -RuntimeFiles" in str(error), error
+    else:
+        raise AssertionError("missing runtime folders were accepted")
