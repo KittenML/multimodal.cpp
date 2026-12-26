@@ -170,7 +170,7 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
     prune_catalog(Path(tmp), kokoro)
     assert [path.stem for path in catalog.glob("*.json")] == ["kokoro"]
 
-for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2"), ("kokoro:int3", "kokoro:int3")):
+for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2")):
     message = refusal("linux-arm64-cpu", only)
     assert message.startswith(f"unknown runner or model {unknown} for linux-arm64-cpu\nhint: choose from kokoro, "), message
     assert "\nor a model: " in message and "kitten-tts-nano-0.8" in message, message
@@ -196,8 +196,9 @@ assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
 # recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
                   ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
-    assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
+    assert refusal(key, only).startswith(f"{only} cannot run from a {key} package\n"), (key, only)
 assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
+assert refusal("linux-arm64-cpu", "kokoro:int3").startswith("kokoro:int3 cannot run from a linux-arm64-cpu package\n")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
 iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
@@ -207,8 +208,13 @@ for key in platforms:
     for model in package_models(runners, key)[0]:
         assert only_runners(runners, model, key), (key, model)
 # Every runner can be named alone: its SDK recipe is its own or its sdk_owner's, never a path into another runner's cache.
+# VieNeu's models run only on x86-64 Linux and Windows: elsewhere its runner is not offered.
+IDLE = {key: {"vieneu"} for key in ("linux-arm64-cpu", "macos-arm64-metal", "macos-arm64-cpu", "android-arm64")}
 for key, profile in platforms.items():
     for name, recipe in profile.items():
+        if name in IDLE.get(key, ()):
+            assert refusal(key, name).startswith(f"{name} cannot run from a {key} package\nhint: "), (key, name)
+            continue
         assert [kept for kept, _, _ in only_runners(package_runners(key), name, key)][:1] in ([name], [name + "-cpu"])
         assert "../../" not in json.dumps(recipe), (key, name, "borrows an SDK that only another runner's build makes")
         if owner := recipe.get("sdk_owner"):
