@@ -414,7 +414,7 @@ function Build-Package($Backend) {
     $llvm = $null
     $sevenZip = $null
     $needsClang = if ($names) { $names.Clang } else {
-        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic', 'video' -ccontains $_ })
+        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic', 'video', 'kitten2' -ccontains $_ })
     }
     if ($needsClang) {
         $clang = Find-Program 'clang.exe' "$env:ProgramFiles\LLVM\bin;$env:Path"
