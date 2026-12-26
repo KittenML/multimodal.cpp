@@ -195,6 +195,8 @@ class Router:
             manifest["precisions"] = {
                 "q8_0": {**usual, "backends": ["cuda"], "default_on": ["cuda"], "cuda_min_compute_capability": [9, 0]},
                 "small": {**usual, "aliases": [], "backends": ["cpu"], "default_on": ["cpu"]}}
+            # More memory than any computer has, so the server does not move the model to the processor by itself.
+            manifest["precisions"]["small"].update(memory_gb=1e6, memory_by_backend={})
             path.write_text(json.dumps(manifest))
         if driver:  # KittenTTS 2's two precisions: q8_0 anywhere, and the default on a new enough card of the Linux package
             path = self.catalog / f"{VOICE}.json"
@@ -2112,10 +2114,13 @@ def in_browser(browser, url):
 
 
 def page_old_card(router):
-    """A card too old for a model's GPU precision: the page still offers the model, on the processor."""
+    """A card too old for a model's GPU precision, and a processor precision that main memory does not hold: the page
+    still offers the model, on the processor."""
     listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
     assert (listed["device"], listed["devices"]) == ("cuda:0", ["cpu"]), listed
     assert not any(precision["available"] for precision in listed["precisions"]), listed
+    refused = expect_error(router.request("/v1/models/pull", {"model": VOICE + ":small"}), 400)  # nor does `pull` take it
+    assert "not available on CUDA" in refused["message"], refused
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
@@ -2229,7 +2234,7 @@ def main():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
-    if case in ("upload_headers", "long_replies", "long_paths") and os.name == "posix":
+    if case in ("upload_headers", "long_replies", "long_paths") and sys.platform == "linux":  # macOS refuses this
         import resource
         resource.setrlimit(resource.RLIMIT_STACK, (2 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
     release = json.loads(Path(release_file).read_text())

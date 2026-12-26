@@ -69,9 +69,12 @@ const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion)
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 function tagOf(id) {
   const m = S.models.get(id), open = tag => m.precisions.some(p => p.id === tag && p.available), picked = open(S.picked[id]) ? S.picked[id] : undefined;
+  // A precision with its own device runs on the processor beside the GPU: it is not picked over one that runs on the GPU.
+  const here = tag => m.precisions.some(p => p.id === tag && p.available && !p.device);
   // The server's default can be one that does not run here: a GPU's, when the GPU could not be asked about itself.
-  const first = open(m.default_precision) ? m.default_precision : (usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
-  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(open) ?? first) ?? m.precisions[0].id;
+  const runs = open(m.default_precision);
+  const first = runs ? m.default_precision : (usable(m).find(p => !p.device) ?? usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
+  return picked ?? (first && has(id, first) ? first : m.pulled_precisions.find(here) ?? (runs ? undefined : m.pulled_precisions.find(open)) ?? first) ?? m.precisions[0].id;
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
 const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
@@ -85,17 +88,19 @@ const ready = id => has(id, tagOf(id));
 const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => S.models.get(id).precisions.find(p => p.id === tagOf(id));
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
+// Where the server runs this precision by itself: a precision that only the processor can run has its own device.
+const placeOf = (m, p) => p.device ?? m.device;
 // Why this precision may not work here, or "". The memory figures are estimates, so a near miss passes.
 function short(m, p) {
   const c = S.computer, key = `${m.id}:${p.id}`;
   if (!c) return "";
   const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
-  const card = (c.devices?.find(d => d.id === m.device) ?? (m.device === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
+  const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
   if (have && need > have * 1.05 && !(card && c.offload)) return `Needs about ${gb(need)} of memory, and this ${card ? "graphics card" : "computer"} has ${gb(have)}.`;
   return bytes > c.disk_free_gb * 1e9 ? `The download needs ${gb(bytes / 1e9)} of disk space, and ${gb(c.disk_free_gb)} are free.` : "";
 }
 function advice(m) {
-  const p = precisionOf(m.id), why = short(m, p), other = why && usable(m).filter(x => !short(m, x)).sort((a, b) => (b.download_bytes ?? 0) - (a.download_bytes ?? 0))[0];
+  const p = precisionOf(m.id), why = short(m, p), other = why && usable(m).filter(x => placeOf(m, x) === placeOf(m, p) && !short(m, x)).sort((a, b) => (b.download_bytes ?? 0) - (a.download_bytes ?? 0))[0];
   return other ? `${why} ${other.id} should fit.` : why;
 }
 const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
@@ -584,7 +589,10 @@ async function speak(text = $("#text").value.trim()) {
   if (take.done) { drawTake(take); if (S.on === take.id) drawPlayer(); }
   drawDock();
 }
-const isCold = job => api("/v1/models/loaded").then(r => r.json()).then(({data}) => { job.cold = !data.some(x => x.id === job.take.key && x.device === S.models.get(job.take.model).device && x.state !== "loading"); }, () => {});
+const isCold = job => api("/v1/models/loaded").then(r => r.json()).then(({data}) => {
+  const {key, model} = job.take, m = S.models.get(model), place = placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
+  job.cold = !data.some(x => x.id === key && x.device === place && x.state !== "loading");
+}, () => {});
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
 // Any format the browser can play becomes the 16-bit mono sound that the models take.
 async function decode(file, rate) {
@@ -835,7 +843,7 @@ function modelRow(m) {
     : (part ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">Delete</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">${part ? "Resume" : "Download"}</button>`
     : `<span>${otherDevice(m) ? `Choose ${esc(deviceName(otherDevice(m)))} under Run on` : !p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
   const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
-  const warn = usable(m).length ? advice(m) : "", elsewhere = m.device === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
+  const warn = usable(m).length ? advice(m) : "", elsewhere = placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
   const loaded = placesOf(m);
   return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, "Run on: ")}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }

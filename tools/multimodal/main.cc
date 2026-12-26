@@ -4,6 +4,7 @@
 #include "iphone.h"
 #include "listen.h"
 #include "request.h"
+#include "request_timeout.h"
 #include "runner.h"
 #include "voices.h"
 #include "android.h"
@@ -489,6 +490,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   check_architecture(*model, precision, device, id);
+  if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
@@ -557,7 +559,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     std::string format;
     try {
-      format = output_format(*model, precision, options.output, options.stream);
+      format = output_format(*model, precision, options.output, options.stream, wants_turns(params));
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
@@ -1136,6 +1138,12 @@ int main(int argc, char** argv) {
       return 0;
     }
 #endif
+    // Checked once here, so that a bad value stops the command by its name instead of failing every request.
+    if (options.command == "run" || options.command == "serve" || options.command == "listen") {
+      if (const char* text = std::getenv("MULTIMODAL_REQUEST_TIMEOUT"); text && *text && !parse_request_timeout(text))
+        throw CliError(1, "MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to 604800",
+                       "unset it for the default of four hours");
+    }
     if (options.command == "ps" || options.command == "stop") return ask_router(options);
     // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
     // platforms (cpu_platforms) is refused before anything is downloaded or copied.

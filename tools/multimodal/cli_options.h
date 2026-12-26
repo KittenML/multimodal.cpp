@@ -43,6 +43,8 @@ struct Device {
   std::string phone{};
   // For a GPU that a request chose: what CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES shows its runner. Empty: all.
   std::string visible{};
+  // Why the CPU was chosen on a computer whose GPU cannot run the model, or "".
+  std::string cpu_reason{};
 };
 
 // A GPU or the processor of this computer, which a request or the page can choose.
@@ -55,7 +57,8 @@ CliOptions parse_cli(int argc, char** argv);
 void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
-// tag (a requested precision) only matters for --device iphone, which uses the phone's CPU for CPU-only precisions.
+// tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
+// no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU if main memory holds it.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
 std::vector<Choice> device_choices();

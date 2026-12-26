@@ -617,6 +617,8 @@ std::filesystem::path converted_dir(const std::filesystem::path& home, const Mod
 std::string convert_command(const Precision& precision, std::string_view backend) {
   auto command = precision.convert_command;
   constexpr std::string_view token = "$backend";
+  // Android's CPU engine reads a pack of its own (Mithi), which the converter calls "android".
+  if (backend == "cpu" && std::string_view(cpu_platform()) == "android-arm64") backend = "android";
   if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
   return command;
 }
@@ -624,9 +626,11 @@ std::string convert_command(const Precision& precision, std::string_view backend
 std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
+  const auto cpu_patches = entry.value("$cpu_platform", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
   apply_patch(entry, patches, backend);
+  if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   std::vector<std::filesystem::path> extras;
   const std::function<void(const json&)> walk = [&](const json& value) {
     if (value.is_object() || value.is_array()) {
