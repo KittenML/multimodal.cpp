@@ -39,7 +39,7 @@ $env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/mu
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`kitten2`, `qwen-tts` and `video` have none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
+`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`qwen-tts` has none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
 
 To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
@@ -68,6 +68,9 @@ bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
 
 # Android (on Ubuntu 24.04, after the NDK setup under "Android")
 bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
+
+# iPhone (on a Mac with Xcode, after the Homebrew setup under "iPhone")
+bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 ```
 
 Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
@@ -91,7 +94,7 @@ $env:PATH = "$PWD\multimodal-local\bin;$env:PATH"
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also writes a `-runtime` archive with the CUDA libraries: if your computer doesn't have them, unpack it into the same folder (on Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`). Android packages run on the phone ([Android guide](hardware/android.md)). There's no smaller build for iPhone.
+For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also writes a `-runtime` archive with the CUDA libraries: if your computer doesn't have them, unpack it into the same folder (on Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`). Android packages run on the phone ([Android guide](hardware/android.md)), and so does the iPhone app ([iPhone guide](hardware/iphone.md#build-the-runner-app)).
 
 | Runner | Models |
 |---|---|
@@ -103,19 +106,19 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only) |
-| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
-| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64, and Windows CUDA |
+| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux, Windows and Android packages only) |
+| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64 and Windows |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux and Android packages only, on the CPU) |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux and Android packages on the CPU, and the iPhone framework with Metal) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
-Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
+Add `--only` to any desktop, Android or iPhone package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
-`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows CUDA. Its archive name ends in `-kitten`.
+`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows. Its archive name ends in `-kitten`.
 
 ## CUDA
 
@@ -152,6 +155,8 @@ export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libo
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
 
+Homebrew libraries are built for the macOS they are installed on, so the package you build needs that macOS version or later. Released packages are built on macOS 15 and need macOS 15 or later.
+
 ## Windows
 
 Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU and CUDA packages that include Cohere, Whisper, the image or video models or IndicConformer, also install LLVM 22.1.8 and 7-Zip. The video runner is built with the bash of [Git for Windows](https://gitforwindows.org/). Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, add the 7-Zip folder to it, and check that `clang --version` and `7z` run. The release recipe downloads LLVM's OpenMP library for these.
@@ -181,10 +186,10 @@ Use a Mac with Xcode and Homebrew. The build includes all iPhone runner framewor
 
 ```sh
 brew install bash cmake ninja llvm@19 lld@19 boost nlohmann-json
-bash tools/package_ios_release.sh build/ios-app
+bash tools/package_release.sh local ios-arm64 metal dist
 ```
 
-See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
+This writes `dist/multimodal-local-ios-arm64.ipa` and, beside it, `multimodal-local-ios-arm64.json`. Add `--only` for a smaller app with just the runners you name, such as `--only whisper`; its file name ends in `-whisper`. See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
 
 ## Run the build
 

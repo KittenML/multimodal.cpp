@@ -100,8 +100,8 @@ struct Decoder::Impl {
     if (left > 0) x = ggml_concat(c, zeros(x->ne[0], left), x, 1);
     if (right > 0) x = ggml_concat(c, x, zeros(x->ne[0], right), 1);
     const int64_t steps = (x->ne[1] - dilation * (kernel - 1) - 1) / stride + 1;
-    if (dilation == 1 && (!device.cpu() || ggml_backend_buffer_get_type(l.w->buffer) != ggml_backend_get_default_buffer_type(device.backend())))
-      x = ggml_view_2d(c, x, x->ne[0] * kernel, steps, size_t(stride) * x->nb[1], 0);  // the product reads windows in place
+    if (dilation == 1 && device.windows_in_place(l.w))
+      x = ggml_view_2d(c, x, x->ne[0] * kernel, steps, size_t(stride) * x->nb[1], 0);
     else if (kernel > 1 || stride > 1)
       x = ggml_cont_2d(c, ggml_view_3d(c, x, x->ne[0], kernel, steps, size_t(dilation) * x->nb[1], size_t(stride) * x->nb[1], 0),
                        x->ne[0] * kernel, steps);

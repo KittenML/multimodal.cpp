@@ -2,7 +2,7 @@
 
 WeSpeaker turns a recording of one speaker into a speaker embedding: 256 numbers that are close for the same voice and far apart for different voices.
 
-Feature support is partial: the publisher's optional voice activity detection (`--vad`) and speaker diarization are not provided. Trim long silences before you send a recording. The server refuses `vad=true`, `stream` and live sessions for this model.
+Feature support is partial: the publisher's speaker diarization is not provided. The server refuses `stream` and live sessions for this model.
 
 ## Run it
 
@@ -34,6 +34,19 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 A recording needs at least 105 milliseconds of audio and takes at most 10 minutes. Mixed-down mono is used for multi-channel files.
+
+### Leave out silence
+
+With `vad`, Silero VAD finds the speech, and the speech alone, joined together, gives the embedding. This is the publisher's `--vad`, as it runs with torchaudio 2.8 and older: a 16-bit WAV or FLAC file reaches the detector as 16-bit values, which counts more of a quiet voice as speech. A recording with no speech is refused.
+
+```sh
+multimodal run wespeaker-resnet34-lm speech.wav --set vad=true
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=wespeaker-resnet34-lm -F file=@speech.wav -F vad=true
+```
 
 `multimodal serve` works on up to eight requests at once, on a CPU or a GPU; more wait in line.
 

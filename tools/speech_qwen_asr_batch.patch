@@ -1,10 +1,10 @@
 diff --git a/include/speech.h b/include/speech.h
-index 39d2226..0344271 100644
+index 39d2226..ff29b49 100644
 --- a/include/speech.h
 +++ b/include/speech.h
-@@ -1459,6 +1459,19 @@ SPEECH_API const char * speech_stop_name(speech_stop stop);
- /** What a request did, owned by the request. */
- typedef struct speech_result speech_result;
+@@ -1485,6 +1485,19 @@ SPEECH_API const speech_result * speech_request_result(const speech_request * re
+ /** Why the request ended. */
+ SPEECH_API speech_stop speech_result_stop(const speech_result * result);
  
 +/**
 + * Recognizes requests that arrive while others run, several at once (Qwen3-ASR with flash attention on a GPU). `next`
@@ -19,9 +19,9 @@ index 39d2226..0344271 100644
 +SPEECH_API speech_status speech_transcribe_queue(speech_model * model, speech_next_callback next, speech_done_callback done,
 +                                                 void * user_data);
 +
- /** Incremental recognition for TDT checkpoints using overlapping 10 s left, 2 s chunk and 2 s right windows. */
- #define SPEECH_HAS_BUFFERED_TDT 1
- typedef struct speech_recognition_stream speech_recognition_stream;
+ /** The seed a synthesis used, the request's or the one the library drew; -1 for a model of another task. */
+ SPEECH_API int64_t speech_result_seed(const speech_result * result);
+ 
 diff --git a/src/api/request.cpp b/src/api/request.cpp
 index df875aa..7cdbba0 100644
 --- a/src/api/request.cpp
@@ -257,12 +257,12 @@ index a3a3bdc..69fc3cf 100644
      int32_t pick_ = 0;
  };
 diff --git a/src/engines/engine.h b/src/engines/engine.h
-index 57f2005..af091b8 100644
+index 57f2005..3da2415 100644
 --- a/src/engines/engine.h
 +++ b/src/engines/engine.h
-@@ -322,6 +322,23 @@ public:
+@@ -332,6 +332,23 @@ public:
       */
-     virtual Recognized transcribe(const std::vector<float> & samples, const RequestValues & values, Run & run);
+     virtual std::vector<TimedText> detect(const std::vector<float> & samples, const RequestValues & values, Run & run);
  
 +    /** One of the recognitions of transcribe_queue(). */
 +    struct Queued {
@@ -281,9 +281,9 @@ index 57f2005..af091b8 100644
 +                                  const std::function<void(void * tag, const std::function<Recognized()> & result)> & done,
 +                                  const std::function<bool(void * tag)> & stopped);
 +
-     /** Starts an incremental recognition, or returns null if the checkpoint offers none. */
-     virtual std::unique_ptr<RecognitionStream> start_recognition(const RequestValues &) { return {}; }
- 
+     /**
+      * A detection of audio that arrives a piece at a time, with the request's options, after checking what the family's
+      * rules ask of them. It computes on the engine, which runs one of its calls at a time, and lives no longer.
 diff --git a/src/engines/qwen3-asr-engine.cpp b/src/engines/qwen3-asr-engine.cpp
 index bf78500..33372cf 100644
 --- a/src/engines/qwen3-asr-engine.cpp
