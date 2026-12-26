@@ -15,6 +15,13 @@
 #include <memory>
 #include <thread>
 #include <vector>
+#if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
 
 #include "vc/cpu/kernels.h"
 #include "vc/cpu/lstm.h"
@@ -111,7 +118,7 @@ static void test_gemm(Isa isa) {
   }
 }
 
-static void test_conv(Isa isa) {
+static void test_conv(Isa isa, int only_variant) {  // one of the 4 prologue/epilogue variants, or -1 for all
   struct S { int ci, co, k, d, pl, pr; int64_t t_in; };
   const S shapes[] = {{1, 1, 1, 1, 0, 0, 1},       {3, 5, 3, 1, 1, 1, 30},      {24, 24, 7, 12, 36, 36, 500},
                       {24, 48, 11, 1, 5, 5, 257},  {128, 128, 11, 5, 25, 25, 1000}, {256, 256, 3, 3, 3, 3, 777},
@@ -128,6 +135,7 @@ static void test_conv(Isa isa) {
     std::vector<float> alpha(s.ci);
     for (int c = 0; c < s.ci; ++c) alpha[c] = 0.5f + std::fabs(scale[c]);
     for (int variant = 0; variant < 4; ++variant) {
+      if (only_variant >= 0 && variant != only_variant) continue;
       Prologue pro;
       Epilogue ep;
       if (variant >= 1) { ep.bias = bias.data(); ep.act = Act::kLeakyRelu; ep.slope = 0.1f; }
@@ -482,6 +490,15 @@ static void print_hashes() {
   }
 }
 
+// The parts run beside tests of the server, whose deadlines are a few seconds: those get the CPU first.
+static void lower_priority() {
+#if defined(_WIN32)
+  SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+#else
+  setpriority(PRIO_PROCESS, 0, 10);
+#endif
+}
+
 int main(int argc, char** argv) {
   if (argc >= 2 && !std::strcmp(argv[1], "hashes")) {
     std::printf("isa %s\n", vc::platform::isa_name(vc::platform::best_isa()));
@@ -504,6 +521,16 @@ int main(int argc, char** argv) {
     std::printf("\n");
     return 0;
   }
+  // ctest runs these parts side by side (kernels/cpu/CMakeLists.txt): "gemm", "conv0" to "conv3" (one conv1d variant
+  // each) and "rest" (everything else, including any test added later). Without an argument, everything runs.
+  const char* part = argc >= 2 ? argv[1] : "";
+  const bool all = !*part, rest = all || !std::strcmp(part, "rest"), gemm_part = all || !std::strcmp(part, "gemm");
+  const int variant = !std::strncmp(part, "conv", 4) && part[4] >= '0' && part[4] <= '3' && !part[5] ? part[4] - '0' : -1;
+  if (!rest && !gemm_part && variant < 0) {
+    std::printf("unknown part '%s'\n", part);
+    return 2;
+  }
+  if (!all) lower_priority();
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::printf("%s\n", vc::platform::describe_json().c_str());
   if (std::getenv("MM_TEST_ONLY_POOL")) {  // TSan run: the pool tests only
@@ -511,16 +538,18 @@ int main(int argc, char** argv) {
     std::printf(g_fail ? "TESTS FAILED: %d\n" : "ALL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
   }
-  test_philox();
-  test_reduce();
-  test_pool();
-  test_portable_math();
+  if (rest) {
+    test_philox();
+    test_reduce();
+    test_pool();
+    test_portable_math();
+  }
   std::vector<Isa> isas = {Isa::kScalar};
   if (vc::platform::best_isa() != Isa::kScalar) isas.push_back(vc::platform::best_isa());
   for (Isa isa : isas) {
-    test_gemm(isa);
-    test_conv(isa);
-    test_lstm(isa);
+    if (gemm_part) test_gemm(isa);
+    if (all || variant >= 0) test_conv(isa, variant);
+    if (rest) test_lstm(isa);
     std::printf("isa %s done, failures so far %d\n", vc::platform::isa_name(isa), g_fail);
   }
   std::printf(g_fail ? "TESTS FAILED: %d\n" : "ALL TESTS PASSED\n", g_fail);

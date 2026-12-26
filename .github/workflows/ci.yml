@@ -20,17 +20,17 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
       - run: cmake --preset cpu
-      - run: cmake --build --preset cpu --parallel 2
+      - run: cmake --build --preset cpu --parallel 4
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: python3 verify/models.py --selftest
-      - run: ctest --preset cpu
+      - run: ctest --preset cpu -j 4
       - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf
       - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
       - run: python3 -m unittest tests.test_vieneu_to_gguf
       - run: python3 -m unittest tests.test_mithi_pack_to_gguf
       - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
-      - run: cmake --build build/stub --parallel 2
-      - run: ctest --test-dir build/stub --output-on-failure
+      - run: cmake --build build/stub --parallel 4
+      - run: ctest --test-dir build/stub --output-on-failure -j 4
 
   sanitizers:
     # AddressSanitizer with UBSan, and ThreadSanitizer, over the tests that need no model files: the command line,
@@ -49,7 +49,7 @@ jobs:
       - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build build/${{ matrix.preset }} --parallel 4
-      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300
+      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4
         env:
           ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
           TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
@@ -119,7 +119,7 @@ jobs:
           }
       - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
       - run: cmake --build --preset windows-cpu --parallel 2
-      - run: ctest --preset windows-cpu
+      - run: ctest --preset windows-cpu -j 4
 
   cohere:
     # Cohere Transcribe 2.0: the runner, multimodal-cli and vc-gguf-quantize against the shared ggml SDK on
