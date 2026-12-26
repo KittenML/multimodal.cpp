@@ -1090,8 +1090,8 @@
         }
       },
       "image": {
-        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "configure": ["cmake", "-G", "Ninja", "-S", "${root}", "-B", "${build}", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -1212,6 +1212,27 @@
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_owner": "ggml-tts"
+      },
+      "vieneu": {
+        "models": ["vieneu-v3-turbo"],
+        "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_VIENEU_SHARED_CUBLAS=ON", "-DMM_VIENEU_CPU=OFF"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/sea-g2p"],
+          ["git", "-C", "${downloads}/sea-g2p", "fetch", "--depth", "1", "https://github.com/pnnbao97/sea-g2p.git", "e825173f235d08ea19315b2b279fb11153b44cea"],
+          ["git", "-C", "${downloads}/sea-g2p", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["cargo", "build", "--manifest-path", "${downloads}/sea-g2p/Cargo.toml", "--locked", "--release", "--no-default-features", "--features", "capi", "--jobs", "${jobs}", "--target-dir", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/bin", "${sdk}/sea-g2p/share/licenses/sea-g2p", "${sdk}/sea-g2p/share/licenses/soxr"],
+          ["cmake", "-E", "copy", "${build}-dep/release/sea_g2p_rs.dll", "${root}/build/vcpkg/installed/x64-windows/bin/soxr.dll", "${sdk}/sea-g2p/bin"],
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"],
+          ["cmake", "-E", "copy", "${root}/build/vcpkg/installed/x64-windows/share/soxr/copyright", "${sdk}/sea-g2p/share/licenses/soxr/LICENSE"],
+          ["${python}", "${root}/tools/cargo_notices.py", "${downloads}/sea-g2p/Cargo.toml", "${sdk}/sea-g2p/share/licenses/sea-g2p/crates", "--locked", "--no-default-features", "--features", "capi"]
+        ],
+        "sdk_dirs": ["${sdk}/sea-g2p"],
+        "env": {
+          "RUSTUP_TOOLCHAIN": "1.91.1-x86_64-pc-windows-msvc",
+          "CARGO_HOME": "${downloads}/cargo"
+        }
       },
       "kitten2": {
         "models": ["kitten-tts-2-gguf"],
