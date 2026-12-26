@@ -1079,8 +1079,10 @@ struct QwenImage21Pipeline::Model {
           prefix_outputs.push_back(branch.conditioning.modulation[i]);
         }
         const auto& mod = branch.staged.modulation;
+        // Metal streams its blocks from the mapped file. All scores at once do not fit a 16 GB Mac for an edit.
         auto* attended = qwen_image_21_attention(operations.get(), branch.hidden, mod[0], mod[1], input->coordinates,
-                                                 input->mask, staged_block->attention);
+                                                 input->mask, staged_block->attention, nullptr, {}, false, false, false,
+                                                 nullptr, transformer.uses_mapped_blocks() ? size_t(1) << 30 : 0);
         branch.output = qwen_image_21_feed_forward(operations.get(), attended, mod[2], mod[3], staged_block->feed_forward);
         block_outputs.push_back(branch.output);
         branches.push_back(branch);

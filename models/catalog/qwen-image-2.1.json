@@ -322,7 +322,8 @@
               "stream_text_weights": true,
               "stream_edit_text": true,
               "discard_text_pages": true,
-              "accelerator_vision": false
+              "accelerator_vision": false,
+              "direct_vae_convolution": true
             }
           }
         }
@@ -415,7 +416,8 @@
               "stream_text_weights": true,
               "stream_edit_text": true,
               "discard_text_pages": true,
-              "accelerator_vision": false
+              "accelerator_vision": false,
+              "direct_vae_convolution": true
             }
           }
         }

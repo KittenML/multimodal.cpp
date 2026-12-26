@@ -1574,7 +1574,8 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
                 model["options"]["bf16_denoise_gemm"] = True
         if backend == "metal":
             # Same as the CLI catalog: the 17.5 GB BF16 text encoder loaded whole swapped a 16 GB Mac to death.
-            model["options"].update(stream_text_weights=True, discard_text_pages=True, accelerator_vision=False)
+            model["options"].update(stream_text_weights=True, discard_text_pages=True, accelerator_vision=False,
+                                    direct_vae_convolution=True)
         if backend == "rocm":
             # Same as the CLI catalog.
             model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True, offload="auto",
