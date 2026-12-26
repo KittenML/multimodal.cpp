@@ -61,15 +61,17 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `max_sequence_length` | prompt tokens, 1 to 4096 | 512 |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 
+`-n 4` (or `"n": 4` over HTTP) makes up to ten pictures of one prompt, each with the next seed.
+
 Server config `options`: `device`, `threads`, `stream_text` (keep the text encoder in host memory and stream it layer by layer, saving about 6 GB of device memory), `pin_text_weights` (GPU only, with `stream_text`), `text_device`, `text_float32`, `direct_vae_decode`, `direct_vae_encode`, `float16_sums` (CUDA, on by default: with `fused_kernels` off or `f32` weights, denoiser attention adds short sums on F16 tensor cores; `false` uses ggml's stock kernels), `fused_kernels` (CUDA, on by default: the image transformer (except with `f32` weights), text encoder and VAE run fused kernels with 16-bit activations; `false` runs the plain ggml operations) and `text_layers` (three layers whose outputs condition the image, `[9,18,27]`).
 
 The same seed gives a different picture than diffusers or stable-diffusion.cpp: the initial noise comes from another generator. The text to image example above (1024x1024, seed 42) writes "HELLLO", with one L too many; the publisher's pipeline writes the same when it is given the same initial noise, and seeds 1, 2 and 5 spell it right.
 
 ## Precision
 
-Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default.
+Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default. Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
 
-| `--precision` | On an NVIDIA L4 |
+| Precision | On an NVIDIA L4 |
 | --- | --- |
 | `bf16`, `f16` | About the publisher's pictures. |
 | `f32` | Needs more than a 24 GB card unless the text encoder is streamed, which the catalog does; several times slower. |

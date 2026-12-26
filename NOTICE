@@ -28,6 +28,14 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   (https://github.com/snakers4/silero-vad), Copyright (c) 2020-present Silero
   Team, MIT. See packaging/licenses/silero-vad.txt, or share/licenses/silero-vad
   in binary archives.
+- WeSpeaker's speaker diarization (models/wespeaker/cluster.cc) translates parts
+  of umap-learn (https://github.com/lmcinnes/umap), Copyright (c) 2017 Leland
+  McInnes, and of hdbscan (https://github.com/scikit-learn-contrib/hdbscan),
+  Copyright (c) 2015 Leland McInnes, both BSD-3-Clause; see packaging/licenses,
+  or share/licenses/umap-learn and share/licenses/hdbscan in binary archives. The
+  merging of clusters and of windows into turns follows WeSpeaker
+  (https://github.com/wenet-e2e/wespeaker), Copyright (c) 2022-2023 Xu Xiang,
+  Apache-2.0.
 - Wan2.2 and LTX-2.5 run through edge-dit.cpp (https://github.com/THU-MIG/edge-dit.cpp),
   Copyright 2026 edge-dit.cpp contributors, licensed under the Apache License,
   Version 2.0. Multimodal.cpp applies patches to revision
@@ -51,6 +59,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   (https://github.com/NVIDIA/NeMo-Speech.cpp), Copyright (c) 2026 NVIDIA
   CORPORATION & AFFILIATES, Apache-2.0.
 - VieNeu includes sea-g2p (https://github.com/pnnbao97/sea-g2p), Apache-2.0.
+- Mithi's text front end on Android ports the English tokenizer and tagger of spaCy
+  (https://github.com/explosion/spaCy, MIT) and misaki 0.9.4 (https://github.com/hexgrad/misaki,
+  Apache-2.0), and includes nlohmann/json (MIT).
 - KittenTTS 2 text processing includes OpenFst (https://www.openfst.org), Apache-2.0.
 - The turbo runner includes SIMDe (https://github.com/simd-everywhere/simde),
   Copyright (c) 2017 Evan Nemerson, MIT.
