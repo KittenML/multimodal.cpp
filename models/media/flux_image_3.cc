@@ -197,7 +197,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  const FluxImage3Positions& joint_positions,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
-                                 bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning) {
+                                 bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning,
+                                 std::vector<ggml_tensor*>* joint_states) {
   constexpr int64_t width = kHeads * kWidth;
   bfloat_conditioning |= bfloat_compute;
   ggml_tensor* reference_condition = nullptr;
@@ -261,9 +262,15 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   auto* target_modulation = condition(ggml_mul_mat(context, weights.final_modulation, latent_condition));
   const auto target_tokens = streams[0].tokens->ne[1];
   const auto target = [&] { return ggml_view_2d(context, hidden, width, target_tokens, hidden->nb[1], 0); };
+  const auto state = [&] {
+    if (joint_states) joint_states->push_back(hidden);
+  };
+  state();
   if (fused) {
-    for (const auto& block : weights.joint_blocks)
+    for (const auto& block : weights.joint_blocks) {
       hidden = flux_image_3_fused_block(context, hidden, joint_segments, joined_modulation, joint_positions, block);
+      state();
+    }
     const auto last = segment(target_modulation, target_tokens);
     return ggml_mul_mat(context, weights.final_projection, modulate(context, target(), {&last, 1}));
   }
@@ -271,9 +278,11 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   auto* shift = modulation_slice(context, joined_modulation, width, 0);
   auto* scale = modulation_slice(context, joined_modulation, width, 1);
   auto* gate = modulation_slice(context, joined_modulation, width, 2);
-  for (const auto& block : weights.joint_blocks)
+  for (const auto& block : weights.joint_blocks) {
     hidden = flux_image_3_block(context, hidden, shift, scale, gate, joint_positions, nullptr, block,
                                bfloat_compute, spatial_rope_scale);
+    state();
+  }
   auto* finished = modulate(context, target(), modulation_slice(context, target_modulation, width, 0),
                             modulation_slice(context, target_modulation, width, 1), bfloat_compute);
   return round(ggml_mul_mat(context, weights.final_projection, finished));

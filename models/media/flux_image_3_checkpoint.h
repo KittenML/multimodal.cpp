@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flux_image_3.h"
+#include "shared_layers.h"
 
 #include <filesystem>
 #include <memory>
@@ -19,8 +20,11 @@ class FluxImage3Checkpoint {
   // float16_blocks: keep the BF16 matrices of the blocks as F16 (same size), for flux_image_3_float16_sums. Those of the
   // text stream stay BF16: with so few tokens the F16 kernel is slower than the BLAS.
   // cpu_gemm: put BF16 matrices in the order of the CPU GEMM (flux_image_3_cpu_denoiser is then their only reader).
+  // streamed_layers (ROCm): so many of the joint blocks take turns in the place of one (shared_layers.h). copies: a second
+  // backend of the same card that copies them in, or null.
   FluxImage3Checkpoint(const std::filesystem::path& file, ggml_backend* backend, FluxImage3WeightStorage storage,
-                       bool cpu_repack = false, bool fused = false, bool float16_blocks = false, bool cpu_gemm = false);
+                       bool cpu_repack = false, bool fused = false, bool float16_blocks = false, bool cpu_gemm = false,
+                       int streamed_layers = 0, ggml_backend* copies = nullptr);
   ~FluxImage3Checkpoint();
   FluxImage3Checkpoint(const FluxImage3Checkpoint&) = delete;
   FluxImage3Checkpoint& operator=(const FluxImage3Checkpoint&) = delete;
@@ -28,6 +32,9 @@ class FluxImage3Checkpoint {
   const FluxImage3DenoiserWeights& denoiser() const { return denoiser_; }
   const std::array<FluxImage3Stream, 3>& streams() const { return streams_; }
   bool fused() const { return fused_; }
+  // The joint blocks that share a place, and what moves them; null without any.
+  const std::vector<int>& turns() const { return turns_; }
+  SharedLayers* shared() const { return shared_.get(); }
 
  private:
   struct Storage;
@@ -35,6 +42,8 @@ class FluxImage3Checkpoint {
   FluxImage3DenoiserWeights denoiser_{};
   std::array<FluxImage3Stream, 3> streams_{};
   bool fused_ = false;
+  std::vector<int> turns_;
+  std::unique_ptr<SharedLayers> shared_;
 };
 
 }  // namespace vc::media
