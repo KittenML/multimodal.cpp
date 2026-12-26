@@ -641,7 +641,6 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (params.contains(name)) continue;
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
-    if (!server) warn_low_memory(*model, precision, device, options.offload, id);  // the server's model takes it
   } else if (listening) {
     params = parse_params(*model, options.params);
     if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
@@ -649,8 +648,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (params.contains("diarizer"))
       throw CliError(1, "speaker labels need a whole recording", "record first, then use multimodal run");
     offload = offload_value(options.offload);
-    warn_low_memory(*model, precision, device, options.offload, id);
   }
+
+  // Before anything large is downloaded. A server's model takes a card's memory, so a card is not judged then; main
+  // memory is this computer's either way.
+  const bool card = device.backend == "cuda" || device.backend == "rocm";
+  if (!started_before && (!server || !card))
+    warn_low_memory(*model, precision, device, options.offload, id, options.command != "pull");
 
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
@@ -919,7 +923,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (show_stages)
         std::cerr << "note     multimodal serve did not take it (" << refused.what() << "), so this run loads the model itself\n";
       server.reset();
-      warn_low_memory(*model, precision, device, options.offload, id);
+      if (card) warn_low_memory(*model, precision, device, options.offload, id, true);
     } catch (const std::exception& ex) {
       const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
       const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
