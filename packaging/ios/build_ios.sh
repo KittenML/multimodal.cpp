@@ -104,6 +104,12 @@ J=${JOBS:-8}; S="$out/src"; mkdir -p "$S" "$out/sdk"
 # clone URL SHA DIR [nosub]: audio.cpp vendors ggml; its only submodule (server frontends) is not needed
 clone() { [ -d "$3/.git" ] || { git init -q "$3"; git -C "$3" fetch -q --depth=1 "$1" "$2"; git -C "$3" checkout -q --detach FETCH_HEAD; [ -n "${4:-}" ] || git -C "$3" submodule update -q --init --recursive --depth 1; }; }
 collect() { mkdir -p "$2/lib" "$2/include"; find "$1" -name '*.a' -exec cp {} "$2/lib/" \;; }
+# on_demand_kernels REPOSITORY [GGML_DIR]: compile the Metal kernels a graph uses, not all of them at every first start. The
+# patch is made for ggml 4b32604; the other revisions with split kernel files differ a few lines around it (-C1).
+on_demand_kernels() {
+  local options=(-C1 "--directory=${2:-}" "$repo/tools/ggml_metal_on_demand.patch")
+  git -C "$1" apply --reverse --check "${options[@]}" 2>/dev/null || git -C "$1" apply "${options[@]}"
+}
 # report_failures REPOSITORY [GGML_DIR]: a Metal graph the GPU could not run (out of memory, or an app in the background)
 # fails its own request, and the next one runs.
 report_failures() {
@@ -127,12 +133,16 @@ ggml-tts)
   # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
+  git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn -C1 --directory=external/ggml \
+    "$repo/tools/ggml_metal_on_demand_single.patch"  # compile the Metal kernels a graph uses, not all of them
   # Kokoro only (its framework builds its own ggml copy): serial Metal dispatch, less peak memory on long text.
   [[ $framework != kokoro ]] || git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-kokoro-ios-serial.patch"
+  # BF16 matmuls on the CPU (this ggml copy has CRLF line endings).
+  git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml "$repo/tools/ggml_arm_bf16_runtime.patch"
   report_failures "$S/audio" external/ggml
   espeak_data=
   mecab_library=
@@ -201,6 +211,7 @@ qwen-native)
   done
   git -C "$S/qwentts/ggml" apply -R --check "$repo/tools/ggml_metal_im2col_1d.patch" 2>/dev/null ||
     git -C "$S/qwentts/ggml" apply "$repo/tools/ggml_metal_im2col_1d.patch"
+  on_demand_kernels "$S/qwentts/ggml"
   report_failures "$S/qwentts/ggml"
   cmake -S "$S/qwentts" -B "$out/b-qwen" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-qwen" --target qwen-core --parallel "$J"
@@ -212,6 +223,7 @@ speech)
   clone https://github.com/nyosegawa/speech.cpp.git d4b53e6091d28e0f127e718aec06eaa433f407dd "$S/speech"
   git -C "$S/speech" apply -R --check "$repo/tools/speech_asr_bf16_sdk.patch" 2>/dev/null ||
     git -C "$S/speech" apply "$repo/tools/speech_asr_bf16_sdk.patch"
+  on_demand_kernels "$S/speech/ggml"
   report_failures "$S/speech/ggml"
   cmake -S "$S/speech" -B "$out/b-speech" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-speech" --target speech-static --parallel "$J"
@@ -228,6 +240,7 @@ speech)
   done ;;
 indic)
   clone https://github.com/ggml-org/ggml.git 2e0321200c448d94b3528ff69e432125967a8430 "$S/ggml" nosub
+  on_demand_kernels "$S/ggml"
   report_failures "$S/ggml"
   cmake -S "$S/ggml" -B "$out/b-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/ggml"
@@ -257,6 +270,7 @@ whisper)
   elif git -C "$S/whisper" apply --reverse --check "$profile_patch" 2>/dev/null; then
     git -C "$S/whisper" apply --reverse "$profile_patch"
   fi
+  on_demand_kernels "$S/whisper" ggml
   report_failures "$S/whisper" ggml
   cmake -S "$S/whisper" -B "$out/b-whisper" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
@@ -327,6 +341,7 @@ cohere-asr)
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
   git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/ggml_arm_f16_f32.patch" 2>/dev/null ||
     git -C "$S/cohere-ggml" apply "$repo/tools/ggml_arm_f16_f32.patch"
+  on_demand_kernels "$S/cohere-ggml"
   report_failures "$S/cohere-ggml"
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
@@ -336,6 +351,7 @@ image)
   # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/media-ggml" nosub
+  on_demand_kernels "$S/media-ggml"
   report_failures "$S/media-ggml"
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \

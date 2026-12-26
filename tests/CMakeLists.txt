@@ -92,13 +92,16 @@ if(TARGET mm_model_cohere_asr)
     LIBS nlohmann_json::nlohmann_json LABELS cpu)
 endif()
 if(APPLE AND TARGET mm_model_cohere_asr)
-  # Needs ggml with tools/ggml_metal_report_failure.patch.
+  # Need ggml with tools/ggml_metal_on_demand.patch and tools/ggml_metal_report_failure.patch.
+  mm_add_test(mm_ggml_metal_kernel_test SOURCES ggml_metal_kernel_test.cc
+    LIBS ggml::ggml ggml::ggml-base "-framework Metal" objc LABELS cpu)
   mm_add_test(mm_ggml_metal_failure_test SOURCES ggml_metal_failure_test.cc
     LIBS ggml::ggml ggml::ggml-base mm_core_iface "-framework Metal" objc LABELS cpu)
   add_test(NAME mm_ggml_metal_failure_private_test COMMAND mm_ggml_metal_failure_test)
   set_tests_properties(mm_ggml_metal_failure_private_test PROPERTIES LABELS cpu TIMEOUT 300
     ENVIRONMENT "GGML_METAL_SHARED_BUFFERS_DISABLE=1")
-  set_tests_properties(mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test PROPERTIES SKIP_RETURN_CODE 77)
+  set_tests_properties(mm_ggml_metal_kernel_test mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test
+    PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)

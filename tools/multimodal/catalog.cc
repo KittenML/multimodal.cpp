@@ -85,9 +85,12 @@ std::string host_python(std::string command) {
 }
 
 Model load_model(const std::filesystem::path& path) {
-  std::ifstream stream(path);
+  std::ifstream stream(path, std::ios::binary);
   if (!stream) throw std::runtime_error("cannot open manifest");
-  auto doc = json::parse(stream);
+  // Every command reads all manifests before it does anything: from one block of memory, not character by character.
+  std::string text(std::filesystem::file_size(path), '\0');
+  stream.read(text.data(), static_cast<std::streamsize>(text.size()));
+  auto doc = json::parse(text);
   if (doc.value("schema", "") != "multimodal.model.v1")
     throw std::runtime_error("expected schema multimodal.model.v1");
 

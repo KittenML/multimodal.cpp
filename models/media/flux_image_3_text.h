@@ -45,6 +45,7 @@ class FluxImage3Text {
   // Prompt upsampling with the instruct model behind the encoder (needs upsampler = true): greedy, chat template.
   std::string upsample(std::string_view system, std::string_view user, int max_new_tokens, float presence_penalty,
                        const std::function<void()>& check_cancel = {}) const;
+  ggml_backend* copy_queue() const;  // the second backend that copies streamed layers in, or null
 
  private:
   struct Model;

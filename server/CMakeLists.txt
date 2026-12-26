@@ -203,6 +203,20 @@ else()
   if(MSVC)
     target_compile_options(multimodal-server PRIVATE /bigobj)
   endif()
+  if(APPLE)
+    # macOS keeps one cache of compiled Metal kernels per bundle id, and programs without an id share one. In there the
+    # kernels of other programs push ours out, and a start compiles them again.
+    set(MM_BUNDLE_ID "ai.kittenml.multimodal.$<IF:$<BOOL:${MM_INSTALL_RUNNER}>,${MM_INSTALL_RUNNER},server>")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/server-Info.plist" CONTENT
+"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>
+<key>CFBundleIdentifier</key><string>${MM_BUNDLE_ID}</string>
+<key>CFBundleName</key><string>multimodal-server</string>
+</dict></plist>
+")
+    target_link_options(multimodal-server PRIVATE
+      "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/server-Info.plist")
+  endif()
   set_target_properties(multimodal-server PROPERTIES BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "${MM_EXE_INSTALL_RPATH}")
   install(TARGETS multimodal-server RUNTIME DESTINATION ${MM_EXE_INSTALL_DIR})
 endif()
@@ -347,6 +361,16 @@ if(MM_BUILD_TESTS)
     target_link_libraries(mm_image_fusion_test PRIVATE ggml::ggml)
     add_test(NAME image_fusion COMMAND mm_image_fusion_test)
     set_tests_properties(image_fusion PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
+    add_executable(mm_shared_layers_test tests/shared_layers_test.cc)
+    target_include_directories(mm_shared_layers_test PRIVATE "${media_root}")
+    target_link_libraries(mm_shared_layers_test PRIVATE ggml::ggml)
+    add_test(NAME shared_layers COMMAND mm_shared_layers_test)
+    set_tests_properties(shared_layers PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
+    add_executable(mm_gpu_scratch_test tests/gpu_scratch_test.cc)
+    target_include_directories(mm_gpu_scratch_test PRIVATE "${media_root}")
+    target_link_libraries(mm_gpu_scratch_test PRIVATE ggml::ggml)
+    add_test(NAME gpu_scratch COMMAND mm_gpu_scratch_test)
+    set_tests_properties(gpu_scratch PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
   endif()
   if(MM_SERVER_WITH_MINIMAX_H3_IMAGE OR MM_SERVER_WITH_QWEN_IMAGE_21)
     add_executable(mm_phase_memory_test tests/phase_memory_test.cc)

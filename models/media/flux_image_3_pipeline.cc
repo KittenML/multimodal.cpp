@@ -135,15 +135,16 @@ class Graph {
     if (!memory_.scratch.fits(graph_)) throw std::runtime_error("FLUX Image graph scratch allocation failed");
   }
 
-  void compute() const {
+  // shared: the layers that take turns on the card, and their nodes in this graph
+  void compute(SharedLayers* shared = nullptr, std::span<const SharedLayers::Nodes> nodes = {}) const {
     const ImageGemmRoute route;  // the image backend's GEMM handle is created inside its first compute()
     const CoreBinding binding(backend_);
-    const auto status = scheduler_ ? ggml_backend_sched_graph_compute(scheduler_.get(), graph_)
-                        : blocks_ && memory_.lent && memory_.lent->lent()
-                            ? memory_.lent->compute(graph_) ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED
-                            : ggml_backend_graph_compute(backend_, graph_);
-    if (status != GGML_STATUS_SUCCESS)
-      throw std::runtime_error("FLUX Image graph execution failed");
+    bool ok;
+    if (shared) ok = shared->compute(graph_, nodes);
+    else if (scheduler_) ok = ggml_backend_sched_graph_compute(scheduler_.get(), graph_) == GGML_STATUS_SUCCESS;
+    else if (blocks_ && memory_.lent && memory_.lent->lent()) ok = memory_.lent->compute(graph_);
+    else ok = ggml_backend_graph_compute(backend_, graph_) == GGML_STATUS_SUCCESS;
+    if (!ok) throw std::runtime_error("FLUX Image graph execution failed");
     if (memory_.kept) memory_.kept->ran({&graph_, 1});
     else memory_.scratch.ran(graph_);
   }
@@ -232,7 +233,8 @@ struct FluxImage3Pipeline::Model {
         denoiser(diffusion, device, storage, tuning.cpu_repack,
                  tuning.fused_attention && !is_cpu_backend(device) && !tuning.cpu_repack && !denoiser_blas &&
                      flux_image_3_fused_supported(device),
-                 float16_sums, cpu_kernels, LentBlocks::supported(device)),
+                 float16_sums, cpu_kernels, LentBlocks::supported(device),
+                 denoiser_blas ? 0 : tuning.streamed_layers, text.copy_queue()),
         fused_attention(denoiser.fused()), memory{GpuScratch(device), nullptr}, vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
@@ -348,10 +350,12 @@ struct FluxImage3Pipeline::Model {
     auto* next_time = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
     auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
     auto* stream_rows = cpu_kernels ? ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total) : nullptr;
+    std::vector<ggml_tensor*> joint_states;
     auto* velocity = cpu_kernels ? flux_image_3_cpu_denoiser(operations.get(), streams, positions, stream_rows, next_time,
                                                              denoiser.denoiser(), bfloat16_matmuls)
                                  : flux_image_3_denoiser(operations.get(), streams, positions, next_time, denoiser.denoiser(), false,
-                                                         kSpatialRopeScale, fused_attention, bfloat16_conditioning);
+                                                         kSpatialRopeScale, fused_attention, bfloat16_conditioning,
+                                                         denoiser.shared() ? &joint_states : nullptr);
     // The published scheduler takes its step in BF16: it rounds the step size, the update and the new latents.
     const bool bfloat16_steps = cpu_kernels && bfloat16_matmuls;
     const auto step_rounded = [&](ggml_tensor* value) {
@@ -375,7 +379,20 @@ struct FluxImage3Pipeline::Model {
       if (before.room && memory.lent->room() >= before.room + memory.lent->block_bytes()) before = {};
       memory.lent->restore(before.blocks);
     }
-    Graph execution(operations.get(), data.get(), next, backend, memory, blas, nullptr, true);
+    ggml_cgraph* graph = nullptr;
+    std::vector<SharedLayers::Nodes> turns;
+    if (denoiser.shared()) {
+      graph = ggml_new_graph_custom(operations.get(), 16384, false);
+      const auto nodes_until = [&](ggml_tensor* tensor) {
+        ggml_build_forward_expand(graph, tensor);
+        return ggml_graph_n_nodes(graph);
+      };
+      for (const int i : denoiser.turns()) {
+        const int first = nodes_until(joint_states.at(size_t(i)));
+        turns.push_back({first, nodes_until(joint_states.at(size_t(i) + 1))});
+      }
+    }
+    Graph execution(operations.get(), data.get(), next, backend, memory, blas, graph, true);
     if (memory.lent) lent_for[total].blocks = memory.lent->lent();
     if (stream_rows) {
       std::vector<int32_t> rows;
@@ -415,7 +432,7 @@ struct FluxImage3Pipeline::Model {
       set(streams[0].timesteps, current_embedding.data());
       set(next_time, next_embedding.data());
       set(delta, &size);
-      execution.compute();
+      execution.compute(denoiser.shared(), turns);
       if (step + 1 < steps) ggml_backend_tensor_copy(next, streams[0].tokens);
       if (step_done) step_done(step + 1);
     }
@@ -434,6 +451,7 @@ struct FluxImage3Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 2 * width, 2 * height, kLatentChannels);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* image = vae.decode(operations.get(), input, graph);
+    memory.scratch.release();
     Graph execution(operations.get(), data.get(), image, backend, memory, nullptr, graph);
     const auto unpacked = layout(tokens, width, height, false);
     set(input, unpacked.data());

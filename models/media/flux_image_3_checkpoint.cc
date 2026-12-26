@@ -130,6 +130,10 @@ struct FluxImage3Checkpoint::Storage {
       ggml_init({1024 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, &ggml_backend_buffer_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> repacked{nullptr, &ggml_backend_buffer_free};
+  // The blocks that take turns, in host memory.
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> waiting{nullptr, &ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> waiting_buffer{nullptr, &ggml_backend_buffer_free};
+  std::unique_ptr<RegisteredMemory> waiting_registered;  // in place of waiting_buffer
   std::array<std::vector<FluxImage3BlockWeights>, 3> early;
   std::vector<FluxImage3BlockWeights> shared;
   // lendable: the blocks, the early ones of each stream first, then the joint ones; in one buffer until lend_source()
@@ -158,9 +162,11 @@ ggml_backend_buffer_type_t cpu_repack_type(ggml_backend* backend) {
 }  // namespace
 
 FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, ggml_backend* backend, FluxImage3WeightStorage storage,
-                                           bool cpu_repack, bool fused, bool float16_blocks, bool cpu_gemm, bool lendable)
+                                           bool cpu_repack, bool fused, bool float16_blocks, bool cpu_gemm,
+                                           bool lendable, int streamed_layers, ggml_backend* copies)
     : storage_(std::make_unique<Storage>()) {
-  if (!storage_->tensors) throw std::runtime_error("could not allocate FLUX.3 checkpoint metadata");
+  auto* const resident = storage_->tensors.get();
+  if (!resident) throw std::runtime_error("could not allocate FLUX.3 checkpoint metadata");
   ggml_context* gguf_tensors = nullptr;
   const auto filename = path.u8string();
   std::unique_ptr<gguf_context, decltype(&gguf_free)> index(
@@ -193,7 +199,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   };
   const auto weight = [&](const std::string& name, int64_t input, int64_t output, bool rotary = false) {
     const auto* stored = find(name, input, output);
-    auto* tensor = ggml_new_tensor_2d(storage_->tensors.get(), stored_type(stored), input, output);
+    auto* tensor = ggml_new_tensor_2d(resident, stored_type(stored), input, output);
     place(name, stored, tensor, rotary);
     return tensor;
   };
@@ -209,8 +215,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
     }
   }
   fused_ = fused;
-  auto* home = storage_->tensors.get();  // where the next block's weights belong
-  const auto block_weights = [&](const std::string& prefix, bool float16) {
+  const auto block_weights = [&](const std::string& prefix, bool float16, ggml_context* home) {
     const auto norm = [&](const std::string& name) {
       const auto* stored = find(name, 128, 1);
       auto* tensor = ggml_new_tensor_2d(home, stored_type(stored), 128, 1);
@@ -259,15 +264,14 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
     rows("mlp_in.weight", mlp_in, false);
     return result;
   };
-  const auto block = [&](const std::string& prefix, bool float16) {
-    if (!lendable) return block_weights(prefix, float16);
+  const auto block = [&](const std::string& prefix, bool float16, ggml_context* home) {
+    if (!lendable) return block_weights(prefix, float16, home);
     auto& own = storage_->blocks.emplace_back(
         BlockSource{{ggml_init({16 * ggml_tensor_overhead(), nullptr, true}), &ggml_free}, {}, {}});
     if (!own.context) throw std::runtime_error("could not allocate FLUX.3 checkpoint metadata");
-    home = own.context.get();
     sources = &own.locations;
     halves = &own.bfloat16_bytes;
-    const auto result = block_weights(prefix, float16);
+    const auto result = block_weights(prefix, float16, own.context.get());
     sources = &locations;
     halves = &bfloat16_bytes;
     return result;
@@ -278,13 +282,26 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
     auto& blocks = storage_->early[mode];
     const bool text = mode == 2;
     const auto prefix = text ? "txt_mode_blocks." : "content_mode_blocks." + label + '.';
-    for (int i = 0; i < kEarlyBlocks; ++i) blocks.push_back(block(prefix + std::to_string(i) + '.', float16_blocks && !text));
+    for (int i = 0; i < kEarlyBlocks; ++i)
+      blocks.push_back(block(prefix + std::to_string(i) + '.', float16_blocks && !text, resident));
     auto* projection = text ? weight("txt_in.weight", 20480, kHidden) : weight("emb_in." + label + ".weight", 128, kHidden);
     streams_[mode] = {nullptr, nullptr, {}, projection,
                       weight("early_stream_modulations." + label + ".lin.weight", kHidden, 3 * kHidden),
                       weight("single_stream_modulations." + label + ".lin.weight", kHidden, 3 * kHidden), blocks};
   }
-  for (int i = 0; i < kSharedBlocks; ++i) storage_->shared.push_back(block("single_blocks." + std::to_string(i) + '.', float16_blocks));
+  auto* device = ggml_backend_get_device(backend);
+  auto* host = !lendable && streamed_layers > 1 && !is_cpu_backend(backend) && !float16_blocks && SharedLayers::supported(backend)
+      ? ggml_backend_dev_host_buffer_type(device) : nullptr;
+  if (host) {
+    storage_->waiting.reset(ggml_init({256 * ggml_tensor_overhead(), nullptr, true}));
+    if (!storage_->waiting) throw std::runtime_error("could not allocate FLUX.3 checkpoint metadata");
+    turns_ = SharedLayers::positions(std::min(streamed_layers, kSharedBlocks / 2), kSharedBlocks);
+  }
+  for (int i = 0; i < kSharedBlocks; ++i) {
+    const bool turn = std::find(turns_.begin(), turns_.end(), i) != turns_.end();
+    auto* home = turn ? storage_->waiting.get() : resident;
+    storage_->shared.push_back(block("single_blocks." + std::to_string(i) + '.', float16_blocks, home));
+  }
   denoiser_.time_in = weight("time_in.in_layer.weight", 256, kHidden);
   denoiser_.time_out = weight("time_in.out_layer.weight", kHidden, kHidden);
   if (ggml_get_tensor(source.get(), "ref_time_in.in_layer.weight")) {
@@ -325,10 +342,17 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->tensors.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  storage_->path = path;
-  storage_->backend = backend;
-  storage_->file = std::move(source);
+  if (host) {
+    storage_->waiting_registered = RegisteredMemory::create(storage_->waiting.get(), device, true);
+    if (!storage_->waiting_registered) {
+      storage_->waiting_buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(storage_->waiting.get(), host));
+      if (!storage_->waiting_buffer) throw std::runtime_error("no page-locked host memory for the FLUX.3 layers that take turns");
+    }
+  }
   if (lendable) {
+    storage_->path = path;
+    storage_->backend = backend;
+    storage_->file = std::move(source);
     auto* type = ggml_backend_get_default_buffer_type(backend);
     size_t bytes = 0;
     for (const auto& own : storage_->blocks) bytes += ggml_backend_alloc_ctx_tensors_from_buft_size(own.context.get(), type);
@@ -341,14 +365,23 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
         if ((tensor->view_src ? ggml_backend_view_init(tensor) : ggml_tallocr_alloc(&places, tensor)) != GGML_STATUS_SUCCESS)
           throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   }
-  auto all = locations;
-  auto converted = bfloat16_bytes;
   for (const auto& own : storage_->blocks) {
-    all.insert(all.end(), own.locations.begin(), own.locations.end());
-    converted.insert(converted.end(), own.bfloat16_bytes.begin(), own.bfloat16_bytes.end());
+    locations.insert(locations.end(), own.locations.begin(), own.locations.end());
+    bfloat16_bytes.insert(bfloat16_bytes.end(), own.bfloat16_bytes.begin(), own.bfloat16_bytes.end());
   }
-  load(path, backend, all, storage_->repacked.get(), cpu_gemm);
-  bfloat16_to_float16_in_place(backend, converted);
+  load(path, backend, locations, storage_->repacked.get(), cpu_gemm);
+  bfloat16_to_float16_in_place(backend, bfloat16_bytes);
+  if (!host) return;
+  if (storage_->waiting_registered) storage_->waiting_registered->lock();  // without the lock the copies still work, only slower
+  std::vector<std::vector<ggml_tensor**>> places;
+  for (const int i : turns_) {
+    auto& weights = storage_->shared[size_t(i)];
+    auto& fields = places.emplace_back();
+    for (auto** field : {&weights.query, &weights.key, &weights.value, &weights.query_norm, &weights.key_norm,
+                         &weights.attention_out, &weights.mlp_in, &weights.mlp_out, &weights.fused_in})
+      if (*field) fields.push_back(field);
+  }
+  shared_ = std::make_unique<SharedLayers>(backend, places, copies);
 }
 
 FluxImage3Checkpoint::~FluxImage3Checkpoint() = default;

@@ -1068,11 +1068,13 @@ void dequant_accum_row_fp32(float* dst, const float* src, float row_scale, int C
 // ──────────────────────────────────────────────
 // INT8 conv1d K-split: multi-thread quantize → GEMM → dequant loop.
 // Caller pre-allocates inp_scratch [T_out*C_in_g], tmp_buf [T_out*C_out],
-// row_scale_buf [T_out].
+// row_scale_buf [T_out]. w_per_k_row_sums[k][co] is the sum of the weights of tap k, output channel co: the
+// x86 VNNI kernels need it (vpdpbusd takes unsigned activations); without it they emulate the signed product.
 // ──────────────────────────────────────────────
 void conv1d_int8_ksplit(
     const float*         A_base,
     const int8_t* const* w_per_k_packed,
+    const int32_t* const* w_per_k_row_sums,
     const int64_t*       eff_zeros,
     const float*         req_scale,
     const float*         bias,
