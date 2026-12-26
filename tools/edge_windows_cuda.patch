@@ -1,0 +1,227 @@
+diff --git a/src/core/runtime/mapped_uploader.hpp b/src/core/runtime/mapped_uploader.hpp
+index 1d986df..b9330d5 100644
+--- a/src/core/runtime/mapped_uploader.hpp
++++ b/src/core/runtime/mapped_uploader.hpp
+@@ -137,7 +137,11 @@ private:
+             const char* e = std::getenv("ED_MAPPED_PREAD");
+             return !(e != nullptr && e[0] == '0');
+         }();
+-#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++#if defined(_WIN32)
++        if (use_pread && ed_win::read_at(f->fd, dst, n, src - static_cast<const char*>(f->base))) {
++            return;
++        }
++#elif defined(ED_MAPPED_WEIGHTS_SUPPORTED)
+         if (use_pread && f->fd >= 0) {
+             off_t off = static_cast<off_t>(src - static_cast<const char*>(f->base));
+             size_t done = 0;
+diff --git a/src/core/runtime/mapped_weights.h b/src/core/runtime/mapped_weights.h
+index 1c3d0c7..58e0468 100644
+--- a/src/core/runtime/mapped_weights.h
++++ b/src/core/runtime/mapped_weights.h
+@@ -20,7 +20,10 @@
+ #include "ggml-backend.h"
+ #include "ggml.h"
+ 
+-#if defined(__unix__) || defined(__APPLE__)
++#if defined(_WIN32)
++#include "utils/windows_files.h"
++#define ED_MAPPED_WEIGHTS_SUPPORTED 1
++#elif defined(__unix__) || defined(__APPLE__)
+ #include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+@@ -49,6 +52,25 @@ inline Registry& registry() {
+     return r;
+ }
+ 
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++inline void close_file(int fd) {
++#if defined(_WIN32)
++    ed_win::close_file(fd);
++#else
++    close(fd);
++#endif
++}
++
++inline void unmap_file(void* base, size_t size) {
++#if defined(_WIN32)
++    (void)size;
++    ed_win::unmap(base);
++#else
++    munmap(base, size);
++#endif
++}
++#endif
++
+ inline bool enabled() {
+ #if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
+     static const bool on = [] {
+@@ -70,6 +92,15 @@ inline const File* map_file(const std::string& path) {
+     if (it != r.files.end()) {
+         return &it->second;
+     }
++#if defined(_WIN32)
++    size_t size  = 0;
++    const int fd = ed_win::open_file(path, &size);
++    void* base   = fd < 0 ? nullptr : ed_win::map(fd, false);
++    if (base == nullptr) {
++        close_file(fd);
++        return nullptr;
++    }
++#else
+     const int fd = open(path.c_str(), O_RDONLY);
+     if (fd < 0) {
+         return nullptr;
+@@ -79,19 +110,21 @@ inline const File* map_file(const std::string& path) {
+         close(fd);
+         return nullptr;
+     }
+-    void* base = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
++    const size_t size = static_cast<size_t>(st.st_size);
++    void* base        = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
+     if (base == MAP_FAILED) {
+         close(fd);
+         return nullptr;
+     }
++#endif
+     File f;
+     f.base = base;
+-    f.size = static_cast<size_t>(st.st_size);
++    f.size = size;
+     f.fd = fd;
+     f.buffer = ggml_backend_cpu_buffer_from_ptr(base, f.size);
+     if (f.buffer == nullptr) {
+-        munmap(base, f.size);
+-        close(fd);
++        unmap_file(base, f.size);
++        close_file(fd);
+         return nullptr;
+     }
+     ggml_backend_buffer_set_usage(f.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+@@ -109,6 +142,15 @@ inline const File* map_file(const std::string& path) {
+ // ED_MAPPED_SCRATCH_DIR picks the directory (default /var/tmp; must not be tmpfs to save RAM).
+ inline const File* map_scratch(size_t size) {
+ #if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++#if defined(_WIN32)
++    const int fd           = ed_win::open_scratch(size);
++    void* base             = fd < 0 ? nullptr : ed_win::map(fd, true);
++    const std::string path = "scratch " + std::to_string(fd);  // its name in the registry
++    if (base == nullptr) {
++        close_file(fd);
++        return nullptr;
++    }
++#else
+     const char* dir = std::getenv("ED_MAPPED_SCRATCH_DIR");
+     std::string path = std::string(dir != nullptr && dir[0] != '\0' ? dir : "/var/tmp") + "/edge-dit-weights-XXXXXX";
+     const int fd = mkstemp(path.data());
+@@ -124,14 +166,15 @@ inline const File* map_scratch(size_t size) {
+         close(fd);
+         return nullptr;
+     }
++#endif
+     File f;
+     f.base = base;
+     f.size = size;
+     f.fd = fd;
+     f.buffer = ggml_backend_cpu_buffer_from_ptr(base, size);
+     if (f.buffer == nullptr) {
+-        munmap(base, size);
+-        close(fd);
++        unmap_file(base, size);
++        close_file(fd);
+         return nullptr;
+     }
+     ggml_backend_buffer_set_usage(f.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+@@ -175,7 +218,9 @@ inline bool is_mapped(const ggml_tensor* t) {
+ 
+ // Drop the whole pages under [data, data + n) from this process (page cache keeps them).
+ inline void release_range(const void* data, size_t n) {
+-#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++#if defined(_WIN32)
++    ed_win::drop_pages(data, n);
++#elif defined(ED_MAPPED_WEIGHTS_SUPPORTED)
+     static const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+     const uintptr_t begin = (reinterpret_cast<uintptr_t>(data) + page - 1) & ~(page - 1);
+     const uintptr_t end = (reinterpret_cast<uintptr_t>(data) + n) & ~(page - 1);
+@@ -211,6 +256,9 @@ inline bool write_scratch(const ggml_tensor* t, const void* data) {
+     if (f == nullptr) {
+         return false;
+     }
++#if defined(_WIN32)
++    return ed_win::write_at(f->fd, data, n, static_cast<const char*>(t->data) - static_cast<const char*>(f->base));
++#else
+     const off_t offset = static_cast<const char*>(t->data) - static_cast<const char*>(f->base);
+     for (size_t done = 0; done < n;) {
+         // macOS refuses a single write of 2 GiB or more.
+@@ -224,6 +272,7 @@ inline bool write_scratch(const ggml_tensor* t, const void* data) {
+         done += written;
+     }
+     return true;
++#endif
+ #else
+     (void)t;
+     (void)data;
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 37f19f9..7b9fb57 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -14,7 +14,9 @@
+ #include <utility>
+ #include <vector>
+ 
++#if !defined(_WIN32)
+ #include <unistd.h>
++#endif
+ 
+ #define STB_IMAGE_RESIZE_IMPLEMENTATION
+ #define STB_IMAGE_RESIZE_STATIC
+@@ -33,6 +35,15 @@ constexpr int kAudioFrequencyBins = 16;
+ constexpr int kAudioChannels = 8;
+ constexpr int kDefaultSteps = 20;
+ 
++// Under Windows and WSL2 the driver moves a program's memory off the card when another program needs the room.
++bool windows_shares_card() {
++#if defined(_WIN32)
++    return true;
++#else
++    return access("/dev/dxg", F_OK) == 0;
++#endif
++}
++
+ sd::Tensor<float> pack_audio_video(const sd::Tensor<float>& video,
+                                    const sd::Tensor<float>& audio) {
+     if (audio.empty()) {
+@@ -512,7 +523,7 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     // ED_LTX_KEEP_LOADED=0 turns that off, for a card that LTX shares with other programs.
+     const char* fused_setting = std::getenv("ED_LTX_FUSED_DIT");
+     const char* keep_loaded   = std::getenv("ED_LTX_KEEP_LOADED");
+-    if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && access("/dev/dxg", F_OK) != 0 &&
++    if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && !windows_shares_card() &&
+         (keep_loaded == nullptr || std::atoi(keep_loaded) != 0) &&
+         runtime.dit_offload_params_to_cpu() && runtime.auto_allocate()) {
+         size_t needed = size_t{7} << 30, kept = 0;
+@@ -990,11 +1001,11 @@ void LTX2Pipeline::open_fused_dit(const ed_context_params_t& params, const Model
+     if (setting == nullptr || (!automatic && std::atoi(setting) <= 0)) {
+         return;
+     }
+-    // Under WSL2 (/dev/dxg) a step of it can get stuck beside another program that uses the card (see ltx25_dit_api.h).
++    // Under Windows and WSL2 a step of it can get stuck beside another program that uses the card (see ltx25_dit_api.h).
+     // Only the end of this process helps then, so a parent must be there that repeats the clip.
+-    const bool wsl = access("/dev/dxg", F_OK) == 0;
++    const bool wsl = windows_shares_card();
+     if (automatic && wsl && std::getenv("ED_LTX_STUCK_EXIT") == nullptr) {
+-        LOG_INFO("LTX fused denoiser is off under WSL2 in a server that was not started by multimodal; "
++        LOG_INFO("LTX fused denoiser is off under Windows and WSL2 in a server that was not started by multimodal; "
+                  "ED_LTX_FUSED_DIT=1 turns it on");
+         return;
+     }
+@@ -1014,7 +1025,7 @@ void LTX2Pipeline::open_fused_dit(const ed_context_params_t& params, const Model
+     if (fused_dit_ == nullptr) {
+         LOG_WARN("LTX fused denoiser is off: %s", message);
+     } else if (automatic && !fused_from_next_clip_ && wsl && ltx25_dit_weights(fused_dit_.get()) != GGML_TYPE_Q8_0) {
+-        LOG_INFO("LTX fused denoiser is off under WSL2 with %s weights; ED_LTX_FUSED_DIT=1 turns it on",
++        LOG_INFO("LTX fused denoiser is off under Windows and WSL2 with %s weights; ED_LTX_FUSED_DIT=1 turns it on",
+                  ggml_type_name(static_cast<ggml_type>(ltx25_dit_weights(fused_dit_.get()))));
+         fused_dit_.reset();
+     }

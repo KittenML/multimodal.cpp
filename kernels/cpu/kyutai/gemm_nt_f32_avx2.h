@@ -4,7 +4,11 @@
 // (one FMA per chunk, in k order) followed by the fixed hsum8 tree, so its bits do not depend on N (how many rows
 // or frames share the call), on the microkernel blocking or on the thread split. K % 8 == 0.
 #pragma once
+#if defined(__aarch64__)
+#include "avx2_neon.h"
+#else
 #include <immintrin.h>
+#endif
 #include <cstdint>
 
 #include "gemv_bf16_avx2.h"  // hsum8

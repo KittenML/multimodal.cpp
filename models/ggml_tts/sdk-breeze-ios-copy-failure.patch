@@ -39,3 +39,15 @@ index 8571058..0d6e9d6 100644
          return audio;
      }
  
+diff --git a/src/models/breeze_tts/speech_encoder.cpp b/src/models/breeze_tts/speech_encoder.cpp
+index 442f502..d1893f7 100644
+--- a/src/models/breeze_tts/speech_encoder.cpp
++++ b/src/models/breeze_tts/speech_encoder.cpp
+@@ -652,6 +652,7 @@ public:
+         out.acoustic_projected.resize(static_cast<size_t>(kQuantizerDim * output_frames_));
+         ggml_backend_tensor_get(semantic_output_, out.semantic_projected.data(), 0, out.semantic_projected.size() * sizeof(float));
+         ggml_backend_tensor_get(acoustic_output_, out.acoustic_projected.data(), 0, out.acoustic_projected.size() * sizeof(float));
++        core::require_copies(backend_, "the encoded reference voice");  // the codes made from it are cached
+         return out;
+     }
+ 
