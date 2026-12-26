@@ -35,8 +35,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 4.0,
-          "memory_gb_source": "estimate"
+          "memory_gb": 4.1,
+          "memory_gb_source": "measured"
         },
         "metal": {
           "memory_gb": 3.2,
@@ -51,7 +51,7 @@
         "dtype": "fp32",
         "quant": "none",
         "options": {"runtime": "speech_cpp", "threads": 4},
-        "$backend": {"cuda": {"max_inflight": 16}},
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
         "$cpu_platform": {
           "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
           "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
@@ -83,7 +83,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f16.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 3.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.2, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 3.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -92,7 +92,7 @@
         "dtype": "fp16",
         "quant": "none",
         "options": {"runtime": "speech_cpp", "threads": 4},
-        "$backend": {"cuda": {"max_inflight": 16}},
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
         "$cpu_platform": {
           "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
           "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
@@ -104,7 +104,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 2.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.4, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 2.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -113,7 +113,7 @@
         "dtype": "mixed",
         "quant": "q8_0",
         "options": {"runtime": "speech_cpp", "threads": 4},
-        "$backend": {"cuda": {"max_inflight": 16}},
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
         "$cpu_platform": {
           "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
           "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
@@ -125,7 +125,7 @@
       "default_on": [],
       "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q4_k.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 2.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.1, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cuda": {"memory_gb": 2.1, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "qwen3-asr",
         "backend": "multimodal",
@@ -134,7 +134,7 @@
         "dtype": "q4_k",
         "quant": "q4_k",
         "options": {"runtime": "speech_cpp", "threads": 4},
-        "$backend": {"cuda": {"max_inflight": 16}},
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}},
         "$cpu_platform": {
           "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
           "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
