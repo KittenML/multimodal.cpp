@@ -93,8 +93,10 @@ By default the whole model stays on the card. Peak at 1024x1024:
 | NVIDIA, with offload | 12.7 GiB | 7.6 GiB | 4.9 GiB |
 | Radeon RX 7000 and 9000 with up to 24 GB | 19.8 GiB | 14.4 GiB | 11.7 GiB |
 | The same, with offload | 11.5 GiB | 7.0 GiB | 4.6 GiB |
-| Other AMD GPUs | 22.0 GiB | 16.6 GiB | 13.9 GiB |
+| Other AMD GPUs | 22.1 GiB | 16.6 GiB | 13.9 GiB |
 | The same, with offload | 12.9 GiB | 8.7 GiB | |
+
+Image to image and inpainting take 0.6 GiB more on an RX 7900 XTX, with and without offload.
 
 `--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free memory; a
 size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in system
@@ -102,12 +104,14 @@ memory and passes through the card one layer at a time. The last layers of the t
 Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead, or up to 15
 when the size or the free memory needs it. The pictures are the same. It costs
 time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
-RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). It also takes system memory: on AMD
+RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). The weights cross the PCIe link again and again, so
+a slow link costs more: at 3.5 GB/s that card takes 10.1 s (512x512: 8.2 s). It also takes system memory: on AMD
 about 9.5 GiB instead of 1 GiB, and more when more layers take turns.
 
 The size is not a hard limit: when what stays on the card is more than the size, the server says so in its log. On those
 Radeon cards a smaller size makes more layers take turns, which saves card memory and costs system memory and time; on other
-cards the size decides only whether to offload. On a CPU the option does nothing. On an RX 7900 XTX:
+cards the size decides only whether to offload. On a CPU the option does nothing. On an RX 7900 XTX
+with a fast PCIe link (25 GB/s; at 3.5 GB/s `f32` with `auto` takes 20.9 s and 14.8 s):
 
 | | Card | System memory | 1024x1024 | 512x512 |
 | --- | --- | --- | --- | --- |
