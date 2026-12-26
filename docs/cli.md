@@ -60,6 +60,8 @@ Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's n
 
 Stage timings go to standard error. Progress displays appear in a terminal. The output path or transcript goes to standard output.
 
+A request stops after four hours, or for a recording after its own length if that is longer. To set another limit, give `MULTIMODAL_REQUEST_TIMEOUT` in seconds to `run` or `serve`.
+
 ```sh
 multimodal run kokoro "Hello" -o hello.wav
 ```
