@@ -121,7 +121,13 @@ class Runner(BaseHTTPRequestHandler):
         parts = {}
         for part in form.iter_parts():
             parts[part.get_param("name", header="content-disposition")] = part.get_payload(decode=True)
-        assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny") and parts["file"] == wav_bytes(), parts.keys()
+        assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny", b"fake-diar") and parts["file"] == wav_bytes(), parts.keys()
+        if parts["model"] == b"fake-diar":
+            return self.json_reply({"text": "speaker_0", "segments": [{"speaker": "speaker_0", "start": 0.1, "end": 0.5}]})
+        if "speaker_turns" in parts:  # of a recording list's part: the turns are on the part's clock
+            turn = json.loads(parts["speaker_turns"])["turns"][0]
+            assert (turn["start"], turn["end"]) == (0.1, 0.5), turn
+            return self.reply(b"1\n00:00:00,100 --> 00:00:00,500\nspeaker_0: hello\n\n", "text/plain")
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
             self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
@@ -206,7 +212,11 @@ def fixtures(root):
     manifest(catalog, "copy", "speech", "/v1/audio/speech", ["clone"], {"text": text, "ref_audio": dict(audio, tasks=["clone"])},
              {"ref_text": dict(type="string", server="reference_text")}, ["wav"])
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
-             {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
+             {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language"),
+                                                 "diarizer": dict(type="enum", values=["diar"], server="diarizer")},
+             ["text", "srt"], True)
+    manifest(catalog, "diar", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+             {"audio": dict(audio, main=True)}, {}, ["verbose_json"])
     manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text"], True)
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
@@ -346,6 +356,19 @@ def test(executable, root):
     payload = json.loads(result.stdout)
     assert payload["text"] == "hello world" and payload["timings"]["first_output"] > 0
     print("PASS multipart translation and streamed transcription JSON")
+
+    # A part that a manifest names, with speaker labels: the part's turns go to the speech model as they are, and the
+    # result's times are the whole file's. The name is a Windows device's, so it gets a leading _.
+    ffmpeg = root / "cut.py"  # in ffmpeg's place: the part is the whole of the fixture
+    ffmpeg.write_text("#!/usr/bin/env python3\nimport shutil, sys\n"
+                      "shutil.copy(sys.argv[sys.argv.index('-i') + 1].removeprefix('file:'), sys.argv[-1])\n")
+    ffmpeg.chmod(0o755)
+    (root / "part.jsonl").write_text('{"audio_filepath": "ref.wav", "uniq_id": "nul", "offset": 2}\n')
+    old, env["MULTIMODAL_FFMPEG"] = env["MULTIMODAL_FFMPEG"], str(ffmpeg)
+    cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.srt")
+    env["MULTIMODAL_FFMPEG"] = old
+    assert (root / "parts" / "_nul.srt").read_text() == "1\n00:00:02,100 --> 00:00:02,500\nspeaker_0: hello\n\n"
+    print("PASS a listed part with speaker labels")
 
     (root / "talks").mkdir()
     for name in ("one.wav", "two.wav", "three.wav"):

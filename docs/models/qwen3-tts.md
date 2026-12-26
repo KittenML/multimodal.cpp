@@ -25,6 +25,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+CustomVoice sometimes keeps speaking after a short sentence (2 of 63 at `q8_0` on a Windows CPU). To end an answer after 20 seconds, add `--set max_tokens=250`, or `"control":{"max_tokens":250}` over HTTP.
+
 ### Voice cloning
 
 Base clones a voice from a reference recording. Save a mono PCM WAV up to 60 seconds long as `reference.wav` and save its exact words as `reference.txt`.
@@ -85,7 +87,7 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Streaming
 
-The native Linux CPU packs can return raw 24 kHz PCM as they generate speech. Use the reference WAV and its `reference.txt` transcript for Base.
+The native Linux and Windows CPU packs and the Windows NVIDIA pack can return raw 24 kHz PCM as they generate speech. Use the reference WAV and its `reference.txt` transcript for Base.
 
 ```sh
 multimodal run qwen3-tts-custom 'Hello there. How are you today?' --voice ryan --stream -o speech.pcm
@@ -158,6 +160,6 @@ The same seed gives the same audio only while no other request is spoken. Reques
 
 ## Precisions and memory
 
-Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
 
 [Build from source](../build.md#development-builds).

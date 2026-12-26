@@ -12,8 +12,18 @@
 | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.30 s<br>2.28 s<br>**1.33 s** | **1.88 GiB**<br>1.93 GiB<br>3.49 GiB | – |
 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 222 ms<br>**74.4 ms**<br>90.2 ms | 2.48 GiB<br>**2.14 GiB**<br>5.25 GiB | – |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms | 4.33 GiB<br>**4.19 GiB**<br>4.77 GiB<br>5.47 GiB | 8+<br>4<br>8+<br>8+ |
-| Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 17.6 s<br>17.5 s | 1.70 GiB<br>1.73 GiB | 0<br>0 |
+| Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 13.9 s<br>**11.0 s** | 1.69 GiB<br>1.71 GiB | 0<br>0 |
 | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.07 s**<br>1.13 s | – | 5<br>5 |
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.29 s<br>**2.22 s** | **3.51 GiB**<br>3.85 GiB | – |
 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **937 ms**<br>1.24 s | **3.50 GiB**<br>5.42 GiB | – |
 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp | 870 ms<br>**785 ms** | 3.46 GiB<br>**3.31 GiB** | – |
+
+## Word timestamps
+
+40 speech clips of 3 to 30 s, every engine at beam 5. The RTX 4090 row above times each engine's own default decoding
+(Multimodal.cpp beam 5, the others greedy) on other clips and an earlier release, so the two tables do not compare.
+
+| Device | Setup | Engine | Time to finish | Peak memory |
+|---|---|---|---|---|
+| NVIDIA RTX 4090 | 16-bit, transcript | Multimodal.cpp<br>CTranslate2<br>PyTorch | **146 ms**<br>258 ms<br>660 ms | 2.45 GiB<br>**2.18 GiB**<br>5.27 GiB |
+| NVIDIA RTX 4090 | 16-bit, word timestamps | Multimodal.cpp<br>CTranslate2<br>PyTorch | **191 ms**<br>267 ms<br>762 ms | 2.45 GiB<br>**2.18 GiB**<br>5.61 GiB |

@@ -114,6 +114,7 @@ Model load_model(const std::filesystem::path& path) {
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
     param.values = entry.value("values", std::vector<std::string>{});
     param.status = entry.value("status", "");
+    param.load = entry.value("load", false);
     model.params.emplace(name, std::move(param));
   }
   std::vector<std::string> own_cpu_default;  // platforms that already have a cpu_default_platforms precision
@@ -617,6 +618,8 @@ std::filesystem::path converted_dir(const std::filesystem::path& home, const Mod
 std::string convert_command(const Precision& precision, std::string_view backend) {
   auto command = precision.convert_command;
   constexpr std::string_view token = "$backend";
+  // Android's CPU engine reads a pack of its own (Mithi), which the converter calls "android".
+  if (backend == "cpu" && std::string_view(cpu_platform()) == "android-arm64") backend = "android";
   if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
   return command;
 }
@@ -624,9 +627,11 @@ std::string convert_command(const Precision& precision, std::string_view backend
 std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
+  const auto cpu_patches = entry.value("$cpu_platform", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
   apply_patch(entry, patches, backend);
+  if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   std::vector<std::filesystem::path> extras;
   const std::function<void(const json&)> walk = [&](const json& value) {
     if (value.is_object() || value.is_array()) {
@@ -746,6 +751,13 @@ void set_threads(json& model_config, int threads) {
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
+}
+
+json load_options(const Model& model, const json& request) {
+  auto options = json::object();
+  for (const auto& [name, param] : model.params)
+    if (const auto value = param.load ? request.find(param.server) : request.end(); value != request.end()) options[param.server] = *value;
+  return options;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,

@@ -13,7 +13,7 @@ let now = null; // the one the model is working on
 addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
 
 // Size and length
-const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
+const ORDER = ["image", "mask", "end_image", "audio"]; // the server lists them by name
 const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
 const isSound = input => input.types.includes("wav");
 // A very wide or tall picture is clamped to the longest side, which loses area. While its size stands, the area is the one before.
@@ -67,7 +67,7 @@ export async function pickModel(id) {
 }
 
 // What a picture starts from
-const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
+const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "mask" ? "Mask" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
 export function drawRefs(m) {
   const {refs} = S[S.kind];
   if (!pictured(S.kind)) giveShapeBack(m);
@@ -85,7 +85,8 @@ export async function addRefs(files, role) {
   try {
     for (const file of files) {
       const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
-      const to = role ?? (fits.find(([name, input]) => (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
+      // A mask goes only where it was put: another picture replaces the first one.
+      const to = role ?? (fits.find(([name, input]) => name !== "mask" && (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
       if (!to) throw {message: "This model cannot use that file.", hint: "Choose another model, or continue without it."};
       const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || "Picture", blob: file};
       if (isSound(m.inputs[to])) await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });

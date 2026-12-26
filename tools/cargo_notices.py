@@ -59,6 +59,8 @@ def main(manifest, destination, *flags):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, target)
     documents = Path(subprocess.check_output([rustc, "--print", "sysroot"], text=True).strip()) / "share" / "doc" / "rust"
+    if not documents.is_dir():
+        documents = documents.with_name("rustc")  # Homebrew's Rust keeps them there
     standard = destination / "rust-std"
     standard.mkdir(parents=True, exist_ok=True)
     for name in ("COPYRIGHT-library.html", "COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"):
