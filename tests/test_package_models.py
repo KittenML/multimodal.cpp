@@ -16,15 +16,11 @@ GAPS = {
 
 
 
-    ("linux-x64-cpu", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
 
 
 
 
-    ("linux-x64-rocm", "ltx-2.5-distilled", "bf16"),
-    ("linux-x64-rocm", "ltx-2.5-distilled", "q8_0"),
 
     ("linux-arm64-cpu", "ast-audioset", "f32"),
     ("linux-arm64-cpu", "ast-audioset", "f16"),
@@ -51,7 +47,6 @@ GAPS = {
 
     ("linux-arm64-cpu", "kitten-tts-2-gguf", "ternary"),
 
-    ("linux-arm64-cpu", "kyutai", "bf16"),
 
     ("linux-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("linux-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
@@ -268,8 +263,6 @@ GAPS = {
     ("windows-x64-cpu", "flux-2-klein-4b", "q4_0"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q2_k"),
-
-    ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
 
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
