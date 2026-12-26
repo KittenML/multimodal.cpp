@@ -68,6 +68,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `seed` | 0 or more; -1 picks one and reports it | 42 |
 | `steps` | 6, the schedule of this distilled model | 6 |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
+| `pack_weights` | `on` stores the `bf16` denoising layers in 13 bits a value on an NVIDIA GPU, `off` as they are; the image is the same. `auto` is `on` for cards of the RTX 30 and 40 generations with up to 24 GB. An image with another choice than the last one loads the layers again | `auto` |
 
 ```sh
 multimodal run minimax-h3-image 'An orange bicycle parked against a teal wall' --size 512x384 --set min_generation_area=196608 --seed -1 -o settings.png
@@ -84,4 +85,4 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 Conversion preserves the publisher's BF16 and F32 tensors by default. Allow about 380 GiB of disk for the checkpoint, cache and converted weights. On CPU, 256×256 generation used about 83 GiB of host RAM.
 
-On CUDA, denoising layers stay in free device memory, about 22 GiB on a 24 GB card and 30 GiB on a 32 GB card (`q8_0` 22 GiB). With `--offload none`, `q8_0` takes 29 GiB on a 32 GB card for faster new prompts. With less free memory fewer layers stay on the card and images take longer; 5 GiB are enough for 2048×2048. Set a budget with `--offload SIZE`; a `--max-memory` that you give `multimodal serve` on an NVIDIA GPU is one too. The runner holds 17 GiB of host RAM on a 32 GB card and 25 GiB on a 24 GB card (`q8_0` 5 and 7 GiB), more with a smaller budget. New prompts start fastest when another 46 GiB are free for the text encoder's files. `q4_k` peaks at about 13 GiB, but its images differ clearly from full precision.
+On CUDA, denoising layers stay in device memory, about 19 GiB on an RTX 4090 and 30 GiB on an RTX 5090 (`q8_0` 22 GiB). With `--set pack_weights=on` it is 26 GiB on an RTX 5090, and images of 2048×2048 take a little longer. With `--offload none`, `q8_0` takes 29 GiB on a 32 GB card for faster new prompts. With less free memory fewer layers stay on the card and images take longer; 5 GiB are enough for 2048×2048. Set a budget with `--offload SIZE`; a `--max-memory` that you give `multimodal serve` on an NVIDIA GPU is one too. The runner holds 17 GiB of host RAM with an RTX 5090 and 21 GiB with an RTX 4090 (`q8_0` 5 and 7 GiB), more with a smaller budget. New prompts start fastest when another 46 GiB are free for the text encoder's files. `q4_k` peaks at about 13 GiB, but its images differ clearly from full precision.
