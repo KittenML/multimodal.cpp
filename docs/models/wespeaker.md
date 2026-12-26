@@ -67,6 +67,7 @@ Without `similarity`, several files return one embedding each, in the order give
 ### Diarization
 
 With `diarization`, the answer is who speaks when: one segment for each speaker turn, numbered in the order the speakers are first heard. `multimodal run` prints subtitles with the speaker as the caption.
+Diarization is verified on Linux and Windows CPUs and on CUDA on Linux.
 
 ```sh
 multimodal run wespeaker-resnet34-lm meeting.wav --set diarization=true
