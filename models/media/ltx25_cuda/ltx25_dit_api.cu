@@ -101,7 +101,8 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
                                      " weights on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
         // Kept open beside edge-dit.cpp's denoiser it would only hold card memory (cuBLAS workspaces, streams).
-        if (!d->m->can_run()) throw std::runtime_error("the weights do not fit on this card (bf16: --offload SIZE)");
+        if (!d->m->can_run())
+            throw std::runtime_error("the weights do not fit in the card's memory or --offload (bf16 can read them in parts)");
 #endif
         return d.release();
     } catch (const std::exception& e) {

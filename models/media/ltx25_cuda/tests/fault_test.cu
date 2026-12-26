@@ -305,7 +305,8 @@ int main(int argc, char** argv) {
         expect(ltx25_dit_begin(e, &first) == 0, "begin failed");
         if (how == 0) ltx25_dit_release(e);
         if (how == 1) ltx25_dit_make_room(e, 0);
-        if (how < 2) clean(before);
+        // Under WSL2 begin() has read the blocks, so make_room(0) keeps them.
+        if (how == 0 || (how == 1 && !kWsl)) clean(before);
         expect(clip(0, got) == 0 && got == want, "the next clip is different");
     }
     printf("a failed first step, then the next clip at once\n");
