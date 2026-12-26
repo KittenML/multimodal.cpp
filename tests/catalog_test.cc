@@ -521,8 +521,8 @@ int main(int argc, char** argv) {
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
     require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty() &&
-                gpu_here("linux-arm64") == std::vector<std::string>{"cpu"} && gpu_here("android-arm64").empty(),
-            "VieNeu BF16 should be offered on Linux x86-64 and, on the CPU only, on Linux Arm64");
+                gpu_here("linux-arm64") == std::vector<std::string>{"cpu"} && gpu_here("android-arm64") == std::vector<std::string>{"cpu"},
+            "VieNeu BF16 should be offered on Linux x86-64 and, on the CPU only, on Linux Arm64 and Android");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {

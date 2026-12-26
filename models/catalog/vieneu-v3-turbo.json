@@ -55,7 +55,7 @@
     },
     "bf16": {
       "backends": ["cuda", "rocm", "cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
       "default_on": ["cuda", "rocm"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "cuda_min_compute_capability": [8, 0],
