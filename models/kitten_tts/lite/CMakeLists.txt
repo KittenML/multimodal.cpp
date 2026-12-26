@@ -289,7 +289,7 @@ endif()
 
 # ── Compiler flags ────────────────────────────────────────────
 option(ENABLE_ARM_DOTPROD "Enable ARMv8.2-A dot-product instructions for int8 kernels" ON)
-option(ENABLE_X86_ISA_DISPATCH "x86_64 Linux, not -march=native: build the engine for AVX2/FMA and run the int8 kernels of the Kitten TTS 2 tiny models with AVX-512 + VNNI on CPUs that have them (run-time CPUID check)" ON)
+option(ENABLE_X86_ISA_DISPATCH "x86_64 Linux, not -march=native: build the engine for AVX2/FMA and run its int8 and fp32 GEMM kernels with AVX-512 + VNNI on CPUs that have them (run-time CPUID check)" ON)
 option(ENABLE_ARM_ISA_DISPATCH "Linux/Android arm64: build the engine for Armv8.0 and pick the dotprod/i8mm int8 kernels at run time (one library for every phone)" OFF)
 option(KITTEN_ACCELERATE "Apple: send large fp32 matrix products to Accelerate (off unless KITTEN_ACCEL_SGEMM=1 at run time)" OFF)
 option(KITTEN_ACCELERATE_DEFAULT "Apple: with KITTEN_ACCELERATE, use Accelerate unless KITTEN_ACCEL_SGEMM=0 (the iOS default)" OFF)
@@ -444,16 +444,19 @@ if(NOT MSVC AND TARGET_PROCESSOR_LC MATCHES "aarch64|arm64" AND NOT APPLE AND EN
     list(APPEND OPS_SOURCES ${KT_ARM_ISA_SOURCES})
 endif()
 
-# x86_64: a second, AVX-512 + VNNI copy of the int8 GEMM kernels, picked at run time (see backend/cpu/x86_isa.hpp).
+# x86_64: a second, AVX-512 + VNNI copy of the int8 and fp32 GEMM kernels, picked at run time (see backend/cpu/x86_isa.hpp).
 # Not for MSVC (the Windows wheel keeps the single AVX2 kernel set) and not for -march=native builds.
 if(NOT MSVC AND NOT APPLE AND TARGET_PROCESSOR_LC MATCHES "^(amd64|x86_64)$" AND NOT ENABLE_NATIVE_ARCH AND ENABLE_X86_ISA_DISPATCH)
     add_compile_definitions(KT_X86_ISA_DISPATCH_BUILD=1)
     set(KT_X86_ISA_SOURCES
         src/backend/cpu/isa/gemm_int8_x86_avx2.cpp
-        src/backend/cpu/isa/gemm_int8_x86_avx512.cpp)
-    set_source_files_properties(src/backend/cpu/isa/gemm_int8_x86_avx512.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mavx512f;-mavx512cd;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512vnni")
+        src/backend/cpu/isa/gemm_int8_x86_avx512.cpp
+        src/backend/cpu/isa/fp32_gemm_x86_avx2.cpp
+        src/backend/cpu/isa/fp32_gemm_x86_avx512.cpp)
+    set_source_files_properties(src/backend/cpu/isa/gemm_int8_x86_avx512.cpp src/backend/cpu/isa/fp32_gemm_x86_avx512.cpp
+        PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mavx512f;-mavx512cd;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512vnni")
     list(APPEND OPS_SOURCES ${KT_X86_ISA_SOURCES})
-    message(STATUS "x86_64 run-time ISA dispatch (AVX2 base + AVX-512/VNNI int8 kernels for the tiny models)")
+    message(STATUS "x86_64 run-time ISA dispatch (AVX2 base + AVX-512/VNNI int8 and fp32 GEMM kernels)")
 endif()
 
 set(LAYER_SOURCES
@@ -811,6 +814,18 @@ if(KITTEN_BUILD_C_LIBRARY)
         target_include_directories(ja_tool PRIVATE src include)
         target_compile_definitions(ja_tool PRIVATE KT_JA_TOOL_API=1)
         target_link_libraries(ja_tool PRIVATE kitten_tts08)
+    endif()
+    # The two x86 kernel copies must give the same bits (skipped, exit 77, on CPUs without AVX-512 VNNI). Not in the
+    # default build: cmake --build <dir> --target kt_x86_isa_test && ctest --test-dir <dir>
+    if(KT_X86_ISA_SOURCES AND NOT BUILD_SHARED_LIBS)
+        enable_testing()
+        add_executable(kt_x86_isa_test EXCLUDE_FROM_ALL src/backend/cpu/isa/x86_isa_test.cpp)
+        target_link_libraries(kt_x86_isa_test PRIVATE kitten_tts08)
+        if(ENABLE_OPENMP AND OpenMP_CXX_FOUND)
+            target_link_libraries(kt_x86_isa_test PRIVATE OpenMP::OpenMP_CXX)
+        endif()
+        add_test(NAME kt_x86_isa_test COMMAND kt_x86_isa_test)
+        set_tests_properties(kt_x86_isa_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
 endif()
 
