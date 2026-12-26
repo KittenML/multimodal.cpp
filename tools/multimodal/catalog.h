@@ -31,6 +31,7 @@ struct MemoryPeak {
   double gb;
   std::string source, scope;
   double minimum_gb = 0;  // least free memory that a clip was made with, for a model that streams its weights; 0: gb
+  bool minimum_gb_linux_only = false;  // minimum_gb is reached where an allocation is refused, not on Windows or WSL
 };
 
 struct Precision {
