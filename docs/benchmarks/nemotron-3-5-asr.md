@@ -21,7 +21,7 @@
 | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **211 ms**<br>413 ms | **1.17 GiB**<br>1.56 GiB | **68**<br>34 | **1.8 s**<br>2.8 s |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.25 s**<br>1.52 s<br>4.36 s | **2.48 GiB**<br>2.62 GiB<br>3.07 GiB | 6<br>**7**<br>1 | **3.0 s**<br>4.6 s<br>6.0 s |
 | Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 1.17 s<br>**993 ms**<br>3.96 s | **1.29 GiB**<br>1.48 GiB<br>1.87 GiB | 7<br>**8**<br>1 | **1.6 s**<br>2.4 s<br>4.5 s |
-| Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.35 s**<br>19.7 s<br>21.9 s | **1.32 GiB**<br>1.73 GiB<br>1.87 GiB | **7**<br>0<br>0 | **2.5 s**<br>18.4 s<br>23.4 s |
+| Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.20 s**<br>14.8 s<br>21.9 s | **1.29 GiB**<br>1.58 GiB<br>1.87 GiB | **7**<br>0<br>0 | **1.6 s**<br>14.5 s<br>23.4 s |
 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **932 ms**<br>1.31 s<br>2.43 s | **827 MiB**<br>1.12 GiB<br>1.26 GiB | 6<br>**8**<br>2 | **1.2 s**<br>2.2 s<br>2.5 s |
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **378 ms**<br>436 ms | **2.52 GiB**<br>2.87 GiB | 32<br>**33** | **3.4 s**<br>4.6 s |
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | 321 ms<br>**305 ms** | **1.32 GiB**<br>1.68 GiB | 36<br>**51** | **2.2 s**<br>2.4 s |
