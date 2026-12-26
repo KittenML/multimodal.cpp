@@ -305,7 +305,7 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
     } else if (mentions(text, "unsupported type combination")) {
         hint = "the runner crashed while converting weight tensors; try the default precision or --device cpu";
     } else if (oom) {
-        hint = "free device memory, for example by unloading idle models, or choose a smaller precision";
+        hint = device_memory_hint;
     } else if (exit_detail.starts_with(" (signal ") || exit_detail.starts_with(" (Windows exception ")) {
         hint = "the runner crashed" + std::string(exit_detail) + "; see the runner log for the failing backend operation";
     } else {

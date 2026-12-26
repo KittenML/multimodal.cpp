@@ -22,6 +22,10 @@ REFERENCE_HINT = "use a reference between 5 and 60 seconds"
 
 def fake_runner():
     mode = os.environ["MM_TEST_RUNNER_MODE"]
+    if mode == "vram":  # the load runs out of device memory; the reason stands only in the log
+        print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
+        print(json.dumps({"event": "start_failed", "error": "pipeline load failed"}), file=sys.stderr, flush=True)
+        return 1
     if mode in ("pack", "gpu", "driver"):
         description = f"model kokoro: mm_model_load(kokoro) failed (10 internal_error): {PACK_ERROR}"
         print(json.dumps({"event": "start_failed", "error": {"pack": description, "gpu": GPU_ERROR, "driver": DRIVER_ERROR}[mode]}),
@@ -86,6 +90,13 @@ def test(executable, backend="cpu"):
         manifest(catalog, "clone", "speech", "/v1/audio/speech", ["clone"],
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
+        # A model whose runner reads --offload (its precision names an offload option, as the catalog's GPU entries do).
+        manifest(catalog, "offloadable", "speech", "/v1/audio/speech", ["tts"],
+                 {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
+        offloadable = catalog / "offloadable.json"
+        content = json.loads(offloadable.read_text())
+        content["precisions"]["f32"]["server_config"] = {"options": {"offload": "auto"}}
+        offloadable.write_text(json.dumps(content))
         manifest(catalog, "qwen3-asr", "transcription", "/v1/audio/transcriptions", ["transcribe"],
                  {"audio": {"main": True, "types": ["wav"]}}, {}, ["json"])
         asr = catalog / "qwen3-asr.json"
@@ -123,6 +134,21 @@ def test(executable, backend="cpu"):
             assert "check the request" not in result.stderr and "[0x1000]" not in result.stderr, result.stderr
             assert lines[-1].startswith("runner log: "), result.stderr
 
+        # --offload auto is named only for a model whose runner reads it, and only when the command did not set it.
+        memory = cli("memory", "offloadable", "hello", "--device", "cpu")
+        assert memory.returncode == 5 and memory.stderr.splitlines()[0].startswith("error: decode failed: out of memory"), memory
+        assert memory.stderr.splitlines()[1] == "hint: free memory, or choose a smaller precision, size or length, or add --offload auto", memory.stderr
+        given = cli("memory", "offloadable", "hello", "--device", "cpu", "--offload", "auto")
+        assert given.returncode == 5 and "--offload" not in given.stderr.splitlines()[1], given.stderr
+        plain = cli("memory", "kokoro", "hello", "--device", "cpu")
+        assert "--offload" not in plain.stderr.splitlines()[1], plain.stderr
+        load = cli("vram", "offloadable", "hello", "--device", "cpu")
+        assert load.returncode == 4 and load.stderr.splitlines()[:2] == [
+            "error: offloadable could not load: pipeline load failed: out of memory",
+            "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
+        ], load.stderr
+        load_plain = cli("vram", "kokoro", "hello", "--device", "cpu")
+        assert load_plain.returncode == 4 and "--offload" not in load_plain.stderr.splitlines()[1], load_plain.stderr
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [

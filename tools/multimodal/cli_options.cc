@@ -940,6 +940,14 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
   return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
 }
 
+bool accepts_offload(const json& config, const Device& device) {
+  const auto& entry = config.at("models").at(0);
+  if (entry.value("backend", std::string()) == "edge-wan") return device.backend != "cpu";
+  const auto options = entry.find("options");
+  return options != entry.end() && options->is_object() && options->contains("offload") &&
+         !options->at("offload").is_null();
+}
+
 void set_offload(json& entry, const json& offload, const Device& device) {
   if (!offload.is_null()) entry["options"]["offload"] = offload;
   if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;
