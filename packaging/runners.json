@@ -1207,6 +1207,27 @@
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_owner": "ggml-tts"
       },
+      "vieneu": {
+        "models": ["vieneu-v3-turbo"],
+        "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_VIENEU_SHARED_CUBLAS=ON", "-DMM_VIENEU_CPU=OFF"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/sea-g2p"],
+          ["git", "-C", "${downloads}/sea-g2p", "fetch", "--depth", "1", "https://github.com/pnnbao97/sea-g2p.git", "e825173f235d08ea19315b2b279fb11153b44cea"],
+          ["git", "-C", "${downloads}/sea-g2p", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["cargo", "build", "--manifest-path", "${downloads}/sea-g2p/Cargo.toml", "--locked", "--release", "--no-default-features", "--features", "capi", "--jobs", "${jobs}", "--target-dir", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/bin", "${sdk}/sea-g2p/share/licenses/sea-g2p", "${sdk}/sea-g2p/share/licenses/soxr"],
+          ["cmake", "-E", "copy", "${build}-dep/release/sea_g2p_rs.dll", "${root}/build/vcpkg/installed/x64-windows/bin/soxr.dll", "${sdk}/sea-g2p/bin"],
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"],
+          ["cmake", "-E", "copy", "${root}/build/vcpkg/installed/x64-windows/share/soxr/copyright", "${sdk}/sea-g2p/share/licenses/soxr/LICENSE"],
+          ["${python}", "${root}/tools/cargo_notices.py", "${downloads}/sea-g2p/Cargo.toml", "${sdk}/sea-g2p/share/licenses/sea-g2p/crates", "--locked", "--no-default-features", "--features", "capi"]
+        ],
+        "sdk_dirs": ["${sdk}/sea-g2p"],
+        "env": {
+          "RUSTUP_TOOLCHAIN": "1.91.1-x86_64-pc-windows-msvc",
+          "CARGO_HOME": "${downloads}/cargo"
+        }
+      },
       "kitten2": {
         "models": ["kitten-tts-2-gguf"],
         "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_KITTEN_TTS_PLUGINS=kitten2", "-DKT2N_TEXT_DEPS=${sdk}", "-DKT2N_AV=OFF"],
