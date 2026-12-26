@@ -265,7 +265,6 @@ GAPS = {
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "q8_0"),
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f16"),
@@ -335,7 +334,6 @@ GAPS = {
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "q8_0"),
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f16"),
@@ -385,7 +383,6 @@ GAPS = {
     ("android-arm64", "qwen-image-2.1-turbo", "q8_0"),
     ("android-arm64", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),
 
 
