@@ -934,8 +934,10 @@ def package(args):
         silero = stage / "share" / "licenses" / "silero-vad"
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
-        # Header libraries compiled into the CLI and the runners.
-        for name, notice in (("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+        # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan.
+        for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
+                             ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
+                             ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")
