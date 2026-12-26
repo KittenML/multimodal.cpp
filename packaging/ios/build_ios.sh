@@ -139,6 +139,8 @@ ggml-tts)
   done
   git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn -C1 --directory=external/ggml \
     "$repo/tools/ggml_metal_on_demand_single.patch"  # compile the Metal kernels a graph uses, not all of them
+  # Kokoro only (its framework builds its own ggml copy): serial Metal dispatch, less peak memory on long text.
+  [[ $framework != kokoro ]] || git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-kokoro-ios-serial.patch"
   report_failures "$S/audio" external/ggml
   espeak_data=
   mecab_library=

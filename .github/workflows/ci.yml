@@ -245,6 +245,15 @@ jobs:
           cmake --preset cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
             -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
           cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server
+      - name: Compile the KittenTTS 2 engine on this ggml (Windows)
+        if: matrix.name == 'windows-x64'
+        run: |
+          cmake -S models/kitten_tts/kt2n/text_deps -B build/kt2n-text-build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_INSTALL_PREFIX="$PWD/build/kt2n-text"
+          cmake --build build/kt2n-text-build --config Release --parallel ${{ matrix.jobs }} --target install
+          cmake --preset windows-cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
+            -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+            ${{ matrix.cohere_options }}
+          cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server --config Release
 
   gpu-compile:
     runs-on: ubuntu-24.04

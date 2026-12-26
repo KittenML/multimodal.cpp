@@ -209,6 +209,14 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
+        # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
+        steps = json.dumps(sdk_recipe)
+        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.sh", steps)}
+        if "build_ggml_tts_sdk.sh" in steps:
+            inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+        for source in sorted(path for path in inputs if path.is_file()):
+            fingerprint.update(source.relative_to(ROOT).as_posix().encode())
+            fingerprint.update(source.read_bytes())
         if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
@@ -928,8 +936,10 @@ def package(args):
         silero = stage / "share" / "licenses" / "silero-vad"
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
-        # Header libraries compiled into the CLI and the runners.
-        for name, notice in (("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+        # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan.
+        for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
+                             ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
+                             ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")
@@ -942,6 +952,20 @@ def package(args):
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             (sano / "source.txt").write_text(
                 f"Corresponding source: https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n",
+                encoding="utf-8",
+            )
+        if android and any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
+            # The phone's native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
+            mithi = stage / "share" / "licenses" / "mithi"
+            mithi.mkdir(parents=True)
+            shutil.copy2(ROOT / "models" / "kitten_tts" / "lite" / "licenses" / "spaCy.txt", mithi)
+            shutil.copy2(ROOT / "packaging" / "licenses" / "nlohmann-json.txt", mithi)
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            (mithi / "source.txt").write_text(
+                "multimodal-gpl-g2p is GPL-3.0-or-later. Corresponding source, with its build scripts "
+                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.sh):\n"
+                f"https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n"
+                "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz\n",
                 encoding="utf-8",
             )
         notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
