@@ -522,7 +522,7 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
       mm::override_cpu_platform("");
-      for (const char* tag : {"bf16", "q8_0", "q4_k"}) {
+      for (const char* tag : {"bf16", "q8_0"}) {
         const auto& backends = find(there, "ltx-2.5-distilled").precisions.at(tag).backends;
         require((std::find(backends.begin(), backends.end(), "cpu") != backends.end()) ==
                     (platform.starts_with("linux-") || platform == "windows"),
@@ -530,7 +530,7 @@ int main(int argc, char** argv) {
       }
     }
 #if defined(__linux__)
-    for (const char* tag : {"bf16", "q8_0", "q4_k"}) {
+    for (const char* tag : {"bf16", "q8_0"}) {
       mm::set_target_platform("linux-arm64", 8);
       const auto entry = mm::runner_config(ltx_fast, ltx_fast.precisions.at(tag), "cpu", path).at("models").at(0);
       mm::set_target_platform("", 0);

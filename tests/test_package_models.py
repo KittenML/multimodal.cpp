@@ -21,6 +21,7 @@ GAPS = {
 
 
 
+
     ("linux-arm64-cpu", "ast-audioset", "f32"),
     ("linux-arm64-cpu", "ast-audioset", "f16"),
     ("linux-arm64-cpu", "ast-audioset", "bf16"),
@@ -129,7 +130,6 @@ GAPS = {
 
     ("macos-arm64-metal", "ltx-2.5-distilled", "bf16"),
     ("macos-arm64-metal", "ltx-2.5-distilled", "q8_0"),
-    ("macos-arm64-metal", "ltx-2.5-distilled", "q4_k"),
 
     ("macos-arm64-metal", "moonshine-streaming-medium", "f32"),
     ("macos-arm64-metal", "moonshine-streaming-medium", "bf16"),
@@ -209,7 +209,6 @@ GAPS = {
 
     ("macos-arm64-cpu", "ltx-2.5-distilled", "bf16"),
     ("macos-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
-    ("macos-arm64-cpu", "ltx-2.5-distilled", "q4_k"),
 
     ("macos-arm64-cpu", "moonshine-streaming-medium", "f32"),
     ("macos-arm64-cpu", "moonshine-streaming-medium", "bf16"),
@@ -265,6 +264,7 @@ GAPS = {
     ("windows-x64-cpu", "chatterbox-turbo-clone", "f16"),
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q8_0"),
     ("windows-x64-cpu", "chatterbox-turbo-clone", "q4_k"),
+
 
 
     ("windows-x64-cpu", "moonshine-streaming-medium", "f32"),
@@ -369,7 +369,6 @@ GAPS = {
 
     ("android-arm64", "ltx-2.5-distilled", "bf16"),
     ("android-arm64", "ltx-2.5-distilled", "q8_0"),
-    ("android-arm64", "ltx-2.5-distilled", "q4_k"),
 
 
     ("android-arm64", "moonshine-streaming-medium", "f32"),
