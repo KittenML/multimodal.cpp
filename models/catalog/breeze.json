@@ -55,6 +55,9 @@
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8"}
+          },
+          "darwin-arm64": {
+            "options": {"threads": "$cpu_limit:8"}
           }
         }
       }
@@ -90,6 +93,9 @@
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8"}
+          },
+          "darwin-arm64": {
+            "options": {"threads": "$cpu_limit:8"}
           }
         }
       }
@@ -116,6 +122,9 @@
         "plugin": "breeze",
         "$cpu_platform": {
           "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          },
+          "darwin-arm64": {
             "options": {"threads": "$cpu_limit:8"}
           }
         }
@@ -148,6 +157,9 @@
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8"}
+          },
+          "darwin-arm64": {
+            "options": {"threads": "$cpu_limit:8"}
           }
         }
       }
@@ -174,6 +186,9 @@
         "plugin": "breeze",
         "$cpu_platform": {
           "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          },
+          "darwin-arm64": {
             "options": {"threads": "$cpu_limit:8"}
           }
         }
