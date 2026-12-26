@@ -297,8 +297,6 @@ GAPS = {
     ("windows-x64-cpu", "flux-2-klein-4b", "q3_k"),
     ("windows-x64-cpu", "flux-2-klein-4b", "q2_k"),
 
-    ("windows-x64-cpu", "kitten-tts-2-gguf", "ternary"),
-
     ("windows-x64-cpu", "ltx-2.5-distilled", "bf16"),
     ("windows-x64-cpu", "ltx-2.5-distilled", "q8_0"),
 
