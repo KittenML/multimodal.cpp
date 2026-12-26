@@ -36,7 +36,7 @@ These models run on an NVIDIA GPU.
 | Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.2 TI2V-5B](../models/wan.md) |
 
-These models run on the CPU: Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md), Mithi V1 Flash †, Sano, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
+These models run on the CPU: Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash †, Sano, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
 
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
 

@@ -143,6 +143,9 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx_fast, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty() &&
                 mm::validate_request(ltx_fast, {}, {{"end_image", "last.png"}}, "e2v").empty(),
             "the distilled LTX model rejected a last-frame request");
+    require(mm::validate_request(ltx_fast, {{"audio_start_time", 0.25}}, {{"audio", "beat.wav"}}, "a2v").empty() &&
+                mm::validate_request(ltx_fast, {}, {{"audio", "beat.wav"}, {"image", "frame.png"}}, "a2v").empty(),
+            "the distilled LTX model rejected an audio-guided request");
     const auto& ltx_q4 = ltx.precisions.at("q4_k");
     require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
     for (const auto& [tag, precision] : ltx.precisions) {
@@ -514,6 +517,27 @@ int main(int argc, char** argv) {
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
     }
+    // LTX distilled runs on the CPU of x86-64 and ARM64 Linux and of Windows, with one thread per core on ARM64 Linux.
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const char* tag : {"bf16", "q8_0"}) {
+        const auto& backends = find(there, "ltx-2.5-distilled").precisions.at(tag).backends;
+        require((std::find(backends.begin(), backends.end(), "cpu") != backends.end()) ==
+                    (platform.starts_with("linux-") || platform == "windows"),
+                "distilled LTX " + std::string(tag) + " offers the wrong backends on " + platform);
+      }
+    }
+#if defined(__linux__)
+    for (const char* tag : {"bf16", "q8_0"}) {
+      mm::set_target_platform("linux-arm64", 8);
+      const auto entry = mm::runner_config(ltx_fast, ltx_fast.precisions.at(tag), "cpu", path).at("models").at(0);
+      mm::set_target_platform("", 0);
+      require(entry.at("options").at("threads") == 8,
+              "distilled LTX " + std::string(tag) + " should use one thread per core on ARM64 Linux");
+    }
+#endif
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack.
     for (const auto* arm : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64"})
       require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);

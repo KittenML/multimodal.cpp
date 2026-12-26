@@ -79,7 +79,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Audio guidance
 
-Use ROCm for audio guidance. CUDA audio guidance failed validation. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
+For `ltx-2.5`, use ROCm for audio guidance: its CUDA audio guidance failed validation. `ltx-2.5-distilled` takes audio too ([below](#fast-version-distilled)). Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. Start the HTTP server with `--device rocm:0` for this example.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --device rocm:0 --set audio_start_time=0.25 --in audio=beat.wav -o audio-guided.mp4
@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm and on x86-64 Linux CPUs, makes clips with sound from text, a first frame, a last frame or both, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, on AMD Radeon cards with ROCm, on x86-64 and ARM64 Linux CPUs and on x86-64 Windows CPUs, makes clips with sound from text, a first frame, a last frame or both, or your own audio, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > fast.mp4
 ```
 
-It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Audio guidance needs `ltx-2.5`.
+It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64.
 
 Guide the first and last frame as with `ltx-2.5`, with `day.png` and `night.png` from above:
 
@@ -139,7 +139,21 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < 
   | jq -er .video_b64 | base64 -d > fast-two-frames.mp4
 ```
 
-On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor, and needs about 29 GB of free memory with `q8_0` and 52 GB with `bf16`. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+Guide it with your own audio, which also becomes the sound of the clip. Save a mono or stereo WAV as `beat.wav` with enough audio after the start time to cover the clip. A first frame, a last frame or both can be added. This has been tried under Linux on a 48 GB NVIDIA card, a Radeon RX 7900 XTX and x86-64 and ARM64 server CPUs, and on Windows on a 24 GB NVIDIA L4 and a server CPU.
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o fast-audio.mp4
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","audio_start_time":0.25,"audio_reference":$ref1}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > fast-audio.mp4
+```
+
+On NVIDIA cards `q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. On Windows with a 24 GB NVIDIA L4 and 32 GB of main memory, `multimodal run` needs about 4 minutes for a clip of 121 frames with `q8_0` and 29 minutes with `bf16`, loading included. The files are larger than the memory, so they are read from the disk again: once for each run with `q8_0`, and in every step with `bf16`. On a running server the next clip of 49 frames takes 19 seconds with `q8_0`. On a Radeon RX 7900 XTX a clip of 49 frames at 768x448 takes about 1 minute with `q8_0` and 4.5 minutes with `bf16`, which does not fit on the card. On a CPU the same clip takes about 6 minutes on a server processor. For full speed it needs about 29 GB of free memory with `q8_0` and 52 GB with `bf16`. On Windows with 8 cores of a server processor (Xeon, Sapphire Rapids) it takes 11 minutes with `q8_0` and 13 to 15 with `bf16`. A Windows PC with 16 GB of memory can run it too, because the weights are read from the model file: with 4 of these cores the clip takes 32 minutes with `q8_0`. On ARM64 Linux with 8 Arm Neoverse V3 cores it takes 40 minutes with `q8_0` and 47 with `bf16`. At 9 frames some seeds draw odd shapes, as the publisher's pipeline does. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 

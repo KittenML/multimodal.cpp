@@ -385,7 +385,7 @@ class EdgeVideoBackend final : public Backend {
     if (ltx_) {
       properties["generated_audio"] = true;
       properties["end_reference_image"] = true;
-      properties["audio_reference"] = !distilled_;
+      properties["audio_reference"] = true;
     }
     return properties;
   }
@@ -419,8 +419,6 @@ class EdgeVideoBackend final : public Backend {
       if (!decode_png(args.end_reference, end_reference))
         return invalid_setting("end_image", "provide a readable PNG reference image up to 4096 pixels on each side");
     }
-    if (distilled_ && !args.audio_reference.empty())
-      return invalid_setting("audio_reference", "the distilled LTX model does not take audio yet; use ltx-2.5-dev for this input");
     ReferenceAudio audio;
     if (!args.audio_reference.empty()) {
       if (!ltx_) return invalid_setting("audio_reference", "this Wan checkpoint generates video only");
@@ -433,6 +431,11 @@ class EdgeVideoBackend final : public Backend {
       const double needed = settings.at("num_frames").get<double>() / settings.at("fps").get<double>();
       if (audio.pcm.size() / audio.channels < static_cast<size_t>(std::ceil(needed * audio.rate)))
         return invalid_setting("audio_reference", "the audio after audio_start_time must cover the whole clip");
+      if (!std::all_of(audio.pcm.begin(), audio.pcm.end(), [](float sample) { return std::isfinite(sample); }))
+        return invalid_setting("audio_reference", "the audio has samples that are not finite numbers");
+      // The engine encodes the clip's length of audio at 16 kHz and needs more than 512 samples of it.
+      if (std::ceil(std::llround(needed * audio.rate) * 16000.0 / audio.rate) <= 512)
+        return invalid_setting("num_frames", "audio guidance needs a clip longer than 32 ms: more frames or a lower fps");
     }
     return worker_.submit(args.deadline_ns, std::move(sink),
                           [this, prompt = std::move(args.prompt), settings = std::move(settings),
