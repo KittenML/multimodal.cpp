@@ -43,6 +43,7 @@ constexpr std::array<int, 3> kAxes{32, 48, 48};
 // What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and 3.9 GiB on AMD (ROCm's decode
 // keeps FP32 activations).
 constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
+constexpr size_t kQueueRoom = size_t(256) << 20;  // more than a new queue and its matrix library take
 // With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
 // request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's decode keeps FP32 activations and needs more room.
 constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8;
@@ -537,6 +538,9 @@ struct ZImage::Impl {
     }
     streamed_text = host != nullptr;
     offloaded = !streamed_text ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
+    // Set up the queue and matrix library while the card is empty: borrowing layers can leave it full before the first
+    // product, and ggml ends the process when a full card has no room for them.
+    if (offloaded && LentBlocks::supported(device) && card_free() >= kQueueRoom) media::create_compute_queue(device);
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
     time_out = denoiser.at("t_embedder.mlp.2.weight");
@@ -729,6 +733,12 @@ struct ZImage::Impl {
     if (lender && !narrow_of.front().empty()) lend_layers();  // the lent layers hold the old type: load them again
   }
 
+  size_t card_free() const {
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
+    return free;
+  }
+
   void log(const char* what, double start) const {
     if (!trace) return;
     size_t free = 0, total = 0;
@@ -889,6 +899,8 @@ struct ZImage::Impl {
   // blocks until it is freed, and the VAE's would otherwise sit on the card through the denoising that follows.
   std::vector<float> run_vae(ggml_cgraph* graph, ggml_tensor* input, const std::vector<float>& values, ggml_tensor* output) {
     auto alloc = allocator();
+    // The same check for a backend made now: where layers can be borrowed, borrow instead.
+    if (lendable && card_free() < kQueueRoom) throw std::runtime_error("Z-Image VAE does not fit on the device");
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> own{
         offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
     // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
