@@ -11,16 +11,16 @@ multimodal serve
 
 ### Text to speech
 
-OmniVoice can synthesize a prompt without a reference recording.
+OmniVoice can synthesize a prompt without a reference recording. Give it a full sentence: with only a few words and no voice, it often makes a noise instead of speaking. For a few words, [describe a voice](#voice-design) or [clone one](#voice-cloning).
 
 ```sh
-multimodal run omnivoice 'Hello there.' -o speech.wav
+multimodal run omnivoice 'Hello there. Welcome aboard, and thank you for travelling with us today.' -o speech.wav
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"omnivoice","input":"Hello there.","response_format":"wav"}' \
+  -d '{"model":"omnivoice","input":"Hello there. Welcome aboard, and thank you for travelling with us today.","response_format":"wav"}' \
   -o speech.wav
 ```
 
@@ -29,13 +29,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 Pass a language code to guide pronunciation. The Linux CPU pack accepts a language hint.
 
 ```sh
-multimodal run omnivoice 'Bonjour tout le monde.' --language fr -o speech.wav
+multimodal run omnivoice 'Bonjour tout le monde. Le train pour la mer part demain matin de bonne heure.' --language fr -o speech.wav
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"omnivoice","input":"Bonjour tout le monde.","language":"fr","response_format":"wav"}' \
+  -d '{"model":"omnivoice","input":"Bonjour tout le monde. Le train pour la mer part demain matin de bonne heure.","language":"fr","response_format":"wav"}' \
   -o speech.wav
 ```
 
