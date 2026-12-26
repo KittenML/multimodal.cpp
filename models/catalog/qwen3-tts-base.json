@@ -37,6 +37,7 @@
     "f32": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-f32.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 4.4,
       "memory_gb_source": "estimate",
@@ -63,6 +64,7 @@
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-bf16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -104,6 +106,7 @@
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-q8_0.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 3.1,
       "memory_gb_source": "estimate",
@@ -130,6 +133,7 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-q4_k_m.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {

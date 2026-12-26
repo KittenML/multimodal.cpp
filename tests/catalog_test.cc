@@ -366,6 +366,9 @@ int main(int argc, char** argv) {
     const auto& custom = find(catalog, "qwen3-tts-custom");
     const auto& base = find(catalog, "qwen3-tts-base");
     for (const auto backend : {"cpu", "cuda", "rocm", "metal"}) {
+#if !defined(__linux__) || !defined(__x86_64__)
+      if (std::string_view(backend) == "cuda") continue;  // CUDA only from the Linux x86-64 package
+#endif
       require(mm::default_precision(custom, backend) == "q8_0",
               "Qwen3-TTS CustomVoice should use the Q8_0 default on " + std::string(backend));
       require(mm::default_precision(base, backend) == "q8_0",
@@ -450,7 +453,7 @@ int main(int argc, char** argv) {
             "KittenTTS 2 show should list both runners");
 
     // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
-    // download: the iPhone app has neither, and Mithi stays on desktop Arm, where its runner ships.
+    // download: the iPhone app has neither.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -463,16 +466,17 @@ int main(int argc, char** argv) {
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
       require(cpu_here(phone, "kyutai", "bf16") == (std::string(phone) == "android-arm64"),
               std::string("Of the phones, only Android should run Kyutai: ") + phone);
-      require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
+      require(cpu_here(phone, "mithi", "f32") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should run Mithi: ") + phone);
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
-                !cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
-            "Kyutai should run on CPU only on Linux x86-64 and Windows");
+                cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
+            "Kyutai should run on CPU only on Linux and Windows");
     require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
                 cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
             "Mithi should keep the CPU on the desktop packages that build it");
-    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows, android-arm64 only") != std::string::npos,
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, linux-arm64, windows, android-arm64 only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
     // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
     // not carry it.
@@ -613,6 +617,16 @@ int main(int argc, char** argv) {
       }
       require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
               "Mithi show printed a placeholder");
+    }
+    // Android's Mithi reads its own pack: the printed command builds that one, with no Python environment to copy.
+    {
+      mm::override_cpu_platform("android-arm64");
+      const auto there = mm::Catalog::load(argv[1]);
+      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
+      mm::override_cpu_platform("");
+      require(hint.find("get_model.py mithi --backend android;") != std::string::npos &&
+                  hint.find("mithi-cpu-runtime") == std::string::npos,
+              "Mithi's setup command does not match Android");
     }
     // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
     // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.

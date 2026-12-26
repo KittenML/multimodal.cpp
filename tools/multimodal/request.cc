@@ -390,7 +390,13 @@ void probe_output(const std::string& output) {
     const Output probe(output);
 }
 
-std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream) {
+bool wants_turns(const json& params) {
+    const auto found = params.find("diarization");
+    return found != params.end() && *found == true;
+}
+
+std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
+                          bool turns) {
     if (stream && !precision.stream)
         throw std::runtime_error(model.id + ":" + precision.tag + " does not support streaming output");
 
@@ -398,6 +404,7 @@ std::string output_format(const Model& model, const Precision& precision, const 
     if (output.empty() || output == "-") {
         if (stream && model.kind == "speech") format = "pcm";
         else if (stream && model.kind == "transcription") format = "text";
+        else if (turns) format = "srt";  // who spoke when says little without the times
         else format = model.outputs.at("default").get<std::string>();
     } else {
         format = file_path(output).extension().string();
@@ -429,7 +436,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           const std::function<bool()>& interrupted,
                           const std::function<bool(std::string_view, int)>& audio_tap, int count,
                           const ServeTarget* server) {
-    const auto format = output_format(model, precision, output, stream);
+    const auto format = output_format(model, precision, output, stream, wants_turns(params));
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
     if (output.empty() && !asr) output = model.id + "." + format;
