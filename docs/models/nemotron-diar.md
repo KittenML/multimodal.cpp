@@ -27,6 +27,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
+Up to 16 recordings can go in one request, each as a `file` field, with `response_format` `json`, the default. Each entry of `transcripts` has the recording's `file` name and its own `segments`.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@monday.wav -F file=@tuesday.wav
+```
+
 In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. For the RTTM file that diarization tools read, with the recording's name in every line, use `-o meeting.rttm` or `response_format=rttm`. An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large, or 25 MiB when the server listens on a network address. Audio that is still being recorded goes over the [WebSocket route](#live-audio).
 
 ### Turns as they are found
@@ -92,6 +99,8 @@ By default a speaker is talking wherever their probability, measured every 10 ms
 | `min_duration_off` | A speaker's turns closer together than this are joined | 0 |
 | `frame_ms` | Probabilities are averaged over this many milliseconds, a multiple of 10 | 10 |
 | `frame_probabilities` | Also returns the probabilities, eight per frame, in `frame_probabilities` | false |
+| `filter_speech_first` | Drop short turns, then join across short gaps. `false` joins first, as NeMo can | true |
+| `frame_embeddings` | Also returns the model's 512 values for each 80 ms frame, in `frame_embeddings` | false |
 
 ```sh
 multimodal run nemotron-3-diarization meeting.wav --set min_duration_off=0.3
@@ -102,6 +111,18 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=nemotron-3-diarization -F file=@meeting.wav \
   -F 'control={"min_duration_off":0.3,"frame_ms":80,"frame_probabilities":true}' \
   -F response_format=verbose_json
+```
+
+`frame_embeddings` is what the model makes of each 80 ms of audio before its transformer: internal features, not voice identities, so they do not say whether two recordings have the same speaker ([WeSpeaker](wespeaker.md) does that). audio.cpp calls them speaker embeddings. `data` holds them as base64 of little-endian 32-bit floats, `frames` rows of `dim` (512) values, one row for each `frame_ms` (80). They need a whole recording, not a live one, and an hour of audio makes about 120 MB.
+
+```sh
+multimodal run nemotron-3-diarization meeting.wav --set frame_embeddings=true -o meeting.verbose_json
+```
+
+```python
+import base64, json, numpy
+found = json.load(open("meeting.verbose_json"))["frame_embeddings"]
+vectors = numpy.frombuffer(base64.b64decode(found["data"]), "<f4").reshape(found["frames"], found["dim"])
 ```
 
 `attention` chooses how precise the model's attention is: `flash` keeps its keys and values in 16 bits on a GPU, `exact` in 32. The default is `exact` for `bf16` on CUDA and `flash` elsewhere. Pass `--set attention=exact`, or `"attention":"exact"` in `control`; the model option `attention` in the server's `options` changes the default.
