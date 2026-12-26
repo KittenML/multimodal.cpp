@@ -143,7 +143,6 @@ GAPS = {
     ("macos-arm64-metal", "qwen-image-2.1-turbo", "q8_0"),
     ("macos-arm64-metal", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("macos-arm64-metal", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-metal", "vieneu-v3-turbo", "bf16"),
 
 
@@ -194,7 +193,6 @@ GAPS = {
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "q8_0"),
     ("macos-arm64-cpu", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("macos-arm64-cpu", "vieneu-v3-turbo", "int8"),
     ("macos-arm64-cpu", "vieneu-v3-turbo", "bf16"),
 
 

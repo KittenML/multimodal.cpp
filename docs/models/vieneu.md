@@ -94,4 +94,4 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on an x86-64 CPU, about as fast as `int8` for one request at a time. `vieneu-v3-turbo:int8` runs on the CPU, also on a computer with a GPU. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
 
-The CPU pack runs on x86-64 Linux and Windows and on Android phones, the CUDA pack on x86-64 Linux and Windows, and the ROCm pack on Linux. On Arm64 macOS and Linux, `multimodal` refuses VieNeu before it downloads anything.
+The CPU pack runs on x86-64 Linux and Windows, on Apple silicon Macs and on Android phones, the CUDA pack on x86-64 Linux and Windows, and the ROCm pack on Linux. On Arm64 Linux, `multimodal` refuses VieNeu before it downloads anything.

@@ -208,8 +208,8 @@ for key in platforms:
     for model in package_models(runners, key)[0]:
         assert only_runners(runners, model, key), (key, model)
 # Every runner can be named alone: its SDK recipe is its own or its sdk_owner's, never a path into another runner's cache.
-# VieNeu's models do not run from the Arm64 Linux and Mac packages: there its runner is not offered.
-IDLE = {key: {"vieneu"} for key in ("linux-arm64-cpu", "macos-arm64-metal", "macos-arm64-cpu")}
+# VieNeu's models do not run from the Arm64 Linux package: there its runner is not offered.
+IDLE = {"linux-arm64-cpu": {"vieneu"}}
 for key, profile in platforms.items():
     for name, recipe in profile.items():
         if name in IDLE.get(key, ()):
