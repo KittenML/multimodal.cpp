@@ -512,6 +512,8 @@ int main(int argc, char** argv) {
         if (platform == "linux-arm64") expected = {"cuda", "rocm"};
         if (tag == "f32" && !expected.empty()) expected.pop_back();
         if (platform == "darwin-arm64" && (tag == "q8_0" || tag == "q4_k")) expected = {"cpu", "metal"};
+        // Metal streams their layers; on a 16 GB Mac's CPU they swap.
+        if (platform == "darwin-arm64" && (tag == "bf16" || tag == "f32" || tag == "f16")) expected = {"metal"};
         if (platform == "windows" || (platform == "android-arm64" && tag == "q4_k")) expected = {"cpu"};
         require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);

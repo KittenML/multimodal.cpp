@@ -151,7 +151,8 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
@@ -159,7 +160,7 @@
         "rocm"
       ],
       "cpu_platforms": ["linux-x86_64", "windows"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -167,6 +168,7 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -194,6 +196,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -212,11 +215,12 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64", "windows"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"]},
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -224,6 +228,7 @@
       ],
       "memory_gb": 36,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {"metal": {"memory_gb": 3.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -251,6 +256,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -265,11 +271,12 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64", "windows"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -277,6 +284,7 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -304,6 +312,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
