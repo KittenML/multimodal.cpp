@@ -573,7 +573,7 @@ def iphone_gaps(packaging, catalog, sizes, script):
     def runs(model, precision):
         if model["id"] not in models.get(precision.get("runner", model["runner"]), ()):
             return False
-        if precision.get("source", model.get("source")) == "convert":
+        if model.get("source") == "convert" or precision.get("source") == "convert":
             return False  # converted on a computer, and only release files reach the phone
         if any(sizes[name] >= IPHONE_MAP_LIMIT for name in precision["files"]):
             return False
