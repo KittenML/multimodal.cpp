@@ -510,8 +510,7 @@ int main(int argc, char** argv) {
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
     }
-    // Android's Arm64 backend reads the published VieNeu CPU pack; the other Arm packages do not offer it. The GPU runner
-    // ships only in the Linux packages.
+    // Android's Arm64 backend reads the published VieNeu CPU pack; the other Arm packages do not offer it.
     require(cpu_here("android-arm64", "vieneu-v3-turbo", "int8"), "VieNeu should run on the Android CPU");
     for (const auto* arm : {"ios-arm64", "linux-arm64", "darwin-arm64"})
       require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);
@@ -523,8 +522,9 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
-            "VieNeu BF16 should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} &&
+                gpu_here("windows") == std::vector<std::string>{"cuda", "cpu"},
+            "VieNeu BF16 should run on the x86-64 CPU and NVIDIA GPUs of Linux and Windows, and on AMD GPUs of Linux");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {
