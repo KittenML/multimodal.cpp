@@ -2,6 +2,7 @@
 
 #include "iphone.h"
 #include "request.h"
+#include "request_timeout.h"
 
 #include "httplib.h"
 
@@ -13,9 +14,7 @@
 #include <condition_variable>
 #include <cerrno>
 #include <cctype>
-#include <charconv>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -745,15 +744,12 @@ fs::path runner_ffmpeg_path() {
 }
 
 std::chrono::seconds request_timeout() {
-    const char* text = std::getenv("MULTIMODAL_REQUEST_TIMEOUT");
-    if (!text || !*text) return std::chrono::hours(4);
-    const char* end = text + std::strlen(text);
-    int seconds = 0;
-    const auto parsed = std::from_chars(text, end, seconds);
-    constexpr int week = 7 * 24 * 3600;
-    if (parsed.ec != std::errc() || parsed.ptr != end || seconds < 1 || seconds > week)
-        throw RunnerError("MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to " + std::to_string(week));
-    return std::chrono::seconds(seconds);
+    // main() has refused a value that does not parse.
+    static const auto limit = [] {
+        const char* text = std::getenv("MULTIMODAL_REQUEST_TIMEOUT");
+        return (text ? parse_request_timeout(text) : std::nullopt).value_or(default_request_timeout);
+    }();
+    return limit;
 }
 
 RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
