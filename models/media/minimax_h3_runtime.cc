@@ -224,10 +224,13 @@ struct LayerPlace {
   std::array<ggml_tensor*, N> tensors{};
 
   bool allocate(ggml_backend_t backend, const MiniMaxH3Weights& model, const std::array<const char*, N>& names,
-                const std::string& prefix) {
+                const std::string& prefix, bool packed = false) {
     context = make_context(N * ggml_tensor_overhead());
-    for (size_t part = 0; part < N; ++part)
-      tensors[part] = model.tensor(context.get(), prefix + names[part], model.at(prefix + names[part]).type);
+    for (size_t part = 0; part < N; ++part) {
+      const auto weight = packed ? MiniMaxH3Weights::packed(model.at(prefix + names[part])) : model.at(prefix + names[part]);
+      tensors[part] = ggml_new_tensor(context.get(), weight.type, weight.dimensions, weight.shape.data());
+      ggml_set_name(tensors[part], (prefix + names[part]).c_str());
+    }
     storage.reset(ggml_backend_alloc_ctx_tensors(context.get(), backend));
     return storage != nullptr;
   }
@@ -255,9 +258,9 @@ struct LayerTensors {
 using ImageLayer = std::array<ggml_tensor*, kImageKeys.size()>;
 
 template<size_t N>
-size_t layer_bytes(const MiniMaxH3Weights& model, const std::array<const char*, N>& names, const std::string& prefix) {
+size_t layer_bytes(const MiniMaxH3Weights& model, const std::array<const char*, N>& names, const std::string& prefix, bool packed = false) {
   size_t bytes = 0;
-  for (const auto* name : names) bytes += model.at(prefix + name).bytes;
+  for (const auto* name : names) bytes += (packed ? MiniMaxH3Weights::packed(model.at(prefix + name)) : model.at(prefix + name)).bytes;
   return bytes;
 }
 
@@ -408,13 +411,20 @@ class RequestModulation {
 // Resident layers are spread over the model: each gives the bus one more block of time for the next upload.
 class DenoisingLayers {
  public:
-  DenoisingLayers(const Device& backend, const MiniMaxH3Weights& model, WeightRing* ring, bool fused)
-      : compute_(backend), model_(model), ring_(ring), layer_bytes_(media::layer_bytes(model, kImageKeys, kImagePrefix + "0.")) {
+  // pack: BF16 matrices take 13 bits a value on the card, on the bus and in page-locked memory, where the kernels can read that.
+  // A layer takes a fifth less room and time on the bus. Its block computes 6 to 9 % longer on an RTX 5090 and 4 % shorter on
+  // an RTX 4090.
+  DenoisingLayers(const Device& backend, const MiniMaxH3Weights& model, WeightRing* ring, bool fused, bool pack)
+      : compute_(backend), model_(model), ring_(ring) {
     auto* device = ggml_backend_get_device(backend);
     const auto type = model.at(kImagePrefix + "0.attn.to_q.weight").type;
     if (fused && (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_BF16 || type == GGML_TYPE_F16)) kernels_ = gpu_block_functions(backend);
-    if (model.release_after_upload()) return;  // those uploads release mapped pages when they finish
-    if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
+    // Those uploads release mapped pages when they finish.
+    if (const Event event(model.release_after_upload() ? nullptr : ggml_backend_event_new(device)); event)
+      copy_.reset(ggml_backend_dev_init(device, nullptr));
+    packable_ = kernels_ && type == GGML_TYPE_BF16 && ring_ && copy_;
+    packed_ = pack && packable_;
+    layer_bytes_ = media::layer_bytes(model, kImageKeys, kImagePrefix + "0.", packed_);
   }
   ~DenoisingLayers() {
     if (uploading_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
@@ -445,7 +455,12 @@ class DenoisingLayers {
 
   // The kernels that compute a whole block, or null: then a graph does.
   const GpuBlockFunctions* kernels() const { return kernels_; }
+  bool packable() const { return packable_; }
+  bool packed() const { return packed_; }
   size_t layer_bytes() const { return layer_bytes_; }
+  // What the number of kept layers is counted with. Without a budget it is the size in the file: as many layers stay as without
+  // packing, and the memory that packing saves stays free.
+  size_t counted_bytes(int64_t budget_mib) const { return budget_mib > 0 ? layer_bytes_ : media::layer_bytes(model_, kImageKeys, kImagePrefix + "0."); }
   size_t kept_bytes() const { return resident_.size() * layer_bytes_; }
 
   // Keeps `count` layers, or with `fewer` as many of them as the device has room for.
@@ -505,7 +520,7 @@ class DenoisingLayers {
   };
 
   bool allocate(Place& place) const {
-    const bool allocated = place.LayerPlace::allocate(compute_, model_, kImageKeys, kImagePrefix + "0.");
+    const bool allocated = place.LayerPlace::allocate(compute_, model_, kImageKeys, kImagePrefix + "0.", packed_);
     if (copy_) place.uploaded.reset(ggml_backend_event_new(ggml_backend_get_device(compute_)));
     return allocated && (!copy_ || place.uploaded);
   }
@@ -531,12 +546,20 @@ class DenoisingLayers {
       std::vector<const MiniMaxH3Weight*> sources;
       for (size_t part = 0; part < place.tensors.size(); ++part) {
         sources.push_back(&model_.at(prefix + kImageKeys[part]));
-        if (sources.back()->type != place.tensors[part]->type || sources.back()->bytes != ggml_nbytes(place.tensors[part]))
+        const auto form = packed_ ? MiniMaxH3Weights::packed(*sources.back()) : *sources.back();
+        if (form.type != place.tensors[part]->type || form.bytes != ggml_nbytes(place.tensors[part]))
           throw std::runtime_error("MiniMax-H3 denoising layers differ in type or size: " + prefix + kImageKeys[part]);
         parts.push_back({place.tensors[part], sources.back()->data});
         model_.read_ahead(*sources.back());
       }
-      ring_->run(std::span(&parts, 1), [](size_t) {}, [](size_t) {}, {}, model_.reader(sources));
+      std::atomic<Packing> packing{Packing::done};
+      ring_->run(std::span(&parts, 1), [](size_t) {}, [](size_t) {}, {}, model_.reader(sources), 1,
+                 packed_ ? model_.packer(sources, packing) : WeightRing::Read{});
+      if (packing != Packing::done) {
+        ggml_backend_synchronize(ring_->queue());  // no upload may outlive its place
+        if (packing == Packing::unread) throw std::runtime_error("could not read MiniMax-H3 weights " + prefix + "*");
+        throw CannotPack(prefix + "* has a value of 8192 or more");
+      }
       ggml_backend_event_record(place.uploaded.get(), ring_->queue());
       place.layer = layer;
       place.fresh = true;
@@ -560,6 +583,7 @@ class DenoisingLayers {
   const MiniMaxH3Weights& model_;
   WeightRing* ring_;  // for layers that are not in page-locked memory; or null
   size_t layer_bytes_;
+  bool packable_ = false, packed_ = false;
   const GpuBlockFunctions* kernels_ = nullptr;
   bool launched_ = false;  // kernels_ have run before
   std::array<Place, 2> streamed_;
@@ -902,7 +926,7 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
   if (layers) {
     const bool automatic = offload_budget_mib >= 0;
     if (automatic)
-      resident_denoising_layers = layers_that_fit(backend, layers->layer_bytes(), layers->kept_bytes(), offload_budget_mib);
+      resident_denoising_layers = layers_that_fit(backend, layers->counted_bytes(offload_budget_mib), layers->kept_bytes(), offload_budget_mib);
     layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
@@ -1180,7 +1204,7 @@ class MiniMaxH3ImageRuntime::Impl {
  public:
   Impl(const std::filesystem::path& model, const std::string& backend, bool resident_activations,
        size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights, int threads,
-       size_t prompt_cache_entries, int64_t offload_budget_mib, bool fused_attention)
+       size_t prompt_cache_entries, int64_t offload_budget_mib, bool fused_attention, std::optional<bool> pack)
       : backend_(open_backend(backend, threads)),
         device_(backend_.get()),
         text_(weights(model / "text_encoder", "model.safetensors.index.json"), release_weight_pages),
@@ -1194,26 +1218,15 @@ class MiniMaxH3ImageRuntime::Impl {
         short_sums_(fused_attention_ && has_fast_f16_sums(backend_.get())),
         resident_denoising_layers_(resident_denoising_layers),
         offload_budget_mib_(offload_budget_mib),
+        pinned_host_(pinned_host(backend_.get(), pin_denoising_weights || (offload_budget_mib >= 0 && !release_weight_pages),
+                                 offload_budget_mib >= 0)),
         prompt_cache_entries_(prompt_cache_entries) {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
     auto* device = ggml_backend_get_device(backend_.get());
     // Measured on NVIDIA GPUs only; the other backends upload a layer and then compute with it.
     if (is_cuda(device) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
-    // Host-visible memory (CPU, unified memory) holds the weights in place instead (place()).
-    if (!ggml_backend_buft_is_host(ggml_backend_get_default_buffer_type(backend_.get())))
-      layers_ = std::make_unique<DenoisingLayers>(device_, transformer_, ring_.get(), fused_attention_);
-    if (auto* host = pinned_host(backend_.get(), pin_denoising_weights || (offload_budget_mib >= 0 && !release_weight_pages),
-                                 offload_budget_mib >= 0)) {
-      // Page-locked memory is for the layers that cross the bus at every step. Those that stay on the card, also beside the
-      // graphs of the largest images, come from the file.
-      std::set<std::string, std::less<>> stay;
-      const size_t count = !ring_ || !layers_ ? 0 : offload_budget_mib < 0 ? resident_denoising_layers : std::min(kLayerCount - 2,
-          layers_that_fit(backend_.get(), layers_->layer_bytes(), 0, offload_budget_mib, 2 * kOtherStages));
-      for (size_t layer = 0; layer < kLayerCount; ++layer)
-        for (const auto* key : kImageKeys)
-          if (rank(layer) < count) stay.insert(kImagePrefix + std::to_string(layer) + "." + key);
-      transformer_.pin(host, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; });
-    }
+    load_layers(pack.value_or(packs_by_default()));
+    if (!layers_ || !layers_->packable()) can_pack_ = false;
     auto config = vae_config(model);
     try {
       prepare_modulation();
@@ -1329,11 +1342,21 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
-    with_room([&] {
-      prepare_modulation();
-      diffusion(device_, transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
-                resident_denoising_layers_, offload_budget_mib_, cancelled_, step_done_);
-    });
+    const auto denoise = [&] {
+      with_room([&] {
+        prepare_modulation();
+        diffusion(device_, transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
+                  resident_denoising_layers_, offload_budget_mib_, cancelled_, step_done_);
+      });
+    };
+    try {
+      denoise();
+    } catch (const CannotPack&) {  // from a layer that stays on the card: it comes from the file in the first step
+      can_pack_ = false;
+      load_layers(false);
+      require_packable();
+      denoise();
+    }
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));
@@ -1345,6 +1368,16 @@ class MiniMaxH3ImageRuntime::Impl {
           latent[(y * grid.width + x) * kChannels + c] = patches[offset + packed(grid, c, y, x)] * std_[c] + mean_[c];
     if (layers_) layers_->make_room(kOtherStages, offload_budget_mib_);
     return with_room([&] { return decode(device_, vae_, grid.height, grid.width, latent, short_sums_, cancelled_); });
+  }
+
+  bool can_pack() const noexcept { return can_pack_; }
+
+  // Between images. Another choice than that of the last image reads the layers from the file again.
+  void pack_weights(std::optional<bool> choice) {
+    asked_to_pack_ = choice.value_or(false);
+    const bool pack = can_pack_ && choice.value_or(packs_by_default());
+    if (!loaded_ || (layers_ && pack != layers_->packed())) load_layers(pack);
+    require_packable();
   }
 
   void on_step(std::function<void(int, int)> report) { step_done_ = std::move(report); }
@@ -1361,6 +1394,56 @@ class MiniMaxH3ImageRuntime::Impl {
  private:
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
   static constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
+
+  // Cards with up to 24 GB whose blocks are no slower with packed layers. The others would lose time on large images, where the
+  // bus is not what they wait for.
+  bool packs_by_default() const {
+    const auto* kernels = gpu_block_functions(backend_.get());
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(backend_.get()), &free, &total);
+    return kernels && kernels->packed_fast && total < size_t(28) << 30;
+  }
+
+  // Weights that have no packed form are loaded as they are in the file. After an error nothing is loaded, and the next image
+  // tries again.
+  void load_layers(bool pack) {
+    loaded_ = false;
+    try {
+      layers_.reset();
+      transformer_.unpin();
+      prepare_layers(pack);
+      loaded_ = true;
+    } catch (const CannotPack&) {
+      can_pack_ = false;
+      load_layers(false);
+    } catch (...) {
+      layers_.reset();
+      transformer_.unpin();
+      throw;
+    }
+  }
+
+  void require_packable() const {
+    if (asked_to_pack_ && !can_pack_) throw std::invalid_argument("these weights cannot be packed: use pack_weights auto or off");
+  }
+
+  void prepare_layers(bool pack) {
+    // Host-visible memory (CPU, unified memory) holds the weights in place instead (place()).
+    if (!ggml_backend_buft_is_host(ggml_backend_get_default_buffer_type(backend_.get())))
+      layers_ = std::make_unique<DenoisingLayers>(device_, transformer_, ring_.get(), fused_attention_, pack);
+    if (!pinned_host_) return;
+    // Page-locked memory is for the layers that cross the bus at every step. Those that stay on the card, also beside the
+    // graphs of the largest images, come from the file.
+    std::set<std::string, std::less<>> stay;
+    const size_t count = !ring_ || !layers_ ? 0 : offload_budget_mib_ < 0 ? resident_denoising_layers_ : std::min(kLayerCount - 2,
+        layers_that_fit(backend_.get(), layers_->counted_bytes(offload_budget_mib_), 0, offload_budget_mib_, 2 * kOtherStages));
+    for (size_t layer = 0; layer < kLayerCount; ++layer)
+      for (const auto* key : kImageKeys)
+        if (rank(layer) < count) stay.insert(kImagePrefix + std::to_string(layer) + "." + key);
+    // The refiner's matrices are not packed: a graph multiplies with them, not the block kernels.
+    transformer_.pin(pinned_host_, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; },
+                     true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); });
+  }
 
   // With all denoising layers on the device (--offload none), text layers stay there too, in the memory that those and `other`
   // bytes leave free. Not otherwise: they would add to the peak.
@@ -1443,6 +1526,9 @@ class MiniMaxH3ImageRuntime::Impl {
   std::unique_ptr<ModulationTable> modulation_;
   std::unique_ptr<WeightRing> ring_;
   std::unique_ptr<DenoisingLayers> layers_;
+  std::atomic_bool can_pack_{true};  // read by other threads than the one that makes the images
+  bool asked_to_pack_ = false;       // by the image that is being made
+  bool loaded_ = false;              // prepare_layers() has been through
   std::vector<TextPlace> kept_text_;  // by rank
   std::mutex text_mutex_;             // for it and shared_
   bool shared_ = false;               // another model is on the device
@@ -1452,6 +1538,7 @@ class MiniMaxH3ImageRuntime::Impl {
   bool short_sums_;
   size_t resident_denoising_layers_;
   int64_t offload_budget_mib_;
+  ggml_backend_buffer_type_t pinned_host_;
   size_t prompt_cache_entries_;
   std::list<Conditioning> conditioning_;
   std::atomic_bool cancelled_{false};
@@ -1463,12 +1550,14 @@ class MiniMaxH3ImageRuntime::Impl {
 MiniMaxH3ImageRuntime::MiniMaxH3ImageRuntime(const std::filesystem::path& model, std::string backend, bool resident_activations,
                                            size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights,
                                            int threads, size_t prompt_cache_entries, int64_t offload_budget_mib,
-                                           bool fused_attention)
+                                           bool fused_attention, std::optional<bool> pack_weights)
     : impl_(std::make_unique<Impl>(model, backend, resident_activations, resident_denoising_layers,
                                   release_weight_pages, pin_denoising_weights, threads,
-                                  prompt_cache_entries, offload_budget_mib, fused_attention)) {}
+                                  prompt_cache_entries, offload_budget_mib, fused_attention, pack_weights)) {}
 MiniMaxH3ImageRuntime::~MiniMaxH3ImageRuntime() = default;
 
+bool MiniMaxH3ImageRuntime::can_pack() const noexcept { return impl_->can_pack(); }
+void MiniMaxH3ImageRuntime::pack_weights(std::optional<bool> choice) { impl_->pack_weights(choice); }
 void MiniMaxH3ImageRuntime::on_step(std::function<void(int, int)> report) { impl_->on_step(std::move(report)); }
 void MiniMaxH3ImageRuntime::request_cancel() noexcept { impl_->set_cancelled(true); }
 void MiniMaxH3ImageRuntime::clear_cancel() noexcept { impl_->set_cancelled(false); }

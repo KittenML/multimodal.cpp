@@ -36,6 +36,8 @@ These models run on Metal.
 
 These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Mithi V1 Flash †, Sano and MiniMax-H3-Image †.
 
+Kyutai TTS 1.6B also runs on the CPU.
+
 † Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on Metal. FLUX and Qwen Image use `q8_0` or `q4_k` on Metal, Wan2.2 defaults to `q4_k`, and LTX-2.5 runs only as `ltx-2.5:q4_k` on Metal.
 
 Chatterbox Turbo voice cloning also runs on the CPU.
