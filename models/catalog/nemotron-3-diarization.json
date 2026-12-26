@@ -12,7 +12,12 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv", "mpeg", "mpga"], "main": true}},
   "params": {
-    "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low"], "server": "control.latency"},
+    "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low", "asr_la0", "asr_la3", "asr_la6", "asr_la13"], "server": "control.latency"},
+    "chunk_length": {"type": "int", "min": 1, "max": 2048, "server": "control.chunk_length"},
+    "right_context": {"type": "int", "min": 0, "max": 2048, "server": "control.right_context"},
+    "fifo_length": {"type": "int", "min": 0, "max": 2048, "server": "control.fifo_length"},
+    "update_period": {"type": "int", "min": 1, "max": 2048, "server": "control.update_period"},
+    "cache_length": {"type": "int", "min": 16, "max": 2048, "server": "control.cache_length"},
     "attention": {"type": "enum", "values": ["flash", "exact"], "server": "control.attention"},
     "onset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.onset"},
     "offset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.offset"},

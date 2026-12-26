@@ -36,13 +36,51 @@
       "type": "bool",
       "default": false,
       "server": "control.similarity"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
+    },
+    "diarization": {
+      "type": "bool",
+      "default": false,
+      "server": "control.diarization"
+    },
+    "diar_min_duration": {
+      "type": "float",
+      "default": 0.255,
+      "min": 0,
+      "max": 10,
+      "server": "control.diar_min_duration"
+    },
+    "diar_window_secs": {
+      "type": "float",
+      "default": 1.5,
+      "min": 0.2,
+      "max": 10,
+      "server": "control.diar_window_secs"
+    },
+    "diar_period_secs": {
+      "type": "float",
+      "default": 0.75,
+      "min": 0.1,
+      "max": 10,
+      "server": "control.diar_period_secs"
+    },
+    "diar_subseg_cmn": {
+      "type": "bool",
+      "default": true,
+      "server": "control.diar_subseg_cmn"
     }
   },
   "outputs": {
     "formats": [
       "txt",
       "json",
-      "verbose_json"
+      "verbose_json",
+      "srt",
+      "vtt"
     ],
     "default": "txt",
     "stream": false
@@ -182,7 +220,7 @@
     "speaker_embedding": "now",
     "speaker_similarity": "now",
     "batch": "now",
-    "voice_activity_detection": "planned",
-    "speaker_diarization": "planned"
+    "voice_activity_detection": "now",
+    "speaker_diarization": "now"
   }
 }

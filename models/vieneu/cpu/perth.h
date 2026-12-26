@@ -4,9 +4,11 @@
 //     normalise -> encoder residual on the first 128 bins (Conv1d 128-256 k1, 5x 256-256 k7, 256-128 k1, LeakyReLU
 //     0.01) gated by the frame-energy mask -> denormalise, original phase -> ISTFT -> resample 32k -> 48k (soxr_hq)
 //     -> librosa fix_length.
-// Arithmetic: fp32 like torch for the spectral and conv math (fixed per-output order); the FFT runs in fp64; the
-// resampler is libsoxr (the library python-soxr wraps) with the same quality recipe (SOXR_HQ, single thread).
-// Parity target (VIENEU-21): SNR >= 60 dB vs resemble-perth on identical blocks and identical get_watermark bits.
+// Arithmetic: fp32 like torch for the spectral and conv math (fixed per-output order); the FFT runs in fp64. On x86
+// the resampler is libsoxr (the library python-soxr wraps) with the same quality recipe (SOXR_HQ, single thread), and
+// the parity target (VIENEU-21) is SNR >= 60 dB vs resemble-perth on identical blocks and identical get_watermark
+// bits. Arm builds have no libsoxr and use a windowed-sinc polyphase resampler (perth.cc): their samples are not
+// bit-identical to x86, and what is checked is that resemble-perth's detector reads the mark.
 #pragma once
 #include <memory>
 #include <string>

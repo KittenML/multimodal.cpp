@@ -25,7 +25,7 @@
   "precisions": {
     "f32": {
       "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
       "default_on": ["cpu"],
       "files": [
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf",
@@ -49,7 +49,7 @@
     },
     "bf16": {
       "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
       "default_on": [],
       "files": [
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf",
@@ -73,7 +73,7 @@
     },
     "f16": {
       "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
       "default_on": [],
       "files": [
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf",
@@ -96,9 +96,10 @@
       }
     },
     "q8_0": {
-      "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
-      "default_on": [],
+      "backends": ["cpu", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
+      "default_on": ["metal"],
       "cpu_default_platforms": ["linux-arm64"],
       "files": [
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf",
@@ -121,9 +122,11 @@
       }
     },
     "q4_k": {
-      "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64"],
+      "backends": ["cpu", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "android-arm64"],
       "default_on": [],
+      "cpu_default_platforms": ["android-arm64"],
       "files": [
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf",
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
