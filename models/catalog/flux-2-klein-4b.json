@@ -167,12 +167,6 @@
               "stream_text": true,
               "pin_text_weights": true
             }
-          },
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:cores"
-            }
           }
         }
       },
@@ -331,12 +325,6 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
-            }
-          },
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:cores"
             }
           }
         }
@@ -967,12 +955,6 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
-            }
-          },
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:cores"
             }
           }
         }
