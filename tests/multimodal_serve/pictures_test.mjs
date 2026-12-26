@@ -69,6 +69,14 @@ assert.deepEqual(Object.keys(S.image.refs), ["image"]);
 assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
 for (const role of ["image", "mask"]) if (S.image.refs[role]) unref("image", role, 0);
 
+// A model that takes its size from the picture is not given one.
+const edits = manifest("flux-2-klein-4b");
+S.manifests[edits.id] = edits;
+Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: edits.id, refs: {}}});
+await addRefs([new File(["x"], "wide.png", {type: "image/png"})]);
+assert.deepEqual(S.values[edits.id] ?? {}, {});
+unref("image", "image", 0);
+
 // A page with work to do asks before it is left.
 assert.ok(!reload());
 Object.assign(S, {kind: "video", takes: [], runOn: {}});

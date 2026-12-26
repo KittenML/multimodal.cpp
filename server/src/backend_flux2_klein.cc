@@ -2,6 +2,7 @@
 #include "flux2_klein.h"
 #include "offload_option.h"
 #include "png_encode.h"
+#include "repaint_picture.h"
 #include "util.h"
 
 #include <ggml-backend.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <fstream>
 #include <stdexcept>
 
 namespace vc {
@@ -89,6 +91,7 @@ class Flux2KleinBackend final : public Backend {
   json info() const override {
     return {{"backend", "flux2-klein"}, {"task", "image"}, {"device", device_}, {"reference_image", true}};
   }
+  bool takes_mask() const override { return true; }
   json stats() override { return json::object(); }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
@@ -115,10 +118,28 @@ class Flux2KleinBackend final : public Backend {
     } catch (const std::exception& error) {
       return invalid("image", error.what());
     }
+    media::QwenImage21Reference marks;  // no pixels: nothing is repainted
+    if (request.mask.empty()) {
+      settings["strength"] = nullptr;  // only inpainting has it; other edits run the whole schedule
+    } else {
+      if (references.empty()) return invalid("mask", "a mask needs a picture to repaint");
+      try {
+        marks = media::repaint_marks(read_png(request.mask));
+      } catch (const std::exception& error) {
+        return invalid("mask", error.what());
+      }
+      if (marks.extent.width != references[0].extent.width || marks.extent.height != references[0].extent.height)
+        return invalid("mask", "the mask must have the size of the picture");
+      if (settings.at("strength").is_null()) settings["strength"] = 0.8;
+      const auto& sigmas = settings.at("sigmas");
+      const int steps = sigmas.is_null() ? settings.at("steps").get<int>() : int(sigmas.size());
+      if (media::repaint_first_step(steps, settings.at("strength")) >= steps)
+        return invalid("strength", "strength leaves no denoising step: raise it or the steps");
+    }
     return queue_.submit(request.deadline_ns, std::move(sink),
                          [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references)]() mutable {
-                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references); });
+                          references = std::move(references), marks = std::move(marks)]() mutable {
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references, marks); });
                          }, handle);
   }
 
@@ -142,6 +163,9 @@ class Flux2KleinBackend final : public Backend {
     if (!length.is_number_integer() || length.get<int64_t>() < 1 || length.get<int64_t>() > 4096)
       return invalid("max_sequence_length", "expected an integer between 1 and 4096");
     if (!settings.at("seed").is_number_integer()) return invalid("seed", "expected an integer");
+    if (const auto& strength = settings.at("strength");
+        !strength.is_null() && !(strength.is_number() && strength.get<double>() >= 0 && strength.get<double>() <= 1))
+      return invalid("strength", "expected a number from 0 to 1");
     if (settings.at("guidance_scale") != 1) return invalid("guidance_scale", "the distilled checkpoint uses guidance scale 1");
     if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
       const auto in_range = [](const json& s) { return s.is_number() && s.get<double>() > 0 && s.get<double>() <= 1; };
@@ -151,7 +175,8 @@ class Flux2KleinBackend final : public Backend {
     return {};
   }
 
-  json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references) {
+  json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references,
+                const media::QwenImage21Reference& marks) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -167,14 +192,30 @@ class Flux2KleinBackend final : public Backend {
     request.sigmas = sigmas;
     request.max_sequence_length = settings.at("max_sequence_length");
     request.references = references;
+    if (!marks.rgba.empty()) {
+      request.mask = &marks;
+      request.strength = settings.at("strength");
+    }
+    // Comparisons with other engines start from the same latent: a raw FP32 [tokens, 128] file.
+    std::vector<float> noise;
+    if (const auto path = options_.value("benchmark_noise", ""); !path.empty()) {
+      std::ifstream input(path, std::ios::binary);
+      input.seekg(0, std::ios::end);
+      noise.resize(input ? size_t(input.tellg()) / sizeof(float) : 0);
+      input.seekg(0);
+      if (noise.empty() || !input.read(reinterpret_cast<char*>(noise.data()), std::streamsize(noise.size() * sizeof(float))))
+        throw std::runtime_error("could not read the FLUX.2 benchmark noise");
+      request.noise = noise;
+    }
     const auto output = runtime_.generate(request, check_cancel);
     check_cancel();
     auto effective = identity_;
     effective.update(settings);
     if (sigmas.empty()) effective.erase("sigmas");
+    if (settings.at("strength").is_null()) effective.erase("strength");
     effective["width"] = output.width;
     effective["height"] = output.height;
-    effective["steps"] = output.steps;
+    effective["steps"] = sigmas.empty() ? request.steps : int(sigmas.size());
     effective["steps_run"] = output.steps;
     effective["model"] = name_;
     return {{"image_b64", base64(encode_png(output.rgb.data(), output.width, output.height, 3))}, {"format", "png"},
@@ -186,7 +227,7 @@ class Flux2KleinBackend final : public Backend {
   json options_;
   std::string device_;
   json defaults_{{"width", nullptr}, {"height", nullptr}, {"steps", 4}, {"guidance_scale", 1}, {"seed", 417},
-                 {"sigmas", nullptr}, {"max_sequence_length", 512}};
+                 {"sigmas", nullptr}, {"max_sequence_length", 512}, {"strength", nullptr}};
   Device image_backend_;
   Device text_backend_;
   media::Flux2Klein runtime_;

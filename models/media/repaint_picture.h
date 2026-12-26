@@ -12,6 +12,13 @@
 
 namespace vc::media {
 
+// How many of `steps` are skipped at this strength, as the publisher's get_timesteps counts.
+inline int repaint_first_step(int steps, double strength) {
+  // In double, as Python counts: in float 10 x 0.6 is above 6 and runs one step more.
+  const double run = std::min(double(steps) * strength, double(steps));
+  return int(std::max(double(steps) - run, 0.0));
+}
+
 // The centred part of an RGBA picture that has the shape of width x height, resized to it with Pillow's Lanczos, as
 // packed RGB. Transparency is dropped, as PIL's convert("RGB") does.
 inline std::vector<uint8_t> repaint_fitted(const QwenImage21Reference& picture, int width, int height) {

@@ -36,6 +36,17 @@
       "required": true,
       "server": "image",
       "max_items": 10
+    },
+    "mask": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "tasks": [
+        "i2i"
+      ],
+      "server": "mask"
     }
   },
   "params": {
@@ -95,6 +106,12 @@
     "sigmas": {
       "type": "array",
       "server": "sigmas"
+    },
+    "strength": {
+      "type": "float",
+      "server": "strength",
+      "min": 0,
+      "max": 1
     },
     "max_sequence_length": {
       "type": "int",
@@ -1216,6 +1233,7 @@
   },
   "features": {
     "text_to_image": "now",
-    "image_edit": "now"
+    "image_edit": "now",
+    "inpainting": "now"
   }
 }

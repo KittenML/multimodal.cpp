@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <vector>
 
@@ -52,6 +53,39 @@ int main() {
       vc::media::flux2_klein_reference(image(width, height));
       check(false, "a too small or too narrow reference must be rejected");
     } catch (const std::invalid_argument&) {
+    }
+  }
+  // An inpainting stretches the picture to multiples of 16 as the publisher does, so no column of it is lost.
+  const auto stretched = vc::media::flux2_klein_reference(image(90, 70), true);
+  check(stretched.extent.width == 80 && stretched.extent.height == 64 && stretched.rgba[0] < 3, "stretched picture");
+  // The mask follows its picture at any size, across and down: a picture red over its left (or top) third, and a mask
+  // white over the same part. Their edges are compared along every seventh row (or column).
+  for (const auto& [width, height] : {std::pair{1000, 750}, std::pair{1920, 1080}, std::pair{500, 375}, std::pair{100, 100}}) {
+    for (const bool down : {false, true}) {
+      auto source = image(width, height), mask = image(width, height);
+      for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+          const size_t at = (size_t(y) * width + x) * 4;
+          const uint8_t third = (down ? y < height / 3 : x < width / 3) ? 255 : 0;
+          source.rgba[at] = third, source.rgba[at + 1] = source.rgba[at + 2] = 0;
+          mask.rgba[at] = mask.rgba[at + 1] = mask.rgba[at + 2] = third;
+        }
+      const auto reference = vc::media::flux2_klein_reference(source, true);
+      for (const auto& [wide_as, tall_as] : {std::pair{0, 0}, std::pair{1024, 1024}, std::pair{1024, 576}, std::pair{512, 768}}) {
+        const int w = wide_as ? wide_as : reference.extent.width, h = tall_as ? tall_as : reference.extent.height;
+        const auto repaint = vc::media::flux2_klein_repaint(source, reference.extent, mask, w, h);
+        const auto& shown = repaint.picture.rgba.empty() ? reference.rgba : repaint.picture.rgba;
+        bool together = repaint.mask.size() == size_t(w) * h && shown.size() == size_t(w) * h * 4;
+        const int along = down ? h : w;
+        for (int line = 0; together && line < (down ? w : h); line += 7) {
+          const auto at = [&](int i) { return down ? size_t(i) * w + line : size_t(line) * w + i; };
+          int red = 0, marked = 0;
+          while (red < along && shown[at(red) * 4] >= 128) ++red;
+          while (marked < along && repaint.mask[at(marked)] >= 128) ++marked;
+          together = std::abs(red - marked) <= 1;
+        }
+        check(together, "the mask covers the same part of the picture");
+      }
     }
   }
   // Without a size the output is the first reference's, scaled down to 2048 a side (a 3000x500 one becomes 2048 wide).

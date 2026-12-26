@@ -1,8 +1,9 @@
 # FLUX.2 Klein 4B
 
-[FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image and editing with several reference images.
+[FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image, editing with several reference images and inpainting.
 
-It is offered on x86-64 Linux (NVIDIA, AMD or CPU) and on Windows on the CPU; Arm, macOS and Android are not verified.
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU; inpainting is verified with BF16 on NVIDIA and CPU) and on Windows on the CPU;
+Arm, macOS and Android are not verified.
 
 ## Run it
 
@@ -48,6 +49,20 @@ jq -n --rawfile ref1 <(base64 < sign.png | tr -d '\n') \
   | jq -er .image_b64 | base64 -d > night.png
 ```
 
+### Inpainting
+
+With a mask, the first reference is repainted only where the mask marks, as the publisher's `Flux2KleinInpaintPipeline` does; further references are shown to the model. The mask has the size of the first reference. Without a size the result is as the publisher makes it: the picture scaled down to 1 megapixel when larger, and stretched so that each side is a multiple of 16. A size can be asked for; a picture and mask of another shape are cropped around their centre. The mask's transparent pixels are repainted, as in the OpenAI API; a mask without transparency repaints its white pixels, as diffusers does. The mask takes effect in blocks of 16 x 16 pixels, and the rest of the picture has been through the model's encoder and decoder, so its pixels differ slightly from the ones you sent. `strength` (default 0.8) is the share of the schedule that runs: with 4 steps, above 0.75 it starts from noise.
+
+```sh
+multimodal run flux2 'A wooden sign that says GOODBYE in a sunny garden' --in image=sign.png --in mask=mask.png --size auto -o goodbye.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/edits \
+  -F model=flux2 -F prompt='A wooden sign that says GOODBYE in a sunny garden' -F image=@sign.png -F mask=@mask.png \
+  | jq -er .image_b64 | base64 -d > goodbye.png
+```
+
 ## Settings
 
 Set any of these with `--set name=value`, or under the same name in the HTTP request. `size`, `steps` and `seed` also have flags of their own.
@@ -58,6 +73,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `steps` | 1 to 100 | 4 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
 | `sigmas` | 1 to 100 noise levels in (0, 1], replacing the even schedule; sets the step count | none |
+| `strength` | 0 to 1; with a mask, the share of the schedule that runs | 0.8 |
 | `max_sequence_length` | prompt tokens, 1 to 4096 | 512 |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 

@@ -28,6 +28,7 @@ const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXEL
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
+  if (m.params.width.default === undefined && value(m, "width") === undefined) return; // the model takes its size from the picture
   const was = sizedBy(m) ?? {width: S.values[m.id]?.width, height: S.values[m.id]?.height};
   const [width, height] = sizeFor(m, ratio);
   set(m, {width, height});
