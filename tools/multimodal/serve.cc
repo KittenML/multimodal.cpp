@@ -6,6 +6,7 @@
 #include "end_wait.h"
 #include "iphone.h"
 #include "request.h"
+#include "request_timeout.h"
 #include "runner.h"
 #include "ui.h"
 #include "voices.h"
@@ -1641,8 +1642,8 @@ public:
     bool is_readable() const override {
         if (pending()) return true;
         if (peer_ == INVALID_SOCKET) return socket_.is_readable();
-        // Runners started by serve allow 3600 s per request (start_runner), and up to four hours for a recording that long.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4 * 3600 + 20);
+        // As long as a runner that serve started may work on a recording.
+        const auto deadline = std::chrono::steady_clock::now() + reply_wait(request_timeout(), true, 1);
         while (listening() && wire::is_socket_alive(peer_)) {
             const auto ready = wire::select_read(socket(), 0, 200000);
             if (ready != 0) return ready > 0;
@@ -2936,11 +2937,15 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           devices.push_back(choice.name);
       }
       for (const auto& [tag, precision] : model->precisions) {
+        // A request that names a precision this GPU cannot run goes to the CPU, if select_device() finds room for it.
+        const auto named = asked.empty() ? device_for(asked, model, tag) : device;
+        const auto& place = named.backend == "cpu" ? named : device;
         const bool available = asked.empty()
-            ? std::find(precision.backends.begin(), precision.backends.end(), device.backend) != precision.backends.end() &&
-                  runner_installed(precision.runner, device.backend, device.phone)
+            ? std::find(precision.backends.begin(), precision.backends.end(), place.backend) != precision.backends.end() &&
+                  runner_installed(precision.runner, place.backend, place.phone)
             : runs_on(precision, device);
         json entry = {{"id", tag}, {"available", available}};
+        if (place.name != device.name) entry["device"] = place.name;
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
         else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files
@@ -2951,9 +2956,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
             if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
               entry["partial_bytes"] = left;
         }
-        if (const auto memory = memory_gb(precision, device.backend); memory > 0) {
+        if (const auto memory = memory_gb(precision, place.backend); memory > 0) {
           entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
-          if (const auto least = minimum_memory_gb(precision, device.backend); least < memory)
+          if (const auto least = minimum_memory_gb(precision, place.backend); least < memory)
             entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
         }
         precisions.push_back(std::move(entry));
