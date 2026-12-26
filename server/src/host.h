@@ -108,6 +108,10 @@ struct MediaParams {
   std::string end_reference;
   std::string audio_reference;  // WAV bytes for LTX audio-to-video conditioning
   double audio_start_time = 0;
+  // Video editing (LTX retake): the source video's file bytes, the seconds to redo, and what of them.
+  std::string video_reference;
+  double retake_start_time = 0, retake_end_time = 0;
+  bool retake_video = true, retake_audio = true, retake_keep_source = true;
   std::vector<std::string> image_references;
   std::string mask;  // PNG: which part of the reference an inpainting request repaints
   json settings;

@@ -1217,7 +1217,8 @@ std::string resolve_task(const Model& model, const CliOptions& options, const js
   std::string preferred = model.kind == "speech" ? "tts" : "transcribe";
   if (model.kind == "image") preferred = inputs.contains("image") ? "i2i" : "t2i";
   if (model.kind == "video") {
-    if (inputs.contains("audio_reference") || inputs.contains("audio")) preferred = "a2v";
+    if (inputs.contains("video")) preferred = "retake";
+    else if (inputs.contains("audio_reference") || inputs.contains("audio")) preferred = "a2v";
     else if (inputs.contains("end_image")) preferred = inputs.contains("image") ? "flf2v" : "e2v";
     else preferred = inputs.contains("image") ? "i2v" : "t2v";
   }

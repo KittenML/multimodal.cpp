@@ -36,6 +36,14 @@ for (const [refs, tall] of [[{image: [{url: "blob:frame"}]}, true], [{}, false]]
   assert.equal(S.values[wan.id].height > S.values[wan.id].width, tall);
 }
 
+// Video editing takes a video, which the page cannot attach: it shows none of those settings, and sends none.
+const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
+const fixed = new Function(app.slice(app.indexOf("const fixed = "), app.indexOf("const isRefText")) + "return fixed")();
+const retake = Object.entries(distilled.params).filter(([name]) => name.startsWith("retake_"));
+assert.equal(retake.length, 5);
+for (const [name, param] of retake) assert.ok(fixed(param), `${name} is on the page`);
+assert.ok(!fixed(distilled.params.seed) && !fixed(distilled.params.fps));
+
 // A very wide picture leaves no trace: the size from before is back when it goes, also when a reload takes it.
 const klein = manifest("flux-3-image-klein"); // sides up to 1024, 512 x 512 by itself
 S.manifests[klein.id] = klein;

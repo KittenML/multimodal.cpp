@@ -133,18 +133,24 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
             c.a_pos.push_back(sec(i));
             c.a_pos.push_back(sec(i + 1));
         }
-        if (q->token_scale) {
-            c.v_scale.clear();
-            for (int i = 0; i < c.tv; ++i) {
-                auto f = std::find(c.v_scale.begin(), c.v_scale.end(), q->token_scale[i]);
-                c.v_row.push_back((int)(f - c.v_scale.begin()));
-                if (f == c.v_scale.end()) c.v_scale.push_back(q->token_scale[i]);
-                if (c.v_scale.size() > 64) {
-                    d->message = "too many distinct token timesteps";
-                    return 2;
-                }
+        // One table row per distinct timestep factor.
+        auto rows = [](const float* factor, int n, std::vector<float>& scale, std::vector<int>& row) {
+            if (!factor) return true;
+            scale.clear();
+            for (int i = 0; i < n; ++i) {
+                auto f = std::find(scale.begin(), scale.end(), factor[i]);
+                row.push_back((int)(f - scale.begin()));
+                if (f == scale.end()) scale.push_back(factor[i]);
+                if (scale.size() > 64) return false;
             }
+            return true;
+        };
+        if (!rows(q->token_scale, c.tv, c.v_scale, c.v_row) || !rows(q->audio_scale, c.ta, c.a_scale, c.a_row)) {
+            d->message = "too many distinct token timesteps";
+            return 2;
         }
+        c.v_sigma = q->video_kept ? 0.f : 1.f;
+        c.a_sigma = q->audio_kept ? 0.f : 1.f;
         std::vector<float> vc((size_t)c.passes * c.tc * kDV), ac((size_t)c.passes * c.tc * kDA);
         for (int b = 0; b < c.passes; ++b)
             for (int t = 0; t < c.tc; ++t) {

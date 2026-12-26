@@ -455,9 +455,13 @@ if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windo
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
     [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
 fi
-# LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Last: written against the rest.
+# LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Written against the rest.
 patches+=(edge_ltx_keyframe_two_pass.patch)
 [[ $gpu == cuda && " ${patches[*]} " == *" edge_ltx_fused_dit.patch "* ]] && patches+=(edge_ltx_fused_keyframes.patch)
+# Retake: redo a time range of a source video, as the publisher's RetakePipeline does (both VAE encoders, a denoise mask
+# per latent, plain Euler, one timestep per audio latent). Linux only: not built or run on Windows. Last: written against
+# the keyframe patches too.
+[[ $windows != 1 && " ${patches[*]} " == *" edge_ltx_fused_wsl.patch "* ]] && patches+=(edge_ltx_retake.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"

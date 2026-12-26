@@ -248,7 +248,7 @@ static void block(int TV, int TA, int type) {
     c.a_cos = c.a_sin = table((size_t)TA * kDA / 2);
     c.vc_cos = c.vc_sin = table((size_t)TV * kDA / 2);
     c.ac_cos = c.ac_sin = table((size_t)TA * kDA / 2);
-    c.idx_v = c.idx_0 = dev<int>((size_t)B * std::max({TV, TA, TC}));
+    c.idx_v = c.idx_a = c.idx_0 = dev<int>((size_t)B * std::max({TV, TA, TC}));
     const V v0 = rnd((size_t)B * TV * kDV), a0 = rnd((size_t)B * TA * kDA);
     auto *v1 = state<X>(v0), *a1 = state<X>(a0);
     Blas blas;

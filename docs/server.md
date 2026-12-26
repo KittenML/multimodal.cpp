@@ -182,7 +182,7 @@ Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them
 
 ### POST /v1/clips and /v1/videos
 
-`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide; it and `end_image` take base64 PNG or JPEG. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
+`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide; it and `end_image` take base64 PNG or JPEG. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. To redo part of a video, send it as a base64 `video_reference` with `retake_start_time` and `retake_end_time` in seconds ([LTX](models/ltx.md)). The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
 
 ## Streaming
 

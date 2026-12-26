@@ -33,7 +33,9 @@ static int fails = 0;
 
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
+#include <cmath>
 #include <future>
+#include "video_input.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -44,6 +46,16 @@ namespace vc {
 std::string encode_edge_mp4(ed_video_t video, int width, int height, int fps, bool include_audio,
                             std::shared_future<ed_video_t> complete = {});
 }
+
+// Lets a test run out of memory: larger allocations of this thread throw, as they do on a full machine.
+static thread_local size_t largest_allocation = SIZE_MAX;
+void* operator new(std::size_t size) {
+  if (size > largest_allocation) throw std::bad_alloc();
+  if (void* memory = std::malloc(size ? size : 1)) return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 // Chrome guesses the colours unless all four tags are set, so the file must say BT.709 and hold BT.709 values.
 static void edge_mp4_colour_test() {
@@ -113,6 +125,291 @@ static void edge_mp4_test() {
   ed_video_t clip{&noisy, 1, nullptr, 0, 0, 0};
   CHECK(!vc::encode_edge_mp4(clip, noise_side, noise_side, fps, false).empty());
 }
+
+// A clip from the engine's encoder: a red that brightens frame by frame, and a tone of `samples` stereo samples.
+static std::string clip_mp4(int width, int height, int fps, int count, int samples) {
+  std::vector<std::vector<uint8_t>> pictures(count, std::vector<uint8_t>(width * height * 3));
+  std::vector<ed_image_t> frames;
+  for (int i = 0; i < count; ++i) {
+    for (size_t p = 0; p < pictures[i].size(); p += 3) pictures[i][p] = uint8_t(60 + 8 * i), pictures[i][p + 1] = 120, pictures[i][p + 2] = 40;
+    frames.push_back({uint32_t(width), uint32_t(height), 3, pictures[i].data()});
+  }
+  std::vector<float> stereo(samples * 2);
+  for (size_t s = 0; s < stereo.size(); ++s) stereo[s] = 0.25f * std::sin(float(s / 2) * 0.0576f);
+  const ed_video_t video{frames.data(), count, stereo.data(), samples, 2, 48000};
+  const auto encoded = vc::encode_edge_mp4(video, width, height, fps, true);
+  std::vector<uint8_t> bytes(encoded.size());
+  const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
+  CHECK(size > 12);
+  return std::string(reinterpret_cast<const char*>(bytes.data()), std::max(size, 0));
+}
+
+// The same packets in a new MP4: with another pixel shape, frame rate or comment, or with its video packets after the
+// first `damage_after` overwritten.
+struct Remux {
+  AVRational shape{0, 1}, rate{0, 1};
+  const char* comment = nullptr;
+  int damage_after = 0;
+  const char* movflags = nullptr;
+};
+
+static std::string remux(const std::string& mp4, const Remux& change) {
+  const auto from = std::filesystem::temp_directory_path() / "mm_video_input_from.mp4";
+  const auto to = std::filesystem::temp_directory_path() / "mm_video_input_to.mp4";
+  std::ofstream(from, std::ios::binary).write(mp4.data(), mp4.size());
+  AVFormatContext* in = nullptr;
+  AVFormatContext* out = nullptr;
+  CHECK(avformat_open_input(&in, from.string().c_str(), nullptr, nullptr) == 0 && avformat_find_stream_info(in, nullptr) >= 0);
+  CHECK(avformat_alloc_output_context2(&out, nullptr, "mp4", to.string().c_str()) >= 0);
+  if (!in || !out) return {};
+  for (unsigned i = 0; i < in->nb_streams; ++i) {
+    AVStream* stream = avformat_new_stream(out, nullptr);
+    avcodec_parameters_copy(stream->codecpar, in->streams[i]->codecpar);
+    stream->codecpar->codec_tag = 0;
+    if (change.shape.num && stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
+      stream->codecpar->sample_aspect_ratio = stream->sample_aspect_ratio = change.shape;
+  }
+  if (change.comment) av_dict_set(&out->metadata, "comment", change.comment, 0);
+  AVDictionary* options = nullptr;
+  if (change.movflags) av_dict_set(&options, "movflags", change.movflags, 0);
+  CHECK(avio_open(&out->pb, to.string().c_str(), AVIO_FLAG_WRITE) >= 0 && avformat_write_header(out, &options) >= 0);
+  av_dict_free(&options);
+  AVPacket* packet = av_packet_alloc();
+  int pictures = 0;
+  while (av_read_frame(in, packet) == 0) {
+    const AVStream* source = in->streams[packet->stream_index];
+    AVRational base = source->time_base;
+    if (source->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+      if (change.rate.num) {
+        base = av_inv_q(change.rate);
+        packet->pts = packet->dts = pictures;
+        packet->duration = 1;
+      }
+      if (++pictures > change.damage_after && change.damage_after) {
+        CHECK(av_packet_make_writable(packet) == 0);
+        std::memset(packet->data, 0xff, packet->size);
+      }
+    }
+    av_packet_rescale_ts(packet, base, out->streams[packet->stream_index]->time_base);
+    CHECK(av_interleaved_write_frame(out, packet) == 0);
+  }
+  av_write_trailer(out);
+  av_packet_free(&packet);
+  avio_closep(&out->pb);
+  avformat_free_context(out);
+  avformat_close_input(&in);
+  std::ifstream file(to, std::ios::binary);
+  std::string bytes{std::istreambuf_iterator<char>(file), {}};
+  std::filesystem::remove(from);
+  std::filesystem::remove(to);
+  return bytes;
+}
+
+// A clip from the engine's encoder comes back with its size, frame rate, frames and sound; other input is refused.
+static void video_input_test() {
+  constexpr int width = 128, height = 96, fps = 25, count = 21;
+  const std::string mp4 = clip_mp4(width, height, fps, count, 48000 * count / fps);
+  if (mp4.size() <= 12) return;
+  const auto near = [](const uint8_t* rgb, int red) {
+    return std::abs(rgb[0] - red) <= 6 && std::abs(rgb[1] - 120) <= 6 && std::abs(rgb[2] - 40) <= 6;
+  };
+
+  vc::SourceVideo source;
+  CHECK(vc::decode_source_video(mp4, {}, source).empty());
+  CHECK(source.width == width && source.height == height && source.fps == fps);
+  CHECK(source.frames == count && source.padded_frames() == 25);
+  CHECK(source.rate == 48000 && source.channels == 2 && source.pcm.size() == size_t(48000) * 25 / fps * 2);
+  const size_t frame = size_t(width) * height * 3;
+  if (source.padded_frames() == 25) {
+    CHECK(near(&source.rgb[0], 60) && near(&source.rgb[20 * frame], 220));
+    CHECK(std::memcmp(&source.rgb[20 * frame], &source.rgb[24 * frame], frame) == 0);  // padded with the last frame
+  }
+  vc::VideoRequest request;
+  request.frames = 9;
+  CHECK(vc::decode_source_video(mp4, request, source).empty() && source.frames == 9 && source.padded_frames() == 9);
+  request.frames = 33;
+  CHECK(!vc::decode_source_video(mp4, request, source).empty());
+  request = {};
+  request.width = request.height = 64;
+  CHECK(vc::decode_source_video(mp4, request, source).empty() && source.width == 64 && source.height == 64);
+  request = {};
+  request.max_pixels = int64_t{width} * height * 9;
+  CHECK(!vc::decode_source_video(mp4, request, source).empty());
+
+  CHECK(!vc::decode_source_video(mp4.substr(0, mp4.size() / 2), {}, source).empty());
+  CHECK(!vc::decode_source_video("", {}, source).empty());
+  CHECK(!vc::decode_source_video("not a video at all", {}, source).empty());
+  CHECK(!vc::decode_source_video("#EXTM3U\n#EXTINF:1,\nfile:///etc/hostname\n", {}, source).empty());
+  CHECK(!vc::decode_source_video(mp4.substr(0, 32) + std::string(4000, '\x5a'), {}, source).empty());
+  // Damaged bytes anywhere: an error or a clip, never a crash.
+  std::mt19937 random(7);
+  for (int trial = 0; trial < 200; ++trial) {
+    auto broken = mp4;
+    for (int i = 0; i < 16; ++i) broken[random() % broken.size()] = char(random());
+    vc::decode_source_video(broken, {}, source);
+  }
+}
+
+// Once the frames asked for are in, the rest of the picture is not decoded, however short the sound is. The later
+// packets are damaged, so decoding them would fail. And no file is decoded for longer than it is given.
+static void video_input_time_test() {
+  const std::string quiet = clip_mp4(128, 96, 25, 61, 1024);  // 20 ms of sound
+  Remux tail;
+  tail.damage_after = 30;
+  const std::string damaged = remux(quiet, tail);
+  vc::SourceVideo source;
+  vc::VideoRequest nine;
+  nine.frames = 9;
+  CHECK(vc::decode_source_video(damaged, nine, source).empty() && source.frames == 9);
+  CHECK(!vc::decode_source_video(damaged, {}, source).empty());  // the damage is real
+  vc::VideoRequest hurried;
+  hurried.max_decode_seconds = 0;
+  CHECK(vc::decode_source_video(quiet, hurried, source).find("too long") != std::string::npos);
+}
+
+// Non-square pixels are stretched to square ones; a frame rate that is not a whole number is rounded to one, and the
+// sound is cut to match.
+static void video_input_shape_test() {
+  const std::string mp4 = clip_mp4(128, 96, 25, 21, 48000);
+  vc::SourceVideo source;
+  Remux wide;
+  wide.shape = {2, 1};
+  CHECK(vc::decode_source_video(remux(mp4, wide), {}, source).empty() && source.width == 256 && source.height == 96);
+  Remux ntsc;
+  ntsc.rate = {30000, 1001};
+  CHECK(vc::decode_source_video(remux(mp4, ntsc), {}, source).empty() && source.fps == 30);
+  CHECK(source.frames == 21 && source.pcm.size() == size_t(std::llround(25.0 / 30 * 48000)) * 2);
+}
+
+// Uploads that would take far more memory or sound than a clip needs, and running out of memory, are refused.
+static void video_input_memory_test() {
+  const std::string mp4 = clip_mp4(128, 96, 25, 21, 48000);
+  vc::SourceVideo source;
+  // A sample table that names 90 million samples: FFmpeg would take 2 GB for its index before reading one.
+  for (const auto& [name, at] : {std::pair{"stsz", 12}, std::pair{"stco", 8}}) {
+    auto claim = mp4;
+    const auto found = claim.find(name);
+    CHECK(found != std::string::npos);
+    if (found == std::string::npos) continue;
+    if (at == 12) claim.replace(found + 8, 4, std::string_view("\0\0\0\1", 4));  // every sample one byte
+    claim.replace(found + at, 4, std::string_view("\x05\x5d\x4a\x80", 4));       // 90,000,000
+    CHECK(vc::decode_source_video(claim, {}, source).find("declares more samples") != std::string::npos);
+  }
+  // Text that only spells the names of the tables is not one.
+  Remux words;
+  words.comment = "truncated firstscene stco elst stsz, and enough words after each of these names";
+  CHECK(vc::decode_source_video(remux(mp4, words), {}, source).empty());
+
+  // 120 seconds of sound at most, also when num_frames asks for more frames than that at a low frame rate.
+  Remux slow;
+  slow.rate = {1, 1};
+  const std::string minutes = remux(clip_mp4(64, 64, 25, 129, 1024), slow);
+  vc::VideoRequest many;
+  many.frames = 129;
+  CHECK(vc::decode_source_video(minutes, many, source).find("at most 120 frames") != std::string::npos);
+  many.frames = 113;
+  CHECK(vc::decode_source_video(minutes, many, source).empty() && source.frames == 113);
+
+  largest_allocation = 100'000;  // less than three of its frames
+  const auto why = vc::decode_source_video(mp4, {}, source);
+  largest_allocation = SIZE_MAX;
+  CHECK(why.find("not enough memory") != std::string::npos && source.rgb.empty());
+}
+
+// An MP4's big-endian numbers and boxes.
+static std::string be(uint64_t value, int bytes) {
+  std::string out(size_t(bytes), '\0');
+  for (int i = 0; i < bytes; ++i) out[size_t(bytes - 1 - i)] = char(value >> (8 * i));
+  return out;
+}
+
+static uint32_t read_be32(const std::string& file, size_t at) {
+  uint32_t value = 0;
+  for (int i = 0; i < 4; ++i) value = value << 8 | uint8_t(file[at + i]);
+  return value;
+}
+
+static std::string box(const char* name, const std::string& body) { return be(8 + body.size(), 4) + name + body; }
+
+// `child` as the last box of the header, which the engine's muxer writes at the end of the file.
+static std::string in_header(std::string mp4, const std::string& child) {
+  const size_t moov = mp4.rfind("moov") - 4;
+  CHECK(moov + read_be32(mp4, moov) == mp4.size());
+  mp4.replace(moov, 4, be(read_be32(mp4, moov) + child.size(), 4));
+  return mp4 + child;
+}
+
+// What FFmpeg would size from a header's numbers is read the way FFmpeg reads them, in whatever shape the box has.
+static void video_input_header_test() {
+  const std::string mp4 = clip_mp4(128, 96, 25, 21, 48000);
+  if (mp4.size() <= 12) return;
+  vc::SourceVideo source;
+  const auto refused = [&](const std::string& file) {
+    return vc::decode_source_video(file, {}, source).find("declares more samples") != std::string::npos;
+  };
+  const size_t table = mp4.find("stsz") - 4;  // the picture's
+  const size_t room = read_be32(mp4, table);
+
+  // A 64-bit box header puts every field 8 bytes further on: 90 million samples where the plain form reads zero.
+  for (const bool compressed : {false, true}) {
+    std::string wide = be(1, 4) + (compressed ? "cmov" : "stsz") + be(room, 8) +
+                       (compressed ? be(12, 4) + "dcomzlib" : be(0, 4) + be(1, 4) + be(89'000'000, 4));
+    wide.resize(room);
+    auto claim = mp4;
+    claim.replace(table, room, wide);
+    CHECK(refused(claim));
+  }
+  // A table in the header's last 8 bytes: FFmpeg reads its numbers from whatever follows.
+  CHECK(refused(in_header(mp4, box("stsz", "")) + box("free", be(90'000'000, 4))));
+  // An edit list that says it has one edit and holds 400,000: FFmpeg counts them by its size.
+  CHECK(refused(in_header(mp4, box("elst", be(0, 4) + be(1, 4) + std::string(400'000 * 12, '\0')))));
+  // A chunk table that names 2^30 chunks and holds 300,000, which FFmpeg reads. Each of 100 edits walks them.
+  CHECK(refused(in_header(in_header(mp4, box("stco", be(0, 4) + be(1 << 30, 4) + std::string(300'000 * 4, '\0'))),
+                          box("elst", be(0, 4) + be(100, 4) + std::string(100 * 12, '\0')))));
+  // HEVC lists every sample the composition and sample group counts name, however few the file has.
+  for (const bool composition : {true, false})
+    CHECK(refused(in_header(mp4, box(composition ? "ctts" : "sbgp", be(0, 4) + (composition ? "" : "sync") + be(1, 4) +
+                                                                        be(1'000'000'000, 4) + be(1, 4)))));
+
+  // Chapters are not read, however often a track is listed for them: here the sound, which would become their titles.
+  std::string listed = mp4;
+  const size_t header = listed.rfind("moov") - 4, picture = listed.find("trak", header) - 4;
+  const std::string chapters = box("tref", box("chap", be(2, 4) + be(2, 4)));
+  listed.insert(picture + read_be32(listed, picture), chapters);
+  for (const size_t at : {header, picture}) listed.replace(at, 4, be(read_be32(listed, at) + chapters.size(), 4));
+  CHECK(vc::decode_source_video(listed, {}, source).empty() && !source.pcm.empty());
+
+  // A fragmented file reads the same with a segment index as without one.
+  Remux fragmented;
+  fragmented.movflags = "frag_keyframe+empty_moov+default_base_moof";
+  vc::SourceVideo plain;
+  CHECK(vc::decode_source_video(remux(mp4, fragmented), {}, plain).empty() && plain.frames == 21);
+  fragmented.movflags = "frag_keyframe+empty_moov+default_base_moof+global_sidx";
+  const std::string pieces = remux(mp4, fragmented);
+  CHECK(pieces.find("sidx") != std::string::npos);
+  CHECK(vc::decode_source_video(pieces, {}, source).empty() && source.frames == 21);
+  CHECK(source.fps == plain.fps && source.rgb == plain.rgb && source.pcm == plain.pcm);
+
+  // A segment index can send FFmpeg on to a place inside the media data, which the check does not read. Here that is
+  // a fragment FFmpeg would fail on, past a box that ends its walk from the end of the media data.
+  Remux front;
+  front.movflags = "faststart";
+  std::string fast = remux(mp4, front);
+  const size_t media = fast.find("mdat") - 4;
+  CHECK(media + read_be32(fast, media) == fast.size());
+  const std::string fragment = box("moof", box("traf", box("trun", be(0, 4) + be(1, 4))));
+  std::string references;
+  for (const size_t length : {size_t(read_be32(fast, media)), size_t(16), fragment.size()})
+    references += be(length, 4) + be(0, 8);
+  const std::string index = box("sidx", be(0, 4) + be(1, 4) + be(1000, 4) + be(0, 8) + be(3, 4) + references);
+  for (size_t at = fast.find("stco"); at < media; at = fast.find("stco", at + 4))  // the media data moves by the index
+    for (uint32_t i = 0; i < read_be32(fast, at + 8); ++i)
+      fast.replace(at + 12 + i * 4, 4, be(read_be32(fast, at + 12 + i * 4) + index.size(), 4));
+  const std::string led =
+      fast.substr(0, media) + index + fast.substr(media) + box("free", "") + be(4, 4) + "mdat" + fragment;
+  CHECK(vc::decode_source_video(led, {}, source).empty() && source.frames == 21);
+}
+
 #endif
 
 #ifdef MM_TEST_CPU_GEMM
@@ -826,6 +1123,11 @@ int main() {
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
   edge_mp4_colour_test();
+  video_input_test();
+  video_input_time_test();
+  video_input_shape_test();
+  video_input_memory_test();
+  video_input_header_test();
 #endif
   // shared "offload" model option
   {
