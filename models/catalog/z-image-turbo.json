@@ -228,7 +228,7 @@
       ],
       "memory_gb": 36,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"metal": {"memory_gb": 3.7, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "memory_by_backend": {"metal": {"memory_gb": 3.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
