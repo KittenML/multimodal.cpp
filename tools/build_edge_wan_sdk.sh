@@ -448,6 +448,9 @@ fi
 # Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
 cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
 patches+=(edge_wan_unipc.patch)
+# A transformer that fits the card only while nothing else is on it (Wan2.2 TI2V-5B on 12 GB) is uploaded once for the
+# sampling passes, not streamed in segments on every pass. ED_WAN_KEEP_DIT=0 streams it. Linux only: not built or measured on Windows.
+[[ $gpu != cuda || $windows == 1 ]] || patches+=(edge_wan_sampling_resident.patch)
 if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windows_files.h
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
     [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
