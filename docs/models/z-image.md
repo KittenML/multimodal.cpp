@@ -98,6 +98,10 @@ of 0.8 s), on an RX 7900 XTX about 10.9 s instead of 7.8 s (512x512: 5.2 s inste
 A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
 than the size, the server says so in its log. On a CPU the option does nothing.
 
+On an NVIDIA card that has too little memory even with offload, part of the transformer waits in system memory and is
+copied to the card while it runs. This is how `bf16` and `f16` run on a 12 GB card with `--offload auto`. The pictures are
+the same and each takes a little longer.
+
 ## Limits
 
 - The server draws one picture at a time; further requests wait their turn for up to 60 seconds.

@@ -7,6 +7,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_weight_stream.h"
 #include "gpu_scratch.h"
+#include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
 #include "qwen3_vl_text.h"
@@ -26,7 +27,10 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <span>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
 
 namespace vc::media {
 namespace {
@@ -83,13 +87,13 @@ class Weights {
   // adjacent: put the rows (of a matrix) or values (of a vector) of each head back in adjacent rotary pairs.
   ggml_tensor* at(const std::string& name, bool adjacent = false) {
     const auto& source = file_.at(name);
-    auto* tensor = source.dimensions == 1 ? ggml_new_tensor_1d(tensors_.get(), source.type, source.shape[0])
-                                          : ggml_new_tensor_2d(tensors_.get(), source.type, source.shape[0], source.shape[1]);
+    auto* tensor = source.dimensions == 1 ? ggml_new_tensor_1d(declaring(), source.type, source.shape[0])
+                                          : ggml_new_tensor_2d(declaring(), source.type, source.shape[0], source.shape[1]);
     // ggml multiplies element-wise with FP32 only; norm scales and biases are stored as FP32 by the converter.
     ggml_set_name(tensor, name.c_str());
     const size_t item = !adjacent ? 0
                         : source.dimensions == 1 ? ggml_type_size(source.type) : ggml_row_size(source.type, source.shape[0]);
-    pending_.push_back({tensor, &source, 0, item});
+    uploads().push_back({tensor, &source, 0, item});
     return tensor;
   }
 
@@ -97,29 +101,104 @@ class Weights {
   ggml_tensor* joined(const std::string& first, const std::string& second) {
     const auto &a = file_.at(first), &b = file_.at(second);
     if (a.type != b.type || a.shape[0] != b.shape[0]) throw std::runtime_error("cannot join " + first + " and " + second);
-    auto* tensor = ggml_new_tensor_2d(tensors_.get(), a.type, a.shape[0], a.shape[1] + b.shape[1]);
+    auto* tensor = ggml_new_tensor_2d(declaring(), a.type, a.shape[0], a.shape[1] + b.shape[1]);
     ggml_set_name(tensor, first.c_str());
-    pending_.push_back({tensor, &a, 0, 0});
-    pending_.push_back({tensor, &b, a.bytes, 0});
+    uploads().push_back({tensor, &a, 0, 0});
+    uploads().push_back({tensor, &b, a.bytes, 0});
     return tensor;
   }
 
   // A tensor of the file that stays on the host.
   const MiniMaxH3Weight& source(const std::string& name) const { return file_.at(name); }
 
+  // The tensors declared from here to the next call are a block: load() puts the blocks together in a buffer of their
+  // own, and load_block() puts one into a buffer of its own (LentBlocks).
+  void new_block() {
+    Context tensors(ggml_init({16 * ggml_tensor_overhead(), nullptr, true}), &ggml_free);
+    if (!tensors) throw std::runtime_error("Z-Image graph context allocation failed");
+    blocks_.push_back({std::move(tensors), {}});
+  }
+
   // host: keep the declared tensors in host memory of this type instead of on the device.
-  void load(ggml_backend_buffer_type_t host = nullptr) {
+  // False when the card has no room for the blocks: their tensors then have no data.
+  bool load(ggml_backend_buffer_type_t host = nullptr) {
     buffer_.reset(host ? ggml_backend_alloc_ctx_tensors_from_buft(tensors_.get(), host)
                        : ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
-    if (!buffer_) throw std::runtime_error("Z-Image weights do not fit on the device");
-    ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    if (!buffer_ && ggml_get_first_tensor(tensors_.get())) throw std::runtime_error("Z-Image weights do not fit on the device");
+    auto all = std::move(pending_);
+    pending_.clear();
+    bool placed = true;
+    if (!blocks_.empty()) {
+      auto* type = host ? host : ggml_backend_get_default_buffer_type(backend_);
+      size_t bytes = 0;
+      for (const auto& block : blocks_) bytes += ggml_backend_alloc_ctx_tensors_from_buft_size(block.tensors.get(), type);
+      block_buffer_.reset(ggml_backend_buft_alloc_buffer(type, bytes));
+      if (block_buffer_) {
+        auto places = ggml_tallocr_new(block_buffer_.get());
+        for (const auto& block : blocks_) {
+          for (auto* tensor = ggml_get_first_tensor(block.tensors.get()); tensor;
+               tensor = ggml_get_next_tensor(block.tensors.get(), tensor))
+            if (ggml_tallocr_alloc(&places, tensor) != GGML_STATUS_SUCCESS)
+              throw std::runtime_error("Z-Image weight allocation failed");
+          all.insert(all.end(), block.uploads.begin(), block.uploads.end());
+        }
+      } else if (host) {
+        throw std::runtime_error("Z-Image weights do not fit in system memory");
+      } else {
+        placed = false;
+      }
+    }
+    for (auto* buffer : {buffer_.get(), block_buffer_.get()})
+      if (buffer) ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    upload(all);
+    return placed;
+  }
+
+  // Frees the buffer that load() put the blocks in.
+  void release_blocks() {
+    for (const auto& block : blocks_) forget(block.tensors.get());
+    block_buffer_.reset();
+  }
+
+  // Block `i` on the device, in a buffer of its own; null when the card has no room. The buffer it was in may be gone.
+  Buffer load_block(size_t i) {
+    const auto& block = blocks_.at(i);
+    forget(block.tensors.get());
+    Buffer card(ggml_backend_alloc_ctx_tensors(block.tensors.get(), backend_), &ggml_backend_buffer_free);
+    if (!card) return card;
+    ggml_backend_buffer_set_usage(card.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    upload(block.uploads);
+    return card;
+  }
+
+ private:
+  struct Upload {
+    ggml_tensor* tensor;
+    const MiniMaxH3Weight* source;
+    size_t at;  // byte offset in the tensor
+    size_t item;  // bytes of a row or value to reorder into adjacent rotary pairs, or 0
+  };
+  struct Part {
+    Context tensors;
+    std::vector<Upload> uploads;
+  };
+
+  static void forget(ggml_context* context) {  // the tensors leave their buffer, so that they can get another
+    for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor))
+      tensor->buffer = nullptr, tensor->data = nullptr;
+  }
+
+  ggml_context* declaring() const { return blocks_.empty() ? tensors_.get() : blocks_.back().tensors.get(); }
+  std::vector<Upload>& uploads() { return blocks_.empty() ? pending_ : blocks_.back().uploads; }
+
+  void upload(std::span<const Upload> all) {
     const bool gpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) != GGML_BACKEND_DEVICE_TYPE_CPU;
     auto* pinned = gpu ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_)) : nullptr;
-    parallel_load(pending_.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
+    parallel_load(all.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
       Buffer staging(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
       auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging.get())) : nullptr;
-      return [this, data, staging = std::move(staging)](size_t i) {
-        const auto& [tensor, source, at, item] = pending_[i];
+      return [this, all, data, staging = std::move(staging)](size_t i) {
+        const auto& [tensor, source, at, item] = all[i];
         file_.read_ahead(*source);
         std::vector<uint8_t> turned;
         if (item) turned = adjacent_pairs(*source, item);
@@ -136,21 +215,15 @@ class Weights {
         file_.release(*source);
       };
     });
-    pending_.clear();
   }
 
- private:
   MiniMaxH3Weights file_;
   Context tensors_;
   Buffer buffer_{nullptr, &ggml_backend_buffer_free};
+  Buffer block_buffer_{nullptr, &ggml_backend_buffer_free};
   ggml_backend* backend_;
-  struct Upload {
-    ggml_tensor* tensor;
-    const MiniMaxH3Weight* source;
-    size_t at;  // byte offset in the tensor
-    size_t item;  // bytes of a row or value to reorder into adjacent rotary pairs, or 0
-  };
   std::vector<Upload> pending_;
+  std::vector<Part> blocks_;
 };
 
 struct Block {
@@ -483,8 +556,10 @@ struct ZImage::Impl {
       noise_refiner.push_back(block(denoiser, "noise_refiner." + std::to_string(i) + '.', true, hip));
       context_refiner.push_back(block(denoiser, "context_refiner." + std::to_string(i) + '.', false, hip));
     }
+    lendable = offloaded && LentBlocks::supported(device);
     for (int i = 0; i < kLayers; ++i) {
       const bool in_tail = i >= kLayers - offloaded;
+      if (lendable) (in_tail ? tail : denoiser).new_block();
       layers.push_back(block(in_tail ? tail : denoiser, "layers." + std::to_string(i) + '.', true, hip));
       if (in_tail) host_layers.push_back(layers.back());
     }
@@ -533,16 +608,23 @@ struct ZImage::Impl {
     text.load(host);
     log("load text", start);
     start = now();
-    denoiser.load();
+    const bool on_card = denoiser.load();  // false: the layers do not fit, and will be lent from the start
     if (offloaded) tail.load(host);
     indices.resize(kMaxRows);
     std::iota(indices.begin(), indices.end(), 0);
-    for (auto* blocks : {&noise_refiner, &layers})
-      for (const auto& b : *blocks)
-        for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
-          if (weight->type == GGML_TYPE_BF16 && !(blocks == &layers && &b - blocks->data() >= kLayers - offloaded))
-            bf16_weights.push_back(weight);
+    for (int i = 0; i < kLayers; ++i) {
+      const auto& b = layers[size_t(i)];
+      for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
+        if (weight->type == GGML_TYPE_BF16) {
+          narrow_of[size_t(i)].push_back(weight);
+          if (on_card && i < kLayers - offloaded) bf16_weights.push_back(weight);
+        }
+    }
+    for (const auto& b : noise_refiner)
+      for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
+        if (weight->type == GGML_TYPE_BF16) bf16_weights.push_back(weight);
     set_sums16(true);
+    if (!on_card) lend_layers();
     log("load transformer", start);
     if (ggml_backend_dev_type(ggml_backend_get_device(device)) == GGML_BACKEND_DEVICE_TYPE_CPU &&
         cpu_gemm_reads(layers.front().q)) {
@@ -553,8 +635,78 @@ struct ZImage::Impl {
           for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2}) cpu_gemm_pack_weight(kernel, weight);
     }
     start = now();
-    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, true, fused);
+    with_room([&] { vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, true, fused); });
     log("load vae", start);
+  }
+
+  // Offload on an NVIDIA card with too little memory for a request: the transformer's layers wait in system memory and
+  // are copied in while the graph runs (LentBlocks), a few more at each shortage. All 30 are then loaded one by one, the
+  // ones that were copied in for each picture among them.
+  void lend_layers() {
+    lender.reset();
+    // Spread over the graph (bit-reversed order), so that each lent layer has time to be copied in.
+    std::vector<int> order;
+    for (int reversed = 0; reversed < 32; ++reversed) {
+      int i = 0;
+      for (int bit = 0; bit < 5; ++bit) i |= (reversed >> bit & 1) << (4 - bit);
+      if (i < kLayers) order.push_back(i);
+    }
+    for (int i = 0; i < offloaded; ++i) layers[size_t(kLayers - offloaded + i)] = host_layers[size_t(i)];
+    for (const auto& weights : narrow_of)  // set_sums16() leaves them alone now: each load converts its own
+      for (const auto* weight : weights) std::erase(bf16_weights, weight);
+    LentBlocks::Source source;
+    for (const int index : order) {
+      auto& tensors = source.tensors.emplace_back();
+      for (auto** field : fields(layers[size_t(index)]))
+        if (*field) tensors.push_back(*field);
+    }
+    source.release = [this] { denoiser.release_blocks(), tail.release_blocks(); };
+    source.load = [this, order](size_t i) {
+      const int index = order[i], first_tail = kLayers - offloaded;
+      auto card = index < first_tail ? denoiser.load_block(size_t(index)) : tail.load_block(size_t(index - first_tail));
+      if (!card) return card;
+      try {
+        narrow(narrow_of[size_t(index)], sums16);
+      } catch (const std::runtime_error&) {
+        card.reset();  // the conversion's kernel found no room beside the layer: the caller makes more
+      }
+      return card;
+    };
+    lender = std::make_unique<LentBlocks>(backend, std::move(source));
+    lender->lend();  // loads the layers; after a failure the next call loads the rest
+  }
+
+  // Makes room on the card: more layers wait in system memory. False when there is nothing left to move.
+  bool borrow() {
+    if (!lendable) return false;
+    if (!lender) return lend_layers(), true;
+    return lender->lend();
+  }
+
+  // Runs work that takes memory on the card, borrowing the layers' room while there is too little. places: the work reads
+  // the lent layers, so their places on the card stay.
+  template <class Work>
+  void with_room(const Work& work, bool places = false) {
+    for (;;) {
+      try {
+        return work();
+      } catch (const std::runtime_error& error) {
+        const std::string_view what = error.what();
+        const bool short_of_memory = what.find("does not fit") != std::string_view::npos ||
+                                     what.find("allocation failed") != std::string_view::npos ||
+                                     what.find("no memory left") != std::string_view::npos;
+        if (!short_of_memory) throw;
+        if (!places && lender && lender->free_places()) continue;
+        if (!borrow()) throw;
+      }
+    }
+  }
+
+  // BF16 matmul weights on the card, as F16 (same values) where their sums are to be F16.
+  void narrow(const std::vector<ggml_tensor*>& weights, bool on) {
+    if (weights.empty()) return;
+    for (auto* weight : weights) weight->type = on ? GGML_TYPE_F16 : GGML_TYPE_BF16;
+    if (on) bfloat16_to_float16_in_place(backend, weights, false);
   }
 
   // GeForce tensor cores add up F16 sums twice as fast as the FP32 sums of a BF16 matmul: the fused blocks' BF16 matmul
@@ -574,6 +726,7 @@ struct ZImage::Impl {
     }
     if (!on) retype(GGML_TYPE_BF16);
     sums16 = on;
+    if (lender && !narrow_of.front().empty()) lend_layers();  // the lent layers hold the old type: load them again
   }
 
   void log(const char* what, double start) const {
@@ -589,8 +742,9 @@ struct ZImage::Impl {
   }
 
   void run(ggml_cgraph* graph) {
-    if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)
-      throw std::runtime_error("Z-Image graph execution failed");
+    const bool good = lender && lender->lent() ? lender->compute(graph)
+                                               : ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!good) throw std::runtime_error("Z-Image graph execution failed");
     scratch.ran(graph);
   }
 
@@ -808,14 +962,14 @@ struct ZImage::Impl {
     double start = now();
     std::array<int64_t, 2> captions{};
     std::array<std::vector<float>, 2> encoded;
-    encoded[0] = encode(r.prompt, r.max_sequence_length, exact, &captions[0]);
-    if (guided) encoded[1] = encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]);
+    with_room([&] { encoded[0] = encode(r.prompt, r.max_sequence_length, exact, &captions[0]); });
+    if (guided) with_room([&] { encoded[1] = encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]); });
     if (cancel) cancel();
     log("text", start);
 
     if (!r.image.empty()) {
       start = now();
-      picture = encode_picture(r.image, r.width, r.height);
+      with_room([&] { picture = encode_picture(r.image, r.width, r.height); });
       noise = latent;
       for (size_t i = 0; i < latent.size(); ++i) latent[i] = sigmas[first] * noise[i] + (1.0f - sigmas[first]) * picture[i];
       if (!r.mask.empty()) {  // nearest neighbour, as the publisher's interpolate
@@ -899,14 +1053,32 @@ struct ZImage::Impl {
     };
     Context tail_tensors{nullptr, &ggml_free};
     Buffer tail_buffer{nullptr, &ggml_backend_buffer_free};
-    if (offloaded) load_tail(tail_tensors, tail_buffer);
     std::vector<Denoiser> denoisers;
-    for (int i = 0; i < (guided ? 2 : 1); ++i) denoisers.push_back(build(captions[i]));
-    auto shared = allocator();  // the graphs run one after another, so they share their memory
-    // Sized for the largest graph before either is placed: growing the buffer later frees the one that the first graph's
-    // tensors are in (a guided request whose negative prompt is longer than its prompt).
-    for (auto& d : denoisers)
-      if (!ggml_gallocr_reserve(shared.get(), d.graph)) throw std::runtime_error("Z-Image graph does not fit on the device");
+    Allocator shared{nullptr, &ggml_gallocr_free};  // the graphs run one after another, so they share their memory
+    const int64_t longest = image_padded + std::max(captions[0], captions[1]);
+    if (lender) {  // bring back what a picture of this size did not need
+      lender->free_places();
+      auto& before = lent_for[longest];
+      // Another program may have given memory back since: then start again with every layer on the card.
+      if (before.room && lender->room() >= before.room + lender->block_bytes()) before = {};
+      lender->restore(before.blocks);
+    }
+    with_room(
+        [&] {
+          denoisers.clear(), shared.reset(), tail_buffer.reset();
+          if (offloaded && !lender) load_tail(tail_tensors, tail_buffer);
+          for (int i = 0; i < (guided ? 2 : 1); ++i) denoisers.push_back(build(captions[i]));
+          shared = allocator();
+          // Sized for the largest graph before either is placed: growing the buffer later frees the one that the first
+          // graph's tensors are in (a guided request whose negative prompt is longer than its prompt).
+          for (auto& d : denoisers)
+            if (!ggml_gallocr_reserve(shared.get(), d.graph))
+              throw std::runtime_error("Z-Image graph does not fit on the device");
+          if (!lendable) return;
+          if (lender && !lender->reserve_places()) throw std::runtime_error("Z-Image lent layers do not fit on the device");
+          for (auto& d : denoisers) compute(d.graph, shared);
+        },
+        true);
 
     std::vector<float> patches(size_t(kPatch * image_tokens)), prediction(latent.size());
     const auto each_value = [&](const auto& visit) {  // patch vector order: (row in patch, column in patch, channel)
@@ -966,18 +1138,26 @@ struct ZImage::Impl {
     denoisers.clear();
     shared.reset();
     tail_buffer.reset();  // before the decode, which is the peak of the request
+    if (lender) {  // what there is room for now, with nothing kept, for the check above
+      lender->free_places();
+      lent_for[longest] = {lender->lent(), lender->room()};
+    }
     if (cancel) cancel();
 
     start = now();
-    auto c = context(2048);
-    auto* input = input_tensor(c.get(), GGML_TYPE_F32, lw, lh, kLatent);
-    auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
-    auto* decoded = vae->decode(c.get(), input, graph);
-    ggml_set_output(decoded);
-    ggml_build_forward_expand(graph, decoded);
     std::vector<float> scaled(latent.size());
     for (size_t i = 0; i < latent.size(); ++i) scaled[i] = latent[i] / 0.3611f + 0.1159f;
-    const auto pixels = run_vae(graph, input, scaled, decoded);  // [width, height, 3] in [-1, 1]
+    std::vector<float> pixels;  // [width, height, 3] in [-1, 1]
+    with_room([&] {
+      auto c = context(2048);
+      auto* input = input_tensor(c.get(), GGML_TYPE_F32, lw, lh, kLatent);
+      auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
+      auto* decoded = vae->decode(c.get(), input, graph);
+      ggml_set_output(decoded);
+      ggml_build_forward_expand(graph, decoded);
+      pixels = run_vae(graph, input, scaled, decoded);
+    });
+    if (lender) lender->trim();
     ZImageOutput result{std::vector<uint8_t>(size_t(r.width) * r.height * 3), std::move(latent), r.width, r.height,
                         steps - first};
     const size_t plane = size_t(r.width) * r.height;
@@ -1001,11 +1181,18 @@ struct ZImage::Impl {
   std::vector<Block> noise_refiner, context_refiner, layers;
   std::vector<Block> host_layers;          // the offloaded ones of `layers`, in host memory
   std::vector<ggml_tensor*> bf16_weights;  // the fused blocks' matmul weights of a BF16 checkpoint
+  std::array<std::vector<ggml_tensor*>, kLayers> narrow_of;  // the BF16 matmul weights of each layer
   std::vector<int32_t> indices;            // 0, 1, 2, ..., kMaxRows - 1
   std::vector<Qwen3VLTextWeights> text_layers;
   bool streamed_text = false;
   int offloaded = 0;  // the last layers that are copied in for each request
   std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> uploads{nullptr, &ggml_backend_free};  // copies text layers
+  bool lendable = false;  // the layers can be lent (LentBlocks): with offload, on NVIDIA
+  std::unique_ptr<LentBlocks> lender;  // from the first shortage on
+  struct Lent {
+    size_t blocks = 0, room = 0;  // what a denoiser graph borrowed, and LentBlocks::room() after it
+  };
+  std::unordered_map<int64_t, Lent> lent_for;  // by the tokens of the graph
   ggml_tensor *time_in, *time_in_bias, *time_out, *time_out_bias, *caption_norm, *caption_in, *caption_bias, *image_in,
       *image_bias, *image_pad, *caption_pad, *final_modulation, *final_modulation_bias, *final_out, *final_bias;
 };
