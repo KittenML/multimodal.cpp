@@ -213,6 +213,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   // Speaker turns that came with a recording: the transcript says who said what.
   bool labelled_ = false, label_words_ = false;  // label_words_: the model times words, so use them
   bool speaker_ = false;  // the model is WeSpeaker, whose vad follows its own publisher
+  std::string rttm_name_;  // of the recording, for response_format rttm
   std::vector<vc::SpeakerTurn> turns_;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
@@ -972,11 +973,11 @@ void HttpSession::speech() {
   start_deadline(p.deadline_ns);
 }
 
-// Whether the model is a WeSpeaker speaker model.
-bool speaker_model(const vc::Host& host, const std::string& id) {
+// Whether the plugin behind the model has a name that starts so.
+bool plugin_is(const vc::Host& host, const std::string& id, std::string_view prefix) {
   const json models = host.models_json();
   return std::any_of(models.begin(), models.end(), [&](const json& m) {
-    return m.value("id", "") == id && m.value("plugin", "").starts_with("wespeaker-");
+    return m.value("id", "") == id && m.value("plugin", "").starts_with(prefix);
   });
 }
 
@@ -1088,10 +1089,11 @@ void HttpSession::transcriptions() {
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "file is required", "file"));
   if (std::any_of(files.begin(), files.end(), [](const vc::Part& f) { return f.data.empty(); }))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "the file is empty", "file"));
-  static const std::set<std::string> kFormats = {"json", "text", "verbose_json", "srt", "vtt"};
+  static const std::set<std::string> kFormats = {"json", "text", "verbose_json", "srt", "vtt", "rttm"};
   if (!kFormats.count(asr_format_))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_response_format",
-                                      "response_format must be json, text, verbose_json, srt or vtt", "response_format"));
+                                      "response_format must be json, text, verbose_json, srt, vtt or rttm",
+                                      "response_format"));
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
   if (labelled_ && (asr_stream_ || files.size() > 1))
@@ -1099,10 +1101,23 @@ void HttpSession::transcriptions() {
                                       "speaker labels need one whole recording, without stream", "speaker_turns"));
   // Only these need to know the model, and finding out lists every model: other requests pay nothing.
   speaker_ = (p.vad.value_or(false) || p.control.contains("speech") || p.control.contains("diarization")) &&
-             speaker_model(*srv_.host, p.model);
+             plugin_is(*srv_.host, p.model, "wespeaker-");
   if (speaker_ && p.control.contains("speech"))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speech is not a control: the server finds the speech with vad", "control"));
+  if (asr_format_ == "rttm") {  // who speaks when, one line for each turn, as diarization tools read it
+    // Nemotron's turns name their speaker, and so do WeSpeaker's and a transcript that came with turns.
+    if (asr_stream_ || !(labelled_ || (speaker_ && diarizes(p.control)) ||
+                         plugin_is(*srv_.host, p.model, "nemotron-3-diarization")))
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_response_format",
+                                        "rttm needs speaker turns, without stream", "response_format"));
+    // The recording's name is the second field of every line, which spaces would split.
+    rttm_name_ = files[0].filename.substr(files[0].filename.find_last_of("/\\") + 1);
+    rttm_name_ = rttm_name_.substr(0, rttm_name_.find_last_of('.'));
+    for (char& c : rttm_name_)
+      if (static_cast<unsigned char>(c) <= ' ') c = '_';
+    if (rttm_name_.empty()) rttm_name_ = "audio";
+  }
   if (files.size() > 1) {
     if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
@@ -1124,7 +1139,7 @@ void HttpSession::transcriptions() {
       similarity_ = it->get<bool>();
       p.control.erase("similarity");  // the models do not see it: each embeds one file
       if (similarity_) {  // refused here, before any file is decoded or transcribed
-        if (!speaker_model(*srv_.host, p.model))
+        if (!plugin_is(*srv_.host, p.model, "wespeaker-"))
           return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                             "similarity needs a speaker embedding model", "control"));
       }
@@ -1160,7 +1175,7 @@ void HttpSession::transcribe(vc::AsrParams p) {
   p.request_id = rid_;
   p.word_timestamps = want_words_ || label_words_;
   p.segment_timestamps = want_words_ || want_segments_ || labelled_ || asr_format_ == "verbose_json" ||
-                         asr_format_ == "srt" || asr_format_ == "vtt";
+                         asr_format_ == "srt" || asr_format_ == "vtt" || asr_format_ == "rttm";
   p.partial_text = asr_stream_;
   audio_s_ = double(p.pcm.size()) / p.sample_rate;
   // A long recording gets at least its own length.
@@ -1733,6 +1748,16 @@ void HttpSession::deliver_done(int status, json info) {
             else body += c;
           }
           body += "\n\n";
+        }
+      } else if (asr_format_ == "rttm") {
+        ctype = "text/plain; charset=utf-8";
+        for (const auto& segment : segs) {
+          const auto who = segment.value("speaker", "");
+          if (who.empty()) continue;
+          const double start = segment.value("start", 0.0);
+          char times[64];
+          std::snprintf(times, sizeof(times), "%.3f %.3f", start, segment.value("end", start) - start);
+          body += "SPEAKER " + rttm_name_ + " 1 " + times + " <NA> <NA> " + who + " <NA> <NA>\n";
         }
       } else {
         json out = {{"text", text}};
