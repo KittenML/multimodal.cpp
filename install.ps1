@@ -224,7 +224,11 @@ sdk = manifest.get('ggml_sdk', {})
 try:
     for name, recipe, backend in only_runners(runners, sys.argv[2], key):
         ggml = sdk.get('windows-x64-' + backend) if 'shared_ggml' in recipe else None
-        clang = ['clang'] if 'clang' in json.dumps([recipe, ggml]) else []
+        owner = manifest['platforms']['windows-x64-' + backend].get(recipe.get('sdk_owner'))
+        steps = json.dumps([recipe, owner, ggml])
+        # The video script compiles with Clang for the CPU, which the recipe itself does not say.
+        video_cpu = backend == 'cpu' and 'build_edge_wan_sdk.sh' in steps
+        clang = ['clang'] if 'clang' in steps or video_cpu else []
         print(name.removesuffix('-cpu'), backend, *clang)
 except ValueError as error:
     print(error)
@@ -410,7 +414,7 @@ function Build-Package($Backend) {
     $llvm = $null
     $sevenZip = $null
     $needsClang = if ($names) { $names.Clang } else {
-        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic' -ccontains $_ })
+        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic', 'video', 'kitten2' -ccontains $_ })
     }
     if ($needsClang) {
         $clang = Find-Program 'clang.exe' "$env:ProgramFiles\LLVM\bin;$env:Path"
