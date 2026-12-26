@@ -2,7 +2,8 @@
 
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image and editing with several reference images.
 
-It is offered on x86-64 Linux (NVIDIA, AMD or CPU), on Windows on the CPU and on Android phones with 16 GB of memory; Arm Linux and macOS are not verified.
+It is offered on x86-64 Linux (NVIDIA, AMD or CPU), on Macs with Apple silicon (Metal or CPU), on Windows on the CPU and
+on Android phones with 16 GB of memory; Arm Linux is not verified.
 
 ## Run it
 
@@ -33,6 +34,12 @@ about 11 with two reference pictures, and peaks at 10 GiB. A picture at the defa
 memory at that size, so pass `--size 512x512` on a phone, for edits too: an edit without it takes the size of the first reference.
 
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024 on NVIDIA and 16.4 GiB on AMD, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB on NVIDIA, for about 0.4 s more per image on an L4, and about 11.3 GiB on a Radeon RX 7900 XTX, for about 0.1 s more.
+
+On an Apple M6 Mac with 16 GB, a 1024x1024 picture on Metal takes about 25 to 40 seconds with `multimodal run` and about
+20 with a running server, in `bf16`, the default, in `f16` and in the GGUF quantized precisions (`q8_0` to `q2_k`);
+`f32`, `fp8` and `nvfp4` are not offered on a Mac. On the CPU (`--device cpu`) a 512x512 picture takes about 19 minutes
+in `bf16`, the default there, about 3 minutes in `f16` and 2 to 3.5 minutes in a quantized precision: pick one of those
+there, for example `flux2:q8_0`.
 
 ### Text to image
 
@@ -76,15 +83,17 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `max_sequence_length` | prompt tokens, 1 to 4096 | 512 |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 
+`-n 4` (or `"n": 4` over HTTP) makes up to ten pictures of one prompt, each with the next seed.
+
 Server config `options`: `device`, `threads`, `stream_text` (keep the text encoder in host memory and stream it layer by layer, saving about 6 GB of device memory), `pin_text_weights` (GPU only, with `stream_text`), `text_device`, `text_float32`, `direct_vae_decode`, `direct_vae_encode`, `float16_sums` (CUDA, on by default: with `fused_kernels` off or `f32` weights, denoiser attention adds short sums on F16 tensor cores; `false` uses ggml's stock kernels), `fused_kernels` (CUDA, on by default: the image transformer (except with `f32` weights), text encoder and VAE run fused kernels with 16-bit activations; `false` runs the plain ggml operations) and `text_layers` (three layers whose outputs condition the image, `[9,18,27]`).
 
 The same seed gives a different picture than diffusers or stable-diffusion.cpp: the initial noise comes from another generator. The text to image example above (1024x1024, seed 42) writes "HELLLO", with one L too many; the publisher's pipeline writes the same when it is given the same initial noise, and seeds 1, 2 and 5 spell it right.
 
 ## Precision
 
-Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default.
+Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default. Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
 
-| `--precision` | On an NVIDIA L4 |
+| Precision | On an NVIDIA L4 |
 | --- | --- |
 | `bf16`, `f16` | About the publisher's pictures. |
 | `f32` | Needs more than a 24 GB card unless the text encoder is streamed, which the catalog does; several times slower. |

@@ -20,13 +20,13 @@
     "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
   },
   "params": {
-    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 1024, "step": 32},
-    "height": {"type": "int", "server": "height", "default": 512, "min": 32, "max": 1024, "step": 32},
+    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 2752, "step": 32},
+    "height": {"type": "int", "server": "height", "default": 512, "min": 32, "max": 2752, "step": 32},
     "size": {
       "type": "size",
       "server": "size",
       "min": 32,
-      "max": 1024,
+      "max": 2752,
       "step": 32,
       "values": ["auto"],
       "flag": "--size"
@@ -35,7 +35,7 @@
     "seed": {"type": "int", "server": "seed", "default": 417, "min": -1, "max": 9223372036854775807, "flag": "--seed"},
     "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 0.01, "max": 100},
     "negative_prompt": {"type": "string", "server": "negative_prompt"},
-    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 1024},
+    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 2048},
     "sigmas": {"type": "array", "server": "sigmas"}
   },
   "outputs": {
@@ -116,10 +116,10 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "bf16": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "cpu_platforms": ["linux-x86_64", "windows", "android-arm64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
-      "default_on": ["cpu", "cuda", "rocm"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
         "Qwen-Image-2.1-Turbo-GGUF/bf16/transformer.gguf",
@@ -142,6 +142,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -259,10 +260,10 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64"],
-      "cpu_default_platforms": ["android-arm64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_default_platforms": ["darwin-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -285,6 +286,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -330,9 +332,9 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "darwin-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -355,6 +357,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {

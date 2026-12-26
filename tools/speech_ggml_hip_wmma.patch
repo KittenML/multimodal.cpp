@@ -1,0 +1,495 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 7c45d0d..7ec6d78 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -32,6 +32,7 @@
+ #include "ggml-cuda/mmf.cuh"
+ #include "ggml-cuda/mmq.cuh"
+ #include "ggml-cuda/mmvf.cuh"
++#include "ggml-cuda/wmma-f16.cuh"
+ #include "ggml-cuda/mmvq.cuh"
+ #include "ggml-cuda/moe-weighted-reduction.cuh"
+ #include "ggml-cuda/norm.cuh"
+@@ -1954,6 +1955,11 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         return;
+     }
+ 
++    if (ggml_cuda_should_use_wmma_f16(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
++        ggml_cuda_mul_mat_wmma_f16(ctx, src0, src1, dst);
++        return;
++    }
++
+     // If src0 is a temporary compute buffer it may have some padding that needs to be cleared for mul_mat_vec_q or mul_mat_q.
+     // But if src0 is also a view of another tensor then this cannot be done safely because it may overwrite valid tensor data.
+     // Therefore, in such cases use cuBLAS.
+diff --git a/src/ggml-cuda/wmma-f16-kernel.cuh b/src/ggml-cuda/wmma-f16-kernel.cuh
+new file mode 100644
+index 0000000..ba454e7
+--- /dev/null
++++ b/src/ggml-cuda/wmma-f16-kernel.cuh
+@@ -0,0 +1,376 @@
++// The kernels of wmma-f16.cu
++namespace {
++
++typedef _Float16 f16_t;
++template <typename T, int N> using vec = T __attribute__((ext_vector_type(N)));
++typedef vec<f16_t, 8>  h8_t;
++typedef vec<f16_t, 16> h16_t;
++typedef vec<float, 8>  f8_t;
++
++// Rows of F32, F16, BF16 or Q8_0 values, K a row. load() reads 8 of them from column k on, a multiple of 8, and to_h8() makes them F16: a
++// kernel keeps what it loaded as it came until it needs it, so that it waits for memory only then.
++struct f32_rows {
++    const float * data;
++    int64_t       stride;
++    struct raw { float4 a, b; };
++#if defined(RDNA3)
++    __device__ __forceinline__ raw load(const int64_t r, const int k) const { return *(const raw *) (data + r * stride + k); }
++    static __device__ __forceinline__ h8_t to_h8(const raw & x) {
++        const f8_t v = {x.a.x, x.a.y, x.a.z, x.a.w, x.b.x, x.b.y, x.b.z, x.b.w};
++        return __builtin_convertvector(v, h8_t);
++    }
++#endif
++};
++struct f16_rows {
++    const f16_t * data;
++    int64_t       stride;
++    typedef h8_t raw;
++#if defined(RDNA3)
++    __device__ __forceinline__ raw load(const int64_t r, const int k) const { return *(const h8_t *) (data + r * stride + k); }
++    static __device__ __forceinline__ h8_t to_h8(const raw & x) { return x; }
++#endif
++};
++struct bf16_rows {
++    const uint16_t * data;
++    int64_t          stride;
++    typedef vec<uint16_t, 8> raw;
++#if defined(RDNA3)
++    __device__ __forceinline__ raw load(const int64_t r, const int k) const { return *(const raw *) (data + r * stride + k); }
++    static __device__ __forceinline__ h8_t to_h8(const raw & x) {  // exact for magnitudes from 2^-17 to 65504
++        return __builtin_convertvector(__builtin_bit_cast(f8_t, __builtin_convertvector(x, vec<uint32_t, 8>) << 16), h8_t);
++    }
++#endif
++};
++struct q8_0_rows {
++    const uint8_t * data;
++    int64_t         stride;  // bytes
++    struct raw { uint32_t q[2]; f16_t scale; };
++#if defined(RDNA3)
++    __device__ __forceinline__ raw load(const int64_t r, const int k) const {
++        const uint8_t * block = data + r * stride + k / 32 * 34;  // an F16 scale, then 32 values of 8 bits
++        raw x;
++        x.scale = *(const f16_t *) block;
++        __builtin_memcpy(x.q, block + 2 + k % 32, 8);
++        return x;
++    }
++    static __device__ __forceinline__ h8_t to_h8(const raw & x) {
++        vec<uint32_t, 4> h;
++#pragma unroll
++        for (int i = 0; i < 2; ++i) {  // 0x6400 | (q ^ 0x80) is 1024 + 128 + q in F16
++            const uint32_t u = x.q[i] ^ 0x80808080u;
++            h[2 * i]     = __builtin_amdgcn_perm(0x64646464u, u, 0x04010400u);
++            h[2 * i + 1] = __builtin_amdgcn_perm(0x64646464u, u, 0x04030402u);
++        }
++        return (__builtin_bit_cast(h8_t, h) - (f16_t) 1152.0f) * x.scale;
++    }
++#endif
++};
++
++struct wmma_product {
++    int64_t       M, N, K;  // Y [N][M] = X [N][K] * W [M][K]^T
++    int64_t       ldy;       // values from a row of Y to the next
++    const float * scale;     // null, or what each row of X was divided by
++};
++
++#if defined(RDNA3)
++// A workgroup may span two compute units, whose local-memory accesses are not ordered against each other: wait for this
++// wave's own accesses to finish before signalling the barrier.
++static __device__ __forceinline__ void lds_barrier() {
++    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
++    __syncthreads();
++}
++#endif  // RDNA3
++
++// A workgroup computes TM x TN outputs with WM x WN waves of SGM x SGN each, and K streams through a double-buffered window of KC
++// values in local memory. Each window is requested two windows ahead and waits in registers, which hides the memory latency.
++template <typename A, typename B, int KC, int SGM, int SGN, int WM, int WN>
++static __global__ void __launch_bounds__(32 * WM * WN) wmma_tiles(
++        const A W, const B X, float * __restrict__ Y, const wmma_product p) {
++#if defined(RDNA3)
++    constexpr int T = 32 * WM * WN, TM = SGM * WM, TN = SGN * WN, C = KC / 8;
++    constexpr int QA = TM * C / T, QX = TN * C / T;  // loads of 8 values per thread and window
++    static_assert(QA * T == TM * C && QX * T == TN * C, "bad tile");
++
++    __shared__ __attribute__((aligned(16))) h8_t la[2][C][TM];
++    __shared__ __attribute__((aligned(16))) h8_t lx[2][C][TN];
++
++    const int K = p.K, nn = (p.N + TN - 1) / TN;
++    const int m0 = blockIdx.x / nn * TM, n0 = blockIdx.x % nn * TN;
++    const int tid = threadIdx.x, l16 = tid % 16, hi = tid / 16 % 2, wm = tid / 32 % WM, wn = tid / 32 / WM;
++    const int phase = blockIdx.x % (K / KC) * KC;  // each workgroup starts at another K, which spreads the memory channels
++
++    f8_t acc[SGN / 16][SGM / 16] = {};
++    h8_t ra[QA], rx[QX], na[QA] = {}, nx[QX] = {};  // the next window and the one after it
++
++    auto fetch = [&](h8_t (&ra)[QA], h8_t (&rx)[QX], int k0) {
++        k0 += phase;
++        k0 -= k0 >= K ? K : 0;
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            const int i = tid + q * T, r = m0 + i / C;
++            ra[q] = r < p.M ? A::to_h8(W.load(r, k0 + i % C * 8)) : h8_t(0);
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            const int i = tid + q * T, r = n0 + i / C;
++            rx[q] = r < p.N ? B::to_h8(X.load(r, k0 + i % C * 8)) : h8_t(0);
++        }
++    };
++    auto store = [&](const int b) {
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            const int i = tid + q * T;
++            la[b][i % C][i / C] = ra[q];
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            const int i = tid + q * T;
++            lx[b][i % C][i / C] = rx[q];
++        }
++    };
++    // Every lane of a wave holds all 16 values of its row of an operand
++    const auto row_of = [&](const auto * m, const int r) {
++        h16_t v;
++        v.lo = m[0][r];
++        v.hi = m[1][r];
++        return v;
++    };
++
++    fetch(ra, rx, 0);
++    store(0);
++    fetch(ra, rx, min(KC, K - KC));
++    int b = 0;
++#pragma clang loop unroll(disable)
++    for (int k0 = 0; k0 < K; k0 += KC) {
++        lds_barrier();
++        if (k0 + 2 * KC < K) {
++            fetch(na, nx, k0 + 2 * KC);
++        }
++#pragma unroll
++        for (int k = 0; k < C; k += 2) {
++            h16_t fa[SGM / 16], fx[SGN / 16];
++#pragma unroll
++            for (int i = 0; i < SGM / 16; ++i) {
++                fa[i] = row_of(&la[b][k], wm * SGM + i * 16 + l16);
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++                fx[j] = row_of(&lx[b][k], wn * SGN + j * 16 + l16);
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++                for (int i = 0; i < SGM / 16; ++i) {
++                    acc[j][i] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(fx[j], fa[i], acc[j][i]);
++                }
++            }
++            // Finish these products before the memory accesses that follow. Without it the compiler moves the local reads of later
++            // products up, and they do not fit in the registers.
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++                for (int i = 0; i < SGM / 16; ++i) {
++                    asm volatile("" : "+v"(acc[j][i]) :: "memory");
++                }
++            }
++        }
++        b ^= 1;
++        if (k0 + KC < K) {
++            store(b);
++        }
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            ra[q] = na[q];
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            rx[q] = nx[q];
++        }
++    }
++
++    // The lanes of each half of the wave hold 16 neighbouring columns of a row, and each lane every second row
++#pragma unroll
++    for (int i = 0; i < SGM / 16; ++i) {
++        const int m = m0 + wm * SGM + i * 16 + l16;
++        if (m >= p.M) {
++            break;
++        }
++#pragma unroll
++        for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const int n = n0 + wn * SGN + j * 16 + 2 * l + hi;
++                if (n >= p.N) {
++                    break;
++                }
++                Y[n * p.ldy + m] = p.scale ? acc[j][i][l] * p.scale[n] : acc[j][i][l];
++            }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W, X, Y, p);
++    NO_DEVICE_CODE;
++#endif  // RDNA3
++}
++
++#if defined(RDNA3)
++
++// The 16 values of a row of an operand from the 8 that this lane loaded and the 8 that the lane 16 further, or before, did
++static __device__ __forceinline__ h16_t whole_row(const h8_t mine, const int hi) {
++    typedef vec<uint32_t, 4> u4_t;
++    const u4_t a = __builtin_bit_cast(u4_t, mine);
++    u4_t b;
++#pragma unroll
++    for (int i = 0; i < 4; ++i) b[i] = __builtin_amdgcn_permlanex16(a[i], a[i], 0x76543210, 0xfedcba98, false, false);
++    const h8_t other = __builtin_bit_cast(h8_t, b);
++    h16_t v;
++    v.lo = hi ? other : mine;
++    v.hi = hi ? mine : other;
++    return v;
++}
++#endif  // RDNA3
++
++// Y [N][M] = X [N][K] * W [M][K]^T for few rows N. A wave computes 16 IM x 16 JN outputs over 1 / WK of K, straight from global memory:
++// a ring of D steps of 16 values is always on its way, so that the wave waits for memory once per D products, not once per product.
++template <typename A, typename B, int D, int IM, int JN, int WK>
++static __global__ void __launch_bounds__(32 * WK) wmma_few(const A W, const B X, float * __restrict__ Y, const wmma_product p) {
++#if defined(RDNA3)
++    __shared__ f8_t part[WK > 1 ? WK - 1 : 1][JN][IM][32];
++    const int lane = threadIdx.x % 32, l16 = lane % 16, hi = lane / 16, wk = threadIdx.x / 32;
++    const int nn = (p.N + 16 * JN - 1) / (16 * JN), m0 = blockIdx.x / nn * 16 * IM, n0 = blockIdx.x % nn * 16 * JN;
++    const int K = p.K / WK, first = wk * K + 8 * hi;
++    // Rows past the end are read as row 0, and not written
++    int m[IM], n[JN];
++#pragma unroll
++    for (int i = 0; i < IM; ++i) { m[i] = m0 + i * 16 + l16; }
++#pragma unroll
++    for (int j = 0; j < JN; ++j) { n[j] = n0 + j * 16 + l16; }
++    typename A::raw w[D][IM];
++    typename B::raw x[D][JN];
++    const auto load = [&](const int s, const int k) {
++#pragma unroll
++        for (int i = 0; i < IM; ++i) { w[s][i] = W.load(m[i] < p.M ? m[i] : 0, first + k); }
++#pragma unroll
++        for (int j = 0; j < JN; ++j) { x[s][j] = X.load(n[j] < p.N ? n[j] : 0, first + k); }
++    };
++    f8_t acc[JN][IM] = {};
++    const auto step = [&](const int s) {
++        h16_t a[IM], b[JN];
++#pragma unroll
++        for (int i = 0; i < IM; ++i) a[i] = whole_row(A::to_h8(w[s][i]), hi);
++#pragma unroll
++        for (int j = 0; j < JN; ++j) b[j] = whole_row(B::to_h8(x[s][j]), hi);
++#pragma unroll
++        for (int j = 0; j < JN; ++j) {
++#pragma unroll
++            for (int i = 0; i < IM; ++i) {
++                acc[j][i] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(b[j], a[i], acc[j][i]);
++                asm volatile("" : "+v"(acc[j][i]) :: "memory");
++            }
++        }
++    };
++#pragma unroll
++    for (int s = 0; s < D; ++s) load(s, 16 * s);
++    int k = 16 * D;
++#pragma clang loop unroll(disable)
++    for (; k + 16 * D <= K; k += 16 * D) {
++#pragma unroll
++        for (int s = 0; s < D; ++s) { step(s); load(s, k + 16 * s); }
++    }
++#pragma unroll
++    for (int s = 0; s < D; ++s) step(s);
++    // what a full turn of the ring leaves over
++#pragma unroll
++    for (int s = 0; s < D - 1; ++s) { if (k + 16 * s < K) load(s, k + 16 * s); }
++#pragma unroll
++    for (int s = 0; s < D - 1; ++s) { if (k + 16 * s < K) step(s); }
++    if constexpr (WK > 1) {
++        if (wk > 0) {
++#pragma unroll
++            for (int j = 0; j < JN; ++j) {
++#pragma unroll
++                for (int i = 0; i < IM; ++i) part[wk - 1][j][i][lane] = acc[j][i];
++            }
++        }
++        lds_barrier();
++        if (wk > 0) return;
++#pragma unroll
++        for (int q = 0; q < WK - 1; ++q) {
++#pragma unroll
++            for (int j = 0; j < JN; ++j) {
++#pragma unroll
++                for (int i = 0; i < IM; ++i) acc[j][i] += part[q][j][i][lane];
++            }
++        }
++    }
++#pragma unroll
++    for (int i = 0; i < IM; ++i) {
++        if (m[i] >= p.M) {
++            break;
++        }
++#pragma unroll
++        for (int j = 0; j < JN; ++j) {
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const int row = n0 + j * 16 + 2 * l + hi;
++                if (row >= p.N) {
++                    break;
++                }
++                Y[row * p.ldy + m[i]] = p.scale ? acc[j][i][l] * p.scale[row] : acc[j][i][l];
++            }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W, X, Y, p);
++    NO_DEVICE_CODE;
++#endif  // RDNA3
++}
++template <int D, int IM, int JN, int WK, typename A, typename B>
++static void launch_few(const A & W, const B & X, float * Y, const wmma_product & p, cudaStream_t stream) {
++    const int64_t groups = (p.M + 16 * IM - 1) / (16 * IM) * ((p.N + 16 * JN - 1) / (16 * JN));
++    auto kernel = wmma_few<A, B, D, IM, JN, WK>;
++    kernel<<<groups, 32 * WK, 0, stream>>>(W, X, Y, p);
++}
++
++// D [N][K] = X [N][K] / scale [N]. A row that F16 holds has scale 1; the scale of another is the power of two that brings it into range.
++static __global__ void __launch_bounds__(256) fit_rows(const float * __restrict__ X, f16_t * __restrict__ D, float * __restrict__ scale, const int64_t ldx, const int K) {
++#if defined(RDNA3)
++    __shared__ float peaks[256];
++    const float * x   = X + blockIdx.x * ldx;
++    const int     tid = threadIdx.x;
++    float peak = 0.0f;
++    for (int k = tid; k < K; k += 256) {
++        peak = fmaxf(peak, fabsf(x[k]));
++    }
++    peaks[tid] = peak;
++#pragma unroll
++    for (int half = 128; half > 0; half /= 2) {
++        lds_barrier();
++        if (tid < half) {
++            peaks[tid] = fmaxf(peaks[tid], peaks[tid + half]);
++        }
++    }
++    lds_barrier();
++    int e;
++    frexpf(peaks[0], &e);  // peak < 2^e
++    const float s = e > 15 ? ldexpf(1.0f, e - 15) : 1.0f;
++    for (int k = tid; k < K; k += 256) {
++        D[blockIdx.x * K + k] = (f16_t) (x[k] / s);
++    }
++    if (tid == 0) {
++        scale[blockIdx.x] = s;
++    }
++#else
++    GGML_UNUSED_VARS(X, D, scale, ldx, K);
++    NO_DEVICE_CODE;
++#endif  // RDNA3
++}
++
++template <int KC, int SGM, int SGN, int WM, int WN, typename A, typename B>
++static void launch_tiles(const A & W, const B & X, float * Y, const wmma_product & p, cudaStream_t stream) {
++    const int64_t groups = (p.M + SGM * WM - 1) / (SGM * WM) * ((p.N + SGN * WN - 1) / (SGN * WN));
++    auto kernel = wmma_tiles<A, B, KC, SGM, SGN, WM, WN>;
++    kernel<<<groups, 32 * WM * WN, 0, stream>>>(W, X, Y, p);
++}
++
++}  // namespace
+diff --git a/src/ggml-cuda/wmma-f16.cu b/src/ggml-cuda/wmma-f16.cu
+new file mode 100644
+index 0000000..4330b1d
+--- /dev/null
++++ b/src/ggml-cuda/wmma-f16.cu
+@@ -0,0 +1,70 @@
++#include "wmma-f16.cuh"
++
++#if defined(GGML_USE_HIP)
++#include "convert.cuh"
++#include "wmma-f16-kernel.cuh"
++
++// The kernels load 16 bytes at a time
++static bool aligned_rows(const ggml_tensor * t) {
++    return (uintptr_t) t->data % 16 == 0 && t->nb[0] == ggml_type_size(t->type) && t->nb[1] % 16 == 0;
++}
++
++bool ggml_cuda_should_use_wmma_f16(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, const int cc) {
++    // ggml's kernels take up to 8 rows; past them it calls rocBLAS
++    return GGML_CUDA_CC_IS_RDNA3_0(cc) && src1->ne[1] > 8 &&
++        (src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16 ? aligned_rows(src0) : ggml_is_quantized(src0->type) && ggml_get_to_fp16_cuda(src0->type) != nullptr) &&
++        ggml_is_contiguous(src0) && src0->ne[2] == 1 && src0->ne[3] == 1 && src0->ne[0] % 32 == 0 && src0->ne[0] >= 64 && src0->ne[1] >= 128 &&
++        (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16) && src1->ne[2] == 1 && src1->ne[3] == 1 && aligned_rows(src1) &&
++        dst->type == GGML_TYPE_F32 && dst->nb[0] == sizeof(float);
++}
++
++template <typename A, typename B>
++static void multiply(const A & W, const B & X, float * Y, const wmma_product & p, cudaStream_t stream) {
++    if (p.N <= 256 && p.K % 128 == 0 && p.K >= 512) {
++        p.N <= 32 ? launch_few<4, 1, 1, 8>(W, X, Y, p, stream) : launch_few<4, 2, 1, 8>(W, X, Y, p, stream);
++    } else {
++        launch_tiles<32, 32, 32, 4, 2>(W, X, Y, p, stream);
++    }
++}
++
++template <typename A>
++static void multiply(ggml_backend_cuda_context & ctx, const A & W, const ggml_tensor * src1, ggml_tensor * dst, wmma_product p) {
++    cudaStream_t  stream = ctx.stream();
++    const int64_t stride = src1->nb[1] / ggml_type_size(src1->type);
++    float *       Y      = (float *) dst->data;
++    if (src1->type == GGML_TYPE_F16) {
++        multiply(W, f16_rows{(const f16_t *) src1->data, stride}, Y, p, stream);
++    } else if (ggml_get_op_params_i32(dst, 3) == GGML_PREC_F32) {
++        // The graph asks for activations in the range of F32 (ggml_prec_set_src): rows with values past F16 are divided first
++        ggml_cuda_pool_alloc<f16_t> fitted(ctx.pool(), p.N * p.K);
++        ggml_cuda_pool_alloc<float> scale(ctx.pool(), p.N);
++        fit_rows<<<p.N, 256, 0, stream>>>((const float *) src1->data, fitted.get(), scale.get(), stride, p.K);
++        p.scale = scale.get();
++        multiply(W, f16_rows{fitted.get(), p.K}, Y, p, stream);
++    } else {
++        multiply(W, f32_rows{(const float *) src1->data, stride}, Y, p, stream);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++void ggml_cuda_mul_mat_wmma_f16(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const wmma_product p = {src0->ne[1], src1->ne[1], src0->ne[0], (int64_t) (dst->nb[1] / sizeof(float)), nullptr};
++    if (src0->type == GGML_TYPE_F16) {
++        multiply(ctx, f16_rows{(const f16_t *) src0->data, p.K}, src1, dst, p);
++    } else if (src0->type == GGML_TYPE_BF16) {
++        multiply(ctx, bf16_rows{(const uint16_t *) src0->data, p.K}, src1, dst, p);
++    } else if (src0->type == GGML_TYPE_Q8_0) {
++        multiply(ctx, q8_0_rows{(const uint8_t *) src0->data, (int64_t) src0->nb[1]}, src1, dst, p);
++    } else {
++        ggml_cuda_pool_alloc<f16_t> wide(ctx.pool(), ggml_nelements(src0));
++        ggml_get_to_fp16_cuda(src0->type)(src0->data, (half *) wide.get(), ggml_nelements(src0), ctx.stream());
++        multiply(ctx, f16_rows{wide.get(), p.K}, src1, dst, p);
++    }
++}
++
++#else
++
++bool ggml_cuda_should_use_wmma_f16(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, int) { return false; }
++void ggml_cuda_mul_mat_wmma_f16(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) { GGML_ABORT("HIP only"); }
++
++#endif  // GGML_USE_HIP
+diff --git a/src/ggml-cuda/wmma-f16.cuh b/src/ggml-cuda/wmma-f16.cuh
+new file mode 100644
+index 0000000..a04b964
+--- /dev/null
++++ b/src/ggml-cuda/wmma-f16.cuh
+@@ -0,0 +1,7 @@
++#pragma once
++
++#include "common.cuh"
++
++// Products of F16 or quantized weights and F32 or F16 activations on the matrix units (WMMA) of RDNA3: the factors in F16, the sums in FP32.
++bool ggml_cuda_should_use_wmma_f16(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
++void ggml_cuda_mul_mat_wmma_f16(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);

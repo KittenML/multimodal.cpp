@@ -302,7 +302,7 @@
           "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
           "metal": {
             "queue_timeout_ms": 600000,
-            "options": {"device": "MTL0", "weight_storage": "packed", "pin_text_weights": null}
+            "options": {"device": "MTL0", "weight_storage": "packed", "direct_vae_encode": true, "pin_text_weights": null}
           }
         }
       }
@@ -378,7 +378,7 @@
           "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
           "metal": {
             "queue_timeout_ms": 600000,
-            "options": {"device": "MTL0", "weight_storage": "packed", "pin_text_weights": null}
+            "options": {"device": "MTL0", "weight_storage": "packed", "direct_vae_encode": true, "pin_text_weights": null}
           }
         }
       }
