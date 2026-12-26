@@ -1,0 +1,54 @@
+diff --git a/include/whisper.h b/include/whisper.h
+index 545084e..bff88ef 100644
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -484,6 +484,8 @@ extern "C" {
+     // Parameters for the whisper_full() function
+     // If you change the order or add new parameters, make sure to update the default values in whisper.cpp:
+     // whisper_full_default_params()
++#define WHISPER_HAS_SKIP_DTW 1  // whisper_full_params::skip_dtw
++
+     struct whisper_full_params {
+         enum whisper_sampling_strategy strategy;
+ 
+@@ -588,6 +590,9 @@ extern "C" {
+         const char * vad_model_path;              // Path to VAD model
+ 
+         whisper_vad_params vad_params;
++
++        // With the context's dtw_token_timestamps: do not align this call's tokens.
++        bool skip_dtw;
+     };
+ 
+     // NOTE: this function allocates memory, and it is the responsibility of the caller to free the pointer - see whisper_free_context_params & whisper_free_params()
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 8b6e140..babc794 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -7966,7 +7966,7 @@ int whisper_full_with_state(
+                                     n_new = whisper_wrap_segment(*ctx, *state, params.max_len, params.split_on_word);
+                                 }
+                             }
+-                            if (params.new_segment_callback && !ctx->params.dtw_token_timestamps) {
++                            if (params.new_segment_callback && (!ctx->params.dtw_token_timestamps || params.skip_dtw)) {
+                                 params.new_segment_callback(ctx, state, n_new, params.new_segment_callback_user_data);
+                             }
+                         }
+@@ -8014,7 +8014,7 @@ int whisper_full_with_state(
+                             n_new = whisper_wrap_segment(*ctx, *state, params.max_len, params.split_on_word);
+                         }
+                     }
+-                    if (params.new_segment_callback && !ctx->params.dtw_token_timestamps) {
++                    if (params.new_segment_callback && (!ctx->params.dtw_token_timestamps || params.skip_dtw)) {
+                         params.new_segment_callback(ctx, state, n_new, params.new_segment_callback_user_data);
+                     }
+                 }
+@@ -8024,7 +8024,7 @@ int whisper_full_with_state(
+             // [EXPERIMENTAL] Token-level timestamps with DTW
+             {
+                 const int n_segments = state->result_all.size() - n_segments_before;
+-                if (ctx->params.dtw_token_timestamps && n_segments) {
++                if (ctx->params.dtw_token_timestamps && !params.skip_dtw && n_segments) {
+                     const int n_frames = std::min(std::min(WHISPER_CHUNK_SIZE * 100, seek_delta), seek_end - seek);
+                     whisper_exp_compute_token_level_timestamps_dtw(
+                             ctx, state, params, result_all.size() - n_segments, n_segments, seek, n_frames, 7, params.n_threads);

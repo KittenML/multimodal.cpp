@@ -136,6 +136,11 @@ struct Mapping {
 
 class GgufStream {
  public:
+  // An int32 "whisper.<key>" hyperparameter; the constructor has checked that the pack holds each of them.
+  int32_t hparam(const char* key) const {
+    return gguf_get_val_i32(gguf_, gguf_find_key(gguf_, ("whisper." + std::string(key)).c_str()));
+  }
+
   // widen: present every FP16 tensor as FP32 (ftype 0); whisper.cpp then holds FP32 weights of the same values.
   GgufStream(const std::string& path, bool widen, bool map_weights) {
     ggml_context* meta = nullptr;
@@ -361,7 +366,8 @@ Status no_memory(const ModelSource& source, const std::string& what, uint64_t ne
                            std::to_string(need >> 20) + " MiB needed, " + std::to_string(free >> 20) + " MiB free");
 }
 
-Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
+// `aligns` returns whether the context holds the alignment heads that word timestamps need.
+Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping, bool* aligns) {
 #ifdef MM_WHISPER_LOAD_GGML_BACKENDS
   static std::once_flag backends;
   std::call_once(backends, [] { ggml_backend_load_all(); });
@@ -374,8 +380,12 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
   config.use_gpu = gpu != nullptr;
   config.gpu_device = load.device;
   config.flash_attn = options.flash_attention;
-  config.dtw_token_timestamps = options.word_timestamps;
-  if (options.word_timestamps) config.dtw_aheads_preset = WHISPER_AHEADS_LARGE_V3_TURBO;
+  const auto align = [&config](bool on) {
+    config.dtw_token_timestamps = on;
+    if (on) config.dtw_aheads_preset = WHISPER_AHEADS_LARGE_V3_TURBO;
+    return on;
+  };
+  *aligns = align(options.word_timestamps);
   if (gpu) {
     const std::string name = gpu + std::to_string(load.device);
     if (!ggml_backend_dev_by_name(name.c_str()))
@@ -384,6 +394,13 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
   Context context(nullptr, whisper_free);
   if (model.extension() == ".gguf") {
     GgufStream stream(model.string(), options.f32_weights, options.mmap);
+#ifdef WHISPER_HAS_SKIP_DTW  // whisper.cpp built with tools/whisper_dtw_per_call.patch
+    // One context serves requests with and without words, unless it uses flash attention, which DTW cannot, or the
+    // turbo alignment heads do not fit the model.
+    if (options.words_on_demand && !options.flash_attention && stream.hparam("n_text_layer") >= 4 &&
+        stream.hparam("n_text_head") >= 15)
+      *aligns = align(true);
+#endif
     auto loader = stream.loader();
     context.reset(whisper_init_with_params(&loader, config));
     *mapping = stream.mapping();  // whisper.cpp may hold weights in place: the mapping outlives the context
@@ -449,7 +466,7 @@ class Instance final : public ModelInstance {
  public:
   Instance(const LoadContext& load, const Options& options)
       : sink_(load.sink), options_(options), source_{load.desc->pack, load.device_kind, load.device},
-        context_(open_model(source_, options, &mapping_)), worker_([this] { work(); }) {}
+        context_(open_model(source_, options, &mapping_, &aligns_)), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* output) const override {
@@ -634,10 +651,10 @@ class Instance final : public ModelInstance {
     return count;
   }
 
-  // DTW needs full attention and runs after every decoded window, so requests without words keep their own context.
+  // Where the main context holds no alignment heads, words get a second context without flash attention.
   // Either context is loaded here when missing, and only if it fits.
   Status context_for(bool words, whisper_context** out) {
-    const bool separate = words && !options_.word_timestamps;
+    const bool separate = words && !aligns_;
     Context& context = separate ? words_context_ : context_;
     if (!context) {
       const uint64_t need = context_bytes(std::filesystem::file_size(model_file(source_.pack)), options_.f32_weights);
@@ -649,7 +666,8 @@ class Instance final : public ModelInstance {
         options.word_timestamps = true;
         options.flash_attention = false;
       }
-      context = open_model(source_, options, separate ? &words_mapping_ : &mapping_);
+      bool aligns = false;
+      context = open_model(source_, options, separate ? &words_mapping_ : &mapping_, separate ? &aligns : &aligns_);
     }
     *out = context.get();
     return Status::Ok();
@@ -701,6 +719,9 @@ class Instance final : public ModelInstance {
     // with the temperature_fallback load option, a window whose token entropy or average log-probability fails
     // whisper.cpp's thresholds (entropy 2.4, log-probability -1.0) is decoded again 0.2 hotter, up to 1.0.
     params.temperature = job.temperature;
+#ifdef WHISPER_HAS_SKIP_DTW
+    params.skip_dtw = !want_words;
+#endif
     params.temperature_inc = full_window || options_.temperature_fallback ? 0.2f : 0.0f;
     if (job.vad) {  // timestamps stay in the original audio's time base
       params.vad = true;
@@ -807,6 +828,7 @@ class Instance final : public ModelInstance {
   Options options_;
   ModelSource source_;
   std::shared_ptr<Mapping> mapping_, words_mapping_;  // declared before the contexts: unmapped after whisper_free
+  bool aligns_ = false;                               // the main context gives word timestamps
   Context context_;
   Context words_context_{nullptr, whisper_free};  // worker thread only
   int beams_ = 1, words_beams_ = 1;               // decoders each context's KV cache holds; worker thread only
