@@ -1,0 +1,18 @@
+diff --git a/src/ggml-cpu/CMakeLists.txt b/src/ggml-cpu/CMakeLists.txt
+index 172789b..7a109c8 100644
+--- a/src/ggml-cpu/CMakeLists.txt
++++ b/src/ggml-cpu/CMakeLists.txt
+@@ -82,4 +82,13 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+     endif()
+ 
++    if (WIN32 AND NOT MSVC)
++        # Windows aligns stacks to 16 bytes, and Clang keeps 32-byte sums there. While one of them crosses a page, which depends
++        # on where the thread's stack starts, a kernel takes up to 4 times as long. With a frame pointer, Clang aligns the stack
++        # of the functions that need it. Only for the matrix kernels: vec.cpp and ggml-cpu/repack.cpp have small functions that
++        # run very often, and the flag made Whisper 4% to 5% slower there.
++        set_source_files_properties(ggml-cpu/llamafile/sgemm.cpp ggml-cpu/arch/x86/repack.cpp
++                                    PROPERTIES COMPILE_OPTIONS -fno-omit-frame-pointer)
++    endif()
++
+     if (GGML_LLAMAFILE)
+         target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_LLAMAFILE)

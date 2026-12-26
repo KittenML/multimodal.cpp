@@ -100,6 +100,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "metal":
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+    if sys.platform == "win32":
+        # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
+        patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     flags = [expand(flag, variables) for flag in profile]
