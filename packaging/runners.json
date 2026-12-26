@@ -1002,6 +1002,28 @@
           ["cmake", "-E", "copy", "${downloads}/speech.cpp/ggml/LICENSE", "${sdk}/share/licenses/ggml"]
         ]
       },
+      "qwen-tts": {
+        "models": ["qwen3-tts-base", "qwen3-tts-custom"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;qwen_native", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_QWEN_NATIVE_SDK=${sdk}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/qwentts.cpp"],
+          ["git", "-C", "${downloads}/qwentts.cpp", "remote", "add", "origin", "https://github.com/ServeurpersoCom/qwentts.cpp.git"],
+          ["git", "-C", "${downloads}/qwentts.cpp", "fetch", "--depth", "1", "origin", "2edb35f87b709a070b2d5379f77e5c52a1daa585"],
+          ["git", "-C", "${downloads}/qwentts.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["git", "-C", "${downloads}/qwentts.cpp", "-c", "core.autocrlf=false", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+          ["git", "-C", "${downloads}/qwentts.cpp", "apply", "${root}/tools/qwen_tts_min_new_tokens.patch", "${root}/tools/qwen_tts_greedy_repetition.patch", "${root}/tools/qwen_tts_reference_codec_tail.patch", "${root}/tools/qwen_tts_cpu_mapped_weights.patch", "${root}/tools/qwen_tts_codec_context_trim.patch", "${root}/tools/qwen_tts_cpu_kv_window.patch", "${root}/tools/qwen_tts_cpu_threads.patch", "${root}/tools/qwen_tts_codec_cancel.patch", "${root}/tools/qwen_tts_codec_async.patch", "${root}/tools/qwen_tts_cp_quant.patch", "${root}/tools/qwen_tts_cpu_init_options.patch", "${root}/tools/qwen_tts_cpu_lazy_kv.patch", "${root}/tools/qwen_tts_cpu_memory_windows.patch"],
+          ["git", "-C", "${downloads}/qwentts.cpp/ggml", "apply", "${root}/tools/qwen_tts_ggml_cpu_conv1d.patch", "${root}/tools/qwen_tts_ggml_cpu_transpose.patch"],
+          ["cmake", "-S", "${downloads}/qwentts.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DQWEN_SHARED=ON", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DGGML_LLAMAFILE=ON"],
+          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "qwen"],
+          ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin", "${sdk}/share/licenses/qwen-native"],
+          ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/src/qwen.h", "${sdk}/include/qwen.h"],
+          ["cmake", "-E", "copy", "${build}-dep/Release/qwen.lib", "${sdk}/lib/qwen.lib"],
+          ["cmake", "-E", "copy", "${build}-dep/Release/qwen.dll", "${sdk}/bin/qwen.dll"],
+          ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/LICENSE", "${sdk}/share/licenses/qwen-native/LICENSE.qwentts"],
+          ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/ggml/LICENSE", "${sdk}/share/licenses/qwen-native/LICENSE.ggml"]
+        ]
+      },
       "ggml-tts": {
         "models": ["omnivoice", "breeze", "drama", "kitten-tts-2-gguf"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
