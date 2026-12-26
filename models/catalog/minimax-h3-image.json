@@ -22,7 +22,8 @@
     "embed_settings": {"type": "bool", "server": "embed_settings", "default": true},
     "seed": {"type": "int", "server": "seed", "default": 42, "min": -1, "max": 9223372036854775807, "flag": "--seed"},
     "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 1, "max": 1},
-    "min_generation_area": {"type": "int", "server": "min_generation_area", "default": 4194304, "min": 1024, "max": 16777216}
+    "min_generation_area": {"type": "int", "server": "min_generation_area", "default": 4194304, "min": 1024, "max": 16777216},
+    "pack_weights": {"type": "enum", "server": "pack_weights", "default": "auto", "values": ["auto", "on", "off"], "load": true}
   },
   "outputs": {"formats": ["png"], "default": "png", "stream": false},
   "route": "/v1/images/generations",
@@ -83,9 +84,9 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 22.2,
+          "memory_gb": 19.3,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in the memory that is free, and 5.3 GB are enough"
+          "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in device memory, and 5.3 GB are enough"
         }
       },
       "server_config": {

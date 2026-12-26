@@ -16,7 +16,7 @@
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **744 ms**<br>981 ms<br>2.90 s | 4.08 GiB<br>4.13 GiB<br>5.84 GiB | **8**<br>2<br>0 |
 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.47 s**<br>7.66 s | **1.42 GiB**<br>2.79 GiB | 0<br>0 |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **1.53 s**<br>2.18 s | – | – |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.56 s**<br>4.79 s<br>3.50 s | **5.11 GiB**<br>7.60 GiB<br>7.38 GiB | **1+**<br>0<br>0 |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.11 s**<br>6.90 s<br>6.45 s | 8.54 GiB<br>8.50 GiB<br>**8.17 GiB** | **1**<br>0<br>0 |
 
 ## A paragraph, and a voice without its transcript
 

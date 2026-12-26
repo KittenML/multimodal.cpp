@@ -27,9 +27,9 @@
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | 321 ms<br>**305 ms** | **1.32 GiB**<br>1.68 GiB | 36<br>**51** | **2.2 s**<br>2.4 s |
 | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | 340 ms<br>**316 ms** | **1.32 GiB**<br>1.78 GiB | 35<br>**41** | **2.5 s**<br>2.6 s |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | 341 ms<br>**315 ms** | **858 MiB**<br>1.23 GiB | 51<br>51 | 2.3 s<br>**2.1 s** |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **383 ms**<br>1.24 s<br>421 ms | **2.59 GiB**<br>3.04 GiB<br>4.08 GiB | – | **1.4 s**<br>2.8 s<br>10.1 s |
-| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 781 ms<br>**719 ms**<br>7.22 s | **1.38 GiB**<br>1.79 GiB<br>2.49 GiB | – | **1.0 s**<br>1.3 s<br>15.3 s |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **559 ms**<br>631 ms<br>592 ms | **919 MiB**<br>1.45 GiB<br>1.37 GiB | – | **0.7 s**<br>1.3 s<br>1.7 s |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **385 ms**<br>672 ms<br>423 ms | **2.63 GiB**<br>3.06 GiB<br>4.20 GiB | – | **1.4 s**<br>2.6 s<br>9.5 s |
+| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 749 ms<br>**647 ms**<br>– | **1.43 GiB**<br>1.82 GiB<br>– | – | **1.0 s**<br>1.3 s<br>– |
+| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 545 ms<br>539 ms<br>590 ms | **970 MiB**<br>1.48 GiB<br>1.38 GiB | – | **0.7 s**<br>1.2 s<br>1.7 s |
 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **167 ms**<br>217 ms<br>456 ms | **2.53 GiB**<br>2.87 GiB<br>8.41 GiB | – | **1.3 s**<br>2.3 s<br>10.3 s |
 | Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **139 ms**<br>161 ms<br>346 ms | **1.33 GiB**<br>1.52 GiB<br>7.40 GiB | – | **0.7 s**<br>1.0 s<br>10.3 s |
 | Apple M6 Mac GPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **140 ms**<br>163 ms<br>347 ms | **1.33 GiB**<br>1.93 GiB<br>7.41 GiB | – | **0.7 s**<br>2.3 s<br>10.3 s |
