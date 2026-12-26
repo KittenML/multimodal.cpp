@@ -825,7 +825,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       p.settings["boxes"] = boxes;
     }
     if (task == "image" && body.contains("sigmas") && !body.at("sigmas").is_null()) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
-    for (const char* field : {"cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision"})  // checked by the backend
+    for (const char* field : {"cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision", "pack_weights"})  // checked by the backend
       if (task == "image" && body.contains(field) && !body.at(field).is_null()) p.settings[field] = body.at(field);
     if (task == "image" && body.contains("prompt_upsampling")) {
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
