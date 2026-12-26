@@ -457,6 +457,7 @@
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_qwen_asr_rocm_rows.patch"],
           ["git", "-C", "${downloads}/speech-source/ggml", "apply", "${root}/tools/speech_ggml_hip_wmma.patch"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_qwen_asr_memory.patch"],
+          ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_parakeet_batch.patch"],
           ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_HIP=ON", "-DGGML_HIP_GRAPHS=ON", "-DGGML_NATIVE=OFF", "-DGGML_CUDA_FORCE_CUBLAS=ON", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DCMAKE_PREFIX_PATH=/opt/rocm", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "libspeech.so"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib"],
