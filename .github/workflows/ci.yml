@@ -73,6 +73,20 @@ jobs:
       - run: build/fuzz/bin/mm_fuzz_parsers -max_total_time=120 -print_final_stats=1
       - run: build/fuzz/bin/mm_fuzz_abi -max_total_time=120 -max_len=4096 -print_final_stats=1
 
+  proofs:
+    # CBMC proves the bounds checks of the WAV upload decoder for every upload up to 4 GiB, then shows that the proofs
+    # catch seeded bugs. What is proved and what is not: verify/README.md.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: CBMC 6.11.0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/cbmc.deb" https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb
+          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" | sha256sum -c -
+          sudo apt-get update && sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
+      - run: python3 verify/proofs/run.py
+
   kitten-cpu:
     runs-on: ubuntu-24.04
     steps:
