@@ -279,18 +279,6 @@ GAPS = {
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "q8_0"),
     ("windows-x64-cpu", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("windows-x64-cpu", "qwen3-tts-base", "f32"),
-    ("windows-x64-cpu", "qwen3-tts-base", "bf16"),
-    ("windows-x64-cpu", "qwen3-tts-base", "f16"),
-    ("windows-x64-cpu", "qwen3-tts-base", "q8_0"),
-    ("windows-x64-cpu", "qwen3-tts-base", "q4_k"),
-
-    ("windows-x64-cpu", "qwen3-tts-custom", "f32"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "bf16"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "f16"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "q8_0"),
-    ("windows-x64-cpu", "qwen3-tts-custom", "q4_k"),
-
     ("windows-x64-cpu", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cpu", "wespeaker-resnet34-lm", "f32"),
@@ -361,18 +349,6 @@ GAPS = {
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "q8_0"),
     ("windows-x64-cuda", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("windows-x64-cuda", "qwen3-tts-base", "f32"),
-    ("windows-x64-cuda", "qwen3-tts-base", "bf16"),
-    ("windows-x64-cuda", "qwen3-tts-base", "f16"),
-    ("windows-x64-cuda", "qwen3-tts-base", "q8_0"),
-    ("windows-x64-cuda", "qwen3-tts-base", "q4_k"),
-
-    ("windows-x64-cuda", "qwen3-tts-custom", "f32"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "bf16"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "f16"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "q8_0"),
-    ("windows-x64-cuda", "qwen3-tts-custom", "q4_k"),
-
     ("windows-x64-cuda", "vieneu-v3-turbo", "bf16"),
 
     ("windows-x64-cuda", "wespeaker-resnet34-lm", "f32"),
@@ -406,7 +382,6 @@ GAPS = {
     ("android-arm64", "ltx-2.5-distilled", "bf16"),
     ("android-arm64", "ltx-2.5-distilled", "q8_0"),
 
-    ("android-arm64", "mithi", "f32"),
 
 
 
@@ -418,7 +393,6 @@ GAPS = {
     ("android-arm64", "qwen-image-2.1-turbo", "q8_0"),
     ("android-arm64", "qwen-image-2.1-turbo", "q4_k"),
 
-    ("android-arm64", "vieneu-v3-turbo", "int8"),
     ("android-arm64", "vieneu-v3-turbo", "bf16"),
 
 

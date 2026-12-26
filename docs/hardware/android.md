@@ -76,11 +76,11 @@ Run the command on the computer, then copy the folder it prints to the path in t
 
 ## Models
 
-Every catalog model runs on the phone's CPU except Mithi V1 Flash, VieNeu V3 Turbo, FLUX.2 Klein 4B, Qwen Image 2.1 Turbo, Z-Image Turbo and the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses these before it downloads anything.
+Every catalog model runs on the phone's CPU except FLUX.2 Klein 4B, Qwen Image 2.1 Turbo, Z-Image Turbo and the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses these before it downloads anything.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
+| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash ‡, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Speaker diarization | Nemotron 3 Diarization |
 | Sound classification | AST AudioSet |
