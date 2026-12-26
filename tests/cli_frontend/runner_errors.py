@@ -90,13 +90,29 @@ def test(executable, backend="cpu"):
         manifest(catalog, "clone", "speech", "/v1/audio/speech", ["clone"],
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
-        # A model whose runner reads --offload (its precision names an offload option, as the catalog's GPU entries do).
-        manifest(catalog, "offloadable", "speech", "/v1/audio/speech", ["tts"],
-                 {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
-        offloadable = catalog / "offloadable.json"
-        content = json.loads(offloadable.read_text())
-        content["precisions"]["f32"]["server_config"] = {"options": {"offload": "auto"}}
-        offloadable.write_text(json.dumps(content))
+        # Runner configurations as the catalog has them, on a GPU: the out-of-memory hint names --offload auto for the
+        # first four, where it would add offload, and not for the others.
+        offload_runners = {
+            "qwen-f32": ("qwen-image-21", {"flash_attention": True}),
+            "klein": ("flux2-klein", {}),
+            "z-image": ("z-image", {}),
+            "ltx": ("edge-ltx", {"max_vram_gb": 23.3, "dit_offload": True}),
+            "qwen-q8": ("qwen-image-21", {"offload": "auto"}),
+            "qwen-turbo-f32": ("qwen-image-21", {"stream_denoise_blocks": True}),
+            "klein-f32": ("flux2-klein", {"stream_text": True}),
+            "minimax-rocm": ("minimax-h3-image", {}),
+            "ltx-metal": ("edge-ltx", {"max_vram_gb": 6.0, "dit_segment_mb": 600}),
+            "wan-metal": ("edge-wan", {"max_vram_gb": 0}),
+            "speech": ("multimodal", {}),
+        }
+        for model, (backend_name, options) in offload_runners.items():
+            manifest(catalog, model, "speech", "/v1/audio/speech", ["tts"],
+                     {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
+            path = catalog / (model + ".json")
+            content = json.loads(path.read_text())
+            content["precisions"]["f32"].update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"],
+                                                server_config={"backend": backend_name, "options": options})
+            path.write_text(json.dumps(content))
         manifest(catalog, "qwen3-asr", "transcription", "/v1/audio/transcriptions", ["transcribe"],
                  {"audio": {"main": True, "types": ["wav"]}}, {}, ["json"])
         asr = catalog / "qwen3-asr.json"
@@ -111,9 +127,9 @@ def test(executable, backend="cpu"):
         env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
                    MULTIMODAL_CATALOG_DIR=str(catalog))
 
-        def cli(mode, *args):
+        def cli(mode, *args, **extra):
             return subprocess.run([executable, "run", "-q", *args], cwd=root, text=True, capture_output=True,
-                                  env=dict(env, MM_TEST_RUNNER_MODE=mode), timeout=15, check=False)
+                                  env=dict(env, MM_TEST_RUNNER_MODE=mode, **extra), timeout=15, check=False)
 
         for mode, code, error, hint in [
             ("pack", 4, "kokoro could not load: " + PACK_ERROR, "catalog revision with multimodal pull kokoro"),
@@ -134,21 +150,27 @@ def test(executable, backend="cpu"):
             assert "check the request" not in result.stderr and "[0x1000]" not in result.stderr, result.stderr
             assert lines[-1].startswith("runner log: "), result.stderr
 
-        # --offload auto is named only for a model whose runner reads it, and only when the command did not set it.
-        memory = cli("memory", "offloadable", "hello", "--device", "cpu")
-        assert memory.returncode == 5 and memory.stderr.splitlines()[0].startswith("error: decode failed: out of memory"), memory
-        assert memory.stderr.splitlines()[1] == "hint: free memory, or choose a smaller precision, size or length, or add --offload auto", memory.stderr
-        given = cli("memory", "offloadable", "hello", "--device", "cpu", "--offload", "auto")
-        assert given.returncode == 5 and "--offload" not in given.stderr.splitlines()[1], given.stderr
-        plain = cli("memory", "kokoro", "hello", "--device", "cpu")
-        assert "--offload" not in plain.stderr.splitlines()[1], plain.stderr
-        load = cli("vram", "offloadable", "hello", "--device", "cpu")
-        assert load.returncode == 4 and load.stderr.splitlines()[:2] == [
-            "error: offloadable could not load: pipeline load failed: out of memory",
+        # --offload auto is named only where it would add offload, and only when the command did not set --offload.
+        def hints(model, *args, device="cuda:0"):
+            found = []
+            for mode, code, error in (("memory", 5, "error: decode failed: out of memory"),
+                                      ("vram", 4, f"error: {model} could not load: pipeline load failed: out of memory")):
+                result = cli(mode, model, "hello", "--device", device, *args, MULTIMODAL_TEST_BACKEND="cuda")
+                lines = result.stderr.splitlines()
+                assert result.returncode == code and lines[0].startswith(error), result
+                found.append(lines[1])
+            return found
+
+        offload_hints = [
+            "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
-        ], load.stderr
-        load_plain = cli("vram", "kokoro", "hello", "--device", "cpu")
-        assert load_plain.returncode == 4 and "--offload" not in load_plain.stderr.splitlines()[1], load_plain.stderr
+        ]
+        for model in ("qwen-f32", "klein", "z-image", "ltx"):
+            assert hints(model) == offload_hints, (model, hints(model))
+            for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
+                assert not any("--offload" in line for line in without), (model, without)
+        for model in list(offload_runners)[4:]:
+            assert not any("--offload" in line for line in hints(model)), (model, hints(model))
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [

@@ -79,9 +79,9 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
                                               const std::filesystem::path& files_dir, std::string_view display_id);
 // Puts --offload into a runner's model entry, and the placement that Wan needs on a small Radeon card.
 void set_offload(json& entry, const json& offload, const Device& device);
-// Whether the runner for this configuration reads --offload: its model entry has an offload option, or it is the
-// LTX and Wan runner, which reads it on every GPU.
-bool accepts_offload(const json& config, const Device& device);
+// Whether --offload auto would add offload to this configuration: its runner reads the option on this device and does
+// not offload already.
+bool offload_auto_applies(json config, const Device& device);
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id);
 std::string model_hint(const Catalog& catalog, std::string_view query);

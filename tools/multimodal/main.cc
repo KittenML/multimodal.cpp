@@ -723,11 +723,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
   const auto device_detail = label + " on " + device.label;
   // Starts this command's own model runner, unless one is kept from the recording before.
-  // --offload auto is worth naming in an out-of-memory hint only when this model's runner reads it and the command did
-  // not set it.
+  // --offload auto is worth naming in an out-of-memory hint only when the command did not set --offload and auto would
+  // add offload to this run.
   const auto offload_untried = [&] {
     return options.offload.empty() &&
-           accepts_offload(runner_config(*model, precision, device.backend, model_files), device);
+           offload_auto_applies(runner_config(*model, precision, device.backend, model_files), device);
   };
   RunOptions run;
   fs::path path;
@@ -970,10 +970,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       std::string message = ex.what();
       if (!invalid_input && runner_out_of_memory(runner.log_path)) {
         if (message.find("memory") == std::string::npos) message += ": out of memory";
-        const std::string offload_advice = offload_untried() ? ", or add --offload auto" : "";
-        hint = (model->params.contains("output_resolution") && inputs.contains("image")
-                    ? "use fewer pictures, or add --set output_resolution=768"
-                    : "free memory, or choose a smaller precision, size or length") + offload_advice;
+        const bool offload = offload_untried();
+        hint = model->params.contains("output_resolution") && inputs.contains("image")
+                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload auto"
+                           : "use fewer pictures, or add --set output_resolution=768"
+                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload auto"
+                           : "free memory, or choose a smaller precision, size or length";
       }
       // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
       diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);
