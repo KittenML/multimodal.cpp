@@ -315,6 +315,10 @@ int vck_load(const char* arch_json, const char* weights, int threads, vck_model*
         // that has spoken 24 sentences holds 2.6 GB with malloc and 1.3 GB with mmap. The tts08 allocator reads this on
         // its first use; a value already in the environment wins, and 0 turns it off.
         setenv("KITTEN_MMAP_ALLOC_MIN", "1048576", 0);
+        // With that variable set the allocator would also remap the pages of large blocks just before freeing them.
+        // Every executor's load then faults its buffers in again (0.4 s later ready with 12 executors) for about 0.1 GB
+        // less at peak, so that step is off here.
+        setenv("KITTEN_FREE_HINT", "0", 0);
 #endif
         InferenceMemoryMode mode = InferenceMemoryMode::Latency;
         if (const char* mm = std::getenv("VCK_MEMORY_MODE")) {
