@@ -1,7 +1,8 @@
 // out[M][N] = x[M][K] . W^T + bias (+ residual) on x86 with AVX2, for a W kept in the file's type: F16, BF16 or Q8_0.
 // The tile is the 6 x 16 one of the F32 weights' kernel (vc::cpu) with one more step, widening 16 values of W to F32 as
-// they are loaded; x stays F32. ggml's kernels for these types first round or quantize x, and add the bias and the
-// residual as further graph nodes, each of which the threads wait for.
+// they are loaded; x stays F32. In ggml's mul_mat, x is first rounded for BF16 weights and quantized for Q8_0 ones
+// (F16 ones read it as F32), and for all three types the bias and the residual are further graph nodes, each of which
+// the threads wait for.
 #pragma once
 
 #include <algorithm>
