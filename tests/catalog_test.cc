@@ -114,8 +114,8 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
-    for (const auto* model : catalog.all())  // a sound classifier and a speaker embedding have no words to keep clean
-      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" && model->id != "wespeaker-resnet34-lm") ==
+    for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
+      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},
@@ -466,12 +466,12 @@ int main(int argc, char** argv) {
       require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
-                !cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
-            "Kyutai should run on CPU only on Linux x86-64 and Windows");
+                cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
+            "Kyutai should run on CPU only on Linux and Windows");
     require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
                 cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
             "Mithi should keep the CPU on the desktop packages that build it");
-    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows, android-arm64 only") != std::string::npos,
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, linux-arm64, windows, android-arm64 only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
     // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
     // not carry it.
