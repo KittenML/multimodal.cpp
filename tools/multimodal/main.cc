@@ -558,7 +558,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     std::string format;
     try {
-      format = output_format(*model, precision, options.output, options.stream);
+      format = output_format(*model, precision, options.output, options.stream, wants_turns(params));
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }

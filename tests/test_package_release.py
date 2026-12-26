@@ -192,7 +192,7 @@ assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
-# Ternary KittenTTS 2 runs only on x86-64 Linux; a precision limited to other platforms, and a model that a platform's
+# Ternary KittenTTS 2 needs an x86-64 machine; a precision limited to other platforms, and a model that a platform's
 # recipe leaves out, are not offered there.
 for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
                   ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
