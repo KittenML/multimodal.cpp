@@ -1621,7 +1621,7 @@ void HttpSession::deliver_done(int status, json info) {
         auto completed = info;
         if (result.contains("seed") && completed.contains("effective")) completed["effective"]["seed"] = result["seed"];
         completed.update(result);
-        const auto event = "data: " + vc::dump_text(completed) + "\n\n";
+        const auto event = "data: " + vc::dump_media(completed) + "\n\n";
         bytes_ += event.size();
         // One write may take write_stall_s, so a slow reader gets a large result in pieces.
         for (size_t at = 0; at < event.size(); at += 1 << 20) enqueue(chunk(event.substr(at, 1 << 20)));
@@ -1638,7 +1638,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (!info.contains("data")) info["data"] = json::array({{{"b64_json", *image}}});
         info["created"] = std::time(nullptr);
       }
-      auto body = vc::dump_text(info);
+      auto body = vc::dump_media(info);
       bytes_ = body.size();
       log_done(200, "ok");
       return send_simple(http::status::ok, "application/json", std::move(body));
