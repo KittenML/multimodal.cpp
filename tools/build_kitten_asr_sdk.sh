@@ -67,7 +67,7 @@ git -C "$llama" apply --check "$engine/llama.cpp.patch"
 git -C "$llama" apply "$engine/llama.cpp.patch"
 # The architecture kernels reference types and activation packing added by the common patch.
 patches=("$engine/llama-audio-groups.patch" "$engine/llama-arm-packed.patch")
-# The independent BF16 diagnostic uses the same ARM baseline and is opt-in at runtime.
+# BF16 kernels for 64-bit Arm on the same ARM baseline: chosen from the CPU at run time on Linux, opt-in elsewhere.
 case "$backend" in
   cpu|android|metal|ios) patches+=("$engine/llama-arm-bf16.patch") ;;
 esac
@@ -80,6 +80,8 @@ for patch in "${patches[@]}"; do
   git -C "$llama" apply "$patch"
 done
 if [[ $backend == metal || $backend == ios ]]; then
+  # Compile the Metal kernels a graph uses, not all of them at a first start. Made for ggml 4b32604, hence -C1.
+  git -C "$llama" apply -C1 --directory=ggml "$root/ggml_metal_on_demand.patch"
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$llama" apply -C2 --directory=ggml "$root/ggml_metal_report_failure.patch"
   git -C "$llama" apply "$engine/llama-metal-report-failure.patch"

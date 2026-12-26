@@ -62,6 +62,7 @@ def write_manifests(catalog):
         if kind == "image":
             inputs["image"] = {"types": ["png"], "tasks": ["i2i"], "required_on": ["i2i"]}
             params["output_resolution"] = {"type": "int", "server": "output_resolution"}
+            params["pack"] = {"type": "enum", "values": ["on", "off"], "server": "pack_weights", "load": True}
         manifest = {
             "schema": "multimodal.model.v1",
             "id": model,
@@ -1060,6 +1061,16 @@ def h3_budget(router, expected):
     print("Only a --max-memory that the user gives is the budget of MiniMax-H3")
 
 
+def load_option(router):
+    for body, options in (({"pack_weights": "on"}, {"offload": "auto", "pack_weights": "on"}), ({}, {"offload": "auto"})):
+        expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", **body}))
+        assert runner_options(router, "flux") == options, runner_options(router, "flux")
+        expect_ok(router.request("/v1/models/unload", {"model": "flux"}))
+    expect_ok(router.request("/v1/generate", {"model": "flux", "prompt": "kite", "params": {"pack": "off"}}))
+    assert runner_options(router, "flux") == {"offload": "auto", "pack_weights": "off"}
+    print("A model is loaded as the request wants it that starts its runner")
+
+
 def share_device_budget(router):
     speech(router)
     assert told_shared(router, VOICE) == [True], "a runner may hold more than --max-memory"
@@ -2036,6 +2047,7 @@ def main():
         "image_form": (image_form, [], {}),
         "share_device": (share_device, [], {}),
         "share_device_budget": (share_device_budget, ["--max-memory", "5GB"], {}),
+        "load_option": (load_option, [], h3),
         "h3_budget": (lambda router: h3_budget(router, {"offload": "auto"}), [], h3),
         "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),
         "h3_budget_all": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}, "resident_denoising_layers": 50}),
@@ -2077,7 +2089,7 @@ def main():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
-    if case in ("upload_headers", "long_replies", "long_paths") and os.name == "posix":
+    if case in ("upload_headers", "long_replies", "long_paths") and sys.platform == "linux":  # macOS refuses this
         import resource
         resource.setrlimit(resource.RLIMIT_STACK, (2 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
     release = json.loads(Path(release_file).read_text())

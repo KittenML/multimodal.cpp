@@ -32,6 +32,27 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 Build a package with just the engine you need.
 
+One line builds and installs just what you need, on Linux and Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --only kokoro
+export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+`kokoro` can be any runner from the table below or any model name. The script builds from `main`; put a branch, tag or commit after the names to build that instead. It replaces what was installed before, and keeps its sources in `~/.cache/multimodal-build` so a rerun is quicker. Allow 10 GB of free disk, or 30 GB for a GPU.
+
+| Computer | Needs | Tried on |
+|---|---|---|
+| Linux CPU, x86-64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 and 13 |
+| Linux ARM64 | Ubuntu 24.04 or newer, or Debian 12 or newer | Ubuntu 24.04, Debian 12 |
+| Raspberry Pi | Raspberry Pi OS 12 or 13 | the OS 12 userland in a container, not a Pi |
+| NVIDIA (Linux x86-64) | The driver, a Turing (compute capability 7.5) or newer GPU, and Docker (needs glibc 2.38: Ubuntu 24.04, Debian 13 or newer) or CUDA toolkit 12.8 or a later 12.x | the toolkit, on an RTX A6000; Docker not tried on a GPU |
+| AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker (glibc 2.38 too) or the ROCm 7.2 toolkit | the toolkit, on an Instinct MI350X; Docker not tried on a GPU |
+| Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew | an M6 Mac |
+
+It lists the missing build tools, then installs them with `sudo apt-get` or `brew`. Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
+
 On Windows, one line in PowerShell builds and installs just what you need:
 
 ```powershell
@@ -39,7 +60,7 @@ $env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/mu
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`kitten2`, `qwen-tts` and `video` have none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, and the `winget` commands the script prints.
+`kokoro` can be any model name, or any runner from the table below, that has a Windows build (`qwen-tts` has none). It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, `--only video`, and the `winget` commands the script prints.
 
 To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
@@ -48,7 +69,7 @@ git clone https://github.com/KittenML/multimodal.cpp.git
 cd multimodal.cpp
 ```
 
-Then run the command for your hardware. `kokoro` can be any runner from the table below or any model name.
+Then run the command for your hardware.
 
 ```sh
 # Linux CPU (Ubuntu 24.04 or Debian 13)
@@ -63,6 +84,12 @@ docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cuda nvidia/cuda:12
 # AMD (Linux with Docker)
 docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=rocm rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 bash tools/release_gpu_container.sh local linux-x64 rocm dist --only kokoro
 
+# NVIDIA with the CUDA toolkit, without Docker
+bash tools/release_linux_deps.sh && PATH="/usr/local/cuda/bin:$PATH" bash tools/package_release.sh local linux-x64 cuda dist --only kokoro
+
+# AMD with ROCm 7.2.4 from AMD's apt repository, without Docker
+MULTIMODAL_BACKEND=rocm bash tools/release_linux_deps.sh && PATH="/opt/rocm/bin:$PATH" LD_LIBRARY_PATH=/opt/rocm/lib bash tools/package_release.sh local linux-x64 rocm dist --only kokoro
+
 # Mac, Apple silicon (after the Homebrew setup under "Metal")
 bash tools/package_release.sh local macos-arm64 metal dist --only kokoro
 
@@ -72,6 +99,10 @@ bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
 # iPhone (on a Mac with Xcode, after the Homebrew setup under "iPhone")
 bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 ```
+
+On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it (the one-line install adds no source).
+
+Without Docker, run `tools/release_linux_deps.sh` first, as above. The `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
 
 Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, a Linux x86-64 build finishes but the model does not load.
 
@@ -105,20 +136,20 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux x86-64, macOS and Android packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux x86-64 packages only) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
-| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 packages only); Qwen Image 2.1 Turbo (Linux x86-64 packages only) |
-| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux x86-64 and Android packages only) |
-| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64, and Windows CUDA |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image; FLUX.2 Klein and Z-Image Turbo (Linux x86-64 and Windows CPU packages only); Qwen Image 2.1 Turbo (Linux x86-64 and Windows CPU packages only) |
+| `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux, Windows and Android packages only) |
+| `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux x86-64 and Windows |
 | `kyutai` | Kyutai TTS 1.6B |
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
-| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux packages only, on the CPU) |
+| `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux, macOS and Windows packages on the CPU, and the iPhone framework with Metal) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
 Add `--only` to any desktop, Android or iPhone package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 
-`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows CUDA. Its archive name ends in `-kitten`.
+`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux x86-64 and Windows. Its archive name ends in `-kitten`.
 
 ## CUDA
 
@@ -154,6 +185,8 @@ export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PAT
 export ICU_ROOT="$(brew --prefix icu4c)" CMAKE_PREFIX_PATH="$(brew --prefix libomp)" MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
 bash tools/package_release.sh local macos-arm64 metal dist
 ```
+
+Homebrew libraries are built for the macOS they are installed on, so the package you build needs that macOS version or later. Released packages are built on macOS 15 and need macOS 15 or later.
 
 ## Windows
 

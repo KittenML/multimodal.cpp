@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Expression tags
 
-Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 CPU; the clone pack also on Linux ARM64.
+Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 and Windows CPUs; the clone pack also on Linux ARM64. On a Mac's CPU both packs accept it too.
 
 ```sh
 multimodal run chatterbox-turbo '[laugh] Hello there.' --voice default -o speech.wav
@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-The clone pack runs on Linux x86-64 and ARM64 CPUs. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
+The clone pack runs on Linux x86-64, Linux ARM64 and Windows CPUs, on an Apple silicon Mac's CPU, and on an iPhone with Metal at `q8_0` (the default there) and `q4_k`: add `--device iphone`. `f32`, `f16` and `bf16` ran out of memory on an iPhone 17 Pro, in a test app without Apple's increased memory limit (3,376 MiB), so they are not offered there. On an iPhone, streaming, expression tags and the watermark of the clone have not been checked. It uses the preset's Turbo weights plus a 528 MB GGUF with the voice, speech-token and speaker encoders. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`, at 8 to 192 kHz. The recording is the only reference input. It is brought to -27 LUFS first; send `"control":{"norm_loudness":false}` to skip that. Requests are limited to 9 MiB, so save a long reference as 16-bit at 48 kHz or lower.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -72,7 +72,7 @@ printf '{"model":"chatterbox-turbo-clone","input":"Hello there.","response_forma
 
 ### Streaming
 
-The Linux CPU clone returns watermarked PCM by sentence. Use the same reference WAV.
+The CPU clone returns watermarked PCM by sentence. Use the same reference WAV.
 
 ```sh
 multimodal run chatterbox-turbo-clone '[laugh] Hello there. How are you today?' --in ref_audio=reference.wav --stream -o clone.pcm
@@ -93,7 +93,7 @@ The same seed gives exactly the same audio only while no other request is spoken
 
 ### Watermark
 
-The preset adds a watermark to the generated audio. The Linux CPU clone adds one too.
+The preset adds a watermark to the generated audio. The CPU clone adds one too.
 
 ```sh
 multimodal run chatterbox-turbo 'Hello there.' -o watermarked.wav
@@ -108,7 +108,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On an x86-64 Linux CPU `q8_0` is faster than real time; the others take about 1.5 to 2.3 seconds per second of speech on a 6-core desktop processor. On a Mac's CPU only `q8_0` runs. The CPU clone offers `f32`, `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`. It defaults to `f32`, and on Linux ARM64 to `q8_0`, the highest precision that leaves a 4 GB machine room for the system.
+The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On an x86-64 Linux CPU `q8_0` is faster than real time; the others take about 1.5 to 2.3 seconds per second of speech on a 6-core desktop processor. On an Apple M6 Mac's CPU a second of speech takes 0.3 s with `q8_0`, 1.0 to 1.4 s with `f16`, `q4_k` and `f32`, and 4.7 s with `bf16`. The CPU clone offers `f32`, `bf16`, `f16`, `q8_0` and `q4_k`; its encoders stay `f32`. It defaults to `f32`, and on Linux ARM64 to `q8_0`, the highest precision that leaves a 4 GB machine room for the system. On the M6 Mac the clone takes 0.7 to 1.0 s per second of speech, and 3.0 s with `bf16`.
 
 The clone on an 8-core ARM64 server with an 11 s reference. The long text is 1,900 characters, about 110 s of speech.
 
@@ -121,5 +121,7 @@ The clone on an 8-core ARM64 server with an 11 s reference. The long text is 1,9
 | `q4_k` | 3.0 GB | 3.3 GB | 0.91 |
 
 `f32` and `bf16` are slower than real time there. Under a memory limit without swap, `f32` stops on the long text at 4 GiB. `f16` runs it at 4 GiB with 0.2 GiB to spare, and stops at 3.5 GiB or with a 60 s reference. `q8_0` runs it at 3.5 GiB; with a 60 s reference it needs more than that, so on a 4 GB board keep the reference short.
+
+On 8 cores of a Windows server (Xeon Platinum 8488C) with a 12 s reference, short sentences take 1.4 seconds of work per second of audio with `f32` and `bf16`, 1.3 with `f16` and 1.1 with `q8_0` and `q4_k`. The peak memory is 5.5 GB with `f32`, 3.8 GB with `bf16` and `f16`, 3.3 GB with `q8_0` and 3.0 GB with `q4_k`.
 
 [Build from source](../build.md#development-builds).

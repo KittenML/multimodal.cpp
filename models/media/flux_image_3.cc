@@ -1,6 +1,7 @@
 #include "flux_image_3.h"
 
 #include "cpu_gemm.h"
+#include "dit_ops.h"
 #include "fast_f16_sums.h"
 
 #include <ggml-backend.h>
@@ -474,6 +475,27 @@ void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output) {
     if (node->op != GGML_OP_MUL_MAT || node->src[0]->op != GGML_OP_NONE || node->src[0]->type != GGML_TYPE_BF16) continue;
     if (!ggml_prec_set_acc(node, GGML_PREC_BF16))
       throw std::runtime_error("GGML refused the BF16 matmul precision for a FLUX matmul");
+  }
+}
+
+bool flux_image_3_wants_dense_matmuls(ggml_backend* backend) {
+  const int capability = dit_compute_capability(backend);
+  return capability == 800 || capability == 900;
+}
+
+void flux_image_3_dense_matmuls(ggml_context* context, ggml_tensor* output, ggml_backend* backend) {
+  auto* graph = ggml_new_graph_custom(context, 16384, false);
+  ggml_build_forward_expand(graph, output);
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    auto* weight = node->src[0];
+    if (node->op != GGML_OP_MUL_MAT || !ggml_is_quantized(weight->type) || !ggml_is_contiguous(weight) ||
+        ggml_n_dims(weight) > 2 || node->src[1]->type != GGML_TYPE_F32)
+      continue;
+    auto* dense = dit_op(context, "ggml_internal_dit_dequant", GGML_TYPE_BF16, {weight->ne[0], weight->ne[1], 1}, {weight});
+    if (!ggml_backend_supports_op(backend, dense)) continue;
+    node->src[0] = dense;
+    ggml_prec_set_acc(node, GGML_PREC_BF16);
   }
 }
 

@@ -161,7 +161,8 @@ if [[ $gpu == cpu || $gpu == android ]]; then
     fi
 elif [[ $gpu == metal || $gpu == ios ]]; then
     patches+=(edge_wan_q6k_embedding.patch)
-    ggml_patches=(edge_wan_metal_ggml_graph_ops.patch)
+    # ggml_metal_on_demand_single: compile the Metal kernels a graph uses, not all of them at a first start.
+    ggml_patches=(edge_wan_metal_ggml_graph_ops.patch ggml_metal_on_demand_single.patch)
     if [[ $gpu == ios && ${MM_EDGE_WAN_IOS_ACCELERATE_CPU:-0} == 1 ]]; then
         # The single-request iPhone sample can use Accelerate for its CPU phases.
         patches+=(edge_wan_apple_cpu_conv.patch)
@@ -448,10 +449,16 @@ fi
 # Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
 cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
 patches+=(edge_wan_unipc.patch)
+# A transformer that fits the card only while nothing else is on it (Wan2.2 TI2V-5B on 12 GB) is uploaded once for the
+# sampling passes, not streamed in segments on every pass. ED_WAN_KEEP_DIT=0 streams it. Linux only: not built or measured on Windows.
+[[ $gpu != cuda || $windows == 1 ]] || patches+=(edge_wan_sampling_resident.patch)
 if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windows_files.h
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
     [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
 fi
+# LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Last: written against the rest.
+patches+=(edge_ltx_keyframe_two_pass.patch)
+[[ $gpu == cuda && " ${patches[*]} " == *" edge_ltx_fused_dit.patch "* ]] && patches+=(edge_ltx_fused_keyframes.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"
@@ -460,6 +467,12 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
     git -C "$source_dir/third_party/ggml" apply --check "$tools/$patch"
     git -C "$source_dir/third_party/ggml" apply "$tools/$patch"
 done
+# The distilled LTX-2.5 recipe (8 ancestral steps, then 3 at full size). The CUDA build applies it above, on top of its own
+# patches; here the same patch applies with less context. CUDA's two-pass patch is left out, so the fused denoiser refuses
+# these requests on ROCm and edge-dit.cpp's runs them.
+if [[ $gpu == cpu || $gpu == rocm ]]; then
+    git -C "$source_dir" apply -C1 "$tools/edge_ltx_distilled.patch"
+fi
 if [[ $gpu == metal || $gpu == ios ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"

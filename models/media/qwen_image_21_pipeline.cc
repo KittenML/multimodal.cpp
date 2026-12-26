@@ -27,10 +27,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -95,15 +97,16 @@ Buffer allocate(ggml_context* context, ggml_backend_t backend) {
 // float16_sums: products with an F16 weight and flash attention may add up products in F16 (fast_f16_sums.h).
 ggml_cgraph* build_graph(ggml_backend_t backend, ggml_context* context, ggml_tensor* output, bool float_inputs,
                          bool cast_weights = false, std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false,
-                         size_t nodes = 8192, bool float16_sums = false) {
+                         size_t nodes = 8192, bool float16_sums = false, bool extras_first = false) {
   const auto expand = [&] {
     auto* graph = ggml_new_graph_custom(context, nodes, false);
-    ggml_set_output(output);
-    ggml_build_forward_expand(graph, output);
-    for (auto* extra : extra_outputs) {
-      ggml_set_output(extra);
-      ggml_build_forward_expand(graph, extra);
-    }
+    const auto add = [&](ggml_tensor* node) {
+      ggml_set_output(node);
+      ggml_build_forward_expand(graph, node);
+    };
+    if (!extras_first) add(output);
+    for (auto* extra : extra_outputs) add(extra);
+    if (extras_first) add(output);
     return graph;
   };
   const bool rocm = std::string_view(ggml_backend_name(backend)).starts_with("ROCm");
@@ -534,10 +537,8 @@ class TextEncoder {
                             const std::function<void()>& check_cancel) const {
     const auto count = static_cast<int64_t>(tokens.ids.size());
     constexpr int width = kTextWidth;
-    const int limit = references.empty() ? 512 : 4096;
-    if (count <= 0 || count > limit || tokens.system_tokens >= tokens.ids.size() ||
-        tokens.reference_offsets.size() != references.size())
-      throw std::invalid_argument("Qwen Image prompt exceeds the token limit or has invalid reference offsets");
+    if (count <= 0 || tokens.system_tokens >= tokens.ids.size() || tokens.reference_offsets.size() != references.size())
+      throw std::invalid_argument("Qwen Image prompt has invalid reference offsets");
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
     const auto inputs = text_input(data.get(), count);
@@ -910,6 +911,7 @@ struct QwenImage21Pipeline::Model {
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
         bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention), text_layers(resident_text_layers) {
+    limits = qwen_image_21_limits(device);
     if ((cache_edit_prefix || transpose_attention_values) && device != "CPU")
       throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
     if ((bf16_denoise_gemm || flash_attention) && device == "CPU")
@@ -982,8 +984,11 @@ struct QwenImage21Pipeline::Model {
 
   QwenImageTokens tokenize(std::string_view prompt, std::span<const size_t> reference_slots = {}) const {
     auto tokens = tokenizer.text_to_image(prompt.empty() ? std::string_view{" "} : prompt, reference_slots);
-    if (tokens.ids.size() > (reference_slots.empty() ? 512 : 4096))
-      throw std::invalid_argument("Qwen Image prompt exceeds the token limit");
+    // The text encoder's attention mask grows with the square of the total, the references' place holders included.
+    const bool fits = limits.long_prompts
+                          ? tokens.ids.size() - std::accumulate(reference_slots.begin(), reference_slots.end(), size_t{0}) <= 4096
+                          : tokens.ids.size() <= (reference_slots.empty() ? 512 : 4096);
+    if (!fits) throw QwenImage21PromptTooLong();
     return tokens;
   }
 
@@ -1104,8 +1109,10 @@ struct QwenImage21Pipeline::Model {
       return step_rounded(ctx, ggml_add(ctx, latents, step_rounded(ctx, ggml_mul(ctx, velocity, delta))));
     };
     auto* next = advance(operations.get(), target, prediction);
+    // The captures copy each block's keys and values into the prefix cache. Ordered first, each copy runs right after its
+    // block, which frees them; behind the output, every block's keys and values would stay until the end (4 GiB at 1024x1024).
     auto* graph = build_graph(backend, operations.get(), next, float_denoise_inputs, cast_denoise_weights, captures,
-                              bf16_denoise_gemm);
+                              bf16_denoise_gemm, 8192, false, true);
     Context cached_operations(nullptr, &ggml_free);
     ggml_cgraph* cached = nullptr;  // the cached-prefix step
     ggml_tensor* cached_next = nullptr;
@@ -1161,11 +1168,7 @@ struct QwenImage21Pipeline::Model {
       stream->prefetch(transformer.block_sources(0));
     }
     // shortcut: the cached-prefix graph always runs on the plain CPU backend (cpu_blas is not used for it).
-    if (cached) {
-      if (!cached_workspace_) cached_workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
-      if (!cached_workspace_ || !ggml_gallocr_alloc_graph(cached_workspace_.get(), cached))
-        throw std::runtime_error("Qwen Image graph workspace allocation failed");
-    }
+    if (cached) workspace_for(cached_workspace_, cached);  // CPU only, so the slot keeps the memory
     upload_denoise_input(positive_input, positive);
     if (negative) upload_denoise_input(negative_input, *negative);
     const auto bf16 = [&](float value) { return bf16_arithmetic ? ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)) : value; };
@@ -1514,6 +1517,7 @@ struct QwenImage21Pipeline::Model {
   bool transpose_attention_values;
   bool bf16_denoise_gemm;
   bool flash_attention;
+  QwenImage21Limits limits = kQwenImage21BaseLimits;
   std::array<float, 64> latent_mean{}, latent_std{};
   std::mutex mutex;
   // One per graph kind, so each stays at its own size after the first request (sharing one regrew it).
@@ -1573,11 +1577,23 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
                                                 std::span<const float> sigmas, const QwenImage21Prompt& prepared,
                                                 const std::function<void(int)>& step_done) const {
-  if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
+  const auto& limits = model_->limits;
+  if (prompt.empty() || width < 32 || height < 32 || width > limits.side || height > limits.side ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
   std::lock_guard lock(model_->mutex);
   model_->place_text(!references.empty());
+  // Only the decode gives the phase memory back to the spare blocks. A request that fails before it must give it back
+  // too, or the next request finds no room for those blocks.
+  const struct ReleaseOnFailure {
+    Model& model;
+    const int exceptions = std::uncaught_exceptions();
+    ~ReleaseOnFailure() {
+      if (std::uncaught_exceptions() == exceptions) return;
+      model.held_vae.reset();
+      if (model.memory) model.memory->release();
+    }
+  } release_on_failure{*model_};
   const auto cpu = model_->accelerator ? nullptr : model_->text_backend.get();
   CpuGraphCancellation cancel_graph(cpu, check_cancel);
   const int grid_width = width / 16, grid_height = height / 16;
@@ -1607,7 +1623,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     image_tokens += slots * 4;
   }
   shapes.push_back({grid_height, grid_width});
-  if (image_tokens > kQwenImage21MaxLatentTokens)
+  if (image_tokens > limits.latent_tokens)
     throw std::invalid_argument("Qwen Image edit exceeds the combined latent token limit");
   const auto prompt_tokens = model_->tokenize(prompt, reference_slots);
   std::optional<QwenImageTokens> negative_tokens;

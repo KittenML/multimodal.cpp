@@ -116,6 +116,51 @@ inline std::string dump_text(const nlohmann::json& j) {
   return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
+// The same bytes as dump_text for the reply of a picture or a clip, with its base64 ("image_b64", "video_b64" and the
+// "b64_json" of "data") copied as it stands. nlohmann::json writes a string a byte at a time and checks each one for
+// UTF-8 and escapes, which base64 never needs: that was tens of milliseconds for the megabytes of one picture.
+inline std::string dump_media(const nlohmann::json& reply) {
+  const auto encoded = [](const std::string& name, const nlohmann::json& value) {
+    return value.is_string() && (name == "image_b64" || name == "video_b64" || name == "b64_json");
+  };
+  std::string out;
+  const auto write = [&](const nlohmann::json& object, const auto& self) -> void {
+    out += '{';
+    for (const auto& [name, value] : object.items()) {
+      if (out.back() != '{') out += ',';
+      (out += dump_text(name)) += ':';
+      if (encoded(name, value)) {
+        ((out += '"') += value.template get_ref<const std::string&>()) += '"';
+      } else if (name == "data" && value.is_array()) {
+        out += '[';
+        for (const auto& item : value) {
+          if (out.back() != '[') out += ',';
+          if (item.is_object()) self(item, self);
+          else out += dump_text(item);
+        }
+        out += ']';
+      } else {
+        out += dump_text(value);
+      }
+    }
+    out += '}';
+  };
+  if (!reply.is_object()) return dump_text(reply);
+  // Room for the base64 from the start: a string that grows would copy the megabytes again.
+  size_t size = 4096;
+  const auto count = [&](const nlohmann::json& object) {
+    if (object.is_object())
+      for (const auto& [name, value] : object.items())
+        if (encoded(name, value)) size += value.get_ref<const std::string&>().size();
+  };
+  count(reply);
+  if (const auto data = reply.find("data"); data != reply.end() && data->is_array())
+    for (const auto& item : *data) count(item);
+  out.reserve(size);
+  write(reply, write);
+  return out;
+}
+
 // One JSON object per line on stderr. Never pass request text or audio here.
 inline void log_json(nlohmann::json j) {
   static std::mutex mu;
