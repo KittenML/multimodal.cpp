@@ -142,7 +142,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Word timestamps
 
-Request start and end times for each word in verbose JSON. They come from the same copy of the model as the text, which is aligned to the words after each part. Word timestamps do not use VAD, and `vad=true` with them is refused. Android and iOS need the load option `"word_timestamps": true`. Word timestamps remain unverified on ROCm.
+Request start and end times for each word in verbose JSON. They come from the same copy of the model as the text: after each part, the words are aligned to the audio. Word timestamps do not use VAD, and `vad=true` with them is refused. Android and iOS need the load option `"word_timestamps": true`. Word timestamps remain unverified on ROCm.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --set timestamps=word -o words.verbose_json
