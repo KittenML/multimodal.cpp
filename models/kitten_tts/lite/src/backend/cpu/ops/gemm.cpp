@@ -301,18 +301,23 @@ static inline __m256i dpbssd_avx2(__m256i acc, __m256i a, __m256i b) {
 #endif // __AVX2__ && !__AVX512BW__
 
 #ifdef __AVX512BW__
-// ── Signed×signed int8 dot-product accumulate (512-bit, AVX-512BW) ──────────
-// Emulates signed×signed vpdpbssd using abs/sign trick + maddubs.
-// a is treated as signed int8 broadcast; b is signed int8 weights.
-// Correctness: abs(a_i)=128 when a_i=-128, which is safe as uint8 in maddubs.
+// ── Signed×signed int8 dot-product accumulate (512-bit, no vpdpbssd) ─────────
+// Each int32 lane of acc gets a0*b0 + a1*b1 + a2*b2 + a3*b3. The even and the odd bytes of a and b are sign-extended
+// to int16 in place and multiplied as int16 pairs, so every (a, b) byte pair is exact. maddubs on |a| and sign(a)*b
+// is not: -(-128) does not fit in int8, and two products of 128*128 do not fit in its int16 sum.
+// VNNI_ADD: on a VNNI build, accumulate with vpdpwssd. Only the noinline 4x3 kernel asks for it. In the one-row
+// tail it is slower (each step waits for the one before), and inlined into the large gemm functions it changed the
+// code GCC 13 made for their VNNI paths, which got about 10% slower.
+template <bool VNNI_ADD = false>
 static inline __m512i dpbssd_avx512bw(__m512i acc, __m512i a, __m512i b) {
-    const __m512i zero = _mm512_setzero_si512();
-    __m512i a_abs = _mm512_abs_epi8(a);
-    // Negate b where a < 0 (zeros in a are handled by abs giving 0, so a_zero not needed)
-    __mmask64 neg = _mm512_cmplt_epi8_mask(a, zero);
-    __m512i b_sgn = _mm512_mask_blend_epi8(neg, b, _mm512_sub_epi8(zero, b));
-    __m512i p16   = _mm512_maddubs_epi16(a_abs, b_sgn);   // uint8 × int8 → int16
-    return _mm512_add_epi32(acc, _mm512_madd_epi16(p16, _mm512_set1_epi16(1)));
+    const __m512i even = _mm512_set1_epi16(1);  // maddubs(even, x) = 1*x[2i] + 0*x[2i+1]: the even bytes as int16
+    const __m512i a0 = _mm512_maddubs_epi16(even, a), a1 = _mm512_srai_epi16(a, 8);  // shift: the odd bytes
+    const __m512i b0 = _mm512_maddubs_epi16(even, b), b1 = _mm512_srai_epi16(b, 8);
+#ifdef __AVX512VNNI__
+    if constexpr (VNNI_ADD) return _mm512_dpwssd_epi32(_mm512_dpwssd_epi32(acc, a0, b0), a1, b1);
+#endif
+    acc = _mm512_add_epi32(acc, _mm512_madd_epi16(a0, b0));
+    return _mm512_add_epi32(acc, _mm512_madd_epi16(a1, b1));
 }
 #endif  // __AVX512BW__
 
@@ -320,10 +325,10 @@ static inline __m512i dpbssd_avx512bw(__m512i acc, __m512i a, __m512i b) {
 // By isolating the K-loop in its own function, GCC allocates registers fresh:
 //   12 acc + 3 B loads + 1 A broadcast = 16 zmm → no spilling.
 // The caller handles VNNI correction, bias, and requantization after the call.
-// Two specializations: VNNI (dpbusd, s8→u8 via XOR 0x80808080) and BW (dpbssd).
+// Two specializations: VNNI (dpbusd, s8→u8 via XOR 0x80808080) and BW (signed×signed).
 #ifdef __AVX512BW__
 
-// Non-VNNI specialization: pure signed×signed (dpbssd emulation via abs/sign).
+// Non-VNNI specialization: pure signed×signed (dpbssd_avx512bw above).
 __attribute__((noinline))
 static void gemm_4x3_kloop_bw(
     const int8_t* const* ar,   // ar[0..3]: 4 input row pointers
@@ -342,10 +347,10 @@ static void gemm_4x3_kloop_bw(
     int32_t _i0,_i1,_i2,_i3; \
     memcpy(&_i0,ar[0]+(kb)*4,4); memcpy(&_i1,ar[1]+(kb)*4,4); \
     memcpy(&_i2,ar[2]+(kb)*4,4); memcpy(&_i3,ar[3]+(kb)*4,4); \
-    { __m512i _a=_mm512_set1_epi32(_i0); acc0a=dpbssd_avx512bw(acc0a,_a,_b0); acc0b=dpbssd_avx512bw(acc0b,_a,_b1); acc0c=dpbssd_avx512bw(acc0c,_a,_b2); } \
-    { __m512i _a=_mm512_set1_epi32(_i1); acc1a=dpbssd_avx512bw(acc1a,_a,_b0); acc1b=dpbssd_avx512bw(acc1b,_a,_b1); acc1c=dpbssd_avx512bw(acc1c,_a,_b2); } \
-    { __m512i _a=_mm512_set1_epi32(_i2); acc2a=dpbssd_avx512bw(acc2a,_a,_b0); acc2b=dpbssd_avx512bw(acc2b,_a,_b1); acc2c=dpbssd_avx512bw(acc2c,_a,_b2); } \
-    { __m512i _a=_mm512_set1_epi32(_i3); acc3a=dpbssd_avx512bw(acc3a,_a,_b0); acc3b=dpbssd_avx512bw(acc3b,_a,_b1); acc3c=dpbssd_avx512bw(acc3c,_a,_b2); } \
+    { __m512i _a=_mm512_set1_epi32(_i0); acc0a=dpbssd_avx512bw<true>(acc0a,_a,_b0); acc0b=dpbssd_avx512bw<true>(acc0b,_a,_b1); acc0c=dpbssd_avx512bw<true>(acc0c,_a,_b2); } \
+    { __m512i _a=_mm512_set1_epi32(_i1); acc1a=dpbssd_avx512bw<true>(acc1a,_a,_b0); acc1b=dpbssd_avx512bw<true>(acc1b,_a,_b1); acc1c=dpbssd_avx512bw<true>(acc1c,_a,_b2); } \
+    { __m512i _a=_mm512_set1_epi32(_i2); acc2a=dpbssd_avx512bw<true>(acc2a,_a,_b0); acc2b=dpbssd_avx512bw<true>(acc2b,_a,_b1); acc2c=dpbssd_avx512bw<true>(acc2c,_a,_b2); } \
+    { __m512i _a=_mm512_set1_epi32(_i3); acc3a=dpbssd_avx512bw<true>(acc3a,_a,_b0); acc3b=dpbssd_avx512bw<true>(acc3b,_a,_b1); acc3c=dpbssd_avx512bw<true>(acc3c,_a,_b2); } \
 } while(0)
     int kb = 0;
     for (; kb+3 < k_full; kb+=4) { K3BW(kb); K3BW(kb+1); K3BW(kb+2); K3BW(kb+3); }

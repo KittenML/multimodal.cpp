@@ -77,13 +77,16 @@ class WeightRing {
   // Uploads every group in order. On the calling thread, before(i) runs ahead of the group's first copy and after(i) once its
   // last copy is queued; the source bytes of group i are no longer needed then. Work in copied() and read() does not hold up
   // the bus, work in after() does.
+  // convert(to, source, bytes): for targets that hold another form of the source. It gets all pieces, whatever ring
+  // they pass through; `source` + n then stands for byte n of the target.
   // `lead`: how many times the large ring's seconds the small one may take in the trial below and still be used. It starts
   // slowly, at two thirds of its speed, so in a long run a small lead of the large ring says little.
   template <class Before, class After>
   void run(std::span<const std::vector<Copy>> groups, const Before& before, const After& after, const Copied& copied = {},
-           const Read& read = {}, double lead = 1) {
+           const Read& read = {}, double lead = 1, const Read& convert = {}) {
     open();
     const auto fill = [&](bool small, uint8_t* to, const uint8_t* source, size_t bytes) {
+      if (convert) return convert(to, source, bytes);
       if (small && read) return read(to, source, bytes);
       if (small) std::memcpy(to, source, bytes);
       else copy_past_caches(to, source, bytes);

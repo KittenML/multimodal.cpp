@@ -17,6 +17,8 @@ typedef struct {
     int whole;                   // 1: return 2 if not every block fits, instead of reading some again in every step
     size_t other_phase;          // bytes that the clip has on the card in another phase anyway: BF16 blocks that do not
                                  // all fit may use as much
+    const float* positions;      // [tokens][time, height, width][start, end] in seconds and pixels, for a clip with
+                                 // appended keyframe latents; null for the plain grid
 } ltx25_request;
 // All return 0 on success, 1 on error (see ltx25_dit_message), 2 when this request is not supported or does not fit:
 // use another engine. 3 is like 2, WSL2 only: a program that computes holds the memory, so do not load all weights.
