@@ -1205,21 +1205,26 @@ def long_replies(router):
     # The router's own downloads: neither reply ends it, and the next pull works.
     pull, mirror, whisper = "/v1/models/pull", router.mirror, "whisper:q8_0"
     mirror.flow.set()
+
+    def download():
+        (router.files / Mirror.asset).unlink(missing_ok=True)  # a file that is there is not asked for
+        asked = len(mirror.ranges)
+        assert router.send("POST", pull, {"model": whisper})[0] == 202
+        deadline = time.monotonic() + 5
+        while len(mirror.ranges) == asked and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(mirror.ranges) > asked, "the download did not ask the host"
+
     with events(router) as wait:
         for mirror.status, mirror.reason, mirror.location in ((200, "a" * 64000, None), (302, None, f"https://{'a' * 8000}/x")):
-            asked = len(mirror.ranges)
-            assert router.send("POST", pull, {"model": whisper})[0] == 202
-            deadline = time.monotonic() + 5
-            while len(mirror.ranges) == asked and time.monotonic() < deadline:
-                time.sleep(0.02)
+            download()
             time.sleep(0.5)
             assert router.process.poll() is None, "a reply ended the router"
             # Without OpenSSL, curl downloads: it takes the first reply and gives up on the second.
             if router.send("POST", pull + "/cancel", {"model": whisper})[0] == 202:
                 wait(whisper, "cancelled")
         mirror.status, mirror.reason, mirror.location = 200, None, None
-        (router.files / Mirror.asset).unlink(missing_ok=True)
-        router.send("POST", pull, {"model": whisper})
+        download()
         wait(whisper, "done")
     print("A long status line or host name in another program's reply is an ordinary failure")
 
@@ -1238,6 +1243,11 @@ def endless_headers(router):
         with other_host(reply()) as port:
             assert "no multimodal server answers" in router_cli(router, "ps", code=1, port=port)
         return count[0] * len(piece)
+
+    interim, body = b"HTTP/1.1 100 Continue\r\n\r\n", b'Content-Length: 11\r\n\r\n{"data":[]}'
+    with other_host([interim * 8 + b"HTTP/1.1 200 OK\r\n" + body]) as port:
+        assert router_cli(router, "ps", port=port) == "No models loaded.\n"
+    assert sent(piece=interim * 2048) < 24 << 20
 
     ok, chunked = b"HTTP/1.1 200 OK\r\n", b"Transfer-Encoding: chunked\r\n\r\n"
     lines = b"X-A: 1\r\n" * 8192
@@ -1259,6 +1269,19 @@ def endless_headers(router):
             response = http.client.HTTPResponse(conn)
             response.begin()
             assert response.status == status, (status, response.status, response.read()[:300])
+    # A body that ends just where the size limit does: the router answers once and closes the connection.
+    with socket.create_connection(("127.0.0.1", router.port), timeout=8) as conn:
+        head = b"POST /v1/models/unload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" + chunked
+        size = (256 << 10) + (25 << 20) - len(head) - len(b"1900000\r\n\r\n0\r\n")
+        conn.sendall(head + b"%x\r\n" % size + (b'{"model":"%s"' % VOICE.encode()).ljust(size - 1) + b"}\r\n0\r\n")
+        answers = b""
+        try:
+            conn.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            while piece := conn.recv(65536):
+                answers += piece
+        except ConnectionError:
+            pass  # closed before it was read
+        assert answers.count(b"HTTP/1.1 ") < 2, answers[:300]
     assert router.healthy(router.port)
     print("Header lines without end are refused early, and long but ordinary ones are read")
 
@@ -1428,6 +1451,33 @@ def long_paths(router):
     print("A path with a very long name is an unknown one")
 
 
+def deep_json(router):
+    # The JSON library copies and writes a value with one call a level. 64 levels are read, as in the engines.
+    def deep(levels, **fields):
+        """These fields and "x", which holds arrays, as JSON of so many levels."""
+        return json.dumps(fields)[:-1].encode() + b', "x": ' + b"[" * (levels - 1) + b"]" * (levels - 1) + b"}"
+
+    brackets = r'a "quote\\" and ' + "[{" * 100  # in text they are no levels
+    assert expect_ok(router.request(SPEECH, deep(64, model=VOICE, input=brackets)))["request"]["input"] == brackets
+    for levels in (65, 200000):
+        for path, fields in ((SPEECH, {"model": VOICE, "input": "hello"}), (IMAGES, {"model": "flux", "prompt": "kite"}),
+                             ("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}),
+                             ("/v1/models/unload", {"model": VOICE})):
+            assert "JSON" in expect_error(router.request(path, deep(levels, **fields)), 400)["message"], (path, levels)
+    # A form field that is no JSON is text, and the model refuses it.
+    field = lambda name, value: b'--b\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (name, value)
+    for levels, kind in ((64, list), (65, str)):
+        form = field(b"model", b"flux") + field(b"prompt", b"kite") + field(b"boxes", b"[" * levels + b"]" * levels)
+        sent = expect_ok(router.request(EDITS, form + b"--b--\r\n", "multipart/form-data; boundary=b"))["request"]["boxes"]
+        assert isinstance(sent, kind), (levels, sent)
+    for levels, kind in ((64, "speech.create"), (65, "error")):
+        with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+            ws_frame(stream)
+            ws_send(conn, 1, deep(levels, type="speech.create", input="hi", model=VOICE))
+            assert json.loads(ws_frame(stream)[1])["type"] == kind, levels
+    print("JSON of more than 64 levels is refused like invalid JSON")
+
+
 def client_gone(router):
     speech(router)
     conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
@@ -1469,11 +1519,10 @@ def ws_frame(stream):
 
 
 def ws_send(conn, opcode, payload):
-    mask = b"test"
+    mask, size = b"test", len(payload)
     masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
-    size = len(payload)
-    length = bytes([0x80 | size]) if size < 126 else bytes([0x80 | 126]) + size.to_bytes(2, "big")
-    conn.sendall(bytes([0x80 | opcode]) + length + mask + masked)
+    head = bytes([0x80 | opcode, 0x80 | size]) if size < 126 else struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, size)
+    conn.sendall(head + mask + masked)
 
 
 @contextmanager
@@ -1902,6 +1951,18 @@ def devices(router):
                                                  "inputs": {"audio": "UklGRg=="}}), 400)
     status, payload = router.send("DELETE", "/v1/models/" + key)
     assert status == 409 and payload["error"]["code"] == "model_loaded", (status, payload)
+    # A request that names a device unloads only the copy there.
+    one = router.request("/v1/models/unload", {"model": key, "device": "cuda:1"})
+    assert expect_ok(one) == {"unloaded": [key], "busy": []}, one
+    places = lambda: sorted(m["device"] for m in expect_ok(router.request("/v1/models/loaded"))["data"] if m["id"] == key)
+    assert places() == ["cpu", "cuda:0"], places()
+    # A device is named as in a request that runs the model: "cuda" is the first card, and no other word passes.
+    for unknown in ("cuda:7", "rocm:0", "gpu", 1):
+        refused = expect_error(router.request("/v1/models/unload", {"model": key, "device": unknown}), 400)
+        assert refused["code"] == "invalid_request", (unknown, refused)
+    assert places() == ["cpu", "cuda:0"], places()
+    assert expect_ok(router.request("/v1/models/unload", {"model": key, "device": "cuda"})) == {"unloaded": [key], "busy": []}
+    assert places() == ["cpu"], places()
     assert expect_ok(router.request("/v1/models/unload", {"model": VOICE})) == {"unloaded": [key], "busy": []}
     assert [m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["whisper:q8_0"]
     assert router.send("DELETE", "/v1/models/" + key)[0] == 200
@@ -2138,6 +2199,7 @@ def main():
         "long_replies": (long_replies, [], {"missing": {"whisper"}, "mirror": True}),
         "endless_headers": (endless_headers, [], {}),
         "long_paths": (long_paths, [], {}),
+        "deep_json": (deep_json, [], {}),
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
         "upload_headers": (upload_headers, [], {}),

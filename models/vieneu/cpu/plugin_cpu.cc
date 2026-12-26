@@ -17,6 +17,7 @@
 // warmup false (true synthesizes a short phrase before the model is ready),
 // sea_g2p_bin "<pack>/sea_g2p.bin" and perth "<pack>/perth.vcpk" (paths to a shared copy outside the pack; the
 // manifest check hashes the named copy).
+// acoustic_pack "<cuda pack>/vieneu-cuda.gguf": run the acoustic decoder in BF16 with its weights (the bf16 precision).
 #if defined(_WIN32)
 #include "vc/windows_process.h"
 #else
@@ -574,6 +575,9 @@ class VieneuCpu final : public vc::ModelInstance {
     const std::vector<int> lm = parse_cpus(opt_.lm_cpus);
     lm_ = vcvn_create(vcpk_file(dir, "vieneu-cpu").c_str(), lm.data(), int(lm.size()), opt_.max_rows, opt_.max_pos);
     if (!lm_) return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("LM: ") + vcvn_last_error(), "pack");
+    const std::string acoustic = o.string_or("acoustic_pack", "");  // BF16 precision: the CUDA pack
+    if (!acoustic.empty() && vcvn_load_acoustic(lm_, acoustic.c_str()) != 0)
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("acoustic_pack: ") + vcvn_last_error(), "acoustic_pack");
     if (opt_.solo_codec_threads > 1) solo_ = std::make_unique<PoolPar>(opt_.solo_codec_threads, worker_cpus_);
     host_bytes_ = lmpack_.bytes() + codec_->weight_bytes();
     // Off by default: synthesizing at load costs seconds, and the first request is as fast without it.

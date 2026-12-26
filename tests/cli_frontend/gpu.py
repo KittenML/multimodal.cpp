@@ -50,7 +50,7 @@ def main(binary, catalog, hip, backend="cpu"):
         root = Path(temp)
         command(root / "nvidia-smi", """case "$1" in
     --query-gpu=compute_cap) printf '7.5\\n8.9\\n' ;;
-    --query-gpu=memory.free) printf '15258\\n24576\\n' ;;
+    --query-gpu=memory.free,memory.total) printf '15258, 16380\\n24576, 24576\\n' ;;
     *) exit 1 ;;
 esac
 """)
@@ -134,8 +134,19 @@ esac
                 "try vieneu:int8 --device cpu",
             )
             # A model for NVIDIA cards only names the card it needs, also where the device falls back to the CPU.
+            # No published model is NVIDIA only on every platform, so the copy lists CUDA alone.
+            nvidia = root / "nvidia-catalog"
+            nvidia.mkdir()
+            video = json.loads((catalog / "ltx-2.5-distilled.json").read_text())
+            for precision in video["precisions"].values():
+                precision["backends"] = precision["default_on"] = ["cuda"]
+                precision.pop("cpu_platforms", None)
+                precision.pop("backend_platforms", None)
+            (nvidia / "ltx-2.5-distilled.json").write_text(json.dumps(video))
+            env["MULTIMODAL_CATALOG_DIR"] = str(nvidia)
             for args in (["pull", "ltx-2.5-distilled"], ["run", "ltx-2.5-distilled", "a kite", "--device", "rocm:1"]):
                 check(args, 2, "ltx-2.5-distilled needs an NVIDIA GPU", "see: multimodal show ltx-2.5-distilled")
+            env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
         if backend in ("cuda", "rocm"):
             device = backend + ":1"
             check(["run", "vieneu", "--device", device], 1, "vieneu-v3-turbo needs text to speak")
