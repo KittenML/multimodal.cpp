@@ -54,8 +54,9 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 ```
 
 Options (`options` above): `threads` = OpenMP budget (default: CPUs in the process affinity mask), `instances` =
-concurrent executors (default = threads; they share one weight copy), `adaptive` (default true: a request takes
-max(1, threads / active requests) threads when each segment starts), `g2p_instances` (default 2), `g2p_langs`
+concurrent executors (default = threads; they share one weight copy and each keeps its own working memory; all but the
+first load after the model is ready, and the one that finished last takes the next request), `adaptive` (default true: a
+request takes max(1, threads / active requests) threads when each segment starts), `g2p_instances` (default 2), `g2p_langs`
 ("a" = en-us; "a,b" adds en-gb voices), `warmup` (0: test sentences each executor speaks before the model is ready), `verify_sha256` (true), `default_voice`, `max_input_chars`.
 
 Formats: the plugin emits PCM s16le (or f32 / wav); the server encodes mp3/opus/aac/flac. Cancel (client disconnect)

@@ -109,17 +109,23 @@ class KokoroCpu final : public vc::ModelInstance {
     ex_.resize(size_t(std::max(1, instances)));
     // Without adaptive threading each executor keeps this share; with it, run_job picks a count per segment.
     const int threads = adaptive ? budget_ : std::max(1, budget_ / int(ex_.size()));
-    for (size_t i = 0; i < ex_.size(); ++i) {
-      const int rc = i == 0 ? vck_load(arch.c_str(), weights.c_str(), threads, &ex_[i].m)
-                            : vck_load_shared(arch.c_str(), weights.c_str(), threads, ex_[0].m, &ex_[i].m,
-                                              &ex_[i].shared_bytes);
-      if (rc != 0) return Status::Error(MM_ERR_INTERNAL, std::string("kokoro cpu: load failed: ") + vck_last_error(), "pack");
-      shared_bytes_ += ex_[i].shared_bytes;
-    }
+    arch_ = arch;
+    weights_ = weights;
+    load_threads_ = threads;
+    // Executor 0 loads before the model is ready. The others load behind it, on one thread of their own, because each
+    // load derives and packs every weight again before it takes executor 0's copy. A warm-up speaks on every executor,
+    // so it needs them all first.
+    for (size_t i = 0; i < (warmup > 0 ? ex_.size() : size_t(1)); ++i)
+      if (!load_executor(i))
+        return Status::Error(MM_ERR_INTERNAL, std::string("kokoro cpu: load failed: ") + vck_last_error(), "pack");
     load_s_ = double(now_ns() - t0) / 1e9;
     Status ws = warm(warmup);
     if (!ws.ok()) return ws;
+    idle_.reserve(ex_.size());
+    for (size_t i = ex_.size(); i-- > 0;)
+      if (ex_[i].m) idle_.push_back(i);  // executor 0 on top
     for (size_t i = 0; i < ex_.size(); ++i) engine_threads_.emplace_back([this, i] { engine_loop(i); });
+    if (warmup <= 0 && ex_.size() > 1) loader_ = std::thread([this] { load_the_rest(); });
     for (int i = 0; i < g2p_->instances(); ++i) g2p_threads_.emplace_back([this] { g2p_loop(); });
     return Status::Ok();
   }
@@ -274,6 +280,7 @@ class KokoroCpu final : public vc::ModelInstance {
       if (t.joinable()) t.join();
     for (auto& t : engine_threads_)
       if (t.joinable()) t.join();
+    if (loader_.joinable()) loader_.join();
     {
       std::lock_guard<std::mutex> lk(mu_);
       g2p_.reset();  // closes the helpers' stdin: they exit
@@ -370,7 +377,7 @@ class KokoroCpu final : public vc::ModelInstance {
         }
       }
       if (drop) finish(job, MM_ERR_CANCELLED, "cancelled");
-      else eng_cv_.notify_one();
+      else eng_cv_.notify_all();  // only the executor on top of idle_ takes it
     }
   }
 
@@ -408,25 +415,59 @@ class KokoroCpu final : public vc::ModelInstance {
     return Status::Ok();
   }
 
+  // Executor i's model: its own weights for 0, a view of executor 0's for the rest.
+  bool load_executor(size_t i) {
+    vck_model* m = nullptr;
+    size_t shared = 0;
+    const int rc = i == 0 ? vck_load(arch_.c_str(), weights_.c_str(), load_threads_, &m)
+                          : vck_load_shared(arch_.c_str(), weights_.c_str(), load_threads_, ex_[0].m, &m, &shared);
+    if (rc != 0) return false;
+    std::lock_guard<std::mutex> lk(mu_);
+    ex_[i] = Executor{m, shared};
+    shared_bytes_ += shared;
+    return true;
+  }
+
+  // Loads executors 1.. while the model already serves, and puts each below the executors that have spoken.
+  // One thread for all of them: a load's temporary memory is large, and on the engine threads it would stay with each
+  // one's allocator arena and add to what that executor holds later.
+  void load_the_rest() {
+    for (size_t i = 1; i < ex_.size() && !stopping_; ++i) {
+      if (!load_executor(i)) {
+        std::fprintf(stderr, "kokoro cpu: executor %zu did not load, the others serve: %s\n", i, vck_last_error());
+        continue;
+      }
+      std::lock_guard<std::mutex> lk(mu_);
+      idle_.insert(idle_.begin(), i);
+      eng_cv_.notify_all();
+    }
+  }
+
   void engine_loop(size_t slot) {
-    vck_model* m = ex_[slot].m;
+    vck_model* m = nullptr;
     for (;;) {
       std::shared_ptr<Job> job;
       {
         std::unique_lock<std::mutex> lk(mu_);
-        eng_cv_.wait(lk, [&] { return stopping_ || !readyq_.empty(); });
+        // The executor that finished last takes the next request. An executor keeps working memory sized to the longest
+        // text it has spoken, so requests that arrive one at a time must reuse one and not go round all of them.
+        eng_cv_.wait(lk, [&] { return stopping_ || (!readyq_.empty() && !idle_.empty() && idle_.back() == slot); });
         if (stopping_) return;
+        idle_.pop_back();
+        m = ex_[slot].m;
         job = readyq_.front();
         readyq_.pop_front();
         job->running = true;
         ++active_;
         max_active_ = std::max(max_active_, active_);
         ++requests_;
+        if (!readyq_.empty() && !idle_.empty()) eng_cv_.notify_all();
       }
       run_job(m, *job, job);
       {
         std::lock_guard<std::mutex> lk(mu_);
         --active_;
+        idle_.push_back(slot);
       }
     }
   }
@@ -540,11 +581,15 @@ class KokoroCpu final : public vc::ModelInstance {
   std::condition_variable g2p_cv_, eng_cv_;
   std::map<uint64_t, std::shared_ptr<Job>> jobs_;
   std::deque<std::shared_ptr<Job>> g2pq_, readyq_;
+  std::vector<size_t> idle_;  // executors waiting for a request, the one that finished last at the back
+  std::string arch_, weights_;
+  int load_threads_ = 1;
   std::atomic<bool> stopping_{false};
   int active_ = 0, max_active_ = 0;
   uint64_t requests_ = 0, segments_ = 0;
   double busy_ns_ = 0, g2p_ns_ = 0;
   std::vector<std::thread> g2p_threads_, engine_threads_;
+  std::thread loader_;
 };
 
 std::vector<std::string> split_ws(const std::string& s) {
