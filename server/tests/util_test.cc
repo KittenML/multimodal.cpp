@@ -1089,6 +1089,24 @@ static void realtime_test() {
   CHECK(told("A dog") == "" && told("A dog ran") == "");     // what was sent cannot be taken back
 }
 
+// A picture or clip reply is written without walking its base64, and reads the same as before.
+static void media_reply_test() {
+  using json = nlohmann::json;
+  const std::string picture = vc::base64(std::string(100000, '\xfb') + "\x3e\x3f\x01");  // the base64 holds + and /
+  const json replies[] = {
+      {{"image_b64", picture}, {"format", "png"}, {"cache", json::array()}, {"created", 1},
+       {"data", json::array({{{"b64_json", picture}}})}, {"effective", {{"seed", 7}, {"prompt", "a \"quoted\"\nline"}}}},
+      {{"data", json::array({{{"b64_json", picture}, {"seed", 1}}, {{"b64_json", picture}, {"seed", 2}}})}},
+      {{"video_b64", picture}, {"text", "not UTF-8: \xff"}},
+      {{"image_b64", ""}, {"data", json::array()}, {"empty", json::object()}},
+      {{"data", json::array({1, "two\t", nullptr, json::array(), json::object()})}, {"image_b64", nullptr}},
+      {{"data", "not a list"}, {"b64_json", 3}},
+      json::object(),
+      "not an object",
+  };
+  for (const auto& reply : replies) CHECK(vc::dump_media(reply) == vc::dump_text(reply));
+}
+
 int main() {
   realtime_test();
   ltx_weights_test();
@@ -1097,6 +1115,7 @@ int main() {
   png_text_test();
 #endif
   model_text_json_test();
+  media_reply_test();
   client_json_test();
   joint_test();
   speech_timestamps_test();

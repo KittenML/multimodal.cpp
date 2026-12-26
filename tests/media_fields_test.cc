@@ -45,7 +45,7 @@ int main() {
     accepted("image", {{"model", "m"}, {"prompt", "a kite"}, {"image", {"AA==", "AA=="}}, {"size", "auto"}, {"steps", 4},
                        {"seed", -1}, {"guidance_scale", 2}, {"negative_prompt", "blur"}, {"output_resolution", 512},
                        {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"publisher_precision", true}, {"n", 1},
-                       {"response_format", "b64_json"}});
+                       {"mask", "AA=="}, {"strength", 0.6}, {"response_format", "b64_json"}});  // models that take neither refuse them
     accepted("video", {{"model", "m"}, {"prompt", "a kite"}, {"task", "flf2v"}, {"image", "AA=="}, {"end_image", "AA=="},
                        {"num_frames", 9}, {"fps", 24}, {"noise_seed", 7}, {"flow_shift", 3}, {"strength", 0.5}, {"audio", true}});
     // What OpenAI image clients send for the only output this server has, and fields that change nothing here.
@@ -57,7 +57,7 @@ int main() {
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");
-    refused("image", "mask", "AA==", "is not a field of an image request");
+    refused("video", "mask", "AA==", "is not a field of a video request");
     refused("image", "end_image", "AA==", "is not a field of an image request");
     refused("image", "output_format", "webp", "returned as png");
     refused("image", "output_compression", 50, "send 100");
@@ -66,7 +66,6 @@ int main() {
     refused("video", "seconds", "4", "is not a field of a video request");
     refused("video", "boxes", json::array(), "is not a field of a video request");
     refused("video", "output_resolution", 512, "is not a field of a video request");
-    refused("image", "strength", 0.5, "is not a field of an image request");
     refused("video", "quality", "high", "is not a field of a video request");
     refused("video", "stream", "yes", "expected true or false");
     refused("video", "publisher_precision", true, "is not a field of a video request");

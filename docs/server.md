@@ -178,7 +178,7 @@ Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients.
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files. JPEG EXIF orientation is applied. A request holds about 18 MiB of images, uploaded or as base64, and an image up to 64 megapixels; one with a side over 4096 pixels is scaled down to that first. `mask` is not supported. Some models accept `output_resolution`.
+Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files. JPEG EXIF orientation is applied. A request holds about 18 MiB of images, uploaded or as base64, and an image up to 64 megapixels; one with a side over 4096 pixels is scaled down to that first. Models with inpainting ([Z-Image](models/z-image.md#image-to-image-and-inpainting)) also take `mask` and `strength`; the others refuse a mask. Some models accept `output_resolution`.
 
 ### POST /v1/clips and /v1/videos
 

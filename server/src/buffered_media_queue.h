@@ -3,8 +3,15 @@
 #include "host.h"
 
 #include <atomic>
+#include <stdexcept>
 
 namespace vc {
+
+// Thrown by a request's run() when only running it shows that it cannot be taken: the answer is `error`, not a 500.
+struct MediaRejected : std::runtime_error {
+  explicit MediaRejected(Error why) : std::runtime_error(why.message), error(std::move(why)) {}
+  Error error;
+};
 
 class BufferedMediaQueue {
  public:
@@ -149,6 +156,9 @@ class BufferedMediaQueue {
       if (status == MM_OK) {
         try {
           result = job.run();
+        } catch (const MediaRejected& rejected) {
+          status = rejected.error.status;
+          result = rejected.error.to_json();
         } catch (const std::exception& error) {
           status = MM_ERR_INTERNAL;
           result = Error::make(status, 500, "media_generation_failed", error.what()).to_json();
