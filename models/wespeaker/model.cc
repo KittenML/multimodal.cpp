@@ -478,7 +478,7 @@ struct Model::Net {
     return out;
   }
 
-  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames) {
+  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames, int count) {
     const std::lock_guard lock(graph_mutex);
     constexpr size_t kNodes = 512;
     static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
@@ -487,7 +487,7 @@ struct Model::Net {
                                                                    ggml_free);
     ggml_context* c = context.get();
 
-    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, 1);
+    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, count);
     ggml_set_input(input);
     const auto apply = [&](const Layer& l, ggml_tensor* x) {
       const int pad = l.k / 2;
@@ -506,11 +506,11 @@ struct Model::Net {
       x = ggml_relu(c, ggml_add(c, apply(block.second, middle), residual));
     }
     const int64_t time = x->ne[0], values = x->ne[1] * x->ne[2];
-    ggml_tensor* rows = ggml_reshape_2d(c, x, time, values);  // channel major, as the publisher flattens
+    ggml_tensor* rows = ggml_reshape_3d(c, x, time, values, count);  // channel major, as the publisher flattens
     ggml_tensor* mean = ggml_mean(c, rows);
     ggml_tensor* spread = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, rows, mean)));
     spread = ggml_sqrt(c, ggml_scale_bias(c, spread, 1.0f / static_cast<float>(time - 1), 1e-7f));
-    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, 1);
+    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, count);
     ggml_tensor* out = ggml_add(c, ggml_mul_mat(c, head_w, statistics), head_b);
     ggml_set_output(out);
 
@@ -522,17 +522,20 @@ struct Model::Net {
       allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
       throw std::runtime_error("cannot allocate the WeSpeaker graph");
     }
-    std::vector<float> mels(static_cast<size_t>(frames) * kMels);
-    for (int m = 0; m < kMels; ++m) {
-      for (int t = 0; t < frames; ++t) {
-        mels[static_cast<size_t>(m) * frames + t] = feats[static_cast<size_t>(t) * kMels + m];
+    std::vector<float> mels(static_cast<size_t>(frames) * kMels * count);
+    for (int w = 0; w < count; ++w) {
+      const size_t first = static_cast<size_t>(w) * frames * kMels;
+      for (int m = 0; m < kMels; ++m) {
+        for (int t = 0; t < frames; ++t) {
+          mels[first + static_cast<size_t>(m) * frames + t] = feats[first + static_cast<size_t>(t) * kMels + m];
+        }
       }
     }
     ggml_backend_tensor_set(input, mels.data(), 0, ggml_nbytes(input));
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("WeSpeaker graph compute failed");
     }
-    std::vector<float> result(kEmbedding);
+    std::vector<float> result(static_cast<size_t>(kEmbedding) * count);
     ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
     return result;
   }
@@ -563,16 +566,22 @@ Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int thre
 
 Model::~Model() = default;
 
-std::vector<float> Model::features(const std::vector<float>& pcm) {
-  if (!net_->front) return fbank(pcm);
+std::vector<float> Model::features(const std::vector<float>& pcm, bool subtract_mean) {
+  if (!net_->front) return fbank(pcm, nullptr, subtract_mean);
   const vc::platform::ThreadPool::RequestScope scope(*net_->front);
-  return fbank(pcm, net_->front.get());
+  return fbank(pcm, net_->front.get(), subtract_mean);
 }
 
-std::vector<float> Model::embed(const std::vector<float>& feats) {
-  const int frames = static_cast<int>(feats.size() / kMels);
-  if (frames < kMinFrames || feats.size() % kMels) throw std::invalid_argument("WeSpeaker needs at least 9 frames");
-  return net_->backend ? net_->embed_ggml(feats, frames) : net_->embed_cpu(feats, frames);
+// Batched graphs were measured on CUDA alone: on ROCm, which has a front-end pool, recordings go one at a time.
+bool Model::batches() const { return net_->backend != nullptr && !net_->front; }
+
+std::vector<float> Model::embed(const std::vector<float>& feats, int count) {
+  if (count < 1 || (count > 1 && !net_->backend)) throw std::invalid_argument("WeSpeaker batches need a ggml backend");
+  const int frames = static_cast<int>(feats.size() / kMels / count);
+  if (frames < kMinFrames || feats.size() % (static_cast<size_t>(kMels) * count)) {
+    throw std::invalid_argument("WeSpeaker needs at least 9 frames");
+  }
+  return net_->backend ? net_->embed_ggml(feats, frames, count) : net_->embed_cpu(feats, frames);
 }
 
 }  // namespace mm_wespeaker

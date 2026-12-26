@@ -59,6 +59,24 @@ The model reads audio in chunks. `latency` sets how much audio each step waits f
 | `low` | 1.04 s | live audio |
 | `very_low` | 0.64 s | |
 | `ultra_low` | 0.32 s | |
+| `asr_la0` | 0.08 s | |
+| `asr_la3`, `asr_la6`, `asr_la13` | 0.32, 0.56, 1.12 s | |
+
+The first four are the publisher's recommended settings. `asr_la0` is the shortest wait the model supports; the publisher recommends 0.32 s or more. The `asr_la` settings, named as in audio.cpp, read one chunk of Nemotron ASR at a time with no look-ahead. A shorter wait means more steps, and so more computing for each second of audio: with `asr_la0`, 100 s of audio took 7 s on an RTX 4090 and 180 s on a 16-core server CPU, which is too slow there for a live stream.
+
+The five streaming settings can also be set one by one, counted in frames of 80 ms. They override what `latency` chose.
+
+| Setting | What it is |
+|---|---|
+| `chunk_length` | Frames scored in one step |
+| `right_context` | Frames of look-ahead after the chunk |
+| `fifo_length` | Recent frames read again with each chunk |
+| `update_period` | Frames moved from the FIFO to the speaker cache at a time |
+| `cache_length` | Frames the speaker cache holds, at least 16 |
+
+```sh
+multimodal run nemotron-3-diarization meeting.wav --set latency=low --set chunk_length=1 --set right_context=0
+```
 
 On a live stream, set it in the first message: `"control":{"latency":"very_low"}`. On an upload, pass it in `control`.
 
@@ -90,7 +108,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU, with CUDA or with ROCm, on the CPU of Android phones, and on Apple silicon Macs, on the CPU or with Metal.
+`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU, with CUDA or with ROCm, on Linux ARM64 CPUs, on the CPU of Android phones, and on Apple silicon Macs, on the CPU or with Metal.
 
 | Precision | Download | CPU memory, low latency |
 |---|---|---|

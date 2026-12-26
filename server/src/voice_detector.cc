@@ -32,6 +32,14 @@ void add(const float* x, size_t inputs, const float* weights, size_t outputs, fl
 
 float sigmoid(float x) { return 1 / (1 + std::exp(-x)); }
 
+// Python's round(samples / 16000, 1): to the tenth nearest to the binary value of the quotient.
+double tenths(size_t samples) {
+  const double seconds = double(samples) / 16000;
+  const size_t low = samples / 1600;
+  const double rest = std::fma(seconds, 10.0, -(double(low) + 0.5));  // its sign is exact
+  return double(low + (rest > 0 || (rest == 0 && low % 2))) / 10;
+}
+
 }  // namespace
 
 std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path) {
@@ -80,13 +88,13 @@ std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path
   }
 }
 
-float VoiceDetector::probability(State& state, std::span<const float, kWindow> window) const {
+float VoiceDetector::probability(State& state, std::span<const float, kWindow> window, float limit) const {
   // The end of the last window, this one, and this one's end mirrored.
   std::array<float, 64 + kWindow + 64> x;
   std::copy(state.before.begin(), state.before.end(), x.begin());
   // A broken sample, such as NaN, would spoil the memory of the network for good.
   std::transform(window.begin(), window.end(), x.begin() + 64,
-                 [](float sample) { return std::isfinite(sample) ? std::clamp(sample, -8.0f, 8.0f) : 0; });
+                 [limit](float sample) { return std::isfinite(sample) ? std::clamp(sample, -limit, limit) : 0; });
   for (size_t i = 0; i < 64; ++i) x[64 + kWindow + i] = x[64 + kWindow - 2 - i];
   std::copy_n(x.begin() + kWindow, 64, state.before.begin());
 
@@ -171,6 +179,49 @@ std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm, std::v
   }
   if (finder.speaking()) add();
   return found;
+}
+
+std::vector<std::pair<double, double>> speech_timestamps(std::span<const float> probabilities, size_t samples) {
+  constexpr float kStart = 0.5f, kEnd = 0.35f;
+  constexpr size_t kShortest = 4000, kSilence = 1600, kPad = 480;  // 250, 100 and 30 ms
+  std::vector<std::pair<size_t, size_t>> found;
+  std::optional<size_t> start, quiet;
+  for (size_t i = 0; i < probabilities.size(); ++i) {
+    const size_t at = i * VoiceDetector::kWindow;
+    const float likely = probabilities[i];
+    if (likely >= kStart) {
+      quiet.reset();
+      if (!start) start = at;
+    } else if (likely < kEnd && start) {
+      if (!quiet) quiet = at;
+      if (at - *quiet < kSilence) continue;
+      if (*quiet - *start > kShortest) found.emplace_back(*start, *quiet);
+      start.reset();
+      quiet.reset();
+    }
+  }
+  if (start && samples - *start > kShortest) found.emplace_back(*start, samples);
+
+  // Two stretches are at least kSilence apart, so their margins never meet.
+  std::vector<std::pair<double, double>> seconds;
+  for (const auto& [from, to] : found)
+    seconds.emplace_back(tenths(from - std::min(from, kPad)),
+                         std::min(tenths(std::min(samples, to + kPad)), double(samples) / 16000));
+  return seconds;
+}
+
+std::vector<std::pair<double, double>> VoiceDetector::timestamps(std::span<const float> pcm, float gain) const {
+  State state;
+  std::vector<float> probabilities;
+  probabilities.reserve(pcm.size() / kWindow + 1);
+  std::array<float, kWindow> window;
+  for (size_t at = 0; at < pcm.size(); at += kWindow) {
+    window.fill(0);
+    std::copy_n(pcm.begin() + ptrdiff_t(at), std::min(kWindow, pcm.size() - at), window.begin());
+    for (float& sample : window) sample *= gain;
+    probabilities.push_back(probability(state, window, 8 * gain));
+  }
+  return speech_timestamps(probabilities, pcm.size());
 }
 
 }  // namespace vc

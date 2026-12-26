@@ -1,5 +1,5 @@
 find_package(ggml 1.2 CONFIG REQUIRED)
-add_library(mm_model_wespeaker OBJECT plugin.cc model.cc fbank.cc)
+add_library(mm_model_wespeaker OBJECT plugin.cc model.cc fbank.cc cluster.cc diarize.cc)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   target_sources(mm_model_wespeaker PRIVATE cpu_avx2.cc cpu_avx512.cc cpu_avx512bf16.cc)
   if(MSVC)
@@ -12,7 +12,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   endif()
 endif()
 target_link_libraries(mm_model_wespeaker PUBLIC mm_core_iface mm_platform ggml::ggml multimodal::cpu_kernels)
-# The NEON kernels, on in Android and macOS builds. Linux arm64 leaves them off until they are measured there.
+# The NEON kernels, on in Android and macOS builds and in the Linux ARM64 package.
 if(ANDROID OR (APPLE AND NOT IOS))
   set(mm_wespeaker_neon_default ON)
 endif()

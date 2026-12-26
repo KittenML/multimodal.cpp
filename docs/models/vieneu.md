@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, Windows x86-64 CPU, a Linux ARM64 CPU or an Android phone.
+Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, Windows x86-64 CPU, a Linux ARM64 CPU, a Mac with Apple silicon or an Android phone.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' --voice 'Hải Đăng' -o speech.wav
@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-The CPU pack on Linux and Android accepts Vietnamese and English in the same prompt.
+The CPU pack on Linux, Android and Apple silicon Macs accepts Vietnamese and English in the same prompt.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào. Today is a good day.' --voice 'Hải Đăng' -o speech.wav
@@ -58,7 +58,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Expression tags
 
-Put cues such as `[cười]` in the text on a Linux or Android CPU.
+Put cues such as `[cười]` in the text on a Linux, Android or Mac CPU.
 
 ```sh
 multimodal run vieneu-v3-turbo '[cười] Xin chào.' --voice 'Hải Đăng' -o speech.wav
@@ -73,7 +73,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-On a Linux or Android CPU, request raw 48 kHz PCM as the model generates speech.
+On a Linux, Android or Mac CPU, request raw 48 kHz PCM as the model generates speech.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào. Hôm nay trời rất đẹp.' --voice 'Hải Đăng' --stream -o speech.pcm
@@ -94,4 +94,4 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on x86-64 and ARM64 Linux CPUs and on Android phones, about as fast as `int8` for a single request. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
 
-The CPU pack runs on x86-64 Linux and Windows, on ARM64 Linux (an Armv8.2 CPU with dot-product) and on Android phones, and the GPU packs on x86-64 Linux. On Arm64 macOS, `multimodal` refuses VieNeu before it downloads anything.
+The CPU pack runs on x86-64 Linux and Windows, on ARM64 Linux (an Armv8.2 CPU with dot-product), on Apple silicon Macs and on Android phones, and the GPU packs on x86-64 Linux.

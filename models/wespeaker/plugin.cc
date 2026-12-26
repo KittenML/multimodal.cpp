@@ -1,5 +1,7 @@
 // The wespeaker-resnet34-lm plugin: speech in, one speaker embedding out, through the transcription API. The
-// transcript text is the embedding as a JSON array and the segment carries it as `embedding`.
+// transcript text is the embedding as a JSON array and the segment carries it as `embedding`. With the control
+// `diarization` the answer is who speaks when instead: one segment per speaker turn, with a "speaker" field.
+#include "diarize.h"
 #include "fbank.h"
 #include "model.h"
 #include "cpu.h"
@@ -23,6 +25,7 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -35,7 +38,65 @@ struct Request {
   int64_t deadline = 0, duration_ms = 0;
   std::vector<float> pcm{};  // 16 kHz
   int32_t cancellation = MM_OK;
+  bool diarization = false;
+  std::vector<std::pair<double, double>> speech{};  // the [begin, end] seconds with speech
+  mm_wespeaker::Settings settings{};                // of diarization
 };
+
+// The controls: similarity (false; the server takes true off a several-file request), diarization and its settings, and
+// the speech times, which the server finds with Silero for diarization and for vad.
+bool read_controls(const char* json, Request* job) {
+  vc::json::Value control;
+  std::string error;
+  if (!vc::json::parse(json, &control, &error) || !control.is_object()) return false;
+  const auto* similarity = control.get("similarity");
+  const auto* diarization = control.get("diarization");
+  const auto* speech = control.get("speech");
+  size_t known = (similarity != nullptr) + (diarization != nullptr) + (speech != nullptr);
+  if ((similarity && (!similarity->is_bool() || similarity->b)) || (diarization && !diarization->is_bool()) ||
+      (speech && !speech->is_array())) {
+    return false;
+  }
+  job->diarization = diarization && diarization->b;
+  mm_wespeaker::Settings& settings = job->settings;
+  struct Range {
+    const char* name;
+    double* value;
+    double low, high;
+  };
+  for (const Range& range : {Range{"diar_min_duration", &settings.min_duration, 0, 10},
+                             Range{"diar_window_secs", &settings.window_secs, 0.2, 10},
+                             Range{"diar_period_secs", &settings.period_secs, 0.1, 10}}) {
+    const auto* given = control.get(range.name);
+    if (!given) continue;
+    if (!given->is_number() || !(given->num >= range.low && given->num <= range.high)) return false;
+    *range.value = given->num;
+    ++known;
+  }
+  if (const auto* cmn = control.get("diar_subseg_cmn")) {
+    if (!cmn->is_bool()) return false;
+    settings.subseg_cmn = cmn->b;
+    ++known;
+  }
+  // `multimodal run` sends the defaults with every request; only diarization takes other values.
+  const mm_wespeaker::Settings standard;
+  if (control.obj.size() != known ||
+      (!job->diarization && (settings.min_duration != standard.min_duration || settings.window_secs != standard.window_secs ||
+                             settings.period_secs != standard.period_secs || settings.subseg_cmn != standard.subseg_cmn))) {
+    return false;
+  }
+  if (!speech) return !job->diarization;
+  double latest = 0;
+  for (const auto& pair : speech->arr) {
+    if (!pair.is_array() || pair.arr.size() != 2 || !pair.arr[0].is_number() || !pair.arr[1].is_number() ||
+        pair.arr[0].num < latest || pair.arr[1].num < pair.arr[0].num) {
+      return false;
+    }
+    latest = pair.arr[1].num;
+    job->speech.emplace_back(pair.arr[0].num, pair.arr[1].num);
+  }
+  return job->diarization || !speech->arr.empty();  // for vad, no times at all would mean the whole recording
+}
 
 bool load_module(const char* name) {
   std::error_code error;
@@ -44,13 +105,25 @@ bool load_module(const char* name) {
   return !error && std::filesystem::exists(module) && ggml_backend_load(module.string().c_str());
 }
 
+// The stretches with speech, joined into one recording (the publisher's --vad).
+std::vector<float> spoken(const std::vector<float>& pcm, const std::vector<std::pair<double, double>>& speech) {
+  std::vector<float> joined;
+  const double end = static_cast<double>(pcm.size());  // a time past it may not even fit a size_t
+  for (const auto& [from, to] : speech) {
+    const auto first = static_cast<size_t>(std::min(end, from * kSampleRate));
+    const auto last = static_cast<size_t>(std::min(end, to * kSampleRate));
+    joined.insert(joined.end(), pcm.begin() + static_cast<ptrdiff_t>(first), pcm.begin() + static_cast<ptrdiff_t>(last));
+  }
+  return joined;
+}
+
 class Instance final : public vc::ModelInstance {
  public:
   // Each worker takes one request. On the CPU they share the model's thread pool: a lone request gets every
   // thread, and `threads` requests each get one. With a ggml backend they compute features side by side (a few are
   // enough to keep the device fed) and take turns on it.
   Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, ggml_backend_t backend)
-      : sink_(sink), model_(path, backend, threads) {
+      : sink_(sink), model_(path, backend, threads), threads_(threads) {
     for (int i = 0; i < (backend ? std::min(threads, 4) : threads); ++i) workers_.emplace_back([this] { work(); });
   }
   ~Instance() override { shutdown(); }
@@ -67,17 +140,13 @@ class Instance final : public vc::ModelInstance {
         params.timestamps == MM_TIMESTAMPS_WORD) {
       return unsupported("Speaker embedding with a language, prompt, temperature, beam, streaming or word times");
     }
-    if (params.control_json && *params.control_json) {
-      vc::json::Value control;
-      std::string error;
-      const bool parsed = vc::json::parse(params.control_json, &control, &error) && control.is_object();
-      // `multimodal run` sends the default, similarity false. The server takes `true` off a several-file request.
-      const auto* similarity = parsed ? control.get("similarity") : nullptr;
-      if (!parsed || control.obj.size() != (similarity ? 1u : 0u) ||
-          (similarity && (!similarity->is_bool() || similarity->b))) {
-        return Status::Error(MM_ERR_INVALID_REQUEST,
-                             "WeSpeaker accepts no controls; similarity compares two or more files", "control");
-      }
+    Request job{handle.id, params.deadline_ns};
+    if (params.control_json && *params.control_json && !read_controls(params.control_json, &job)) {
+      return Status::Error(MM_ERR_INVALID_REQUEST,
+                           "WeSpeaker takes the controls similarity, which compares two or more files, and diarization, "
+                           "which needs the server to find the speech; with diarization diar_min_duration (0 to 10 s), "
+                           "diar_window_secs (0.2 to 10 s), diar_period_secs (0.1 to 10 s) and diar_subseg_cmn",
+                           "control");
     }
     std::vector<float> pcm;
     int rate = params.sample_rate;
@@ -106,17 +175,19 @@ class Instance final : public vc::ModelInstance {
     if (rate < 8000 || rate > 48000) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker expects audio at 8 to 48 kHz", "audio");
     }
-    // Memory grows with the length. Not info().max_audio_s: the server would split the recording instead.
-    if (pcm.size() > static_cast<size_t>(rate) * mm_wespeaker::kMaxSeconds) {
+    // An embedding's memory grows with the length; diarization embeds short windows. Not info().max_audio_s: the
+    // server would split the recording instead.
+    if (!job.diarization && pcm.size() > static_cast<size_t>(rate) * mm_wespeaker::kMaxSeconds) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker takes at most 10 minutes of audio", "audio");
     }
     if (!std::all_of(pcm.begin(), pcm.end(), [](float x) { return std::isfinite(x); })) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker audio contains nonfinite samples", "audio");
     }
-    Request job{handle.id, params.deadline_ns};
     job.duration_ms = static_cast<int64_t>(pcm.size()) * 1000 / rate;
     job.pcm = rate == kSampleRate ? std::move(pcm) : vc::resample(pcm, rate, kSampleRate);
-    if (mm_wespeaker::frame_count(job.pcm.size()) < mm_wespeaker::kMinFrames) {
+    // --vad embeds the stretches with speech, joined.
+    if (!job.diarization && !job.speech.empty()) job.pcm = spoken(job.pcm, job.speech);
+    if (!job.diarization && mm_wespeaker::frame_count(job.pcm.size()) < mm_wespeaker::kMinFrames) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker needs at least 105 milliseconds of audio", "audio");
     }
     std::lock_guard lock(mutex_);
@@ -163,8 +234,13 @@ class Instance final : public vc::ModelInstance {
 
       Status status = Status::Ok();
       std::vector<float> embedding;
+      std::vector<mm_wespeaker::Turn> turns;
       try {
-        if (run) embedding = model_.embed(model_.features(job.pcm));
+        if (run && !job.diarization) embedding = model_.embed(model_.features(job.pcm));
+        if (run && job.diarization) {
+          turns = mm_wespeaker::diarize(model_, job.pcm, job.speech, job.settings, threads_,
+                                        [&] { return stopped(job); });
+        }
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
@@ -173,6 +249,7 @@ class Instance final : public vc::ModelInstance {
       std::erase(active_, &job);
       lock.unlock();
       if (job.cancellation != MM_OK) status = Status::Error(job.cancellation, "WeSpeaker request cancelled");
+      else if (status.ok() && job.diarization) publish(job, turns);
       else if (status.ok()) publish(job, embedding);
       vc::EventRecord done;
       done.kind = MM_EVENT_DONE;
@@ -182,6 +259,30 @@ class Instance final : public vc::ModelInstance {
         vc::fill_error(status, &done.error);
       }
       sink_->publish(job.id, std::move(done));
+    }
+  }
+
+  // Cancelled, or past its deadline.
+  bool stopped(Request& job) {
+    std::lock_guard lock(mutex_);
+    if (job.cancellation == MM_OK && job.deadline > 0 && vc::monotonic_ns() >= job.deadline) {
+      job.cancellation = MM_ERR_DEADLINE_EXCEEDED;
+    }
+    return job.cancellation != MM_OK;
+  }
+
+  void publish(const Request& job, const std::vector<mm_wespeaker::Turn>& turns) {
+    for (size_t i = 0; i < turns.size(); ++i) {
+      const std::string speaker = "speaker_" + std::to_string(turns[i].speaker);
+      vc::EventRecord event;
+      event.kind = MM_EVENT_TRANSCRIPT;
+      event.fields_json = "{\"speaker\":\"" + speaker + "\"}";
+      event.text = speaker;
+      event.segment_index = static_cast<int32_t>(i);
+      event.is_final = 1;
+      event.t0_ms = static_cast<int64_t>(std::llround(turns[i].begin * 1000));
+      event.t1_ms = static_cast<int64_t>(std::llround(turns[i].end * 1000));
+      sink_->publish(job.id, std::move(event));
     }
   }
 
@@ -207,6 +308,7 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   mm_wespeaker::Model model_;
+  const int threads_;
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<Request> queue_;
