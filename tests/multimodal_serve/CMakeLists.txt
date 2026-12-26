@@ -39,7 +39,9 @@ if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
 endif()
-foreach(case stuck recording_seats cpu_recording_seats cpu_seats)
+foreach(case stuck recording_seats cpu_recording_seats cpu_seats
+             memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside
+             memory_shutdown memory_run)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"

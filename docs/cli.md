@@ -273,7 +273,7 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run kokoro "Hello again" -o again.wav
 ```
 
-`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload` or `--threads`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
+`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload` or `--threads`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, or with others that leave no memory for it, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
 
 ## Pauses in speech
 
