@@ -122,7 +122,7 @@ On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Me
 
 ## Turbo
 
-[Qwen Image 2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) is the publisher's 8-step version of this model, under the same licence. It takes the same requests and settings. By default it runs 8 steps on the checkpoint's own noise schedule with guidance 1. Another `steps` value uses evenly spaced steps instead, and `sigmas` replaces the schedule; neither is shifted. It runs on Linux CPU, CUDA and ROCm, and on Windows on the CPU.
+[Qwen Image 2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) is the publisher's 8-step version of this model, under the same licence. It takes the same requests and settings. By default it runs 8 steps on the checkpoint's own noise schedule with guidance 1. Another `steps` value uses evenly spaced steps instead, and `sigmas` replaces the schedule; neither is shifted. It runs on Linux CPU, CUDA and ROCm, and on Windows on the CPU or with CUDA.
 
 ```sh
 multimodal pull qwen-image-2.1-turbo
@@ -140,7 +140,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > kite.png
 ```
 
-BF16 is the default. Turbo uses the text encoder, VAE and tokenizer of Qwen Image 2.1, so beside an installed Qwen Image 2.1 it adds only its transformer: about 14 GB in BF16 or F16, 28 GB in F32, 8 GB in Q8_0 and 4 GB in Q4_K. The other precisions are `qwen-image-2.1-turbo:f32`, `:f16`, `:q8_0` and `:q4_k`; all five run on the CPU, CUDA and ROCm. `multimodal serve --device cpu` runs them on the processor. On a Windows CPU a 512x512 picture peaked at about 29 GiB of resident memory with BF16, F16 and F32, 23 GiB with `q8_0` and 20 GiB with `q4_k` (the server's peak working set, measured on a 64 GB machine). Turbo is offered on x86-64 Linux (CPU, NVIDIA or AMD) and on Windows on the CPU; Arm, macOS and Android are not offered.
+BF16 is the default. Turbo uses the text encoder, VAE and tokenizer of Qwen Image 2.1, so beside an installed Qwen Image 2.1 it adds only its transformer: about 14 GB in BF16 or F16, 28 GB in F32, 8 GB in Q8_0 and 4 GB in Q4_K. The other precisions are `qwen-image-2.1-turbo:f32`, `:f16`, `:q8_0` and `:q4_k`; all five run on the CPU, CUDA and ROCm. `multimodal serve --device cpu` runs them on the processor. On a Windows CPU a 512x512 picture peaked at about 29 GiB of resident memory with BF16, F16 and F32, 23 GiB with `q8_0` and 20 GiB with `q4_k` (the server's peak working set, measured on a 64 GB machine). Turbo is offered on x86-64 Linux (CPU, NVIDIA or AMD) and on Windows (CPU or NVIDIA); Arm, macOS and Android are not offered.
 
 On NVIDIA GPUs, editing one image at 1024x1024 takes about 20 GB of GPU memory in BF16 or F16, 14 GB in Q8_0, 11 GB in Q4_K and 8 GB in F32; text to image takes less. F32 keeps the transformer in system memory (about 15 GB of it) and streams it to the GPU.
 
