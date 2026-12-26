@@ -1,5 +1,6 @@
 #include "runner.h"
 
+#include "bundled_dlls.h"
 #include "iphone.h"
 #include "request.h"
 
@@ -113,29 +114,12 @@ std::string path_arg(const fs::path& path) {
 
 #if defined(_WIN32)
 void use_bundled_dlls(const fs::path& binary, RunOptions& options) {
-    const auto runner = binary.parent_path();
-    const auto runtime = runner.parent_path() / "runtime";
     std::string bundled;
-    std::ifstream shared(runner / "shared-dlls.txt");
-    for (std::string entry; std::getline(shared, entry);) {
-        const auto slash = entry.find('/');
-        if (slash == std::string::npos || slash == 0 || entry[0] == '0' ||
-            entry.substr(0, slash).find_first_not_of("0123456789") != std::string::npos) continue;
-        bundled += path_arg(runtime / "dlls" / entry.substr(0, slash)) + ";";
-    }
-    for (const auto backend : {"cpu", "cuda"}) {
-        const auto libraries = runtime / "ggml" / backend;
-        std::ifstream readers(libraries / "runners.txt");
-        for (std::string name; std::getline(readers, name);) {
-            if (runner.filename() != name) continue;
-            bundled += path_arg(libraries) + ";";
-            break;
-        }
-    }
+    for (const auto& folder : bundled_dll_folders(binary.parent_path())) bundled += path_arg(folder) + ";";
     if (bundled.empty()) return;
     const auto path = options.environment.find("PATH");
     const auto previous = path == options.environment.end() ? path_arg(env_path("PATH")) : path->second;
-    options.environment["PATH"] = bundled + path_arg(runtime) + ";" + previous;
+    options.environment["PATH"] = bundled + previous;
 }
 #endif
 
