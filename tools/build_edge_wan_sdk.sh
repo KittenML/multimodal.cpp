@@ -351,8 +351,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # repeat the clip then (ED_LTX_STUCK_EXIT, ED_LTX_FUSED_DIT=next), so auto turns it on there for Q8_0.
     patches+=(edge_ltx_fused_wsl.patch)
     # Retake: redo a time range of a source video, as the publisher's RetakePipeline does (both VAE encoders, a denoise
-    # mask per latent, plain Euler, one timestep per audio latent).
-    patches+=(edge_ltx_retake.patch)
+    # mask per latent, plain Euler, one timestep per audio latent). Linux only: not built or run on Windows.
+    [[ $windows == 1 ]] || patches+=(edge_ltx_retake.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
