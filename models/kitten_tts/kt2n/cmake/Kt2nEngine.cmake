@@ -47,6 +47,9 @@ if(KT2N_HAVE_CUDA OR KT2N_GGML)
     target_include_directories(kt2n_ggml BEFORE INTERFACE "${PROJECT_SOURCE_DIR}/src/ggml/host_shim")
     target_link_libraries(kt2n_ggml INTERFACE kt2n_render ggml::ggml)
     target_compile_definitions(kt2n_ggml INTERFACE KT2N_GGML=1 KT2N_ENGINE_WITH_L7=1)
+    if(MSVC)  # the x64 packages need AVX2, as their ggml does; other compilers pick the version at run time
+      set_property(SOURCE src/ggml/vector_ops.cc APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
+    endif()
     # GCC keeps loops with std::min and std::max scalar unless told that no floating-point exception is watched.
     set_property(SOURCE src/ggml/vector_ops.cc APPEND PROPERTY COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-trapping-math>")
     set(_kt2n_engine_backend kt2n_ggml)

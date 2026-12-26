@@ -584,6 +584,8 @@ Error Host::submit_media(MediaParams&& p, std::string_view task, std::shared_ptr
   if (it != models_.end() && it->second->backend->kind() != task)
     return Error::make(MM_ERR_INVALID_REQUEST, 400, "model_not_supported", "model does not support this media task", "model");
   Backend* backend = it == models_.end() ? nullptr : it->second->backend.get();
+  if (backend && !p.mask.empty() && !backend->takes_mask())  // it would otherwise go unused without a word
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_media_request", "this model takes no mask", "mask");
   auto shared = std::make_shared<MediaParams>(std::move(p));
   return admit(shared->model, [backend, shared](std::shared_ptr<Sink> s, uint64_t* h) {
     return backend->start_media(std::move(*shared), std::move(s), h);
