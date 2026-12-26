@@ -20,6 +20,7 @@
 #include <thread>
 
 #include "end_wait.h"
+#include "runner.h"
 #include "stop_thread.h"
 
 #ifdef _WIN32
@@ -452,8 +453,10 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
-    // The runner allows a recording as long as it lasts, and each image of several the time of one request.
-    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600 * count, 0);
+    // The runner allows a recording as long as it lasts, and each image of several the time of one request. Waiting a
+    // little longer than the runner lets its own error arrive.
+    const auto limit = static_cast<long long>(request_timeout().count());
+    client.set_read_timeout(asr ? std::max(limit, 4LL * 3600) + 20 : limit * count + 20, 0);
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
     const auto start = Clock::now();

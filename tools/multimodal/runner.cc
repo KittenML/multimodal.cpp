@@ -13,7 +13,9 @@
 #include <condition_variable>
 #include <cerrno>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -742,6 +744,18 @@ fs::path runner_ffmpeg_path() {
     return bundled;
 }
 
+std::chrono::seconds request_timeout() {
+    const char* text = std::getenv("MULTIMODAL_REQUEST_TIMEOUT");
+    if (!text || !*text) return std::chrono::hours(4);
+    const char* end = text + std::strlen(text);
+    int seconds = 0;
+    const auto parsed = std::from_chars(text, end, seconds);
+    constexpr int week = 7 * 24 * 3600;
+    if (parsed.ec != std::errc() || parsed.ptr != end || seconds < 1 || seconds > week)
+        throw RunnerError("MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to " + std::to_string(week));
+    return std::chrono::seconds(seconds);
+}
+
 RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
     if (!options.phone.empty()) return iphone::start_runner(runner, config, options);
     RunnerHandle handle;
@@ -773,8 +787,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     std::vector<std::string> args{path_arg(binary), "--config", config_arg, "--host", "127.0.0.1", "--port",
                                   std::to_string(handle.port), "--allow-no-auth", "--exit-on-stdin-eof",
                                   "--drain-timeout-s", "2",
-                                  // Match the CLI's one-hour read timeout; the runner's own 600 s default cut long CPU jobs.
-                                  "--request-timeout-s", "3600",
+                                  // The runner's own 600 s default cut long CPU jobs.
+                                  "--request-timeout-s", std::to_string(request_timeout().count()),
                                   // The router and the CLI have checked the size of a request before it comes here.
                                   "--max-body-mb", std::to_string(max_recording_mb + 1),
                                   "--max-speech-body-mb", "9", "--ffmpeg", path_arg(runner_ffmpeg_path())};
