@@ -1135,7 +1135,7 @@ struct ZImage::Impl {
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Vae> vae;
   std::vector<Block> noise_refiner, context_refiner, layers;
-  std::vector<Block> host_layers;          // the offloaded ones of `layers`, in host memory
+  std::vector<Block> host_layers;          // the offloaded ones of `layers`, in host memory (unused with mapped_blocks)
   std::vector<ggml_tensor*> bf16_weights;  // the fused blocks' matmul weights of a BF16 checkpoint
   std::vector<int32_t> indices;            // 0, 1, 2, ..., kMaxRows - 1
   std::vector<Qwen3VLTextWeights> text_layers;

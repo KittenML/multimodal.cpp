@@ -99,7 +99,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-The downloads include engines for many models. To build a smaller package with only the runners you need, see [Smaller builds](docs/build.md#smaller-builds).
+The downloads include engines for many models. To build and install only what you need, end the install line with `sh -s -- --only kokoro` (Windows: set `$env:MULTIMODAL_ONLY='kokoro'` first); see [Smaller builds](docs/build.md#smaller-builds).
 
 ## Run on your hardware
 
@@ -164,7 +164,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux), ROCm (Linux) |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm, Metal |
-| Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (not `f32`), Metal (not `f32`) |
+| Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (not `f32`), Metal |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU (x86-64 Linux, Windows, Android, macOS), CUDA and ROCm (x86-64 Linux), Metal |
