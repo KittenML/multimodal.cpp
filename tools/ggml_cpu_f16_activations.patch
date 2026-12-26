@@ -3,20 +3,23 @@ F32 activation path added by ggml-org/llama.cpp#31854). Without the hint nothing
 applied after ggml_arm_sme_optional.patch.
 
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index 56943f0..626271b 100644
+index 56943f0..3be0f54 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
-@@ -1193,6 +1193,19 @@ static inline void ggml_deinterleave_f32(
+@@ -1193,6 +1193,22 @@ static inline void ggml_deinterleave_f32(
  
  // ggml_compute_forward_mul_mat
  
 +// F16 weights x F32 activations are multiplied in F32 by default, 4 values per fused multiply-add on Arm. When the
 +// graph allows F16 activations (ggml_prec_set_src(dst, GGML_PREC_F16, 1)), round them to F16 and use the FP16 kernels,
-+// 8 values per instruction. Android only, where this is measured.
++// 8 values per instruction. Those sum in F16, so a graph that asks for F32 sums keeps the default. Android only, where
++// this is measured.
 +static bool ggml_mul_mat_f16_activations(const struct ggml_tensor * dst) {
 +#if defined(__ANDROID__) && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
++    const enum ggml_prec sums = ggml_prec_get_acc(dst);
 +    return dst->src[0]->type == GGML_TYPE_F16 && dst->src[1]->type == GGML_TYPE_F32 &&
-+           ggml_is_contiguous(dst->src[1]) && ggml_prec_get_src(dst, 1) == GGML_PREC_F16;
++           ggml_is_contiguous(dst->src[1]) && ggml_prec_get_src(dst, 1) == GGML_PREC_F16 &&
++           (sums == GGML_PREC_UNDEFINED || sums == GGML_PREC_F16);
 +#else
 +    (void) dst;
 +    return false;
@@ -26,7 +29,7 @@ index 56943f0..626271b 100644
  static void ggml_compute_forward_mul_mat_one_chunk(
      const struct ggml_compute_params * params,
      struct ggml_tensor * dst,
-@@ -1210,8 +1223,9 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+@@ -1210,8 +1226,9 @@ static void ggml_compute_forward_mul_mat_one_chunk(
  
      const bool src1_cont = ggml_is_contiguous(src1);
  
@@ -38,7 +41,7 @@ index 56943f0..626271b 100644
  
      // broadcast factors
      const int64_t r2 = ne12 / ne02;
-@@ -1362,7 +1376,8 @@ void ggml_compute_forward_mul_mat(
+@@ -1362,7 +1379,8 @@ void ggml_compute_forward_mul_mat(
      const int ith = params->ith;
      const int nth = params->nth;
  
@@ -48,7 +51,7 @@ index 56943f0..626271b 100644
      ggml_from_float_t const from_float       = type_traits_cpu[vec_dot_type].from_float;
      int64_t           const vec_dot_num_rows = type_traits_cpu[src0->type].nrows;
  
-@@ -1395,7 +1410,7 @@ void ggml_compute_forward_mul_mat(
+@@ -1395,7 +1413,7 @@ void ggml_compute_forward_mul_mat(
  
      const bool src1_cont = ggml_is_contiguous(src1);
  
@@ -57,7 +60,7 @@ index 56943f0..626271b 100644
          for (int64_t i13 = 0; i13 < ne13; i13++)
              for (int64_t i12 = 0; i12 < ne12; i12++)
                  if (!llamafile_sgemm(params,
-@@ -3037,7 +3052,7 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3037,7 +3055,7 @@ struct ggml_cplan ggml_graph_plan(
                      } break;
                  case GGML_OP_MUL_MAT:
                      {

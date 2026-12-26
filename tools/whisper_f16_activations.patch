@@ -1,5 +1,5 @@
 Lets the CPU backend multiply Whisper's F16 weights by F16 activations (tools/ggml_cpu_f16_activations.patch):
-one hint on every such matmul before a graph runs. Written for whisper.cpp d2c6f05a, applied after whisper_token_limit.patch.
+one hint on every matmul of an F16 weight before a graph runs. Written for whisper.cpp d2c6f05a, applied after whisper_token_limit.patch.
 
 diff --git a/src/whisper.cpp b/src/whisper.cpp
 index 61a068e..deb5c20 100644
@@ -9,11 +9,11 @@ index 61a068e..deb5c20 100644
          }
      }
  
-+    // Allow F16 weights to be multiplied by activations rounded to F16. The Arm CPU backend then does twice the
-+    // multiply-adds per instruction; a backend that does not read the hint computes as before.
++    // Allow F16 weights (leaves, not the F16 caches) to be multiplied by activations rounded to F16: the Arm CPU
++    // backend then does twice the multiply-adds per instruction. A backend that does not read the hint is unchanged.
 +    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
 +        ggml_tensor * node = ggml_graph_node(graph, i);
-+        if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F16) {
++        if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F16 && node->src[0]->op == GGML_OP_NONE) {
 +            ggml_prec_set_src(node, GGML_PREC_F16, 1);
 +        }
 +    }
