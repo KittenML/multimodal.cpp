@@ -287,3 +287,34 @@ jobs:
           cmake --preset cuda-sm86 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts'
           -DMM_KITTEN_TTS_PLUGINS=kitten2 -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text"
       - run: cmake --build --preset cuda-sm86 --parallel 2 --target multimodal-server
+
+  debian12-gcc12:
+    name: Debian 12 ARM64 (GCC 12)
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Debian build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git gcc-12 g++-12 ninja-build libboost-dev nlohmann-json3-dev
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Compile the CLI and server
+        run: |
+          # Debian 12 ships CMake 3.25. Use the same Kitware archive and digest as install.sh.
+          cmake_archive=cmake-3.31.6-linux-aarch64
+          cmake_sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e
+          curl -fsSL --retry 3 "https://github.com/Kitware/CMake/releases/download/v3.31.6/$cmake_archive.tar.gz" \
+            -o "$RUNNER_TEMP/$cmake_archive.tar.gz"
+          printf '%s  %s\n' "$cmake_sha" "$RUNNER_TEMP/$cmake_archive.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$cmake_archive.tar.gz" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/$cmake_archive/bin:$PATH"
+
+          # Both targets compile server/src/util.h, which failed on GCC 12 before #696.
+          cmake --preset cpu -B build/debian12-gcc12 -DMM_MODELS=stub -DMM_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
+          cmake --build build/debian12-gcc12 --target multimodal multimodal-server --parallel 4
