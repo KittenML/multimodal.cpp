@@ -13,7 +13,7 @@
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **102 ms**<br>942 ms<br>333 ms | 8.88 GiB<br>2.50 GiB<br>**1.93 GiB** | **16+**<br>4<br>8 |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **717 ms**<br>820 ms | **527 MiB**<br>558 MiB | – |
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **1.03 s**<br>1.12 s | **536 MiB**<br>615 MiB | – |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **802 ms**<br>1.32 s<br>940 ms | **1.63 GiB**<br>2.32 GiB<br>3.83 GiB | 1<br>0<br>1 |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.17 s<br>1.10 s<br>**850 ms** | 6.90 GiB<br>**2.26 GiB**<br>2.78 GiB | 3<br>3<br>**4** |
 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.13 s<br>1.02 s<br>**943 ms** | 1.12 GiB<br>**1.03 GiB**<br>5.27 GiB | – |
 
 ## Streaming
