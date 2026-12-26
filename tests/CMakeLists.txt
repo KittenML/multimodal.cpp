@@ -41,6 +41,12 @@ if(WIN32)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
   mm_target(mm_win_pipe_holder)
   mm_add_test(mm_win_spawn_test SOURCES core/win_spawn_test.cc LIBS mm_core_iface mm_win_pipe_holder LABELS cpu)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(TARGET multimodal-server AND TARGET mm_model_stub AND Python3_Interpreter_FOUND)
+    add_test(NAME mm_windows_utf8 COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/windows_utf8.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_windows_utf8 PROPERTIES LABELS cpu TIMEOUT 60)
+  endif()
 endif()
 
 if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
