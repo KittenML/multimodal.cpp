@@ -47,6 +47,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 32.2,
+      "memory_by_backend": {"cpu": {"memory_gb": 17.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 17.2}},
       "server_config": {
         "name": "qwen-image-2.1",
         "backend": "qwen-image-21",
@@ -110,6 +111,7 @@
       "memory_gb": 18,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cpu": {"memory_gb": 16.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.0},
         "cuda": {
           "memory_gb": 21.2,
           "memory_gb_source": "measured"
@@ -182,6 +184,7 @@
       ],
       "memory_gb": 18.0,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 17.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.0},
         "cuda": {
           "memory_gb": 21.2,
           "memory_gb_source": "measured"
@@ -249,6 +252,7 @@
       ],
       "memory_gb": 11.4,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 10.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.0},
         "cuda": {
           "memory_gb": 14.8,
           "memory_gb_source": "measured",
@@ -342,6 +346,7 @@
       ],
       "memory_gb": 7.8,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 7.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.0},
         "cuda": {
           "memory_gb": 11.5,
           "memory_gb_source": "measured",

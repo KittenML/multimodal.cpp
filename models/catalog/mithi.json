@@ -35,6 +35,7 @@
       "files": ["Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 1.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.6}},
       "server_config": {
         "name": "mithi",
         "backend": "multimodal",

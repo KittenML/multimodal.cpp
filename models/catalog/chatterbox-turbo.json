@@ -179,7 +179,7 @@
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 2.2,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 1.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.0}, "cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",

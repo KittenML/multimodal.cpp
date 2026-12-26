@@ -42,7 +42,7 @@
       "memory_gb": 4.4,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 3.069921875, "memory_gb_source": "measured"},
+        "cpu": {"memory_gb": 4.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 4.4},
         "cuda": {"memory_gb": 5.05, "minimum_gb": 3.6, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 4.85, "minimum_gb": 3.45, "memory_gb_source": "measured"}
       },
@@ -68,6 +68,7 @@
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-bf16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 2.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.7},
         "cuda": {"memory_gb": 4.13, "minimum_gb": 2.49, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.69, "minimum_gb": 2.33, "memory_gb_source": "measured"}
       },
@@ -92,6 +93,7 @@
       "default_on": [],
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-f16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 3.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.4}},
       "server_config": {
         "name": "qwen3-tts-base",
         "backend": "multimodal",
@@ -111,6 +113,7 @@
       "memory_gb": 3.1,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cpu": {"memory_gb": 1.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.9},
         "cuda": {"memory_gb": 3.95, "minimum_gb": 1.97, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.67, "minimum_gb": 1.82, "memory_gb_source": "measured"}
       },
@@ -137,6 +140,7 @@
       "files": ["Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-q4_k_m.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cpu": {"memory_gb": 1.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.6},
         "cuda": {"memory_gb": 1.7, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 1.55, "memory_gb_source": "measured"}
       },

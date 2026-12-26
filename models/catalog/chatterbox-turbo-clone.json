@@ -33,6 +33,7 @@
         "Chatterbox-Turbo-Clone/LICENSE.perth"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 3.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.7}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -57,6 +58,7 @@
         "Chatterbox-Turbo-Clone/LICENSE.perth"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.1}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -81,6 +83,7 @@
         "Chatterbox-Turbo-Clone/LICENSE.perth"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.1}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -107,6 +110,7 @@
         "Chatterbox-Turbo-Clone/LICENSE.perth"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.4}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -132,6 +136,7 @@
         "Chatterbox-Turbo-Clone/LICENSE.perth"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.3}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
