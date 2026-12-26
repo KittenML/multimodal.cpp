@@ -508,7 +508,13 @@ static void kernels(const char* format, int type) {
         const V bias = with_bias ? rnd(M, .1f) : V(M);
         X* o = dev<X>(input_size<X>(N, M));
         V y = matmul(w, dx, M, N, D);
-        if (with_bias) rounded(a, y);
+        // cuBLASLt's GELU epilogue gets the F32 sums, but on compute capability 8.0 (GA100) the product already rounded
+        // to BF16, as in a PyTorch BF16 layer followed by GELU.
+        int major = 0, minor = 0, device = 0;
+        LTX_CK(cudaGetDevice(&device));
+        LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+        LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+        if (with_bias || (kBF16 && major == 8 && minor == 0)) rounded(a, y);
         for (size_t i = 0; i < y.size(); ++i) {
             const float v = y[i] + bias[i % M];
             y[i] = .5f * v * (1.f + std::tanh(.7978845608028654f * (v + .044715f * v * v * v)));
