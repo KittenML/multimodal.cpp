@@ -513,11 +513,12 @@ int main(int argc, char** argv) {
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
     }
-    // The Arm64 backend reads the published VieNeu CPU pack on Android and the Mac; the other Arm packages do not offer
-    // it.
-    require(cpu_here("android-arm64", "vieneu-v3-turbo", "int8") && cpu_here("darwin-arm64", "vieneu-v3-turbo", "int8"),
-            "VieNeu should run on the Android and Mac CPU");
-    for (const auto* arm : {"ios-arm64", "linux-arm64"})
+    // The Arm64 backend reads the published VieNeu CPU pack on Android, Arm64 Linux and the Mac; the iPhone does not
+    // offer it.
+    require(cpu_here("android-arm64", "vieneu-v3-turbo", "int8") && cpu_here("linux-arm64", "vieneu-v3-turbo", "int8") &&
+                cpu_here("darwin-arm64", "vieneu-v3-turbo", "int8"),
+            "VieNeu should run on the Android, Linux Arm64 and Mac CPUs");
+    for (const auto* arm : {"ios-arm64"})
       require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);
     require(cpu_here("linux-x86_64", "vieneu-v3-turbo", "int8") && cpu_here("windows", "vieneu-v3-turbo", "int8"),
             "VieNeu should keep the CPU on x86-64 Linux and Windows");
@@ -528,8 +529,10 @@ int main(int argc, char** argv) {
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
     require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} &&
-                gpu_here("windows") == std::vector<std::string>{"cuda", "cpu"},
-            "VieNeu BF16 should run on the x86-64 CPU and NVIDIA GPUs of Linux and Windows, and on AMD GPUs of Linux");
+                gpu_here("windows") == std::vector<std::string>{"cuda", "cpu"} &&
+                gpu_here("linux-arm64") == std::vector<std::string>{"cpu"} && gpu_here("android-arm64").empty(),
+            "VieNeu BF16 should run on the x86-64 CPU and NVIDIA GPUs of Linux and Windows, on AMD GPUs of Linux and, "
+            "on the CPU only, on Linux Arm64");
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {
