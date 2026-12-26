@@ -117,6 +117,16 @@ def main():
     except urllib.error.HTTPError as error:
         assert error.code == 400, error.code
 
+    # One 80 ms frame a step, chosen by name or by the settings it stands for.
+    lowest = json.loads(upload(args.url, audio, {"latency": "asr_la0"}))["segments"]
+    by_hand = json.loads(upload(args.url, audio, {"latency": "low", "chunk_length": 1, "right_context": 0}))["segments"]
+    assert lowest == by_hand and len(lowest) > len(segments), "asr_la0 is not one frame a step"
+    try:
+        upload(args.url, audio, {"cache_length": 8})
+        raise AssertionError("cache_length=8 was accepted")
+    except urllib.error.HTTPError as error:
+        assert error.code == 400, error.code
+
     live = list(events(args.url, audio, {"model": MODEL}))
     assert any(e["type"] == "transcript.text.segment.partial" for e in live), "no turn was shown while it was open"
     assert not any(e["type"] == "transcript.text.delta" for e in live)
