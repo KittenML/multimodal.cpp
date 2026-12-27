@@ -131,6 +131,11 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.9,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        },
         "cuda": {
           "memory_gb": 4.9,
           "memory_gb_source": "measured"
