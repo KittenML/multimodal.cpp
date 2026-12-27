@@ -44,7 +44,7 @@
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "qwen-tts": {
-        "models": ["qwen3-tts-base", "qwen3-tts-base-1.7b", "qwen3-tts-custom"],
+        "models": ["qwen3-tts-base", "qwen3-tts-base-1.7b", "qwen3-tts-custom", "qwen3-tts-design-1.7b"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;qwen_native", "-DMM_QWEN_NATIVE_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [

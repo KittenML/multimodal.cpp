@@ -167,6 +167,15 @@ multimodal pull qwen3-tts-base-1.7b
 multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
 
+## 1.7B VoiceDesign
+
+VoiceDesign makes a new voice from a description. It takes no reference audio. It runs in `bf16` on the CPU of x86-64 Linux, slower than real time, and uses about 4.7 GB of memory. NVIDIA GPUs are not verified.
+
+```sh
+multimodal pull qwen3-tts-design-1.7b
+multimodal run qwen3-tts-design-1.7b 'Hello there.' --instructions 'A calm, warm female voice.' -o design.wav
+```
+
 ## Precisions and memory
 
 The 0.6B models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.

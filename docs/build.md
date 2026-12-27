@@ -256,6 +256,8 @@ qwentts.cpp/build/quantize qwentts.cpp/models/qwen-talker-1.7b-base-F32.gguf qwe
 
 The codec is the one the 0.6B models use.
 
+For VoiceDesign, download `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` at revision `5ecdb67327fd37bb2e042aab12ff7391903235d3` to `qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-VoiceDesign`, run `convert.py` again, and quantize `qwentts.cpp/models/qwen-talker-1.7b-voicedesign-F32.gguf` to `qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf`.
+
 ## Development builds
 
 The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner.

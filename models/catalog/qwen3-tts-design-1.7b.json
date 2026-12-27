@@ -1,0 +1,132 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen3-tts-design-1.7b",
+  "aliases": [
+    "qwen3-tts-12hz-1.7b-voicedesign"
+  ],
+  "name": "Qwen3-TTS 12Hz 1.7B VoiceDesign",
+  "kind": "speech",
+  "runner": "qwen-tts",
+  "server_model": "qwen3-tts-design-1.7b",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign/tree/5ecdb67327fd37bb2e042aab12ff7391903235d3",
+  "gated": false,
+  "tasks": [
+    "tts"
+  ],
+  "inputs": {
+    "text": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "input"
+    }
+  },
+  "params": {
+    "language": {
+      "type": "string",
+      "default": "auto",
+      "flag": "--language",
+      "server": "language"
+    },
+    "instructions": {
+      "type": "string",
+      "flag": "--instructions",
+      "server": "instructions"
+    },
+    "seed": {
+      "type": "int",
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed",
+      "server": "seed"
+    },
+    "temperature": {
+      "type": "float",
+      "min": 0,
+      "server": "temperature"
+    },
+    "top_k": {
+      "type": "int",
+      "min": 0,
+      "max": 2147483647,
+      "server": "top_k"
+    },
+    "top_p": {
+      "type": "float",
+      "max": 1,
+      "server": "top_p"
+    },
+    "max_tokens": {
+      "type": "int",
+      "min": 1,
+      "max": 2147483647,
+      "server": "max_tokens"
+    },
+    "repetition_penalty": {
+      "type": "float",
+      "server": "repetition_penalty"
+    }
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": [
+      "wav",
+      "mp3",
+      "flac",
+      "opus",
+      "aac",
+      "pcm"
+    ],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "bf16": {
+      "backends": [
+        "cpu"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "default_on": [
+        "cpu"
+      ],
+      "files": [
+        "Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf",
+        "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.7,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        }
+      },
+      "server_config": {
+        "name": "qwen3-tts-design-1.7b",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf",
+        "dtype": "bf16+fp32",
+        "quant": "none",
+        "plugin": "qwen3-tts-design-native",
+        "options": {
+          "codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+        }
+      }
+    }
+  },
+  "features": {
+    "voice_design": "now",
+    "instructions": "now",
+    "language": "now",
+    "stream": "partial",
+    "speed": "partial",
+    "sampling_and_seed": "now",
+    "precisions": "now",
+    "dialogue": "future"
+  }
+}
