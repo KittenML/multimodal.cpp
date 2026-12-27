@@ -235,6 +235,27 @@ Models that prepare weights locally print setup instructions from `multimodal pu
 | [Mithi](models/mithi.md) | Prepare the desktop text frontend and model pack | `python3 tools/get_model.py mithi --backend cpu` (`cuda` on NVIDIA, `rocm` on AMD) |
 | [MiniMax-H3-Image](models/minimax-h3.md) | Convert the publisher weights | `python3 tools/get_model.py minimax-h3 --backend cpu` |
 
+### Qwen3-TTS 1.7B Base
+
+Convert the publisher weights with the converter of the pinned [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) revision, then make the BF16 talker. Run from the Multimodal.cpp root, with `uv`, CMake and a C++ compiler.
+
+```sh
+git init qwentts.cpp
+git -C qwentts.cpp fetch --depth 1 https://github.com/ServeurpersoCom/qwentts.cpp.git 2edb35f87b709a070b2d5379f77e5c52a1daa585
+git -C qwentts.cpp checkout FETCH_HEAD
+git -C qwentts.cpp submodule update --init --recursive --depth 1
+cmake -S qwentts.cpp -B qwentts.cpp/build -DCMAKE_BUILD_TYPE=Release
+cmake --build qwentts.cpp/build --target quantize --parallel 8
+uv venv qwentts.cpp/.venv -p 3.12
+uv pip install -p qwentts.cpp/.venv torch --index-url https://download.pytorch.org/whl/cpu
+uv pip install -p qwentts.cpp/.venv gguf safetensors numpy huggingface_hub
+qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base --revision fd4b254389122332181a7c3db7f27e918eec64e3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-Base
+(cd qwentts.cpp && .venv/bin/python convert.py)
+qwentts.cpp/build/quantize qwentts.cpp/models/qwen-talker-1.7b-base-F32.gguf qwen3-tts-12hz-1.7b-base-talker-bf16.gguf BF16
+```
+
+The codec is the one the 0.6B models use.
+
 ## Development builds
 
 The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner.

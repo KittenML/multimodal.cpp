@@ -158,8 +158,17 @@ On AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and let
 
 The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
 
+## 1.7B Base
+
+The 1.7B checkpoint clones voices like the 0.6B Base, with the same inputs and settings. It runs in `bf16` on x86-64 Linux, on NVIDIA GPUs (about 4.9 GB of GPU memory) or on the CPU with `--device cpu`, which is much slower than real time.
+
+```sh
+multimodal pull qwen3-tts-base-1.7b
+multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
+```
+
 ## Precisions and memory
 
-Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+The 0.6B models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
 
 [Build from source](../build.md#development-builds).
