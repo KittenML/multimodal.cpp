@@ -132,7 +132,7 @@ jobs:
             Start-Sleep 10
           }
       - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
-      - run: cmake --build --preset windows-cpu --parallel 2
+      - run: cmake --build --preset windows-cpu --parallel 4
       - run: ctest --preset windows-cpu -j 4
 
   cohere:
