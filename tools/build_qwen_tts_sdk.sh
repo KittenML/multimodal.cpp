@@ -127,6 +127,10 @@ if [[ $backend == cuda ]]; then
   # kernel; only reached with F32 conv weights, i.e. with MM_QWEN_TTS_CODEC_F32=1. GGML_CUDA_CONV2D_F32_DIRECT=1 restores it.
   git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_conv2d_f32.patch"
 fi
+if [[ $backend == cuda || $backend == rocm ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+  git -C "$source/ggml" apply "$tool_dir"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
+fi
 if [[ $backend == rocm ]]; then
   # Buffered ICL decode: reference frames skip the upsample + DAC stack beyond its 12-frame receptive field.
   git -C "$source" apply "$tool_dir/qwen_tts_codec_context_trim.patch"

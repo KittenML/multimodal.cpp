@@ -86,6 +86,10 @@ if [[ $backend == metal || $backend == ios ]]; then
   git -C "$llama" apply -C2 --directory=ggml "$root/ggml_metal_report_failure.patch"
   git -C "$llama" apply "$engine/llama-metal-report-failure.patch"
 fi
+if [[ $backend == cuda || $backend == rocm ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+  git -C "$llama" apply --directory=ggml "$root"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
+fi
 
 mkdir -p "$destination"
 prefix=$(cd "$destination" && pwd)

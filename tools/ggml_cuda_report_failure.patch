@@ -1,0 +1,368 @@
+diff --git a/src/ggml-alloc.c b/src/ggml-alloc.c
+index 90082d8..9f41295 100644
+--- a/src/ggml-alloc.c
++++ b/src/ggml-alloc.c
+@@ -939,2 +939,5 @@ static bool ggml_gallocr_reserve_n_impl(
+                     GGML_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), new_size);
++                    // forget the layout: with it, the next graph of this shape would be placed in the buffer that is not there
++                    galloc->n_nodes = 0;
++                    galloc->n_leafs = 0;
+                     return false;
+diff --git a/src/ggml-backend.cpp b/src/ggml-backend.cpp
+index 88def15..2a0d906 100644
+--- a/src/ggml-backend.cpp
++++ b/src/ggml-backend.cpp
+@@ -809,2 +809,10 @@ enum ggml_status ggml_backend_graph_plan_compute(ggml_backend_t backend, ggml_ba
+ 
++// synchronize returns nothing, so a device whose work can fail after it was submitted (Metal) reports that here, once
++static enum ggml_status ggml_backend_take_failure(ggml_backend_t backend) {
++    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++    void * take = reg ? ggml_backend_reg_get_proc_address(reg, "ggml_backend_take_failure") : nullptr;
++    return take ? ((enum ggml_status (*)(ggml_backend_t)) take)(backend) : GGML_STATUS_SUCCESS;
++}
++
+ enum ggml_status ggml_backend_graph_compute(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
+@@ -812,3 +820,4 @@ enum ggml_status ggml_backend_graph_compute(ggml_backend_t backend, struct ggml_
+     ggml_backend_synchronize(backend);
+-    return err;
++    enum ggml_status late = ggml_backend_take_failure(backend);
++    return err != GGML_STATUS_SUCCESS ? err : late;
+ }
+@@ -2550,2 +2559,8 @@ enum ggml_status ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, st
+     ggml_backend_sched_synchronize(sched);
++    for (int i = 0; i < sched->n_backends; i++) {
++        enum ggml_status late = ggml_backend_take_failure(sched->backends[i]);
++        if (err == GGML_STATUS_SUCCESS) {
++            err = late;
++        }
++    }
+     return err;
+diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
+index 08b0d07..17cdbfb 100644
+--- a/src/ggml-cuda/common.cuh
++++ b/src/ggml-cuda/common.cuh
+@@ -1444,2 +1444,7 @@ struct ggml_backend_cuda_context {
+     std::string name;
++    bool failed = false;           // a call that returns nothing failed, until ggml_backend_cuda_take_failure reports it
++    bool capturing = false;        // the graph being computed is captured as a CUDA graph
++    bool capture_counted = false;  // and that capture is in ggml_cuda_lock_counter
++    bool graph_ran = false;        // something of the graph being computed may have run: it cannot be computed again
++    int64_t capture_after_us = 0;  // no CUDA graph is captured before this time: the card had no room for one
+     cudaEvent_t copy_event = nullptr;
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 74f8f71..ad9acb4 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -109,2 +109,37 @@ static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
+ 
++// A CUDA call that fails inside a guarded call of the ggml interface (ggml_cuda_try) ends that call and not the process
++struct ggml_cuda_failure {};
++static thread_local int ggml_cuda_guards = 0;
++
++// Free memory to ask for before a kernel's code is loaded, at its first use. Measured on sm_89: 43 MiB for attention, 47 for products of
++// quantized weights, 3 for the others and for a cuBLAS handle
++static constexpr size_t GGML_CUDA_KERNEL_ROOM_LARGE = (size_t) 64 << 20;
++static constexpr size_t GGML_CUDA_KERNEL_ROOM_SMALL = (size_t)  8 << 20;
++
++// whether a call that failed for want of memory, with room on the card, was the use of a kernel: its attributes, its start (whose
++// error is asked for afterwards), or cuBLAS's own
++static bool ggml_cuda_kernel_stuck(const char * stmt, const char * func, size_t free) {
++#ifdef GGML_USE_HIP
++    GGML_UNUSED(stmt); GGML_UNUSED(func); GGML_UNUSED(free);
++    return false;
++#else
++    return free >= GGML_CUDA_KERNEL_ROOM_LARGE &&
++           (strncmp(stmt, "cudaFunc", 8) == 0 || strstr(stmt, "cudaGetLastError") || strstr(stmt, "cublasCreate") ||
++            strcmp(func, "ggml_cuda_compute_forward") == 0);
++#endif
++}
++
++template <typename F> static bool ggml_cuda_try(F && f) {
++    struct guard {
++        guard()  { ggml_cuda_guards++; }
++        ~guard() { ggml_cuda_guards--; }
++    } guarded;
++    try {
++        f();
++        return true;
++    } catch (const ggml_cuda_failure &) {
++        return false;
++    }
++}
++
+ [[noreturn]]
+@@ -117,2 +152,14 @@ void ggml_cuda_error(const char * stmt, const char * func, const char * file, in
+     GGML_LOG_ERROR("  %s\n", stmt);
++    (void)cudaGetLastError();
++    size_t free = 0;
++    size_t total = 0;
++    const cudaError_t state = cudaMemGetInfo(&free, &total);
++    GGML_LOG_ERROR("  free memory of the device: %zu of %zu MiB\n", free / 1024 / 1024, total / 1024 / 1024);
++    // Two failures only a new process repairs, so they still end this one: a lost device (illegal address, hardware error), where
++    // every later call fails, and a kernel whose code once found no room on the card. CUDA never loads that again, so with room
++    // the server would fail every request that needs it.
++    const bool lost = state != cudaSuccess && state != cudaErrorMemoryAllocation;
++    if (ggml_cuda_guards > 0 && !lost && !ggml_cuda_kernel_stuck(stmt, func, free)) {
++        throw ggml_cuda_failure();
++    }
+     // abort with GGML_ABORT to get a stack trace
+@@ -1252,2 +1299,33 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
+ 
++// ggml_cuda_guard<fn>::call is fn for an interface: a failure is returned where fn returns a status, a pointer (null) or a bool
++// (false: not copied, the caller copies another way). Where it returns nothing it is kept for ggml_backend_cuda_take_failure, with
++// the context for a call on a backend and with the thread for a copy to or from a buffer, whose caller relies on it.
++static thread_local bool ggml_cuda_copy_failed = false;
++
++static void ggml_cuda_keep_failure(ggml_backend_t backend) {
++    ((ggml_backend_cuda_context *) backend->context)->failed = true;
++}
++template <typename T> static void ggml_cuda_keep_failure(T *) {
++    ggml_cuda_copy_failed = true;
++}
++
++template <auto fn> struct ggml_cuda_guard;
++template <typename R, typename T, typename... Args, R (*fn)(T, Args...)> struct ggml_cuda_guard<fn> {
++    static R call(T object, Args... args) {
++        if constexpr (std::is_void_v<R>) {
++            if (!ggml_cuda_try([&] { fn(object, args...); })) {
++                ggml_cuda_keep_failure(object);
++            }
++        } else {
++            R result = R();
++            if (!ggml_cuda_try([&] { result = fn(object, args...); })) {
++                if constexpr (std::is_same_v<R, enum ggml_status>) {
++                    result = GGML_STATUS_FAILED;
++                }
++            }
++            return result;
++        }
++    }
++};
++
+ static const ggml_backend_buffer_i ggml_backend_cuda_buffer_interface = {
+@@ -1255,10 +1333,10 @@ static const ggml_backend_buffer_i ggml_backend_cuda_buffer_interface = {
+     /* .get_base        = */ ggml_backend_cuda_buffer_get_base,
+-    /* .init_tensor     = */ ggml_backend_cuda_buffer_init_tensor,
+-    /* .memset_tensor   = */ ggml_backend_cuda_buffer_memset_tensor,
+-    /* .set_tensor      = */ ggml_backend_cuda_buffer_set_tensor,
+-    /* .get_tensor      = */ ggml_backend_cuda_buffer_get_tensor,
+-    /* .set_tensor_2d   = */ ggml_backend_cuda_buffer_set_tensor_2d,
+-    /* .get_tensor_2d   = */ ggml_backend_cuda_buffer_get_tensor_2d,
+-    /* .cpy_tensor      = */ ggml_backend_cuda_buffer_cpy_tensor,
+-    /* .clear           = */ ggml_backend_cuda_buffer_clear,
++    /* .init_tensor     = */ ggml_cuda_guard<ggml_backend_cuda_buffer_init_tensor>::call,
++    /* .memset_tensor   = */ ggml_cuda_guard<ggml_backend_cuda_buffer_memset_tensor>::call,
++    /* .set_tensor      = */ ggml_cuda_guard<ggml_backend_cuda_buffer_set_tensor>::call,
++    /* .get_tensor      = */ ggml_cuda_guard<ggml_backend_cuda_buffer_get_tensor>::call,
++    /* .set_tensor_2d   = */ ggml_cuda_guard<ggml_backend_cuda_buffer_set_tensor_2d>::call,
++    /* .get_tensor_2d   = */ ggml_cuda_guard<ggml_backend_cuda_buffer_get_tensor_2d>::call,
++    /* .cpy_tensor      = */ ggml_cuda_guard<ggml_backend_cuda_buffer_cpy_tensor>::call,
++    /* .clear           = */ ggml_cuda_guard<ggml_backend_cuda_buffer_clear>::call,
+     /* .reset           = */ NULL,
+@@ -1288,3 +1366,6 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
+ 
+-    ggml_cuda_set_device(buft_ctx->device);
++    // the first call in a process makes its context, which takes memory of the card
++    if (!ggml_cuda_try([&] { ggml_cuda_set_device(buft_ctx->device); })) {
++        return nullptr;
++    }
+ 
+@@ -3171,2 +3252,5 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
+     bool res = false;
++    if (cuda_ctx->capture_after_us != 0 && ggml_time_us() < cuda_ctx->capture_after_us) {
++        return true;  // computed directly, as a graph seen for the first time
++    }
+ 
+@@ -3282,3 +3366,3 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+     } else {
+-        GGML_ASSERT(stat == cudaSuccess);
++        CUDA_CHECK(stat);
+     }
+@@ -3316,2 +3400,40 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+ 
++// Refuses an operation before its first use when its kernels' code may not fit on the card (see ggml_cuda_error on why not after).
++// Called where kernels are started, so not when a captured graph is launched again.
++static void ggml_cuda_check_kernel_room(int device, const ggml_tensor * node) {
++    static std::atomic<bool> used[GGML_CUDA_MAX_DEVICES][GGML_OP_COUNT][GGML_TYPE_COUNT];
++    const ggml_type type = node->src[0] ? node->src[0]->type : node->type;
++    std::atomic<bool> & known = used[device][node->op][type];
++    if (known.load(std::memory_order_relaxed)) {
++        return;
++    }
++    switch (node->op) {
++        case GGML_OP_NONE: case GGML_OP_RESHAPE: case GGML_OP_VIEW: case GGML_OP_PERMUTE: case GGML_OP_TRANSPOSE:
++            return;
++        default:
++            break;
++    }
++    const bool large = node->op == GGML_OP_FLASH_ATTN_EXT ||
++        ((node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) && ggml_is_quantized(type));
++    const size_t need = large ? GGML_CUDA_KERNEL_ROOM_LARGE : GGML_CUDA_KERNEL_ROOM_SMALL;
++    // HIP crashes in the launch itself when the code does not fit, and part of what hipMemGetInfo calls free cannot be had
++    bool fits = false;
++#ifndef GGML_USE_HIP
++    size_t free = 0;
++    size_t total = 0;
++    CUDA_CHECK(cudaMemGetInfo(&free, &total));
++    fits = free >= need;
++#endif
++    if (!fits) {
++        // the card may still have it: under Windows and WSL2 the driver makes room by moving memory to the host
++        void * room = nullptr;
++        fits = cudaMalloc(&room, need) == cudaSuccess && cudaFree(room) == cudaSuccess;
++    }
++    if (!fits) {
++        GGML_LOG_ERROR("%s: no room to load the kernels of %s\n", __func__, ggml_op_desc(node));
++        CUDA_CHECK(cudaErrorMemoryAllocation);
++    }
++    known.store(true, std::memory_order_relaxed);
++}
++
+ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+@@ -3419,5 +3541,6 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 stream_ctx.concurrent_events.clear();
+             }
+ 
+             for (int i = 0; i < cgraph->n_nodes; i++) {
++                ggml_cuda_check_kernel_room(cuda_ctx->device, cgraph->nodes[i]);
+                 ggml_tensor * node = cgraph->nodes[i];
+@@ -3525,2 +3648,3 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+             std::lock_guard<std::mutex> lock(ggml_cuda_lock);
++            cuda_ctx->capture_counted = false;
+             if (ggml_cuda_lock_counter.fetch_sub(1, std::memory_order_relaxed) == 1) {
+@@ -3617,2 +3741,4 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+             ggml_cuda_lock_counter.fetch_add(1, std::memory_order_relaxed);
++            cuda_ctx->capturing = true;
++            cuda_ctx->capture_counted = true;
+         }
+@@ -3904,2 +4030,80 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+ 
++static enum ggml_status ggml_backend_cuda_take_failure(ggml_backend_t backend) {
++    bool failed = ggml_cuda_copy_failed;
++    ggml_cuda_copy_failed = false;
++    if (backend) {
++        ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
++        failed |= cuda_ctx->failed;
++        cuda_ctx->failed = false;
++    }
++    return failed ? GGML_STATUS_FAILED : GGML_STATUS_SUCCESS;
++}
++
++// makes the context usable after a graph failed part way. true: that graph was being captured and nothing of it ran
++static bool ggml_cuda_recover(ggml_backend_cuda_context * cuda_ctx) {
++    cuda_ctx->curr_stream_no = 0;
++#ifdef USE_CUDA_GRAPH
++    if (cuda_ctx->capturing) {
++        cudaGraph_t partial = nullptr;
++        if (cudaStreamEndCapture(cuda_ctx->stream(), &partial) == cudaSuccess && partial != nullptr) {
++            (void) cudaGraphDestroy(partial);
++        }
++        if (cuda_ctx->capture_counted) {
++            std::lock_guard<std::mutex> lock(ggml_cuda_lock);
++            cuda_ctx->capture_counted = false;
++            if (ggml_cuda_lock_counter.fetch_sub(1, std::memory_order_relaxed) == 1) {
++                ggml_cuda_lock_cv.notify_all();
++            }
++        }
++        // on a card without room for it, every second run of a graph would fail to be captured again
++        GGML_LOG_WARN("%s: running without CUDA graphs for 10 s\n", __func__);
++        cuda_ctx->capture_after_us = ggml_time_us() + 10'000'000;
++    }
++#endif // USE_CUDA_GRAPH
++    cuda_ctx->stream_context().reset();
++    for (cudaStream_t stream : cuda_ctx->streams[cuda_ctx->device]) {
++        if (stream != nullptr) {
++            CUDA_CHECK(cudaStreamSynchronize(stream));
++        }
++    }
++#ifdef USE_CUDA_GRAPH
++    // the captured graphs hold memory of the card, and one of them may be incomplete
++    cuda_ctx->cuda_graphs.clear();
++#endif // USE_CUDA_GRAPH
++    (void) cudaGetLastError();
++    return cuda_ctx->capturing && !cuda_ctx->graph_ran;
++}
++
++// ggml_backend_cuda_graph_compute for the interface: when a CUDA call fails (no memory for scratch space, for a kernel's code or
++// for a CUDA graph), this graph fails and the next one can run
++static enum ggml_status ggml_backend_cuda_graph_compute_guarded(ggml_backend_t backend, ggml_cgraph * cgraph) {
++    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
++
++    // the caller did not ask after its synchronize or copy, so it learns here that something this graph may read is missing
++    if (ggml_backend_cuda_take_failure(backend) != GGML_STATUS_SUCCESS) {
++        GGML_LOG_ERROR("%s: not run: a copy or call before this graph failed\n", __func__);
++        return GGML_STATUS_FAILED;
++    }
++
++    (void) cudaGetLastError();
++    while (true) {
++        enum ggml_status status = GGML_STATUS_FAILED;
++        cuda_ctx->graph_ran = false;
++        cuda_ctx->capturing = false;
++        if (ggml_cuda_try([&] {
++                status = ggml_backend_cuda_graph_compute(backend, cgraph);
++                cuda_ctx->graph_ran = true;
++                // starting a kernel returns nothing: the error is only kept here
++                CUDA_CHECK(cudaGetLastError());
++            })) {
++            return status;
++        }
++        bool again = false;
++        if (!ggml_cuda_try([&] { again = ggml_cuda_recover(cuda_ctx); }) || !again) {
++            return GGML_STATUS_FAILED;
++        }
++        // no room to capture it as a CUDA graph: run it directly
++    }
++}
++
+ static const ggml_backend_i ggml_backend_cuda_interface = {
+@@ -3907,8 +4111,8 @@ static const ggml_backend_i ggml_backend_cuda_interface = {
+     /* .free                    = */ ggml_backend_cuda_free,
+-    /* .set_tensor_async        = */ ggml_backend_cuda_set_tensor_async,
+-    /* .get_tensor_async        = */ ggml_backend_cuda_get_tensor_async,
+-    /* .set_tensor_2d_async     = */ ggml_backend_cuda_set_tensor_2d_async,
+-    /* .get_tensor_2d_async     = */ ggml_backend_cuda_get_tensor_2d_async,
+-    /* .cpy_tensor_async        = */ ggml_backend_cuda_cpy_tensor_async,
+-    /* .synchronize             = */ ggml_backend_cuda_synchronize,
++    /* .set_tensor_async        = */ ggml_cuda_guard<ggml_backend_cuda_set_tensor_async>::call,
++    /* .get_tensor_async        = */ ggml_cuda_guard<ggml_backend_cuda_get_tensor_async>::call,
++    /* .set_tensor_2d_async     = */ ggml_cuda_guard<ggml_backend_cuda_set_tensor_2d_async>::call,
++    /* .get_tensor_2d_async     = */ ggml_cuda_guard<ggml_backend_cuda_get_tensor_2d_async>::call,
++    /* .cpy_tensor_async        = */ ggml_cuda_guard<ggml_backend_cuda_cpy_tensor_async>::call,
++    /* .synchronize             = */ ggml_cuda_guard<ggml_backend_cuda_synchronize>::call,
+     /* .graph_plan_create       = */ NULL,
+@@ -3917,6 +4121,6 @@ static const ggml_backend_i ggml_backend_cuda_interface = {
+     /* .graph_plan_compute      = */ NULL,
+-    /* .graph_compute           = */ ggml_backend_cuda_graph_compute,
+-    /* .event_record            = */ ggml_backend_cuda_event_record,
+-    /* .event_wait              = */ ggml_backend_cuda_event_wait,
+-    /* .graph_optimize          = */ ggml_backend_cuda_graph_optimize,
++    /* .graph_compute           = */ ggml_backend_cuda_graph_compute_guarded,
++    /* .event_record            = */ ggml_cuda_guard<ggml_backend_cuda_event_record>::call,
++    /* .event_wait              = */ ggml_cuda_guard<ggml_backend_cuda_event_wait>::call,
++    /* .graph_optimize          = */ ggml_cuda_guard<ggml_backend_cuda_graph_optimize>::call,
+ };
+@@ -4104,2 +4308,8 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
+     ggml_backend_cuda_device_context * ctx = (ggml_backend_cuda_device_context *)dev->context;
++    *free  = 0;
++    *total = 0;
++    if (ggml_cuda_guards == 0) {
++        ggml_cuda_try([&] { ggml_backend_cuda_device_get_memory(dev, free, total); });
++        return;
++    }
+     ggml_cuda_set_device(ctx->device);
+@@ -4804,5 +5014,5 @@ static const ggml_backend_device_i ggml_backend_cuda_device_interface = {
+     /* .offload_op              = */ ggml_backend_cuda_device_offload_op,
+-    /* .event_new               = */ ggml_backend_cuda_device_event_new,
++    /* .event_new               = */ ggml_cuda_guard<ggml_backend_cuda_device_event_new>::call,
+     /* .event_free              = */ ggml_backend_cuda_device_event_free,
+-    /* .event_synchronize       = */ ggml_backend_cuda_device_event_synchronize,
++    /* .event_synchronize       = */ ggml_cuda_guard<ggml_backend_cuda_device_event_synchronize>::call,
+ };
+@@ -4937,2 +5147,5 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+     }
++    if (strcmp(name, "ggml_backend_take_failure") == 0) {
++        return (void *)ggml_backend_cuda_take_failure;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {

@@ -101,6 +101,11 @@ if [[ $variant == patched ]]; then
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
       "$tool_dir/ggml_metal_report_failure.patch"
   fi
+  if [[ $backend == cuda || $backend == rocm ]]; then
+    # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
+      "$tool_dir/ggml_cuda_report_failure.patch"
+  fi
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"

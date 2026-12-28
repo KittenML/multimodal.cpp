@@ -41,7 +41,9 @@ if ($Backend -eq 'cpu') {
         (Join-Path $PSScriptRoot 'edge_ltx_cpu_im2col.patch'))
 } elseif ($Backend -eq 'cuda') {
     Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
-        (Join-Path $PSScriptRoot 'edge_ggml_cuda_reduce_race.patch'))
+        (Join-Path $PSScriptRoot 'edge_ggml_cuda_reduce_race.patch'),
+        # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+        (Join-Path $PSScriptRoot 'ggml_cuda_report_failure.patch'))
 }
 
 $compatibility = Join-Path $PSScriptRoot 'edge_wan_msvc_compat.h'

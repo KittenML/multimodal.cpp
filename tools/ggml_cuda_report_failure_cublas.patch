@@ -1,0 +1,15 @@
+diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
+index 17cdbfb..6428c26 100644
+--- a/src/ggml-cuda/common.cuh
++++ b/src/ggml-cuda/common.cuh
+@@ -1513,3 +1513,9 @@ struct ggml_backend_cuda_context {
+             }
+-            CUDA_CHECK(cudaMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
++            const cudaError_t workspace = cudaMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]);
++            if (workspace != cudaSuccess) {
++                // the next call makes the handle again: kept, it would stay without its workspace
++                (void) cublasDestroy(cublas_handles[device][curr_stream_no]);
++                cublas_handles[device][curr_stream_no] = nullptr;
++            }
++            CUDA_CHECK(workspace);
+             CUBLAS_CHECK(cublasSetWorkspace(cublas_handles[device][curr_stream_no], cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));

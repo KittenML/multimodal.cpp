@@ -462,6 +462,8 @@ fi
 patches+=(edge_ltx_keyframe_two_pass.patch)
 [[ $gpu == cuda && " ${patches[*]} " == *" edge_ltx_fused_dit.patch "* ]] && patches+=(edge_ltx_fused_keyframes.patch)
 # Retake is written against the keyframe and distilled-audio patches; apply it after both below.
+# A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+[[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(ggml_cuda_report_failure.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"

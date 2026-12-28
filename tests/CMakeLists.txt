@@ -142,6 +142,11 @@ if(APPLE AND TARGET mm_model_cohere_asr)
   set_tests_properties(mm_ggml_metal_kernel_test mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test
     PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+if(NOT APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
+  mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
+  set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
 endif()

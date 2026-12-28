@@ -22,6 +22,8 @@ git -C "$source_dir" apply "$tools/parakeet_buffered_tdt.patch"
 git -C "$source_dir" apply "$tools/speech_qwen_asr_batch.patch"
 git -C "$source_dir" apply --check "$tools/speech_qwen_asr_cuda_transient.patch"
 git -C "$source_dir" apply "$tools/speech_qwen_asr_cuda_transient.patch"
+# A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+git -C "$source_dir/ggml" apply "$tools"/ggml_cuda_report_failure{,_cublas}.patch
 
 build="$source_dir/build"
 cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
