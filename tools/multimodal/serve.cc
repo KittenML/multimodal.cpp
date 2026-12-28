@@ -71,7 +71,6 @@ using namespace std::chrono_literals;
 
 constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
-constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
 constexpr auto kMemoryHint = "Unload idle models (Memory on the page), or choose a smaller precision, size or length.";
@@ -907,8 +906,16 @@ struct RequestLog {
   std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
   bool resizes_pictures = false;  // an edit by a model that gives every picture the side `output_resolution`
+  std::function<std::string(bool loaded)> smaller_precision;  // for an out-of-memory hint, see smaller_precision_hint
 };
 thread_local RequestLog request_log;
+
+// `hint`, and the smaller precision of this request's model that would fit, if there is one.
+std::string memory_hint(std::string hint, bool loaded) {
+  const auto named = request_log.smaller_precision ? request_log.smaller_precision(loaded) : "";
+  if (named.empty()) return hint;
+  return hint + (hint.ends_with('.') ? " " + named + "." : "; " + named);
+}
 
 std::string log_field(std::string_view value) {
   std::string out(value.substr(0, 160));
@@ -2244,7 +2251,7 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
     const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
     error_response(response, 503,
                    full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
-                   full ? kMemoryHint : "Check the runner log and retry.", "runner_unavailable");
+                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.", "runner_unavailable");
     return {};
 }
 
@@ -2263,9 +2270,9 @@ bool explain_memory(json& answer) {
     auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
-    error["hint"] = request_log.resizes_pictures
+    error["hint"] = memory_hint(request_log.resizes_pictures
         ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
-        : kMemoryHint;
+        : kMemoryHint, true);
     return true;
 }
 
@@ -3271,8 +3278,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
     auto& lease = pending.lease;
-    runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,
-                    [stream = downstream_stream] { return stream->connected(); }, request_log.start);
+    request_log.smaller_precision = [model = pending.model, precision = pending.precision,
+                                     device = pending.device](bool loaded) {
+      return smaller_precision_hint(*model, *precision, device, loaded);
+    };
+    try {
+      runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,
+                      [stream = downstream_stream] { return stream->connected(); }, request_log.start);
+    } catch (RunnerError& error) {
+      if (error.load_failure == RunnerError::LoadFailure::out_of_memory) error.hint = memory_hint(error.hint, false);
+      throw;
+    }
     log_from_here(lease->log_path);
     if (!pending.forward.encode.empty()) {
       static std::atomic<unsigned> encoders{0};

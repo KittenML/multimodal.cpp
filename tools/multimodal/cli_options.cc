@@ -1235,6 +1235,29 @@ json system_info(const Device& device, const fs::path& home) {
   return result;
 }
 
+std::string smaller_precision_hint(const Model& model, const Precision& precision, const Device& device, bool loaded) {
+  const double current = memory_gb(precision, device.backend);
+  const auto memory = gpu_memory(device);
+  if (!memory || current <= 0) return {};
+  // A new runner needs its GPU context beside the measured figure; a loaded one gives its own back and frees its weights.
+  // shortcut: those are counted as the size of its files, though some runners keep part of them off the card (Breeze, or
+  // with --offload), hence "may"; ask the driver what the process holds if that misleads.
+  const double weights = download_size(precision.files) / (1024.0 * 1024.0 * 1024.0);
+  const double room = memory->free + (loaded ? weights : -runner_context_gib);
+  std::string_view named;
+  double need = 0;
+  for (const auto& [tag, candidate] : model.precisions) {
+    const double size = memory_gb(candidate, device.backend);
+    if (size <= need || size >= current || size > room || !runs_on(candidate, device) || needs_conversion(model, candidate))
+      continue;
+    named = tag;
+    need = size;
+  }
+  if (named.empty()) return {};
+  return model.id + ":" + std::string(named) + " needs about " + format_memory_gb(need) +
+         (loaded ? " and may fit in this one's place" : " and should fit");
+}
+
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id, bool loading) {
   // Models on the CPU and on Metal take main memory. A phone has its own limit, and --offload moves what a graphics

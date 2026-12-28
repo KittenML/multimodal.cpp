@@ -94,6 +94,7 @@ unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
 std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& system_root);
 // Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
 inline constexpr double gib_in_gb = 1.073741824;
+inline constexpr double runner_context_gib = 0.5 / gib_in_gb;  // a runner's GPU context, beside its measured memory
 double memory_gb(const Precision&, std::string_view backend);
 double minimum_memory_gb(const Precision&, std::string_view backend);
 // serve's budget without --max-memory, in GiB: 24 GB, or what this computer has when that is less. A graphics card's
