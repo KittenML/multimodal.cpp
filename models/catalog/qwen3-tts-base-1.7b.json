@@ -114,11 +114,13 @@
         "cuda"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "windows"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64",
+          "windows"
         ]
       },
       "default_on": [

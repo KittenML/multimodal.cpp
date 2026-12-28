@@ -1099,7 +1099,7 @@
         ]
       },
       "qwen-tts": {
-        "models": ["qwen3-tts-base", "qwen3-tts-custom"],
+        "models": ["qwen3-tts-base", "qwen3-tts-base-1.7b", "qwen3-tts-custom"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;qwen_native", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_QWEN_NATIVE_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
@@ -1283,7 +1283,7 @@
         ]
       },
       "qwen-tts": {
-        "models": ["qwen3-tts-base", "qwen3-tts-custom"],
+        "models": ["qwen3-tts-base", "qwen3-tts-base-1.7b", "qwen3-tts-custom"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;qwen_native", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_QWEN_NATIVE_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [

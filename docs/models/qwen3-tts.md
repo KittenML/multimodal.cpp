@@ -160,7 +160,7 @@ The same seed gives the same audio only while no other request is spoken. Reques
 
 ## 1.7B Base
 
-The 1.7B checkpoint clones voices like the 0.6B Base, with the same inputs and settings. It runs in `bf16` on x86-64 Linux, on NVIDIA GPUs (about 4.9 GB of GPU memory) or on the CPU with `--device cpu`, which is much slower than real time.
+The 1.7B checkpoint clones voices like the 0.6B Base, with the same inputs and settings. It runs in `bf16` on x86-64 Linux and Windows, on NVIDIA GPUs (about 4.9 GB of GPU memory) or on the CPU with `--device cpu`, which is much slower than real time.
 
 ```sh
 multimodal pull qwen3-tts-base-1.7b
