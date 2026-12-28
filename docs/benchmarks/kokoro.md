@@ -9,7 +9,7 @@
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
 | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **2.42 s**<br>6.58 s<br>5.52 s | **1.46 GiB**<br>2.00 GiB<br>3.75 GiB | **2+**<br>0<br>0 |
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **64.0 ms**<br>560 ms<br>139 ms | 3.39 GiB<br>2.70 GiB<br>**1.92 GiB** | **64+**<br>4<br>16 |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **58.3 ms**<br>313 ms<br>94.1 ms | 1.73 GiB<br>2.42 GiB<br>**1.67 GiB** | **64+**<br>4<br>16 |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **102 ms**<br>942 ms<br>333 ms | 8.88 GiB<br>2.50 GiB<br>**1.93 GiB** | **16+**<br>4<br>8 |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **717 ms**<br>820 ms | **527 MiB**<br>558 MiB | – |
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **1.03 s**<br>1.12 s | **536 MiB**<br>615 MiB | – |

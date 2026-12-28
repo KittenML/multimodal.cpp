@@ -11,10 +11,10 @@
 | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms | **388 MiB**<br>431 MiB<br>836 MiB | **27**<br>7<br>25 | – |
 | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s | 278 MiB<br>**272 MiB**<br>846 MiB | – | **0.5 s**<br>1.5 s<br>5.5 s |
 | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms | 284 MiB<br>**275 MiB**<br>845 MiB | – | **0.5 s**<br>1.1 s<br>3.4 s |
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.0 ms<br>18.6 ms<br>**15.2 ms** | **801 MiB**<br>861 MiB<br>905 MiB | 700<br>593+<br>1031+ | – |
-| NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **10.8 ms**<br>17.5 ms<br>21.1 ms | **660 MiB**<br>709 MiB<br>699 MiB | **2770**<br>678<br>– | 0.8 s<br>**0.7 s**<br>7.3 s |
-| NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **10.9 ms**<br>17.6 ms<br>23.1 ms | **661 MiB**<br>677 MiB<br>699 MiB | **2548**<br>703<br>– | 0.8 s<br>0.8 s<br>7.3 s |
-| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **11.0 ms**<br>18.1 ms<br>46.7 ms | **591 MiB**<br>645 MiB<br>653 MiB | **2417**<br>653<br>– | 0.7 s<br>**0.7 s**<br>9.5 s |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.7 ms**<br>13.8 ms<br>11.5 ms | **801 MiB**<br>861 MiB<br>905 MiB | 700<br>593+<br>1031+ | – |
+| NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.8 ms**<br>12.6 ms<br>7.0 ms | **660 MiB**<br>709 MiB<br>699 MiB | **2770**<br>678<br>– | 0.8 s<br>**0.7 s**<br>7.3 s |
+| NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.2 ms**<br>12.7 ms<br>6.9 ms | **661 MiB**<br>677 MiB<br>699 MiB | **2548**<br>703<br>– | 0.8 s<br>0.8 s<br>7.3 s |
+| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.5 ms**<br>13.1 ms<br>25.5 ms | **591 MiB**<br>645 MiB<br>653 MiB | **2417**<br>653<br>– | 0.7 s<br>**0.7 s**<br>9.5 s |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.7 ms**<br>37.7 ms<br>43.6 ms | 684 MiB<br>695 MiB<br>862 MiB | **455**<br>290<br>420 | 1.1 s<br>1.2 s<br>6.7 s |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.29 s**<br>2.78 s<br>1.51 s | **382 MiB**<br>432 MiB<br>916 MiB | 6<br>4<br>6 | **1.1 s**<br>1.5 s<br>3.8 s |
 | Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.40 s**<br>1.82 s<br>11.1 s | **220 MiB**<br>276 MiB<br>808 MiB | **7**<br>6<br>1 | **1.3 s**<br>1.4 s<br>8.5 s |
