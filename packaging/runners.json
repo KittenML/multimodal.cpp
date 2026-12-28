@@ -282,8 +282,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cuda", "${arch}"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cuda", "${arch}", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-tts": {
         "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
@@ -435,8 +437,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "rocm", "${arch}"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "rocm", "${arch}", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"],

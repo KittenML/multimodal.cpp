@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH]'
+usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH [SHARED_GGML_PREFIX]]'
 destination=${1:?$usage}
 backend=${2:?$usage}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -43,6 +43,10 @@ case "$backend" in
     ;;
   *) printf '%s\n' "$usage" >&2; exit 2 ;;
 esac
+# With a shared ggml (built with the Kitten ASR patches, tools/package_release.py) libkasr links it and carries none.
+if [[ -n "${4:-}" ]]; then
+  options+=(-DKASR_SYSTEM_GGML=ON "-DCMAKE_PREFIX_PATH=$4${rocm:+;$rocm}")
+fi
 
 fetch_pin() {
   local checkout=$1 repository=$2 revision=$3

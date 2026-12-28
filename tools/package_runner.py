@@ -72,6 +72,9 @@ def install_sdk(destination, build_bin, sdk_dirs):
             raise ValueError(f"SDK prefix does not exist: {sdk}")
         for subdir in ("lib", "lib64", "bin"):
             for library in sorted((sdk / subdir).glob("*")):
+                # Kitten ASR runs without BLAS: the shared ggml's BLAS backend would only add to every start
+                if destination.name == "kitten-asr" and library.name.startswith("libggml-blas"):
+                    continue
                 if library.is_file() and shared_library(library):
                     copy_library(library, destination)
         notices = sdk / "share" / "licenses"
