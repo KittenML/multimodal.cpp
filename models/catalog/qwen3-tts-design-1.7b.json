@@ -89,7 +89,8 @@
         "cpu"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "windows"
       ],
       "default_on": [
         "cpu"

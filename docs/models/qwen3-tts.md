@@ -169,7 +169,7 @@ multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav -
 
 ## 1.7B VoiceDesign
 
-VoiceDesign makes a new voice from a description. It takes no reference audio. It runs in `bf16` on the CPU of x86-64 Linux, slower than real time, and uses about 4.7 GB of memory. NVIDIA GPUs are not verified.
+VoiceDesign makes a new voice from a description. It takes no reference audio. It runs in `bf16` on the CPU of x86-64 Linux and Windows, slower than real time, and uses about 4.7 GB of memory. NVIDIA GPUs are not verified.
 
 ```sh
 multimodal pull qwen3-tts-design-1.7b
