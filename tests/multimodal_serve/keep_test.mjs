@@ -7,7 +7,7 @@ const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta
 // A picture read from a record lives in that record's file: writing the record again takes the file away, and a
 // picture that was written back as it was read is then lost in the store too.
 const fileOf = blob => ({type: blob.type, gone: false, async arrayBuffer() {
-  if (this.gone || blob.gone) throw Error("NotFoundError");
+  if (this.gone || blob.gone) throw new DOMException("Missing picture", "NotFoundError");
   return blob.arrayBuffer();
 }});
 const pictures = record => [record?.thumb, ...Object.values(record?.refs ?? {}).flat().map(ref => ref.blob)].filter(Boolean);
@@ -57,6 +57,22 @@ assert.equal(db.get(4).star, true);
 assert.deepEqual(db.get(4).refs, {});
 assert.equal(await bytes(db.get(4).thumb), 5);
 
+// A temporary read failure must not remove a picture from the stored result.
+for (const target of ["thumb", "reference"]) {
+  const row = stored({id: 5, thumb: new Blob(["thumb"]), refs: {image: [{blob: new Blob(["reference"])}]}}, fileOf);
+  db.set(5, row);
+  const file = target === "thumb" ? row.thumb : row.refs.image[0].blob;
+  const read = file.arrayBuffer;
+  file.arrayBuffer = async () => { throw new DOMException("Cannot read picture", "NotReadableError"); };
+  await amend({id: 5}, {star: true});
+  assert.equal(db.get(5), row);
+  assert.deepEqual(notes.splice(0), ["The browser could not keep this change."]);
+  file.arrayBuffer = read;
+  await amend({id: 5}, {star: true});
+  assert.equal(db.get(5).star, true);
+  assert.deepEqual(await Promise.all(pictures(db.get(5)).map(bytes)), [5, 9]);
+}
+
 // A result with no pictures, and one that is gone.
 db.set(2, {id: 2, text: "old"});
 await amend({id: 2}, {text: "new"});
@@ -64,3 +80,49 @@ assert.deepEqual(db.get(2), {id: 2, text: "new"});
 await amend({id: 3}, {star: true});
 assert.deepEqual(notes, ["This result is no longer stored in the browser."]);
 console.log("PASS a changed result keeps its pictures, in the store and on screen");
+
+// Private WebKit refuses Blob writes. If another request went first, the next transaction can hang.
+{
+  const S = {takes: []}, unsaved = new Map(), first = [], warnings = [];
+  const unavailable = async (mode, work) => {
+    const requests = [];
+    work({put: () => requests.push("take"), get: () => { requests.push("read"); return {}; }},
+      {put: () => requests.push("sound")});
+    first.push(requests[0]);
+    throw new DOMException("Cannot store Blob", "UnknownError");
+  };
+  const keep = new Function("records", "S", "unsaved", "note", "row", "KEEP",
+    app.slice(app.indexOf("async function erase("), app.indexOf("const soundOf =")) + "return keep;")(
+    unavailable, S, unsaved, text => warnings.push(text), () => null, 1);
+  for (const id of [1, 2]) {
+    const result = {id, done: true}, sound = new Blob([String(id)]);
+    S.takes.push(result);
+    await keep(result, sound);
+    assert.equal(unsaved.get(id), sound);
+  }
+  assert.deepEqual(first, ["sound", "sound"]); // including when the oldest take needs to be removed
+  assert.equal(warnings.length, 2);
+}
+console.log("PASS a refused recording stays usable without blocking the next save");
+
+// A synchronous clone error on the second put must roll back the first put.
+{
+  const committed = {takes: [], sounds: []};
+  const disk = {transaction() {
+    const pending = [];
+    let aborted = false;
+    queueMicrotask(() => { if (!aborted) for (const [store, value] of pending) committed[store].push(value); });
+    return {
+      objectStore: store => ({put: value => pending.push([store, structuredClone(value)])}),
+      abort() { aborted = true; },
+    };
+  }};
+  const write = new Function("disk", app.slice(app.indexOf("async function records("),
+    app.indexOf("async function erase(")) + "return records;")(disk);
+  await assert.rejects(write("readwrite", (takes, sounds) => {
+    sounds.put(new Blob(["audio"]), 1);
+    takes.put({id: 1, callback() {}});
+  }), {name: "DataCloneError"});
+  assert.deepEqual(committed, {takes: [], sounds: []});
+}
+console.log("PASS a synchronous metadata failure leaves neither a result nor a recording");

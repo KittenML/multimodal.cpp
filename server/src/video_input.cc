@@ -27,6 +27,8 @@ constexpr const char* decoder_names =
 constexpr const char* damaged = "the video is damaged or truncated";
 constexpr const char* too_slow = "the video takes too long to decode: use a shorter or smaller one";
 
+const char* failure(int status) { return status == AVERROR(ENOMEM) ? video_too_big : damaged; }
+
 bool video_codec(AVCodecID id) {
   return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP8 || id == AV_CODEC_ID_VP9 ||
          id == AV_CODEC_ID_MPEG4;
@@ -446,12 +448,13 @@ std::string decode(std::string_view bytes, const VideoRequest& request, SourceVi
   // Sends one packet (null: the end) and takes every frame it gives.
   const auto feed = [&](AVCodecContext* decoder, const AVPacket* data, bool is_video) -> std::string {
     const int sent = avcodec_send_packet(decoder, data);
-    if (sent < 0 && sent != AVERROR_EOF) return damaged;
+    if (sent < 0 && sent != AVERROR_EOF) return failure(sent);
     for (;;) {
       if (input.late()) return too_slow;
       const int status = avcodec_receive_frame(decoder, frame.get());
       if (status == AVERROR(EAGAIN) || status == AVERROR_EOF) return {};
-      if (status < 0 || frame->decode_error_flags || (frame->flags & AV_FRAME_FLAG_CORRUPT)) return damaged;
+      if (status < 0) return failure(status);
+      if (frame->decode_error_flags || (frame->flags & AV_FRAME_FLAG_CORRUPT)) return damaged;
       const int64_t time = frame->best_effort_timestamp;
       const double seconds = time == AV_NOPTS_VALUE ? 0 : time * av_q2d(is_video ? video->time_base : audio->time_base);
       if (is_video) {
@@ -493,7 +496,7 @@ std::string decode(std::string_view bytes, const VideoRequest& request, SourceVi
     if (full()) video->discard = AVDISCARD_ALL;  // only the sound is still short: the demuxer passes over the picture
     const int status = av_read_frame(format, packet.get());
     if (status == AVERROR_EOF) break;
-    if (status < 0 || (packet->flags & AV_PKT_FLAG_CORRUPT)) return input.late() ? too_slow : damaged;
+    if (status < 0 || (packet->flags & AV_PKT_FLAG_CORRUPT)) return input.late() ? too_slow : failure(status);
     std::string why;
     if (packet->stream_index == video->index) {
       if (!full()) why = feed(video_decoder.get(), packet.get(), true);
@@ -546,7 +549,7 @@ std::string decode_source_video(std::string_view bytes, const VideoRequest& requ
     return decode(bytes, request, out);
   } catch (const std::bad_alloc&) {  // the frames of a long clip are hundreds of megabytes: refuse, keep the server up
     out = {};
-    return "not enough memory to decode the video: choose a smaller size or fewer frames";
+    return video_too_big;
   }
 }
 

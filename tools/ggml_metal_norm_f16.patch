@@ -1,0 +1,381 @@
+Metal layer norm on an Apple M6, for a NORM that opts in (GGML_TENSOR_FLAG_METAL_ENCODER, from
+ggml_metal_fa_sg.patch): the norm kernel writes the F16 copy that follows NORM + MUL + ADD itself, not as a later pass
+over the whole result. Same values: the F16 output is bit for bit that of the separate passes, and the optimizer's fused
+group still ends at the copy, so no later layer norm is split at the 16-node fusion cap (two kernels round it
+differently from one). Graphs that do not opt in are optimized, allocated and encoded as before. The fused output may
+not overlap anything the threads still read: the norm's input, weight or bias. For the shared ggml 4b326040, after
+ggml_metal_mul_mat_tail.patch. Test: test-metal-encoder-kernels.
+
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+index 9df6598..96acfc7 100644
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -2349,6 +2349,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_
+                 case 1: snprintf(base, 256, "kernel_norm_f32%s", suffix);         break;
+                 case 2: snprintf(base, 256, "kernel_norm_mul_f32%s", suffix);     break;
+                 case 3: snprintf(base, 256, "kernel_norm_mul_add_f32%s", suffix); break;
++                case 4: snprintf(base, 256, "kernel_norm_mul_add_f32_f16%s", suffix); break;
+                 default: GGML_ABORT("fatal error");
+             } break;
+         case GGML_OP_RMS_NORM:
+diff --git a/src/ggml-metal/ggml-metal-fusion.cpp b/src/ggml-metal/ggml-metal-fusion.cpp
+index bdd5242..73a6671 100644
+--- a/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -164,6 +164,44 @@ static bool ggml_metal_fusion_check_norm(
+     return true;
+ }
+ 
++// NORM + MUL + ADD + CPY to F16: the norm kernel writes the F16 itself. Only a NORM that opts in
++static bool ggml_metal_fusion_check_norm_f16(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    GGML_UNUSED(fusion);
++    GGML_UNUSED(gf);
++    GGML_UNUSED(node_idxs);
++    GGML_UNUSED(idx);
++
++    const ggml_tensor * norm = nodes[0];
++    const ggml_tensor * cpy  = nodes[3];
++
++    if (!(norm->flags & GGML_TENSOR_FLAG_METAL_ENCODER) || cpy->type != GGML_TYPE_F16 || !ggml_is_contiguous(cpy)) {
++        return false;
++    }
++
++    for (int j = 1; j < 3; j++) {
++        const ggml_tensor * src = nodes[j]->src[0] == nodes[j - 1] ? nodes[j]->src[1] : nodes[j]->src[0];
++
++        if (src->ne[0] != norm->ne[0] || !ggml_is_contiguous_rows(src) || nodes[j]->type != GGML_TYPE_F32) {
++            return false;
++        }
++
++        // rows still read the weight and bias while others store their output (compared as below)
++        if (mode == GGML_METAL_FUSION_FULL && ggml_metal_fusion_overlap(cpy, src)) {
++            return false;
++        }
++    }
++
++    // the kernel reads its input after other threads have written their F16 output, so the two may not share memory, not
++    // even from the same address. the graph optimizer asks before the allocator has run: only compute can compare
++    return mode != GGML_METAL_FUSION_FULL || !ggml_metal_fusion_overlap(cpy, norm->src[0]);
++}
++
+ // SSM_CONV + UNARY (silu)
+ static bool ggml_metal_fusion_check_ssm_conv_silu(
+         const ggml_metal_fusion       * fusion,
+@@ -907,6 +945,7 @@ static bool ggml_metal_fusion_check_mul_mat_tail(
+ static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
+ static const std::vector<ggml_op> ops_norm_mul_add     = { GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD };
+ static const std::vector<ggml_op> ops_norm_scale       = { GGML_OP_NORM, GGML_OP_SCALE };
++static const std::vector<ggml_op> ops_norm_mul_add_cpy = { GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_CPY };
+ static const std::vector<ggml_op> ops_rms_norm_mul     = { GGML_OP_RMS_NORM, GGML_OP_MUL };
+ static const std::vector<ggml_op> ops_rms_norm_mul_add = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD };
+ static const std::vector<ggml_op> ops_rms_norm_scale   = { GGML_OP_RMS_NORM, GGML_OP_SCALE };
+@@ -962,6 +1001,7 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_norm_mul_add,     {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_SCALE,   ops_norm_scale,       {}, false, ggml_metal_fusion_check_norm },
++    { GGML_METAL_FUSION_NORM_F16,     ops_norm_mul_add_cpy, {}, false, ggml_metal_fusion_check_norm_f16 },
+     { GGML_METAL_FUSION_NORM_MUL,     ops_rms_norm_mul,     {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_rms_norm_mul_add, {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_SCALE,   ops_rms_norm_scale,   {}, false, ggml_metal_fusion_check_norm },
+@@ -1067,7 +1107,8 @@ void ggml_metal_fusion_add_alloc_deps(
+                 continue;
+             }
+             // graphs that did not opt in keep the allocator's choices
+-            if (fusion.id == GGML_METAL_FUSION_MUL_MAT_TAIL && !(gf->nodes[i]->flags & GGML_TENSOR_FLAG_METAL_ENCODER)) {
++            if ((fusion.id == GGML_METAL_FUSION_MUL_MAT_TAIL || fusion.id == GGML_METAL_FUSION_NORM_F16) &&
++                !(gf->nodes[i]->flags & GGML_TENSOR_FLAG_METAL_ENCODER)) {
+                 continue;
+             }
+             if (ggml_metal_fusion_match_raw_pattern(gf, i, fusion.ops_all)) {
+@@ -1430,6 +1471,12 @@ int ggml_metal_fusion_max(const ggml_cgraph * gf, int idx) {
+ 
+         total += len;
+         i_f += len;
++
++        // end the group at this CPY, as it ended before the CPY when that was a pass of its own: packing further moves
++        // the groups after it across the cap, which splits a later NORM+MUL+ADD and rounds it differently
++        if (ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_F16) {
++            break;
++        }
+     }
+ 
+     if (i_f == 0) {
+diff --git a/src/ggml-metal/ggml-metal-fusion.h b/src/ggml-metal/ggml-metal-fusion.h
+index ed0070d..f59c68a 100644
+--- a/src/ggml-metal/ggml-metal-fusion.h
++++ b/src/ggml-metal/ggml-metal-fusion.h
+@@ -36,6 +36,7 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_NORM_MUL,     // NORM/RMS_NORM + MUL
+     GGML_METAL_FUSION_NORM_MUL_ADD, // NORM/RMS_NORM + MUL + ADD
+     GGML_METAL_FUSION_NORM_SCALE,   // NORM/RMS_NORM + SCALE
++    GGML_METAL_FUSION_NORM_F16,     // NORM + MUL + ADD + CPY to F16, for a NORM that opts in
+     GGML_METAL_FUSION_ADD_CHAIN,    // ADD x N (N in [2, 7])
+     GGML_METAL_FUSION_SNAKE,        // MUL + SIN + SQR + MUL + ADD
+     GGML_METAL_FUSION_GDN_CACHE,    // GATED_DELTA_NET + CPY (write snapshots into the recurrent cache)
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+index 36db4dd..28577d8 100644
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4908,12 +4908,15 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
+         int n = 1;
+         const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+ 
+-        if (fusion && (ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_MUL || ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_MUL_ADD)) {
+-            n_fuse = n;
++        const int id = fusion ? (int) ggml_metal_fusion_get_id(fusion) : -1;
++
++        if (id == GGML_METAL_FUSION_NORM_MUL || id == GGML_METAL_FUSION_NORM_MUL_ADD || id == GGML_METAL_FUSION_NORM_F16) {
++            // the F16 store on the M6 only, as the other encoder kernels; elsewhere the CPY stays its own pass
++            n_fuse = id == GGML_METAL_FUSION_NORM_F16 && !ggml_metal_device_get_props(ctx->dev)->is_m6 ? 3 : n;
+ 
+             ctx->count_fusions(fusion);
+ 
+-            for (int i = 1; i < n_fuse; i++) {
++            for (int i = 1; i < std::min(n_fuse, 3); i++) {
+                 const ggml_tensor * fn = ctx->node(idx + i);
+                 const ggml_tensor * fs = fn->src[0] == ctx->node(idx + i - 1) ? fn->src[1] : fn->src[0];
+ 
+@@ -4932,12 +4935,19 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
+                 if (n_fuse == 2) {
+                     GGML_LOG_DEBUG("%s: fuse: %s + MUL\n", __func__, ggml_op_name(op->op));
+                 }
+-                if (n_fuse == 3) {
+-                    GGML_LOG_DEBUG("%s: fuse: %s + MUL + ADD\n", __func__, ggml_op_name(op->op));
++                if (n_fuse >= 3) {
++                    GGML_LOG_DEBUG("%s: fuse: %s + MUL + ADD%s\n", __func__, ggml_op_name(op->op), n_fuse == 4 ? " + CPY" : "");
+                 }
+             }
+         }
+ 
++        if (n_fuse == 4) { // the output is the CPY's: F16, with its own row strides
++            const ggml_tensor * out = ctx->node(idx + 3);
++            args.nb1 = out->nb[1];
++            args.nb2 = out->nb[2];
++            args.nb3 = out->nb[3];
++        }
++
+         if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_SCALE) {
+             n_fuse = n;
+             fused_norm_scale = true;
+diff --git a/src/ggml-metal/kernels/norm.metal b/src/ggml-metal/kernels/norm.metal
+index 983d9b5..6177dee 100644
+--- a/src/ggml-metal/kernels/norm.metal
++++ b/src/ggml-metal/kernels/norm.metal
+@@ -5,6 +5,7 @@ constant bool FC_norm_use_scale [[function_constant(FC_NORM + 0)]];
+ // F == 1 : norm (no fuse)
+ // F == 2 : norm + mul
+ // F == 3 : norm + mul + add
++// F == 4 : norm + mul + add, stored as F16. dst gets no F32 step: the row is read again instead
+ template <typename T, short F>
+ kernel void kernel_norm_fuse_impl(
+         constant ggml_metal_kargs_norm & args,
+@@ -57,9 +58,16 @@ kernel void kernel_norm_fuse_impl(
+     device T * y = (device T *) (dst + i03*args.nb3 + i02*args.nb2 + i01*args.nb1);
+ 
+     sumf = 0.0f;
+-    for (int i00 = tpitg.x; i00 < args.ne00_t; i00 += ntg.x) {
+-        y[i00] = x[i00] - mean;
+-        sumf += dot(y[i00], y[i00]);
++    if (F == 4) { // nothing is kept: the third pass reads x again
++        for (int i00 = tpitg.x; i00 < args.ne00_t; i00 += ntg.x) {
++            const T d = x[i00] - mean;
++            sumf += dot(d, d);
++        }
++    } else {
++        for (int i00 = tpitg.x; i00 < args.ne00_t; i00 += ntg.x) {
++            y[i00] = x[i00] - mean;
++            sumf += dot(y[i00], y[i00]);
++        }
+     }
+     sumf = simd_sum(sumf);
+ 
+@@ -91,6 +99,12 @@ kernel void kernel_norm_fuse_impl(
+         if (F == 3) {
+             y[i00] = (y[i00]*scale)*f0[i00] + f1[i00];
+         }
++        if (F == 4) { // no reassociation: the same rounding as the F32 store of x - mean that F == 3 reads back
++            #pragma clang fp reassociate(off)
++            using H = typename conditional<is_same<T, float4>::value, half4, half>::type;
++            const T d = x[i00] - mean;
++            ((device H *) y)[i00] = H((d*scale)*f0[i00] + f1[i00]);
++        }
+     }
+ }
+ 
+@@ -99,10 +113,12 @@ typedef decltype(kernel_norm_fuse_impl<float4, 1>) kernel_norm_fuse_t;
+ template [[host_name("kernel_norm_f32")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 1>;
+ template [[host_name("kernel_norm_mul_f32")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 2>;
+ template [[host_name("kernel_norm_mul_add_f32")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 3>;
++template [[host_name("kernel_norm_mul_add_f32_f16")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float, 4>;
+ 
+ template [[host_name("kernel_norm_f32_4")]]         kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 1>;
+ template [[host_name("kernel_norm_mul_f32_4")]]     kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 2>;
+ template [[host_name("kernel_norm_mul_add_f32_4")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 3>;
++template [[host_name("kernel_norm_mul_add_f32_f16_4")]] kernel kernel_norm_fuse_t kernel_norm_fuse_impl<float4, 4>;
+ 
+ // F == 1 : rms_norm (no fuse)
+ // F == 2 : rms_norm + mul
+diff --git a/tests/test-metal-encoder-kernels.cpp b/tests/test-metal-encoder-kernels.cpp
+index e5d4be0..88d4ea0 100644
+--- a/tests/test-metal-encoder-kernels.cpp
++++ b/tests/test-metal-encoder-kernels.cpp
+@@ -1,6 +1,7 @@
+ // Metal's opt-in encoder kernels in scheduler-allocated, graph-optimized graphs. test-backend-ops allocates every tensor
+ // itself and never optimizes the graph, so it cannot see these: a residual that has memory while the sum has none yet,
+-// and a matmul whose output the allocator puts on the matmul's own input.
++// a matmul whose output the allocator puts on the matmul's own input, and a layer norm whose F16 output it would put on
++// the norm's input, which the fused kernel still reads.
+ 
+ #include "ggml.h"
+ #include "ggml-alloc.h"
+@@ -20,8 +21,11 @@
+ // before others have read
+ static const int64_t K0 = 16, K = 320, M = 640, N = 4096;
+ 
+-// what follows y = w1 * x: an F16 copy, a bias first, a GELU too (bias given as a view), or bias + a residual
+-enum graph_case { CAST, BIAS_CAST, BIAS_GELU_CAST, BIAS_RESIDUAL };
++// what follows y = w1 * x: an F16 copy, a bias first, a GELU too (bias given as a view), or bias + a residual. NORM_CAST
++// instead follows x with a layer norm, its weight and bias, and the F16 copy
++// NORM_CHUNK: two of those norms placed so that the first crosses a command buffer chunk (256 nodes) and packing on
++// past it would cut the second at the 16-node fusion cap
++enum graph_case { CAST, BIAS_CAST, BIAS_GELU_CAST, BIAS_RESIDUAL, NORM_CAST, NORM_CHUNK };
+ 
+ struct result {
+     std::vector<float> out;
+@@ -43,31 +47,54 @@ static void fill(ggml_tensor * t, std::mt19937 & gen) {
+     }
+ }
+ 
+-static result run(graph_case c, bool opt_in, bool use_metal) {
++static result run(graph_case c, bool opt_in, bool use_metal, int64_t width = K, bool count = true) {
+     ggml_backend_t cpu = ggml_backend_dev_init(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), NULL);
+     ggml_backend_t gpu = use_metal ? ggml_backend_dev_init(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU), NULL) : NULL;
+     GGML_ASSERT(cpu && (gpu || !use_metal));
+ 
+     // weights, and the residual: they have memory before the graph is optimized
+-    ggml_context * wctx = ggml_init({ ggml_tensor_overhead()*8, NULL, true });
+-    ggml_tensor * w0 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, K0, K);
+-    ggml_tensor * w1 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, K, M);
++    ggml_context * wctx = ggml_init({ ggml_tensor_overhead()*16, NULL, true });
++    ggml_tensor * w0 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, K0, width);
++    ggml_tensor * w1 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, width, M);
++    ggml_tensor * g  = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, width); // the norm's weight and bias
++    ggml_tensor * gb = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, width);
+     ggml_tensor * b  = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, M);
+     ggml_tensor * r  = ggml_new_tensor_2d(wctx, GGML_TYPE_F32, M, N);
++    ggml_tensor * sq = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, width, width);
+     ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors(wctx, use_metal ? gpu : cpu);
+     ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+     std::mt19937 gen(42);
+-    for (ggml_tensor * t : { w0, w1, b, r }) fill(t, gen);
++    for (ggml_tensor * t : { w0, w1, b, r, g, gb, sq }) fill(t, gen);
+ 
+-    ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*32 + ggml_graph_overhead(), NULL, true });
++    ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*512 + ggml_graph_overhead(), NULL, true });
+     ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K0, N);
+     ggml_set_input(in);
+     ggml_set_output(in); // kept, so that the only slot of the output's size the allocator can reuse is x's
+     // x is computed, and the second matmul reads it last: the allocator may hand its memory to what comes after
+     ggml_tensor * x = ggml_mul_mat(ctx, w0, in);
+-    ggml_tensor * y = ggml_mul_mat(ctx, w1, x);
+-    if (opt_in) y->flags |= OPT_IN;
+-    if (c != CAST) {
++    ggml_tensor * y;
++    auto norm = [&](ggml_tensor * a) { // and its weight and bias
++        ggml_tensor * n = ggml_norm(ctx, a, 1e-5f);
++        if (opt_in) n->flags |= OPT_IN;
++        return ggml_add(ctx, ggml_mul(ctx, n, g), gb);
++    };
++    if (c == NORM_CAST) {
++        y = norm(x);
++    } else if (c == NORM_CHUNK) {
++        auto mm = [&](ggml_tensor * a) { // opted in either way, so that the matmuls' patterns fill the group
++            ggml_tensor * m = ggml_mul_mat(ctx, sq, a);
++            m->flags |= OPT_IN;
++            return m;
++        };
++        for (int i = 0; i < 252; ++i) x = ggml_scale(ctx, x, 1.0f); // nothing to fuse: the first norm is node 253
++        y = ggml_cast(ctx, norm(x), GGML_TYPE_F16);
++        for (int i = 0; i < 4; ++i) y = ggml_cast(ctx, mm(y), GGML_TYPE_F16);
++        y = norm(ggml_add(ctx, mm(y), gb));
++    } else {
++        y = ggml_mul_mat(ctx, w1, x);
++        if (opt_in) y->flags |= OPT_IN;
++    }
++    if (c != CAST && c != NORM_CAST && c != NORM_CHUNK) {
+         // as a view (GELU case) the bias adds a node between the two, and the pattern's alloc dependencies do not match
+         y = ggml_add(ctx, y, c == BIAS_GELU_CAST ? ggml_view_1d(ctx, b, M, 0) : b);
+     }
+@@ -86,7 +113,7 @@ static result run(graph_case c, bool opt_in, bool use_metal) {
+     result res;
+     void * finfo = NULL;
+     int (*stats_get)(void *, const char **, uint64_t *, int) = NULL;
+-    if (use_metal) {
++    if (use_metal && count) {
+         ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
+         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+         auto get  = (void * (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fusion_get");
+@@ -141,23 +168,29 @@ int main() {
+     printf("device: %s\n", dev ? ggml_backend_dev_description(dev) : "no GPU");
+     if (!dev) return 0;
+ 
+-    struct { const char * name; graph_case c; bool opt_in; } cases[] = {
++    struct { const char * name; graph_case c; bool opt_in; int64_t width = K; } cases[] = {
++        // first: counting the fused patterns, as the later cases do, keeps every later graph in one command buffer
++        { "norm+cast chunk",   NORM_CHUNK,     true },
+         { "cast",              CAST,           true  },
+         { "bias+cast",         BIAS_CAST,      true  },
+         { "bias+gelu+cast",    BIAS_GELU_CAST, true  },
+         { "bias+residual",     BIAS_RESIDUAL,  true  },
+         { "not-opted-in",      BIAS_RESIDUAL,  false },
++        { "norm+cast",         NORM_CAST,      true  },     // a width in fours takes the float4 kernel
++        { "norm+cast w322",    NORM_CAST,      true, 322 },
++        { "norm+cast w1280",   NORM_CAST,      true, 1280 },  // Whisper large's width
++        { "norm not-opted-in", NORM_CAST,      false },
+     };
+ 
+     int n_fail = 0;
+     for (const auto & t : cases) {
+         printf("%-16s ", t.name);
+         fflush(stdout); // a crash below must still name its case
+-        const result ref = run(t.c, t.opt_in, false);
++        const result ref = run(t.c, t.opt_in, false, t.width);
+         result got;
+         double nmse = 0.0;
+         for (int rep = 0; rep < 4; ++rep) { // a store over an input that is still being read is a race: keep the worst
+-            got = run(t.c, t.opt_in, true);
++            got = run(t.c, t.opt_in, true, t.width, t.c != NORM_CHUNK);
+             double diff = 0.0, norm = 0.0;
+             for (size_t i = 0; i < ref.out.size(); ++i) {
+                 diff += ((double) got.out[i] - ref.out[i]) * ((double) got.out[i] - ref.out[i]);
+@@ -169,8 +202,22 @@ int main() {
+         // the residual sum fuses only where the node opts in and the kernels were run
+         const bool fused_ok = t.c != BIAS_RESIDUAL || !kernels || (got.n_tail > 0) == t.opt_in;
+         // a cast case whose output is not on the input tests nothing: fail, so that someone looks
+-        const bool placed_ok = t.c == BIAS_RESIDUAL || got.on_input;
+-        const bool ok = nmse < 5e-4 && fused_ok && placed_ok;
++        bool placed_ok = t.c == BIAS_RESIDUAL || got.on_input;
++        // the norm kernel writes F16 itself only where asked; then it must keep off its input, and match the unfused
++        // passes bit for bit
++        bool norm_ok = true;
++        if (t.c == NORM_CAST) {
++            const bool fused = got.fused.find("NORM+MUL+ADD+CPY") != std::string::npos;
++            // the pattern is counted on every chip, though only an M6 folds the copy into the norm
++            norm_ok = fused == t.opt_in && got.fused.find("NORM+MUL,") == std::string::npos &&
++                got.out == run(t.c, false, true, t.width).out;
++            placed_ok = !fused || !got.on_input;
++        }
++        if (t.c == NORM_CHUNK) { // no norm may be split by where the chunks are cut: one rounding, as without the F16 store
++            norm_ok = got.out == run(t.c, false, true, t.width, false).out;
++            placed_ok = true;
++        }
++        const bool ok = nmse < 5e-4 && fused_ok && placed_ok && norm_ok;
+         n_fail += !ok;
+         printf("%s nmse=%.3g output_on_input=%d fused=[%s]\n", ok ? "OK  " : "FAIL", nmse, (int) got.on_input,
+                got.fused.c_str());

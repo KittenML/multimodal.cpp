@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Timestamps and subtitles
 
-Save the transcript as `.srt` or `.vtt` for subtitles. The model does not time its words: the lines are timed by the pauses in the recording and can be off by about a second. With `.verbose_json` and `response_format=verbose_json` the transcript has one segment for a recording of up to 60 seconds, and one for every chunk of a [longer one](#long-recordings).
+Save the transcript as `.srt` or `.vtt` for subtitles. The model does not time its words: the lines are timed by the pauses in the recording and can be off by about a second. With `.verbose_json` and `response_format=verbose_json` the transcript has one segment for a recording of up to 60 seconds, and one for every chunk of a [longer one](#long-recordings). If every audio sample is zero, the transcript is empty and has no segments.
 
 ```sh
 multimodal run kitten-asr-small-enhanced speech.wav --set timestamps=segment -o speech.srt
