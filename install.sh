@@ -498,6 +498,12 @@ unpack_stream() {
     wait "$!"
 }
 
+check_archive() {
+    expected=$(awk -v file="$1" '{ sub(/\r$/, ""); if ($2 == file || $2 == "*" file) print $1 }' "$tmp/SHA256SUMS")
+    [ "${#expected}" = 64 ] && [ "$(printf '%s' "$expected" | tr A-F a-f)" = "${2%% *}" ] ||
+        die "checksum verification failed for $1" 'check SHA256SUMS on the release and retry' 3
+}
+
 # Downloads $1 (its asset id, or 0 and the ids of its parts) and unpacks it into $installed as it arrives. Nothing
 # unpacked is run or installed unless the checksum matches.
 download_archive() {
@@ -516,6 +522,24 @@ download_archive() {
     fi
     command -v sha256sum >/dev/null || command -v shasum >/dev/null ||
         die 'no SHA256 utility found' 'install sha256sum or shasum' 3
+    # On macOS the unpacker can stay blocked on the FIFO after the download and checksum finish.
+    # The Mac package is small enough to keep until it has been checked and unpacked.
+    if [ "$platform" = macos-arm64 ]; then
+        stage downloading "$wanted"
+        for piece in $pieces; do
+            download_asset "${piece%:*}" "${piece#*:}"
+            if [ "${piece%:*}" != "$wanted" ]; then
+                cat "$tmp/${piece%:*}" >>"$tmp/$wanted" ||
+                    die "could not append ${piece%:*} to $wanted" 'check available disk space' 3
+                rm -f "$tmp/${piece%:*}"
+            fi
+        done
+        stage verifying "$wanted"
+        actual=$(sha256 <"$tmp/$wanted")
+        check_archive "$wanted" "$actual"
+        extract_archive "$wanted"
+        return
+    fi
     mkfifo "$tmp/$wanted.pipe" || die 'could not create a pipe' 'set TMPDIR to a folder on a local disk' 3
     stage downloading "$wanted"
     # The names have no spaces: release_page took only tags made of A-Za-z0-9._+-.
@@ -530,10 +554,7 @@ download_archive() {
     failed=0
     wait "$unpacking" || failed=1
     cat "$tmp/unpack.log" >&2
-    expected=$(awk -v file="$wanted" '{ sub(/\r$/, ""); if ($2 == file || $2 == "*" file) print $1 }' "$tmp/SHA256SUMS")
-    actual=$(cat "$tmp/$wanted.sha256")
-    [ "${#expected}" = 64 ] && [ "$(printf '%s' "$expected" | tr A-F a-f)" = "${actual%% *}" ] ||
-        die "checksum verification failed for $wanted" 'check SHA256SUMS on the release and retry' 3
+    check_archive "$wanted" "$(cat "$tmp/$wanted.sha256")"
     [ "$failed" = 0 ] || die "could not extract $wanted" 'check the archive and available disk space' 3
 }
 
@@ -881,7 +902,7 @@ else
     download_asset SHA256SUMS "$sums_id"
 fi
 
-extract_archive() {  # one that --only built here
+extract_archive() {
     untar "$1" "$tmp/$1" || die "could not extract $1" 'check the archive and available disk space' 3
 }
 
