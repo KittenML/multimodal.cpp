@@ -70,6 +70,7 @@ case "$backend" in
     if [[ ";$models;" == *";kokoro_tts;"* ]]; then
       patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-metal-fusion.patch")
     fi
+    patches+=("$tool_dir/../models/ggml_tts/sdk-cpu-attention-chunks.patch")  # --device cpu runs ggml-cpu here too
     ;;
   android)
     ndk=${ANDROID_NDK:?set ANDROID_NDK}
