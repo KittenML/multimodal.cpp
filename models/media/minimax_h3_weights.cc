@@ -88,8 +88,9 @@ json::Value object(std::string_view contents, const std::filesystem::path& path)
 
 // A mapped weight file that stays open, so parts of it can also be read into other memory.
 struct Shard {
-  explicit Shard(const std::filesystem::path& file_path) : path(file_path) {
+  explicit Shard(const std::filesystem::path& file_path, bool share = false) : path(file_path) {
 #if defined(_WIN32)
+    (void)share;  // nothing page-locks this mapping on Windows
     file = vc::win::Handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                       FILE_ATTRIBUTE_NORMAL, nullptr));
     LARGE_INTEGER bytes;
@@ -108,7 +109,9 @@ struct Shard {
       throw std::runtime_error("invalid MiniMax-H3 shard size " + path.string());
     }
     size = size_t(info.st_size);
-    const void* mapped = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    void* mapped = share ? mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+    shared = mapped != MAP_FAILED;
+    if (!shared) mapped = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (mapped == MAP_FAILED) {
       close(fd);
       throw std::runtime_error("could not map MiniMax-H3 shard " + path.string());
@@ -163,6 +166,7 @@ struct Shard {
   std::filesystem::path path;
   const uint8_t* data = nullptr;
   size_t size = 0;
+  bool shared = false;
 #if defined(_WIN32)
   vc::win::Handle file{nullptr};
 #else
@@ -196,10 +200,15 @@ std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::file
 
 class MiniMaxH3Weights::Mapping {
  public:
+  bool share = false;  // set before read()
+  bool shared() const {
+    return std::all_of(shards_.begin(), shards_.end(), [](const auto& shard) { return shard->shared; });
+  }
+
   void read(const std::filesystem::path& path) {
     if (path.extension() == ".gguf") {
       const auto records = read_gguf_records(path);
-      auto shard = std::make_unique<Shard>(path);
+      auto shard = std::make_unique<Shard>(path, share);
       for (const auto& [name, record] : records)
         tensors.emplace(name, MiniMaxH3Weight{record.type, record.dimensions, record.shape, shard->data + record.offset, record.bytes});
       shards_.push_back(std::move(shard));
@@ -412,7 +421,7 @@ class MiniMaxH3Weights::Mapping {
   }
 
   void add_shard(const std::filesystem::path& path) {
-    auto shard = std::make_unique<Shard>(path);
+    auto shard = std::make_unique<Shard>(path, share);
     uint64_t header_size = 0;
     for (int i = 0; i < 8; ++i) header_size |= uint64_t(shard->data[i]) << (8 * i);
     constexpr size_t kMaxHeader = 16 << 20;
@@ -468,8 +477,9 @@ constexpr int kPreferredNode = 1;  // MPOL_PREFERRED from <linux/mempolicy.h>, w
 }  // namespace
 
 MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool release_pages, ggml_backend_buffer_type_t pinned_host,
-                                 const std::function<bool(std::string_view)>& pinned)
+                                 const std::function<bool(std::string_view)>& pinned, bool shared)
     : mapping_(std::make_unique<Mapping>()), release_pages_(release_pages), mapped_(!pinned_host) {
+  mapping_->share = shared;
   mapping_->read(path);
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
@@ -478,6 +488,7 @@ void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::fu
   mapping_->pin(pinned_host, selected, huge_pages, narrow, pack);
 }
 void MiniMaxH3Weights::unpin() { mapping_->unpin(); }
+bool MiniMaxH3Weights::shared() const { return mapping_->shared(); }
 MiniMaxH3Weight MiniMaxH3Weights::packed(const MiniMaxH3Weight& source) {
   auto result = source;
   if (source.type != GGML_TYPE_BF16 || source.dimensions != 2 || source.shape[1] < 2 || source.shape[0] % kPackedValues) return result;

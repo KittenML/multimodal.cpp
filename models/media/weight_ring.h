@@ -123,6 +123,31 @@ class WeightRing {
     part(SIZE_MAX, !adapts ? kOther : small_ ? kSmall : kLarge);
   }
 
+  // run() for sources that are page-locked: the device reads them itself, with nothing staged. No more pieces are queued at
+  // a time than run() has on their way, so others' copies on queue() get in between (a streamed transformer shares it) and
+  // before() is called as the copies proceed, so a cancelled request stops there. The caller's thread waits for the device
+  // all along, which some drivers do by spinning: not for work that runs beside another thread's kernels.
+  template <class Before, class After>
+  void run_locked(std::span<const std::vector<Copy>> groups, const Before& before, const After& after) {
+    open();
+    size_t sent = 0;
+    try {
+      for (size_t group = 0; group < groups.size(); ++group) {
+        before(group);
+        for (const auto& copy : groups[group])
+          for (size_t offset = 0, size = ggml_nbytes(copy.target); offset < size; offset += kOther.chunk, ++sent) {
+            if (sent >= kOther.in_flight) ggml_backend_event_synchronize(events_[(sent - kOther.in_flight) % kOther.slots].get());
+            ggml_backend_tensor_set_async(queue_.get(), copy.target, copy.source + offset, offset, std::min(kOther.chunk, size - offset));
+            ggml_backend_event_record(events_[sent % kOther.slots].get(), queue_.get());
+          }
+        after(group);
+      }
+    } catch (...) {  // a cancelled prompt: no copy may outlive its target
+      ggml_backend_synchronize(queue_.get());
+      throw;
+    }
+  }
+
  private:
   // slots of chunk bytes, filled in pieces; in_flight chunks are on their way at once.
   struct Shape { size_t chunk, slots, piece, in_flight, threads; };

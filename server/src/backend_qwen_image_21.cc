@@ -279,8 +279,7 @@ class QwenImageBackend final : public Backend {
         on("cache_edit_prefix"), on("transpose_attention_values"), on("direct_vae_convolution"), on("bf16_denoise_gemm"),
         on("flash_attention"), on("accelerator_text"), on("float16_sums"), set.value("spare_denoise_blocks", 0),
         // Only beside a denoiser that is on the device whole, and never past a budget that the user set.
-        streams_ || parse_offload(set).mode == Offload::Mode::budget ? 0 : resident_text_layers(set),
-        set.value("text_weights", std::string()));
+        streams_ || parse_offload(set).mode == Offload::Mode::budget ? 0 : resident_text_layers(set), on("page_lock_text"));
     pipeline->shift_sigmas = set.value("shift_sigmas", true);
     if (shared_) pipeline->share_device(true);
     return pipeline;

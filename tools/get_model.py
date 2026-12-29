@@ -1571,7 +1571,7 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
             model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True,
                                     direct_vae_convolution=True, flash_attention=True, float16_sums=True)
             if precision in (None, "bf16", "f16", "q8_0", "q4_k"):
-                model["options"]["text_weights"] = "q8_0" if quant != "none" else "bf16"
+                model["options"]["page_lock_text"] = True
             if precision in (None, "bf16"):
                 model["options"]["bf16_denoise_gemm"] = True
         if backend == "metal":
