@@ -221,6 +221,7 @@ qwen-native)
   git -C "$S/qwentts/ggml" apply -R --check "$repo/tools/ggml_metal_im2col_1d.patch" 2>/dev/null ||
     git -C "$S/qwentts/ggml" apply "$repo/tools/ggml_metal_im2col_1d.patch"
   on_demand_kernels "$S/qwentts/ggml"
+  tensor_bfloat "$S/qwentts/ggml"
   report_failures "$S/qwentts/ggml"
   cmake -S "$S/qwentts" -B "$out/b-qwen" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-qwen" --target qwen-core --parallel "$J"
