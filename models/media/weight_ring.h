@@ -123,6 +123,10 @@ class WeightRing {
     part(SIZE_MAX, !adapts ? kOther : small_ ? kSmall : kLarge);
   }
 
+  // What one call page-locks for run_locked(), on multiples of it: the call holds the driver for milliseconds, and one for
+  // a whole file held it for seconds. No copy may read across two locks.
+  static constexpr size_t kLockPiece = size_t(8) << 20;
+
   // run() for sources that are page-locked: the device reads them itself, with nothing staged. No more pieces are queued at
   // a time than run() has on their way, so others' copies on queue() get in between (a streamed transformer shares it) and
   // before() is called as the copies proceed, so a cancelled request stops there. The caller's thread waits for the device
@@ -135,9 +139,10 @@ class WeightRing {
       for (size_t group = 0; group < groups.size(); ++group) {
         before(group);
         for (const auto& copy : groups[group])
-          for (size_t offset = 0, size = ggml_nbytes(copy.target); offset < size; offset += kOther.chunk, ++sent) {
+          for (size_t offset = 0, size = ggml_nbytes(copy.target), bytes; offset < size; offset += bytes, ++sent) {
+            bytes = std::min({kOther.chunk, size - offset, kLockPiece - uintptr_t(copy.source + offset) % kLockPiece});
             if (sent >= kOther.in_flight) ggml_backend_event_synchronize(events_[(sent - kOther.in_flight) % kOther.slots].get());
-            ggml_backend_tensor_set_async(queue_.get(), copy.target, copy.source + offset, offset, std::min(kOther.chunk, size - offset));
+            ggml_backend_tensor_set_async(queue_.get(), copy.target, copy.source + offset, offset, bytes);
             ggml_backend_event_record(events_[sent % kOther.slots].get(), queue_.get());
           }
         after(group);

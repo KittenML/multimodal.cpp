@@ -35,6 +35,7 @@
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -393,7 +394,10 @@ class TextEncoder {
         if (!qwen_image_lock_fits(lock_bytes_)) throw std::runtime_error("not enough free system memory to page-lock it");
         if (!weights_.shared()) throw std::runtime_error("its file system cannot share the mapping");
         const auto start = std::chrono::steady_clock::now();
-        if (!lock_file()) throw std::runtime_error("this system cannot page-lock a mapped file");
+        if (!lock_file()) {
+          if (stop_) return;
+          throw std::runtime_error("this system cannot page-lock a mapped file");
+        }
         page_locked_ = true;
         std::fprintf(stderr, "qwen-image: text encoder page-locked, %.1f GB in %.1f s\n", double(lock_bytes_) / 1e9,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
@@ -605,6 +609,7 @@ class TextEncoder {
     const auto inputs = text_input(data.get(), count);
     if (ring_) {
       const auto lock = turn_.own();
+      const std::shared_lock prompting(prompt_);
       RequestMemory request(text_device_);
       return encode_on_accelerator(std::move(data), inputs, tokens, references, check_cancel, text_device_, memory_ ? *memory_ : request);
     }
@@ -685,6 +690,7 @@ class TextEncoder {
     struct GivesWay {};
     while (ring_ && memory_) {
       const auto lock = turn_.ahead();
+      const std::shared_lock prompting(prompt_);
       const auto full = [&] { return (!ahead_ || !ahead_->memory.held()) && memory_->available() < size_t(1) << 30; };
       if (full()) return {};  // ask before taking anything: the running request may need what is left
       if (!ahead_) {
@@ -731,7 +737,9 @@ class TextEncoder {
   };
 
 #if defined(__linux__)
-  // Locks the file's own pages (read-only, which is what ggml's call asks for): no second copy. False: this host cannot.
+  // Locks the file's own pages (read-only, which is what ggml's call asks for): no second copy. False: this host cannot, or
+  // the encoder is going. Each call holds the driver: it goes a piece at a time, only while no prompt is being encoded, and
+  // rests as long as each took.
   bool lock_file() {
     auto* device = ggml_backend_get_device(text_device_);
     if (!is_cuda(device)) return false;
@@ -739,6 +747,7 @@ class TextEncoder {
     const auto lock = reinterpret_cast<bool (*)(void*, size_t)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_register_host_buffer"));
     unlock_ = reinterpret_cast<void (*)(void*)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_unregister_host_buffer"));
     if (!lock || !unlock_) return false;
+    use_text_device();
     const auto page = uintptr_t(sysconf(_SC_PAGESIZE));
     std::map<uintptr_t, uintptr_t> pages;  // where the pages of each tensor start and end
     for (const auto& layer : sources_)
@@ -746,19 +755,41 @@ class TextEncoder {
         auto& end = pages[uintptr_t(source->data) / page * page];
         end = std::max(end, (uintptr_t(source->data) + source->bytes + page - 1) / page * page);
       }
-    for (auto next = pages.begin(); next != pages.end();) {  // one lock for each run of pages
+    for (auto next = pages.begin(); next != pages.end();) {  // the runs of pages
       auto [begin, end] = *next++;
       while (next != pages.end() && next->first <= end) end = std::max(end, (next++)->second);
-      if (!lock(reinterpret_cast<void*>(begin), end - begin)) {
-        unlock_file();
-        return false;
+      // Stop short of the run's end: a copy that starts in locked memory must end in the same lock, and the file's next
+      // weight starts in the run's last page. run_locked() cuts its copies here; the device's driver stages the rest.
+      end -= end % WeightRing::kLockPiece;
+      for (uintptr_t at = begin, to; at < end; at = to) {
+        to = std::min(end, at - at % WeightRing::kLockPiece + WeightRing::kLockPiece);
+        std::chrono::steady_clock::duration took;
+        {
+          const std::unique_lock no_prompt(prompt_);
+          const auto start = std::chrono::steady_clock::now();
+          if (stop_ || !lock(reinterpret_cast<void*>(at), to - at)) {
+            unlock_file();
+            return false;
+          }
+          took = std::chrono::steady_clock::now() - start;
+        }
+        locked_.push_back(reinterpret_cast<void*>(at));
+        std::this_thread::sleep_for(took);
       }
-      locked_.push_back(reinterpret_cast<void*>(begin));
     }
     return true;
   }
 #endif
+  // A lock is taken on the thread's current device, device 0 on a new thread: another card than this one, maybe a full one.
+  // Asking for this device's memory makes it current.
+  void use_text_device() {
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(text_device_), &free, &total);
+  }
+
   void unlock_file() {
+    if (locked_.empty()) return;
+    use_text_device();
     for (void* run : locked_) unlock_(run);
     locked_.clear();
   }
@@ -969,6 +1000,7 @@ class TextEncoder {
   mutable Buffer resident_buffer_{nullptr, &ggml_backend_buffer_free};
   mutable std::vector<Qwen3VLTextWeights> resident_;
   mutable bool encoding_ = false;  // under turn_
+  mutable std::shared_mutex prompt_;  // shared by whoever encodes a prompt, taken whole for one piece of lock_file()
   std::unique_ptr<WeightRing> ring_;  // with text_device_
   size_t lock_bytes_ = 0;             // of the streamed layers, to page-lock; 0: never
   std::vector<void*> locked_;         // the runs of the file's pages that lock_file() locked
