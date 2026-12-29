@@ -216,6 +216,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_ready_gguf_revision_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ready_gguf_revision.py")
   set_tests_properties(mm_ready_gguf_revision_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_gguf_retype_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_gguf_retype.py")
+  set_tests_properties(mm_gguf_retype_test PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_sidecars_to_gguf_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_sidecars_to_gguf.py")
   set_tests_properties(mm_sidecars_to_gguf_test PROPERTIES LABELS cpu)
