@@ -20,7 +20,7 @@ class Runtime {
           const json::Value& options);
 
   // parallel_chunks 0 takes the device's default. chunk_done gets the transcript of every chunk but the last, in order,
-  // and where the chunk ends in milliseconds; the last one is returned.
+  // and where the chunk ends in milliseconds; the last one is returned. All-zero PCM returns null (no segments).
   json::Value transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& language,
                          const std::string& prompt, double max_chunk_sec, int32_t parallel_chunks,
                          const std::function<bool()>& cancelled, int64_t stream_id = 0,

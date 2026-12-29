@@ -2,6 +2,8 @@
 #include "media_fields.h"
 #include "video_input.h"
 
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -39,9 +41,24 @@ static void video_edit_limits() {
   expect(!vc::retake_range(1.96, 5.0, 1.96, from, to), "a start at the video's end");
 }
 
+// Every setting a catalog entry lets `multimodal run` send must be a field the server takes, or each run is refused.
+static void catalog_settings_are_fields() {
+  for (const auto& file : std::filesystem::directory_iterator(MM_CATALOG_DIR)) {
+    if (file.path().extension() != ".json") continue;
+    const auto model = json::parse(std::ifstream(file.path()));
+    const auto kind = model.value("kind", "");
+    if (kind != "image" && kind != "video") continue;
+    const auto params = model.value("params", json::object());  // items() refers to it: not a temporary
+    for (const auto& [name, param] : params.items())
+      if (const auto field = param.value("server", ""); !field.empty())
+        accepted(kind.c_str(), {{field, param.value("default", json(true))}});
+  }
+}
+
 int main() {
   try {
     video_edit_limits();
+    catalog_settings_are_fields();
     accepted("image", {{"model", "m"}, {"prompt", "a kite"}, {"image", {"AA==", "AA=="}}, {"size", "auto"}, {"steps", 4},
                        {"seed", -1}, {"guidance_scale", 2}, {"negative_prompt", "blur"}, {"output_resolution", 512},
                         {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"publisher_precision", true}, {"pack_weights", "on"}, {"n", 1},

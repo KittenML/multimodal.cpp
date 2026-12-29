@@ -252,7 +252,8 @@ def gpu_runtime(stage, common, backend, run, env, log):
         if os.name == "nt":
             bin_dir = Path(env.get("CUDA_PATH", "")) / "bin"
             directories = [bin_dir / "x64", bin_dir]
-            required = ["cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "cufft64_*.dll"]
+            # No cuFFT: audio.cpp, its one user, is built without it (tools/audiocpp_windows_no_cufft.patch).
+            required = ["cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll"]
             optional = []
             cuda = "13.0.0"
         else:

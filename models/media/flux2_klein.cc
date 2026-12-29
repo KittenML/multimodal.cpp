@@ -394,7 +394,7 @@ ggml_tensor* modulate(ggml_context* c, ggml_tensor* hidden, ggml_tensor* shift, 
 // `ends`: the outputs of the two streams of each double block. Expanding the graph through them, in order, finishes one
 // block before the next starts, which LentBlocks needs.
 ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in, bool bfloat16_conditioning,
-                          std::vector<ggml_tensor*>& ends) {
+                          std::vector<ggml_tensor*>& ends, ggml_tensor*& velocity) {
   // The publisher's BF16 run rounds the time and modulation vectors; they are one vector each, so it is nearly free.
   const auto rounded = [&](ggml_tensor* value) {
     return bfloat16_conditioning ? ggml_cast(c, ggml_cast(c, value, GGML_TYPE_BF16), GGML_TYPE_F32) : value;
@@ -577,7 +577,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     return rows(hidden, text_tokens, noise_tokens);
   };
   auto* output = in.rope ? fused_blocks() : plain_blocks();
-  auto* velocity = ggml_mul_mat(c, w.final_projection, modulate(c, output, part(final_mod, 0), gain(part(final_mod, 1))));
+  velocity = ggml_mul_mat(c, w.final_projection, modulate(c, output, part(final_mod, 0), gain(part(final_mod, 1))));
   return ggml_add(c, in.noise, ggml_mul(c, velocity, in.delta));
 }
 
@@ -917,8 +917,8 @@ struct Flux2Klein::Model {
   // the picture with the noise of step `first`, and after each step the rest follows the picture at that noise level.
   std::vector<float> sample(std::span<const float> text, std::span<const float> noise, std::span<const float> references,
                             const std::array<std::vector<int32_t>, 4>& positions, std::span<const float> sigmas, size_t first,
-                            std::span<const float> picture, std::span<const float> weights,
-                            const std::function<void()>& check_cancel) const {
+                            std::span<const float> picture, std::span<const float> weights, QwenImage21Extent extent,
+                            const Flux2KleinRequest& request, const std::function<void()>& check_cancel) const {
     auto data = context(1 << 20);
     auto operations = context(8 << 20);
     const int64_t noise_tokens = int64_t(noise.size()) / kChannels, reference_tokens = int64_t(references.size()) / kChannels;
@@ -933,7 +933,9 @@ struct Flux2Klein::Model {
     in.positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, kHeadWidth / 2);
     if (fused_kernels) in.rope = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kHeadWidth, tokens);
     std::vector<ggml_tensor*> ends;
-    auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning, ends);
+    ggml_tensor* velocity = nullptr;
+    auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning, ends, velocity);
+    if (request.preview) ggml_set_output(velocity);
     if (is_metal(backend)) narrow_matmul_inputs(backend, operations.get(), next);
     if (lender && !room.budget && lender->lent()) {  // bring back what a graph of this size did not need
       lender->free_places();
@@ -973,6 +975,15 @@ struct Flux2Klein::Model {
       set(in.time, embedding.data());
       set(in.delta, &size);
       execution.compute();
+      if (request.preview) {
+        if (check_cancel) check_cancel();
+        // Project this step to zero noise, leaving the next step's input on the device untouched.
+        auto clean = read(next, noise.size());
+        const auto toward = read(velocity, noise.size());
+        for (size_t i = 0; i < clean.size(); ++i) clean[i] -= sigmas[step + 1] * toward[i];
+        request.preview(layout(clean, extent.width / 2, extent.height / 2, false), extent);
+      }
+      if (request.step_done) request.step_done(int(step + 1 - first), int(sigmas.size() - 1 - first));
       const bool last = step + 2 == sigmas.size();
       if (picture.empty()) {
         if (!last) ggml_backend_tensor_copy(next, in.noise);
@@ -1043,6 +1054,8 @@ Flux2Klein::Flux2Klein(const std::filesystem::path& diffusion, const std::filesy
 Flux2Klein::~Flux2Klein() = default;
 
 Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const std::function<void()>& check_cancel) const {
+  if (request.preview && (request.mask || !request.references.empty()))
+    throw std::invalid_argument("FLUX.2 previews require text to image without reference pictures");
   const int steps = request.sigmas.empty() ? request.steps : int(request.sigmas.size());
   if (steps < 1 || steps > 100 || request.references.size() > 10 || request.max_sequence_length < 1 ||
       request.max_sequence_length > 4096 ||
@@ -1117,7 +1130,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
   }
   const auto sigmas = flux2_klein_sigmas(request.sigmas, steps, int64_t(noise_count) / kChannels);
   auto latents = model_->sample(model_->project_text(prompt.hidden_states), noise.get(), conditioning, positions, sigmas, first,
-                                picture, weights, check_cancel);
+                                picture, weights, {width / 8, height / 8}, request, check_cancel);
   phases.lap("denoise");
   if (check_cancel) check_cancel();
   auto rgb = model_->decode(latents, width, height);

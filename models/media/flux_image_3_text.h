@@ -41,7 +41,9 @@ class FluxImage3Text {
   FluxImage3Text& operator=(const FluxImage3Text&) = delete;
 
   // max_tokens 0 keeps the shape's padding and truncation; another value pads and truncates to that length.
-  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel = {}, size_t max_tokens = 0) const;
+  // generation_prompt false leaves out the shape's generation_prompt (Ideogram 4.6 with reference pictures).
+  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel = {}, size_t max_tokens = 0,
+                          bool generation_prompt = true) const;
   // Prompt upsampling with the instruct model behind the encoder (needs upsampler = true): greedy, chat template.
   std::string upsample(std::string_view system, std::string_view user, int max_new_tokens, float presence_penalty,
                        const std::function<void()>& check_cancel = {}) const;
