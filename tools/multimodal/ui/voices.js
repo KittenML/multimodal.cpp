@@ -1,5 +1,5 @@
 // Voices to copy: saved ones, and a new one from a file or the microphone.
-import {$, S, TONES, WORDLESS, amend, api, clock, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, ready, refRequired, refRole, select, wavHeader} from "./app.js";
+import {$, S, TONES, WORDLESS, amend, api, clock, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, problem, ready, refRequired, refRole, select, wavHeader} from "./app.js";
 import {micOpen, openMic} from "./transcribe.js";
 import {microphoneChoice} from "./microphone.js";
 
@@ -66,10 +66,11 @@ export function drawCopy(m) {
       <label class="words">Words spoken in it<textarea id="ref-text" rows="2" placeholder="${ref.listening ? "Listening for the words…" : words ? "Makes the copy closer. Some models need them" : "Optional. This model does not use them"}">${esc(S.refText)}</textarea></label>
       <div class="name"><input type="text" id="voice-name" maxlength="60" autocomplete="off" aria-label="Name of this voice" placeholder="Name it to keep it" value="${esc(ref.title)}"><button type="button" class="chip" id="voice-save" data-voices="save" ${ref.saving ? "disabled" : ""}>${ref.saving ? "Saving" : "Save voice"}</button></div>`
     : `${cards ? `<div class="cards">${cards}</div>${chosen}` : ""}<div class="name"><label class="ref" id="drop">${icon("save")}<span>${cards ? "Add a voice from a file" : "Drop a recording here, or choose a file. 5 to 30 seconds of one person works best."}</span><input type="file" id="ref" accept="audio/*,video/*"></label><button type="button" class="chip" id="voice-record" data-voices="record">${icon("record")}Record</button></div>`;
-  return `<h2>Voice to copy${refRequired(m) ? "" : ", if you want one"}</h2>${body}${!mic && !ref ? microphoneChoice() : ""}`;
+  // The form says what went wrong too, but this sheet lies over it.
+  return `<h2>Voice to copy${refRequired(m) ? "" : ", if you want one"}</h2>${body}${S.speech.problem ? problem(S.speech.problem) : ""}${!mic && !ref ? microphoneChoice() : ""}`;
 }
 
-function failed(error) { S.speech.problem = error.message ? error : {message: String(error), hint: ""}; drawBox(); }
+function failed(error) { S.speech.problem = error.message ? error : {message: String(error), hint: ""}; drawBox(); $("#voices .problem")?.scrollIntoView({block: "nearest"}); }
 export async function useRecording(file) {
   if (micOpen()) return note("Stop the recording first.");
   S.speech.problem = null;

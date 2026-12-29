@@ -57,7 +57,8 @@
       "default": false,
       "server": "vad"
     },
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"},
+    "lanes": {"type": "int", "min": 1, "max": 8, "server": "lanes", "load": true}
   },
   "outputs": {
     "formats": [

@@ -551,6 +551,10 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
+      // NVIDIA cloning ships in the Linux x86-64 package only, at the same F32 default as its CPU.
+      require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cuda") ==
+                  (std::string(platform) == "linux-x86_64" ? "f32" : ""),
+              std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
     }
     // The image models' BF16 needs more than a 16 GB Arm board has at 1024x1024, so Arm64 Linux defaults lower.
     for (const auto& [id, arm] : {std::pair{"z-image-turbo", "q4_k"}, std::pair{"flux-2-klein-4b", "q8_0"},
@@ -745,6 +749,12 @@ int main(int argc, char** argv) {
                 gpu_here("android-arm64") == std::vector<std::string>{"cpu"},
             "VieNeu BF16 should run on the x86-64 CPU and NVIDIA GPUs of Linux and Windows, on AMD GPUs of Linux and, "
             "on the CPU only, on Linux Arm64 and Android");
+
+    // The Linux package's CUDA libraries start at compute capability 7.5: an older card clones on the CPU.
+    for (const auto& [tag, precision] : find(catalog, "chatterbox-turbo-clone").precisions) {
+      require(precision.cuda_min_compute_capability == std::pair{7, 5},
+              "chatterbox-turbo-clone:" + tag + " lacks its CUDA floor");
+    }
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {

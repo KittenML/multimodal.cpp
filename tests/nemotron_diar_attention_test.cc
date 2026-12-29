@@ -1,7 +1,8 @@
-// The fused F32 attention of tools/ggml_cuda_attention_fp32.patch (on the GPU) against the same attention as separate
-// matrix multiplies and a softmax (on the CPU, so nothing is rounded to TF32), on random heads: windows and key counts
-// around the kernel's blocks of 64 query rows and 32 keys, several streams with their own key counts (masked), and
-// padded windows. Skipped (exit 77) without a patched ggml or without a GPU.
+// The model's own attention kernels against the same attention as separate matrix multiplies and a softmax (on the CPU,
+// so nothing is rounded to TF32), on random heads: windows and key counts around the fused kernel's blocks of 64 query
+// rows and 32 keys, several streams with their own key counts (masked), and padded windows. The kernels: the Accelerate
+// one of Mac CPUs, and the fused F32 one of tools/ggml_cuda_attention_fp32.patch on a GPU. Skipped (exit 77) where
+// neither can run.
 #include "../models/nemotron_diar/attention.h"
 
 #include <ggml-alloc.h>
@@ -14,15 +15,6 @@
 #include <memory>
 #include <random>
 #include <vector>
-
-#ifndef GGML_FLASH_ATTN_EXT_FP32_KV
-
-int main() {
-  std::puts("skipped: this ggml has no fused F32 attention");
-  return 77;
-}
-
-#else
 
 namespace {
 
@@ -41,7 +33,7 @@ struct Case {
 std::vector<float> run(ggml_backend_t backend, const Case& k, Attention kind, const std::vector<float> (&heads)[3]) {
   const int streams = static_cast<int>(k.keys.size()), window = k.window;
   const int keys = *std::max_element(k.keys.begin(), k.keys.end());
-  const bool matmul = kind == Attention::kMatmul;
+  const bool matmul = kind == Attention::kMatmul || kind == Attention::kAccelerate;  // contiguous rows, F32 mask
   std::vector<uint8_t> arena(ggml_tensor_overhead() * 64 + ggml_graph_overhead());
   std::unique_ptr<ggml_context, void (*)(ggml_context*)> context(ggml_init({arena.size(), arena.data(), true}),
                                                                  ggml_free);
@@ -93,17 +85,8 @@ std::vector<float> run(ggml_backend_t backend, const Case& k, Attention kind, co
   return result;
 }
 
-}  // namespace
-
-int main() {
-  ggml_backend_load_all();
-  const std::unique_ptr<ggml_backend, void (*)(ggml_backend_t)> gpu(
-      ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr), ggml_backend_free),
-      cpu(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr), ggml_backend_free);
-  if (!gpu) {
-    std::puts("skipped: no GPU");
-    return 77;
-  }
+// Every case with `kind` on `backend` against kMatmul on the CPU.
+[[maybe_unused]] void compare(ggml_backend_t cpu, ggml_backend_t backend, Attention kind) {
   const std::vector<Case> cases = {
       {1, {1}},     {17, {17}},   {17, {13}},          {31, {31}},           {32, {32}},          {33, {33}},
       {63, {63}},   {64, {64}},   {65, {65}},          {129, {129}},         {200, {33}},         {65, {64}},
@@ -117,14 +100,15 @@ int main() {
       h.resize(size_t(kDim) * kHeads * c.window * c.keys.size());
       for (float& x : h) x = 2.f * normal(rng);  // scores of a few units: a peaked softmax, as in the model
     }
-    const auto want = run(cpu.get(), c, Attention::kMatmul, heads);
-    const auto got = run(gpu.get(), c, Attention::kFusedF32, heads);
+    const auto want = run(cpu, c, Attention::kMatmul, heads);
+    const auto got = run(backend, c, kind, heads);
     float worst = std::numeric_limits<float>::infinity(), scale = 0.f;
     if (!want.empty() && got.size() == want.size()) {
       worst = 0.f;
       for (size_t i = 0; i < want.size(); ++i) {
         scale = std::max(scale, std::abs(want[i]));
-        if (!(std::abs(got[i] - want[i]) <= worst)) worst = std::abs(got[i] - want[i]);  // a NaN stays
+        const float d = std::abs(got[i] - want[i]);
+        if (std::isnan(d) || d > worst) worst = d;  // a NaN stays
       }
     }
     // F16 keys and values, which the fused kernel must not use, are off by about 1e-3 here.
@@ -133,7 +117,30 @@ int main() {
                 c.keys.size(), c.keys[0], worst, scale);
     failures += !ok;
   }
-  return failures != 0;
 }
 
+}  // namespace
+
+int main() {
+  ggml_backend_load_all();
+  const std::unique_ptr<ggml_backend, void (*)(ggml_backend_t)> cpu(
+      ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr), ggml_backend_free);
+  bool ran = false;
+#ifdef MM_DIAR_ACCELERATE
+  compare(cpu.get(), cpu.get(), Attention::kAccelerate);
+  ran = true;
 #endif
+#ifdef GGML_FLASH_ATTN_EXT_FP32_KV
+  const std::unique_ptr<ggml_backend, void (*)(ggml_backend_t)> gpu(
+      ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr), ggml_backend_free);
+  if (gpu) {
+    compare(cpu.get(), gpu.get(), Attention::kFusedF32);
+    ran = true;
+  }
+#endif
+  if (!ran) {
+    std::puts("skipped: not a Mac, and no GPU with a fused F32 attention");
+    return 77;
+  }
+  return failures != 0;
+}

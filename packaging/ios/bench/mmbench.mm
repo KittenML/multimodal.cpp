@@ -1,5 +1,4 @@
 // MMBench runs Multimodal.cpp (multimodal.h, -DMMB_VC) or stock audio.cpp (audiocpp.h, -DMMB_AC) on iPhone.
-// In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 //
 // Same protocol and row format as the Galaxy S25 harness (ops/release/sustained-phone/BufferedPhone.java), so
 // sustained-phone/summarize.py rules apply unchanged: C1 = fixtures in order, one at a time; load = `waves` waves of

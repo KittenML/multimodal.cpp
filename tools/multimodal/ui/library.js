@@ -27,7 +27,6 @@ export function showTools() {
 }
 export function openLibrary() { // on another screen, or back on this one
   if (busy()) { look = clean(); drawTakes(); } // the other lists are drawn anew anyway
-  if (S.kind === "transcription") $("#voices").before($("#library")); else $("#results").prepend($("#library"));
   drawTools();
 }
 export function drawList() {
@@ -36,7 +35,7 @@ export function drawList() {
   showTools();
 }
 function mark() {
-  for (const el of $$("#takes>li,#tiles>li,#voices [id^='t-']")) {
+  for (const el of $$("#takes>li,#tiles>li,#transcripts [id^='t-']")) {
     const button = el.matches("button") ? el : $("[data-tool=select]", el), on = !!look.chosen?.has(el.id);
     el.toggleAttribute("data-chosen", on);
     if (look.chosen) button.setAttribute("aria-pressed", on); else button.removeAttribute("aria-pressed");

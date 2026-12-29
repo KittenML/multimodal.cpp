@@ -114,7 +114,7 @@ index 242a73bac0a0c6287f15bb69e36f463e74b19533..f941e7bcf3db09394b9a6055a0acbf5c
 +        size = alignment * ((size + alignment - 1) / alignment);
 +
 +        if (!reserve(size)) {
-+            GGML_ABORT("CUDA pool allocation of %.2f MiB failed on device %d", size / 1024.0 / 1024.0, device);
++            CUDA_CHECK(cudaErrorMemoryAllocation);  // the message the out-of-memory patch fails a graph on
 +        }
  
          GGML_ASSERT(pool_addr != 0);

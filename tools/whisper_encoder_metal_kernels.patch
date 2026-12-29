@@ -1,0 +1,27 @@
+Whisper encoder: with encoder flash attention on (the plugin asks for it on Apple M6), its matmuls and attentions opt into
+Metal's encoder kernels (tools/ggml_metal_fa_sg.patch, tools/ggml_metal_mul_mat_tail.patch). No other graph does, so the
+decoder and every other model keep ggml's usual kernels. Needs ggml built with tools/ggml_metal_fa_sg.patch, which adds
+the flag. Written for whisper.cpp d2c6f05a, applied after whisper_encoder_flash.patch.
+
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 940327a..a2e9128 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2316,6 +2316,17 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ 
+     ggml_build_forward_expand(gf, cur);
+ 
++    // Multimodal.cpp patch: opt the encoder, and only it, into Metal's encoder kernels (tools/ggml_metal_fa_sg.patch and
++    // tools/ggml_metal_mul_mat_tail.patch); the decoder's and every other model's graphs keep the usual kernels
++    if (wctx.params.encoder_flash_attn) {
++        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
++            struct ggml_tensor * node = ggml_graph_node(gf, i);
++            if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_FLASH_ATTN_EXT) {
++                node->flags |= GGML_TENSOR_FLAG_METAL_ENCODER;
++            }
++        }
++    }
++
+     wstate.embd_enc = cur;
+ 
+     //ggml_graph_print(gf);

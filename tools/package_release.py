@@ -89,7 +89,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches = [ROOT / "tools" / name for name in (
         "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
         "ggml_cpu_repack.patch", "ggml_arm_tiled_float.patch", "ggml_cpu_f16_activations.patch",
-        "ggml_cpu_attention_tiles.patch", "ggml_amx_buffer_free.patch", "ggml_arm_sve_fa_tile.patch")]
+        "ggml_cpu_attention_tiles.patch", "ggml_amx_buffer_free.patch", "ggml_arm_sve_fa_tile.patch",
+        "ggml_failed_buffer_growth.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -112,6 +113,12 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+        # Copies that keep the shape, or fill a packed destination, skip four 64-bit divisions per thread.
+        patches.append(ROOT / "tools" / "ggml_metal_cpy.patch")
+        # Apple M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
+        patches.append(ROOT / "tools" / "ggml_metal_fa_sg.patch")
+        # Likewise: the adds, GELU and F16 copy after its matmuls happen in the matmul's own store.
+        patches.append(ROOT / "tools" / "ggml_metal_mul_mat_tail.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
@@ -119,6 +126,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     if variables["backend"] == "cuda":
         patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
+    if variables["backend"] in ("cuda", "rocm"):
+        # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+        patches += [ROOT / "tools" / f"ggml_cuda_report_failure{part}.patch" for part in ("", "_chunks", "_cublas")]
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -323,6 +333,8 @@ def build_cli(args, recipes, build_dir, stage, env):
             for flag in recipes["kokoro"]["configure"]
             if flag.startswith(("-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_OSX_ARCHITECTURES=", "-DMM_CPU_ISA="))
         ]
+    if args.backend == "cuda":  # the CLI gives a GPU older than the runners' code the CPU
+        flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={env['CUDAARCHS']}")
     run(["cmake", "--preset", preset, "-B", build, "-DMM_MODELS=stub", "-DMM_BUILD_TESTS=OFF",
          "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}",
          f"-DMM_PACKAGE_VERSION={args.version}", *flags], env, log)
@@ -1079,9 +1091,12 @@ def package(args):
         silero = stage / "share" / "licenses" / "silero-vad"
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
-        # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan.
+        # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan
+        # (and, in Metal's attention kernel, adapted from PyTorch and MLX).
         for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
                              ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
+                             ("pytorch", ROOT / "packaging" / "licenses" / "pytorch.txt"),
+                             ("mlx", ROOT / "packaging" / "licenses" / "mlx.txt"),
                              ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)

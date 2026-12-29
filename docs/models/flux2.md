@@ -3,8 +3,8 @@
 [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) by Black Forest Labs (Apache-2.0): a distilled 4-step image model for text to image, editing with several reference images and inpainting.
 
 It is offered on x86-64 Linux (NVIDIA, AMD or CPU), on ARM64 Linux (CPU), on Macs with Apple silicon (Metal or CPU), on Windows (CPU or NVIDIA), and
-on Android phones with 16 GB of memory. Inpainting is verified in BF16 on x86-64 Linux on the
-CPU and on NVIDIA GPUs.
+on Android phones with 16 GB of memory at the default `q8_0` (`q4_k` made a 512x512 picture on a 12 GB Galaxy S25).
+Inpainting is verified in BF16 on x86-64 Linux on the CPU and on NVIDIA GPUs.
 
 ## Run it
 

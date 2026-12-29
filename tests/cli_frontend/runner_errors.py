@@ -6,9 +6,13 @@ import os
 from pathlib import Path
 import resource
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 
 
 PACK_ERROR = "kokoro pack revision  != requested f3ff3571791"
@@ -76,6 +80,36 @@ def fake_runner():
     HTTPServer(("127.0.0.1", port), Runner).serve_forever()
 
 
+def serve_and_check(executable, root, env, status):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = subprocess.Popen([executable, "serve", "--port", str(port), "--device", "cuda:0", "--no-ui"],
+                              cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                assert time.monotonic() < deadline and server.poll() is None, "the router did not start"
+                time.sleep(0.02)
+        for _ in range(2):
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/audio/speech",
+                                             json.dumps({"model": "big", "input": "hello"}).encode(),
+                                             {"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(request, timeout=15)
+                raise AssertionError("the request did not fail")
+            except urllib.error.HTTPError as error:
+                reply = json.load(error)["error"]
+                assert error.code == status and "big:q8_0 needs about " in reply["hint"], (error.code, reply)
+    finally:
+        server.terminate()
+        server.wait(15)
+
+
 def test(executable, backend="cpu"):
     from routes import manifest, wav_bytes
 
@@ -121,12 +155,35 @@ def test(executable, backend="cpu"):
         content["runner"] = "gguf-asr"
         content["precisions"]["f32"].update(backends=["cuda"], default_on=["cuda"])
         asr.write_text(json.dumps(content))
+        manifest(catalog, "big", "speech", "/v1/audio/speech", ["tts"],
+                 {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
+        big = catalog / "big.json"
+        content = json.loads(big.read_text())
+        marker = "layout-version.txt"  # a pinned file: serve only loads a model whose files are here
+        release = json.loads((Path(__file__).resolve().parents[2] / "tools" / "gguf-release.json").read_text())
+        weights = root / "cache" / "models" / release["repository"] / release["revision"] / marker
+        weights.parent.mkdir(parents=True)
+        weights.write_bytes(b"Multimodal.cpp weights layout 2: one folder per model.\n")
+        content["precisions"] = {
+            tag: {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"] if tag == "f32" else [], "files": [marker],
+                  "memory_gb": gib} for tag, gib in (("f32", 8), ("f16", 6), ("q8_0", 2))}
+        big.write_text(json.dumps(content))
+        # A card with as much free memory as MM_TEST_FREE_MIB says.
+        smi = root / "smi" / "nvidia-smi"
+        smi.parent.mkdir()
+        smi.write_text('#!/bin/sh\ncase "$1" in --query-gpu=memory.free,memory.total) '
+                       'echo "$MM_TEST_FREE_MIB, 24576" ;; *) exit 1 ;; esac\n')
+        smi.chmod(0o700)
         (root / "input.wav").write_bytes(wav_bytes())
         runner = root / "multimodal-server"
         runner.write_bytes(b"#!/usr/bin/env python3\n" + Path(__file__).read_bytes())
         runner.chmod(0o700)
+        # The test stands in for a CUDA package on any computer, so no GPU of this one answers.
+        nvidia_smi = root / "nvidia-smi"
+        nvidia_smi.write_bytes(b"#!/bin/sh\nexit 1\n")
+        nvidia_smi.chmod(0o700)
         env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
-                   MULTIMODAL_CATALOG_DIR=str(catalog))
+                   MULTIMODAL_CATALOG_DIR=str(catalog), PATH=str(root) + os.pathsep + os.environ.get("PATH", ""))
 
         def cli(mode, *args, **extra):
             return subprocess.run([executable, "run", "-q", *args], cwd=root, text=True, capture_output=True,
@@ -178,6 +235,17 @@ def test(executable, backend="cpu"):
         ]
         for model in list(offload_runners)[4:]:
             assert not any("--offload" in line for line in hints(model)), (model, hints(model))
+        # An out-of-memory error names the largest smaller precision that fits the free memory, if there is one.
+        card = {"MULTIMODAL_TEST_BACKEND": "cuda", "PATH": str(smi.parent) + os.pathsep + env["PATH"]}
+        for free, named in ((7168, "big:f16"), (6400, "big:q8_0"), (4096, "big:q8_0"), (1024, None)):
+            for mode in ("memory", "vram"):
+                result = cli(mode, "big", "hello", "--device", "cuda:0", MM_TEST_FREE_MIB=str(free), **card)
+                hint = next(line for line in result.stderr.splitlines() if line.startswith("hint: "))
+                assert (f"; {named} needs about " in hint) if named else ("should fit" not in hint), (free, result)
+        # The router says the same, when the load fails and when a request does, and answers the next request.
+        for mode, status in (("memory", 500), ("vram", 503)):
+            serve_and_check(executable, root, dict(env, MM_TEST_RUNNER_MODE=mode, MM_TEST_FREE_MIB="4096", **card),
+                            status)
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [

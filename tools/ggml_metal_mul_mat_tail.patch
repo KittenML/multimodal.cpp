@@ -1,0 +1,615 @@
+Metal tensor mat-mat on an Apple M6, for a MUL_MAT that opts in (GGML_TENSOR_FLAG_METAL_ENCODER, from
+ggml_metal_fa_sg.patch): the bias add, the residual add or GELU and the F16 copy that follow a matmul of F16 weights
+happen on each output tile while it is still in registers, not as later passes over the whole result. Same arithmetic:
+the same F32 sums, the same GELU formula, the same F32 to F16 rounding. Graphs that do not opt in are optimized,
+allocated and encoded as before. The fused output may not overlap the matmul's inputs, which threads still read.
+For the shared ggml 4b326040. Test: test-backend-ops -o MUL_MAT_TAIL, and test-metal-encoder-kernels for what only a
+scheduler-allocated, optimized graph shows.
+
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+index 2943426..9df6598 100644
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -980,7 +980,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_metal_library_t lib, const ggml_tensor * op) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_metal_library_t lib, const ggml_tensor * op, int tail) {
+     char base[256];
+     char name[256];
+ 
+@@ -1017,13 +1017,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     const char * infix = use_tensor ? "_tensor" : "";
+     const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+-    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d",
+-             base, bc_inp, bc_out, ne12, ne13, r2, r3);
++    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_tail=%d",
++             base, bc_inp, bc_out, ne12, ne13, r2, r3, tail);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         ggml_metal_cv_t cv = ggml_metal_cv_init();
+ 
++        ggml_metal_cv_set_int16(cv, (int16_t) tail, FC_MUL_MM + 6);
+         ggml_metal_cv_set_bool(cv, bc_inp, FC_MUL_MM + 0);
+         ggml_metal_cv_set_bool(cv, bc_out, FC_MUL_MM + 1);
+         ggml_metal_cv_set_int16(cv, ne12,  FC_MUL_MM + 2);
+diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
+index dcd32af..59cbea0 100644
+--- a/src/ggml-metal/ggml-metal-device.h
++++ b/src/ggml-metal/ggml-metal-device.h
+@@ -155,7 +155,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_solve_tri
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ext        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nxpsg, int r1ptg);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nt, int rt, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op, int tail);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+diff --git a/src/ggml-metal/ggml-metal-fusion.cpp b/src/ggml-metal/ggml-metal-fusion.cpp
+index f5e18f2..bdd5242 100644
+--- a/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -821,6 +821,87 @@ static bool ggml_metal_fusion_check_mul_mat_add(
+         (add->data == res->data || !ggml_metal_fusion_overlap(add, res));
+ }
+ 
++// MUL_MAT of F16 weights and the nodes after it that the tensor mat-mat kernel can apply to each output tile before it
++// stores it: ADD of a weight bias row, then ADD of a residual or GELU, then a CPY to F16. Only a MUL_MAT that opts in,
++// and only its own dispatch asks for this; every other mat-mul path encodes the nodes one by one
++static bool ggml_metal_fusion_check_mul_mat_tail(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    const ggml_tensor * mm = nodes[0];
++
++    // a CPY into a flat view changes the shape, so its patterns are "unsafe" ones and make the graph check here
++    if (fusion->unsafe) {
++        const int n_ops  = (int) fusion->ops.size();
++        const int output = node_idxs[idx + n_ops - 1];
++        if (!ggml_can_fuse_subgraph_ext(gf, node_idxs + idx, n_ops, fusion->ops.data(), &output, 1)) {
++            return false;
++        }
++    }
++
++    // the graph optimizer asks before the allocator has run: only the compute phase can compare memory
++    const bool allocated = mode == GGML_METAL_FUSION_FULL;
++
++    if (!(mm->flags & GGML_TENSOR_FLAG_METAL_ENCODER) || ggml_get_src_scale(mm, 0) != nullptr ||
++        mm->src[0]->type != GGML_TYPE_F16 || (mm->src[1]->type != GGML_TYPE_F32 && mm->src[1]->type != GGML_TYPE_F16) ||
++        mm->type != GGML_TYPE_F32 || !ggml_is_contiguous(mm)) {
++        return false;
++    }
++
++    for (int i = 1; i < (int) fusion->ops.size(); ++i) {
++        const ggml_tensor * node = nodes[i];
++
++        if (node->src[0] != nodes[i - 1] || !ggml_is_contiguous(node)) {
++            return false;
++        }
++
++        if (node->op == GGML_OP_CPY) {
++            if (node->type != GGML_TYPE_F16 || ggml_nelements(node) != ggml_nelements(mm)) {
++                return false;
++            }
++            continue;
++        }
++
++        if (node->type != GGML_TYPE_F32) {
++            return false;
++        }
++
++        if (node->op == GGML_OP_UNARY) {
++            if (ggml_get_unary_op(node) != GGML_UNARY_OP_GELU) {
++                return false;
++            }
++            continue;
++        }
++
++        const ggml_tensor * other = node->src[1];
++
++        if (other == nodes[i - 1] || other->type != GGML_TYPE_F32 || !ggml_is_contiguous(other)) {
++            return false;
++        }
++
++        if (i == 1) {
++            // the bias: one value per output row
++            if (other->ne[0] != mm->ne[0] || ggml_nelements(other) != other->ne[0] || !ggml_metal_tensor_is_weight(other)) {
++                return false;
++            }
++        } else if (!ggml_are_same_shape(other, mm) ||
++                   (allocated && node->data != other->data && ggml_metal_fusion_overlap(node, other))) {
++            // the residual: one value per output value, which the sum may overwrite only in place
++            return false;
++        }
++    }
++
++    // threads store output tiles while others still read the matmul's inputs, and the allocator may have put the output
++    // on an input the matmul was the last to read: the alloc deps match the raw node order, which a cast, or a view
++    // among the nodes, does not have
++    const ggml_tensor * out = nodes[fusion->ops.size() - 1];
++
++    return !allocated || (!ggml_metal_fusion_overlap(out, mm->src[0]) && !ggml_metal_fusion_overlap(out, mm->src[1]));
++}
++
+ // ---- patterns ------------------------------------------------------------
+ 
+ static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
+@@ -871,6 +952,11 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
+ };
+ 
+ static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
++static const std::vector<ggml_op> ops_mul_mat_add_unary = { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_UNARY };
++static const std::vector<ggml_op> ops_mul_mat_add_add   = { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_ADD };
++static const std::vector<ggml_op> ops_mul_mat_add_unary_cpy = { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_UNARY, GGML_OP_CPY };
++static const std::vector<ggml_op> ops_mul_mat_add_cpy   = { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_VIEW, GGML_OP_CPY };
++static const std::vector<ggml_op> ops_mul_mat_cpy       = { GGML_OP_MUL_MAT, GGML_OP_VIEW, GGML_OP_CPY };
+ 
+ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
+@@ -921,6 +1007,12 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
+ 
+     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
++    { GGML_METAL_FUSION_MUL_MAT_TAIL, ops_mul_mat_add,       {}, false, ggml_metal_fusion_check_mul_mat_tail },
++    { GGML_METAL_FUSION_MUL_MAT_TAIL, ops_mul_mat_add_unary, {}, false, ggml_metal_fusion_check_mul_mat_tail },
++    { GGML_METAL_FUSION_MUL_MAT_TAIL, ops_mul_mat_add_unary_cpy, {}, false, ggml_metal_fusion_check_mul_mat_tail },
++    { GGML_METAL_FUSION_MUL_MAT_TAIL, ops_mul_mat_add_add,   {}, false, ggml_metal_fusion_check_mul_mat_tail },
++    { GGML_METAL_FUSION_MUL_MAT_TAIL, ops_mul_mat_add_cpy,   {}, true,  ggml_metal_fusion_check_mul_mat_tail },
++    { GGML_METAL_FUSION_MUL_MAT_TAIL, ops_mul_mat_cpy,       {}, true,  ggml_metal_fusion_check_mul_mat_tail },
+ };
+ 
+ // ---- alloc deps -----------------------------------------------------------
+@@ -974,6 +1066,10 @@ void ggml_metal_fusion_add_alloc_deps(
+             if ((int) fusion.ops_all.size() <= best_raw) {
+                 continue;
+             }
++            // graphs that did not opt in keep the allocator's choices
++            if (fusion.id == GGML_METAL_FUSION_MUL_MAT_TAIL && !(gf->nodes[i]->flags & GGML_TENSOR_FLAG_METAL_ENCODER)) {
++                continue;
++            }
+             if (ggml_metal_fusion_match_raw_pattern(gf, i, fusion.ops_all)) {
+                 best = &fusion;
+                 best_raw = (int) fusion.ops_all.size();
+diff --git a/src/ggml-metal/ggml-metal-fusion.h b/src/ggml-metal/ggml-metal-fusion.h
+index 5d994c2..ed0070d 100644
+--- a/src/ggml-metal/ggml-metal-fusion.h
++++ b/src/ggml-metal/ggml-metal-fusion.h
+@@ -43,6 +43,7 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
+     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
+     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
++    GGML_METAL_FUSION_MUL_MAT_TAIL, // MUL_MAT + ADD of a bias row (+ GELU), in the tensor mat-mat store
+ } ggml_metal_fusion_id;
+ 
+ struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+index e55abb9..36db4dd 100644
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3029,7 +3029,31 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+         //    default: break;
+         //}
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
++        // the tensor kernel (not the F32-precision one) can apply the nodes after the mat-mul to each tile it stores
++        const int n_fuse = props_dev->has_tensor && props_dev->is_m6 && ggml_prec_get_src(op, 1) != GGML_PREC_F32
++            ? ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_MUL_MAT_TAIL) : 1;
++
++        int tail = 0; // bits: 1 bias, 2 residual, 4 GELU, 8 F16 output
++        ggml_tensor * bias = op; // unused unless their bit is set
++        ggml_tensor * res  = op;
++
++        for (int i = 1; i < n_fuse; ++i) {
++            ggml_tensor * node = ctx->node(idx + i);
++
++            if (node->op == GGML_OP_ADD && i == 1) {
++                tail |= 1;
++                bias = node->src[1];
++            } else if (node->op == GGML_OP_ADD) {
++                tail |= 2;
++                res = node->src[1];
++            } else {
++                tail |= node->op == GGML_OP_UNARY ? 4 : 8;
++            }
++        }
++
++        ggml_tensor * dst = ctx->node(idx + n_fuse - 1);
++
++        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, tail);
+ 
+         ggml_metal_kargs_mul_mm args = {
+             /*.ne00 =*/ ne00,
+@@ -3052,7 +3076,9 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+-        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(dst),        3);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(bias),       4);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(res),        5);
+ 
+         const size_t smem = pipeline.smem;
+ 
+@@ -3063,6 +3089,8 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+         const int nsg = pipeline.nsg;
+ 
+         ggml_metal_encoder_dispatch_threadgroups(enc, ((ne11 + nr1 - 1) / nr1), ((ne01 + nr0 - 1) / nr0), ne12 * ne13, 32, nsg, 1);
++
++        return n_fuse;
+     } else {
+         return ggml_metal_op_mul_mat_mv(ctx, idx);
+     }
+diff --git a/src/ggml-metal/kernels/mul_mm_tensor.metal b/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 2ccce5f..c3bd54e 100644
+--- a/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -9,6 +9,7 @@ constant short   FC_mul_mm_ne12         [[function_constant(FC_MUL_MM + 2)]];
+ constant short   FC_mul_mm_ne13         [[function_constant(FC_MUL_MM + 3)]];
+ constant short   FC_mul_mm_r2           [[function_constant(FC_MUL_MM + 4)]];
+ constant short   FC_mul_mm_r3           [[function_constant(FC_MUL_MM + 5)]];
++constant short   FC_mul_mm_tail         [[function_constant(FC_MUL_MM + 6)]]; // bits: 1 bias, 2 residual, 4 GELU, 8 F16 output
+ constant int32_t FC_mul_mm_id_map0_ne02 [[function_constant(FC_MUL_MM + 7)]];
+ 
+ // each block_q contains 16*nl weights
+@@ -21,6 +22,8 @@ kernel void kernel_mul_mm_tensor(
+         device const char * srcA,
+         device const char * srcB,
+         device       char * dst,
++        device const float * bias,
++        device const float * res,
+         threadgroup  char * shmem [[threadgroup(0)]],
+         uint3  tgpig [[threadgroup_position_in_grid]],
+         ushort tiitg [[thread_index_in_threadgroup]],
+@@ -146,10 +149,41 @@ kernel void kernel_mul_mm_tensor(
+     const int tileM = min(NRA, M - ra);
+     const int tileN = min(NRB, N - rb);
+ 
+-    device float * dstTile = (device float *)dst + (uint64_t) im * N * M + (uint64_t) rb * M + ra;
++    const uint64_t tile = (uint64_t) im * N * M + (uint64_t) rb * M + ra;
++
++    // the fused nodes, on the tile while it is still in registers
++    if (FC_mul_mm_tail != 0) {
++        FOR_UNROLL (short i = 0; i < cT.get_capacity(); ++i) {
++            if (cT.is_valid_element(i)) {
++                const int m = cT.get_multidimensional_index(i)[0];
++                const int n = cT.get_multidimensional_index(i)[1];
++                if (m < tileM && n < tileN) {
++                    float x = cT[i];
++                    if (FC_mul_mm_tail & 1) {
++                        x += bias[ra + m];
++                    }
++                    if (FC_mul_mm_tail & 2) {
++                        x += res[tile + (uint64_t) n * M + m];
++                    }
++                    if (FC_mul_mm_tail & 4) {
++                        x = 0.5*x*(1 + precise::tanh(SQRT_2_OVER_PI*x*(1 + GELU_COEF_A*x*x)));
++                    }
++                    if (FC_mul_mm_tail & 8) {
++                        ((device half *) dst)[tile + (uint64_t) n * M + m] = (half) x;
++                    } else {
++                        cT[i] = x;
++                    }
++                }
++            }
++        }
++    }
+ 
+-    auto tD = tensor(dstTile, dextents<int32_t, 2>(tileM, tileN), array<int, 2>({1, M}));
+-    cT.store(tD);
++    if ((FC_mul_mm_tail & 8) == 0) {
++        device float * dstTile = (device float *)dst + tile;
++
++        auto tD = tensor(dstTile, dextents<int32_t, 2>(tileM, tileN), array<int, 2>({1, M}));
++        cT.store(tD);
++    }
+ }
+ 
+ template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1>
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 7c28e34..88be63b 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -168,6 +168,12 @@ target_link_libraries(${TEST_TARGET} PRIVATE ggml Threads::Threads)
+ add_test(NAME ${TEST_TARGET} COMMAND $<TARGET_FILE:${TEST_TARGET}>)
+ set_property(TEST ${TEST_TARGET} PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${TEST_TARGET}.profraw")
+ 
++if (GGML_METAL)
++    add_executable(test-metal-encoder-kernels test-metal-encoder-kernels.cpp)
++    target_link_libraries(test-metal-encoder-kernels PRIVATE ggml)
++    add_test(NAME test-metal-encoder-kernels COMMAND $<TARGET_FILE:test-metal-encoder-kernels>)
++endif()
++
+ 
+ if (NOT GGML_BACKEND_DL)
+     #
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index f9882a5..5254707 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -9534,6 +9534,69 @@ struct test_mul_mat_add : public test_case {
+     }
+ };
+ 
++// mul_mat of F16 weights and what Metal's tensor mat-mat kernel applies in its store: + a weight bias row, + a residual
++// or GELU, and a copy to F16
++enum mul_mat_tail { TAIL_BIAS, TAIL_BIAS_GELU, TAIL_BIAS_RESIDUAL, TAIL_BIAS_F16, TAIL_F16, TAIL_BIAS_GELU_F16 };
++
++struct test_mul_mat_tail : public test_case {
++    const int64_t m;
++    const int64_t n;
++    const int64_t k;
++    const mul_mat_tail tail;
++    const ggml_type type_b;
++
++    test_mul_mat_tail(int64_t m, int64_t n, int64_t k, mul_mat_tail tail, ggml_type type_b = GGML_TYPE_F32)
++        : m(m), n(n), k(k), tail(tail), type_b(type_b) {}
++
++    std::string vars() override {
++        return VARS_TO_STR5(m, n, k, tail, type_b);
++    }
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "MUL_MAT_TAIL";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    bool use_weight_context() override { return true; }
++
++    double max_nmse_err() override {
++        return 5e-4;
++    }
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        return build_graph(ctx, ctx);
++    }
++
++    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
++        ggml_tensor * a = ggml_new_tensor_2d(ctx_weights, GGML_TYPE_F16, k, m);
++        ggml_tensor * b = ggml_new_tensor_2d(ctx, type_b, k, n);
++
++        ggml_tensor * out = ggml_mul_mat(ctx, a, b);
++        out->flags |= GGML_TENSOR_FLAG_METAL_ENCODER;
++        if (tail != TAIL_F16) {
++            out = ggml_add(ctx, out, ggml_new_tensor_1d(ctx_weights, GGML_TYPE_F32, m));
++        }
++        if (tail == TAIL_BIAS_GELU || tail == TAIL_BIAS_GELU_F16) {
++            out = ggml_gelu(ctx, out);
++        }
++        if (tail == TAIL_BIAS_GELU_F16) {
++            out = ggml_cast(ctx, out, GGML_TYPE_F16);
++        }
++        if (tail == TAIL_BIAS_RESIDUAL) {
++            out = ggml_add(ctx, out, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m, n));
++        }
++        if (tail == TAIL_BIAS_F16 || tail == TAIL_F16) {
++            ggml_tensor * cache = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, m*n + 64);
++            out = ggml_cpy(ctx, out, ggml_view_1d(ctx, cache, m*n, 0));
++        }
++        ggml_set_name(out, "out");
++
++        return out;
++    }
++};
++
+ struct test_mul_mat_fusion : public test_case {
+     const ggml_type type;
+     const ggml_glu_op glu_op;
+@@ -14084,6 +14147,22 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+             test_cases.emplace_back(new test_mul_mat_pos(type_a, GGML_TYPE_F32, 1000, n, 1024, {1, 1}, {1, 1}));
+         }
+     }
++
++    // tile edges (64 rows x 128 columns), an odd K, and the Whisper encoder's own shapes
++    for (ggml_type type_b : {GGML_TYPE_F32, GGML_TYPE_F16}) {
++        test_cases.emplace_back(new test_mul_mat_tail(1280, 1500, 5120, TAIL_BIAS_RESIDUAL, type_b));
++        test_cases.emplace_back(new test_mul_mat_tail(65,   129,  33,   TAIL_BIAS,          type_b));
++    }
++    for (mul_mat_tail tail : {TAIL_BIAS, TAIL_BIAS_GELU, TAIL_BIAS_RESIDUAL, TAIL_BIAS_F16, TAIL_F16, TAIL_BIAS_GELU_F16}) {
++        test_cases.emplace_back(new test_mul_mat_tail(1,    128,  64,   tail));
++        test_cases.emplace_back(new test_mul_mat_tail(65,   129,  33,   tail));
++        test_cases.emplace_back(new test_mul_mat_tail(97,   301,  96,   tail));
++        test_cases.emplace_back(new test_mul_mat_tail(1280, 1500, 1280, tail));
++        test_cases.emplace_back(new test_mul_mat_tail(5120, 1500, 1280, tail));
++        test_cases.emplace_back(new test_mul_mat_tail(1280, 1500, 5120, tail));
++        test_cases.emplace_back(new test_mul_mat_tail(1280, 1,    1280, tail));
++        test_cases.emplace_back(new test_mul_mat_tail(1280, 4,    1280, tail));
++    }
+     // CUDA few-row MMQ: 1-3 column groups, 32-row tiles (6170 rows), K = 18 units (uneven over the warps) and 9 units (one unit per ring stage)
+     for (ggml_type type_a : {GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
+                              GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS, GGML_TYPE_NVFP4}) {
+diff --git a/tests/test-metal-encoder-kernels.cpp b/tests/test-metal-encoder-kernels.cpp
+new file mode 100644
+index 0000000..e5d4be0
+--- /dev/null
++++ b/tests/test-metal-encoder-kernels.cpp
+@@ -0,0 +1,181 @@
++// Metal's opt-in encoder kernels in scheduler-allocated, graph-optimized graphs. test-backend-ops allocates every tensor
++// itself and never optimizes the graph, so it cannot see these: a residual that has memory while the sum has none yet,
++// and a matmul whose output the allocator puts on the matmul's own input.
++
++#include "ggml.h"
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <string>
++#include <vector>
++
++#ifndef OPT_IN // -DOPT_IN='(1<<30)' builds this against a ggml that does not have the flag yet
++#define OPT_IN GGML_TENSOR_FLAG_METAL_ENCODER
++#endif
++
++// M = 2K, so the F16 output of y is exactly as large as the F32 input x; many output tiles, so that some are stored
++// before others have read
++static const int64_t K0 = 16, K = 320, M = 640, N = 4096;
++
++// what follows y = w1 * x: an F16 copy, a bias first, a GELU too (bias given as a view), or bias + a residual
++enum graph_case { CAST, BIAS_CAST, BIAS_GELU_CAST, BIAS_RESIDUAL };
++
++struct result {
++    std::vector<float> out;
++    bool on_input = false; // the output starts where the matmul's input does
++    uint64_t n_tail = 0;  // times MUL_MAT+ADD+ADD was fused
++    std::string fused;    // every pattern fused
++};
++
++static void fill(ggml_tensor * t, std::mt19937 & gen) {
++    std::uniform_real_distribution<float> dis(-0.5f, 0.5f);
++    std::vector<float> v(ggml_nelements(t));
++    for (auto & x : v) x = dis(gen);
++    if (t->type == GGML_TYPE_F16) {
++        std::vector<ggml_fp16_t> h(v.size());
++        ggml_fp32_to_fp16_row(v.data(), h.data(), v.size());
++        ggml_backend_tensor_set(t, h.data(), 0, ggml_nbytes(t));
++    } else {
++        ggml_backend_tensor_set(t, v.data(), 0, ggml_nbytes(t));
++    }
++}
++
++static result run(graph_case c, bool opt_in, bool use_metal) {
++    ggml_backend_t cpu = ggml_backend_dev_init(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), NULL);
++    ggml_backend_t gpu = use_metal ? ggml_backend_dev_init(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU), NULL) : NULL;
++    GGML_ASSERT(cpu && (gpu || !use_metal));
++
++    // weights, and the residual: they have memory before the graph is optimized
++    ggml_context * wctx = ggml_init({ ggml_tensor_overhead()*8, NULL, true });
++    ggml_tensor * w0 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, K0, K);
++    ggml_tensor * w1 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, K, M);
++    ggml_tensor * b  = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, M);
++    ggml_tensor * r  = ggml_new_tensor_2d(wctx, GGML_TYPE_F32, M, N);
++    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors(wctx, use_metal ? gpu : cpu);
++    ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    std::mt19937 gen(42);
++    for (ggml_tensor * t : { w0, w1, b, r }) fill(t, gen);
++
++    ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*32 + ggml_graph_overhead(), NULL, true });
++    ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K0, N);
++    ggml_set_input(in);
++    ggml_set_output(in); // kept, so that the only slot of the output's size the allocator can reuse is x's
++    // x is computed, and the second matmul reads it last: the allocator may hand its memory to what comes after
++    ggml_tensor * x = ggml_mul_mat(ctx, w0, in);
++    ggml_tensor * y = ggml_mul_mat(ctx, w1, x);
++    if (opt_in) y->flags |= OPT_IN;
++    if (c != CAST) {
++        // as a view (GELU case) the bias adds a node between the two, and the pattern's alloc dependencies do not match
++        y = ggml_add(ctx, y, c == BIAS_GELU_CAST ? ggml_view_1d(ctx, b, M, 0) : b);
++    }
++    if (c == BIAS_GELU_CAST) y = ggml_gelu(ctx, y);
++    y = c == BIAS_RESIDUAL ? ggml_add(ctx, y, r) : ggml_cast(ctx, y, GGML_TYPE_F16);
++    ggml_set_output(y);
++    ggml_cgraph * gf = ggml_new_graph(ctx);
++    ggml_build_forward_expand(gf, y);
++
++    ggml_backend_t backends[2] = { gpu, cpu };
++    ggml_backend_sched_t sched = ggml_backend_sched_new(use_metal ? backends : &cpu, NULL, use_metal ? 2 : 1,
++                                                        GGML_DEFAULT_GRAPH_SIZE, false, true);
++    // left to itself the scheduler keeps the input on the CPU and copies it into the GPU buffer, a second slot to reuse
++    ggml_backend_sched_set_tensor_backend(sched, in, use_metal ? gpu : cpu);
++
++    result res;
++    void * finfo = NULL;
++    int (*stats_get)(void *, const char **, uint64_t *, int) = NULL;
++    if (use_metal) {
++        ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
++        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++        auto get  = (void * (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fusion_get");
++        auto init = (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fusion_stats_init");
++        auto reset = (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fusion_stats_reset");
++        stats_get = (int (*)(void *, const char **, uint64_t *, int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fusion_stats_get");
++        GGML_ASSERT(get && init && reset && stats_get);
++        finfo = get(dev);
++        init(finfo);
++        reset(finfo); // the counters are the device's: they carry over between cases
++    }
++
++    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched, gf));
++    // the exact same address: ggml's own overlap check already refuses a partial one
++    res.on_input = y->data == x->data;
++    fill(in, gen);
++    GGML_ASSERT(ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS);
++
++    res.out.resize(ggml_nelements(y));
++    if (y->type == GGML_TYPE_F16) {
++        std::vector<ggml_fp16_t> h(res.out.size());
++        ggml_backend_tensor_get(y, h.data(), 0, ggml_nbytes(y));
++        ggml_fp16_to_fp32_row(h.data(), res.out.data(), h.size());
++    } else {
++        ggml_backend_tensor_get(y, res.out.data(), 0, ggml_nbytes(y));
++    }
++
++    if (finfo) {
++        std::vector<const char *> labels(stats_get(finfo, NULL, NULL, 0));
++        std::vector<uint64_t> counts(labels.size());
++        stats_get(finfo, labels.data(), counts.data(), (int) labels.size());
++        for (size_t i = 0; i < labels.size(); ++i) {
++            if (strcmp(labels[i], "MUL_MAT+ADD+ADD") == 0) res.n_tail += counts[i];
++            if (counts[i]) res.fused += std::string(res.fused.empty() ? "" : ",") + labels[i];
++        }
++    }
++
++    ggml_backend_sched_free(sched);
++    ggml_free(ctx);
++    ggml_backend_buffer_free(wbuf);
++    ggml_free(wctx);
++    ggml_backend_free(cpu);
++    if (gpu) ggml_backend_free(gpu);
++
++    return res;
++}
++
++int main() {
++    ggml_backend_load_all();
++    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++    const bool kernels = dev && strcmp(ggml_backend_dev_description(dev), "Apple M6") == 0;
++    printf("device: %s\n", dev ? ggml_backend_dev_description(dev) : "no GPU");
++    if (!dev) return 0;
++
++    struct { const char * name; graph_case c; bool opt_in; } cases[] = {
++        { "cast",              CAST,           true  },
++        { "bias+cast",         BIAS_CAST,      true  },
++        { "bias+gelu+cast",    BIAS_GELU_CAST, true  },
++        { "bias+residual",     BIAS_RESIDUAL,  true  },
++        { "not-opted-in",      BIAS_RESIDUAL,  false },
++    };
++
++    int n_fail = 0;
++    for (const auto & t : cases) {
++        printf("%-16s ", t.name);
++        fflush(stdout); // a crash below must still name its case
++        const result ref = run(t.c, t.opt_in, false);
++        result got;
++        double nmse = 0.0;
++        for (int rep = 0; rep < 4; ++rep) { // a store over an input that is still being read is a race: keep the worst
++            got = run(t.c, t.opt_in, true);
++            double diff = 0.0, norm = 0.0;
++            for (size_t i = 0; i < ref.out.size(); ++i) {
++                diff += ((double) got.out[i] - ref.out[i]) * ((double) got.out[i] - ref.out[i]);
++                norm += (double) ref.out[i] * ref.out[i];
++            }
++            const double e = diff / norm;
++            if (!(e <= nmse)) nmse = e; // NaN counts as the worst
++        }
++        // the residual sum fuses only where the node opts in and the kernels were run
++        const bool fused_ok = t.c != BIAS_RESIDUAL || !kernels || (got.n_tail > 0) == t.opt_in;
++        // a cast case whose output is not on the input tests nothing: fail, so that someone looks
++        const bool placed_ok = t.c == BIAS_RESIDUAL || got.on_input;
++        const bool ok = nmse < 5e-4 && fused_ok && placed_ok;
++        n_fail += !ok;
++        printf("%s nmse=%.3g output_on_input=%d fused=[%s]\n", ok ? "OK  " : "FAIL", nmse, (int) got.on_input,
++               got.fused.c_str());
++    }
++
++    printf("%d/%zu passed\n", (int) (sizeof(cases)/sizeof(cases[0])) - n_fail, sizeof(cases)/sizeof(cases[0]));
++    return n_fail != 0;
++}

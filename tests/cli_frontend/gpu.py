@@ -49,10 +49,10 @@ def cpu_for_missing_precisions(root, catalog, env, check, gpu, binary):
     """With no --device, the CPU takes what the first GPU cannot run, if main memory holds it. It says so before the download."""
     old, missing = "runs on the CPU: this GPU cannot run it", f"runs on the CPU: it has no {gpu} version"
     started = "could not download '"
-    for command in (["pull"], ["run", "Hello"]):
+    for verb in (["pull"], ["run", "Hello"]):  # not `command`, the stand-in writer used below
         for model, note in (("vieneu", f"vieneu-v3-turbo:int8 {old}"), ("vieneu:bf16", f"vieneu-v3-turbo:bf16 {old}"),
                             ("vieneu:int8", f"vieneu-v3-turbo:int8 {missing}")):
-            check([command[0], model, *command[1:]], 3, started, note=note)
+            check([verb[0], model, *verb[1:]], 3, started, note=note)
     # Every GPU can run Parakeet, in its other precisions. Naming the GPU still refuses.
     check(["pull", "parakeet:bf16"], 3, started, note=f"parakeet:bf16 {missing}")
     check(["pull", "parakeet:q8_0"], 3, started)
@@ -312,6 +312,17 @@ esac
             env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
             cpu_for_missing_precisions(root, catalog, env, check, "CUDA" if backend == "cuda" else "ROCm", binary)
         if backend == "cuda":
+            # A model whose runner has nothing to offload is not told to use --offload auto.
+            full = root / "full-catalog"
+            full.mkdir()
+            speech = json.loads((catalog / "chatterbox-turbo-clone.json").read_text())
+            for precision in speech["precisions"].values():
+                precision["memory_by_backend"]["cuda"]["memory_gb"] = 100
+            (full / "chatterbox-turbo-clone.json").write_text(json.dumps(speech))
+            env["MULTIMODAL_CATALOG_DIR"] = str(full)
+            check(["pull", "chatterbox-turbo-clone", "--device", "cuda:1"], 3, "could not download '",
+                  warning="chatterbox-turbo-clone:f32 needs about 110 GB and this GPU has 26 GB")
+            env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
             # MiniMax-H3 streams by default on CUDA: its 24 GB estimate says nothing about a 16 GB card. It is converted,
             # so `pull` prints the command and downloads nothing.
             result = subprocess.run([binary, "pull", "minimax-h3-image", "--device", "cuda:0"], env=env,

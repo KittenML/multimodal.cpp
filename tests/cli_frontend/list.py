@@ -91,13 +91,36 @@ def check_cards(executable, catalog, env, temp):
             assert (result.returncode != 2) == fit, (cards, device, result)
             if not fit and any(fits):  # the refusal names a card that runs it
                 assert f"{GATED}:bf16 --device {backend}:{fits.index(True)}" in result.stderr, (cards, device, result)
+        if backend == "cuda":
+            check_package_floor(run, cards)
         print(f"checked {backend} cards {', '.join(cards)}")
 
     if backend == "cuda":  # a driver tool that never answers is stopped, and the card counts as too old
         stand_in(temp / "bin", name, "#!/bin/sh\nexec sleep 60\n")
         del env["MULTIMODAL_TEST_CUDA_ORDER"]  # the driver follows nvidia-smi: no answer, no cards
         assert status() == "other platforms"
+        # A precision with no floor of its own is not refused for want of an answer.
+        env["MULTIMODAL_TEST_DRIVER_WAIT_MS"] = "200"
+        result = run("pull", "kokoro", "--device", "cuda:0")
+        assert result.returncode == 3 and "requires CUDA" not in result.stderr, result
         print(f"checked a {name} that hangs")
+
+
+def check_package_floor(run, cards):
+    """Kokoro's precisions name no floor: the package's own, 7.5 in a test build, holds for them."""
+    built = [float(card) >= 7.5 for card in cards]
+    result = run("pull", "kokoro")  # with no --device, the CPU takes what the first GPU is too old for
+    assert result.returncode == 3, (cards, result)
+    note = "kokoro:f32 runs on the CPU: this GPU cannot run it"
+    assert (note in result.stderr) == (not built[0]), (cards, result)
+    for index, fit in enumerate(built):
+        result = run("pull", "kokoro", "--device", f"cuda:{index}")
+        assert result.returncode == (3 if fit else 2), (cards, index, result)
+        if not fit:
+            refusal = f"kokoro:f32 requires CUDA compute capability 7.5+; cuda:{index} has {cards[index]}"
+            assert refusal in result.stderr and "kokoro:f32 --device cpu" in result.stderr, (cards, index, result)
+            if any(built):  # another card of this computer runs it
+                assert f"kokoro:f32 --device cuda:{built.index(True)}" in result.stderr, (cards, index, result)
 
 
 class NoFiles(http.server.BaseHTTPRequestHandler):

@@ -57,7 +57,7 @@ function hear(take, event) {
   else if (event.type === "transcript.text.done") { take.text = event.text.trim(); take.lines = lines(event, take.set.diarizer); return true; }
   const draft = $("#draft");
   if (draft && S.on === take.id && draft.textContent !== take.text) {
-    const box = $("#results"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const box = $("#paper"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     draft.textContent = take.text;
     paperFind?.refresh();
     if (low) box.scrollTop = box.scrollHeight;

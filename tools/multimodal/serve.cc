@@ -71,7 +71,6 @@ using namespace std::chrono_literals;
 
 constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
-constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
 constexpr auto kMemoryHint = "Unload idle models (Memory on the page), or choose a smaller precision, size or length.";
@@ -215,10 +214,11 @@ class RunnerPool {
   };
 
   // `limited`: the user gave the limit. Then it also holds for what a runner keeps beyond its estimate.
+  // `load_settings`: `serve --set`, by model id.
   RunnerPool(RunOptions options, fs::path files_dir, double limit, bool limited, Seconds keep_alive,
-             std::string config_prefix)
+             std::string config_prefix, std::map<std::string, json> load_settings)
       : options_(std::move(options)), files_dir_(std::move(files_dir)), limit_(limit), limited_(limited),
-        keep_alive_(keep_alive), config_prefix_(std::move(config_prefix)) {
+        keep_alive_(keep_alive), config_prefix_(std::move(config_prefix)), load_settings_(std::move(load_settings)) {
     options_.cancelled = [this] { return closing_.load(); };
   }
 
@@ -346,7 +346,8 @@ class RunnerPool {
         if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
-        if (!load.empty()) entry["options"].update(load);
+        if (const auto set = load_settings_.find(model.id); set != load_settings_.end()) entry["options"].update(set->second);
+        if (!load.empty()) entry["options"].update(load);  // after `serve --set`, so the request wins
         // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
         // would add "options": null, which runners refuse.
         if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
@@ -765,6 +766,7 @@ class RunnerPool {
   bool limited_;
   Seconds keep_alive_;
   std::string config_prefix_;
+  std::map<std::string, json> load_settings_;
   std::mutex mutex_;
   std::condition_variable changed_;
   std::map<std::string, Slot> slots_;
@@ -924,8 +926,16 @@ struct RequestLog {
   std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
   bool resizes_pictures = false;  // an edit by a model that gives every picture the side `output_resolution`
+  std::function<std::string(bool loaded)> smaller_precision;  // for an out-of-memory hint, see smaller_precision_hint
 };
 thread_local RequestLog request_log;
+
+// `hint`, and the smaller precision of this request's model that would fit, if there is one.
+std::string memory_hint(std::string hint, bool loaded) {
+  const auto named = request_log.smaller_precision ? request_log.smaller_precision(loaded) : "";
+  if (named.empty()) return hint;
+  return hint + (hint.ends_with('.') ? " " + named + "." : "; " + named);
+}
 
 std::string log_field(std::string_view value) {
   std::string out(value.substr(0, 160));
@@ -1135,6 +1145,21 @@ void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
     if ((size && (field == "width" || field == "height")) || (axes && field == "size")) continue;
     if (!has(field)) set(field, param.def);
   }
+}
+
+// The load_options() of a form or a query, where every value is text. `get` gives the text of a field that is there.
+template <class Get>
+json text_load_options(const Model& model, const Get& get) {
+    auto fields = json::object();
+    for (const auto& [name, param] : model.params)
+        if (const std::optional<std::string> text = param.load ? get(param.server) : std::nullopt) {
+            auto value = vc::parse_client_json(*text);
+            if (value.is_discarded()) value = *text;
+            if (const auto error = validate_request(model, json{{name, value}}, nullptr, {}); !error.empty())
+                invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
+            fields[param.server] = std::move(value);
+        }
+    return fields;
 }
 
 // `recording` is a field of the request itself. It can be large, so it is copied once, into the finished body.
@@ -1642,7 +1667,9 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             }
         }
         if (phone) wav_upload_for_phone(form);
-        return multipart_proxy(std::move(target), form);
+        auto forward = multipart_proxy(std::move(target), form);
+        forward.load = load_options(model, fields);
+        return forward;
     }
     if (!fields.contains(text_field) || fields[text_field] == "")
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
@@ -1718,7 +1745,11 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 query.remove_prefix(amp + 1);
             }
         }
-        return {std::move(upstream), {}, {}};
+        ForwardRequest forward{std::move(upstream), {}, {}};
+        forward.load = text_load_options(model, [&](const std::string& field) {
+            return request.has_param(field) ? std::optional(request.get_param_value(field)) : std::nullopt;
+        });
+        return forward;
     }
     if (path == "/v1/videos") target.replace(0, path.size(), "/v1/clips");
     if (asr) {
@@ -1743,7 +1774,11 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});
             });
         if (phone) wav_upload_for_phone(form);
-        return multipart_proxy(std::move(target), form, recording);
+        auto forward = multipart_proxy(std::move(target), form, recording);
+        forward.load = text_load_options(model, [&](const std::string& field) {
+            return request.has_file(field) ? std::optional(request.get_file_value(field).content) : std::nullopt;
+        });
+        return forward;
     }
     auto body = image && request.is_multipart_form_data() ? image_form(request, model.inputs.contains("mask"))
                                                            : proxy_json(request);
@@ -2274,7 +2309,7 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
     const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
     error_response(response, 503,
                    full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
-                   full ? kMemoryHint : "Check the runner log and retry.", "runner_unavailable");
+                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.", "runner_unavailable");
     return {};
 }
 
@@ -2293,9 +2328,9 @@ bool explain_memory(json& answer) {
     auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
-    error["hint"] = request_log.resizes_pictures
+    error["hint"] = memory_hint(request_log.resizes_pictures
         ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
-        : kMemoryHint;
+        : kMemoryHint, true);
     return true;
 }
 
@@ -2966,6 +3001,23 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                std::ranges::find(model->text_encoders, args.text_encoder) != model->text_encoders.end();
       }))
     throw CliError(1, "no served model has the text encoder '" + args.text_encoder + "'", "see: multimodal show <model>");
+  // --set: what every served model with that load setting starts with, by model id.
+  std::map<std::string, json> load_settings;
+  for (const auto& set : args.params) {
+    bool known = false;
+    for (const Model* model : catalog.all()) {
+      if (!allowed.empty() && !allowed.contains(model->id)) continue;
+      for (const auto& [name, param] : model->params) {
+        if (!param.load || (set.name != name && set.name != param.server)) continue;
+        const auto value = parse_params(*model, {{name, set.value, set.flag}});
+        if (const auto error = validate_request(*model, value, nullptr, {}); !error.empty())
+          throw CliError(1, error, "see: multimodal show " + model->id);
+        load_settings[model->id][param.server] = value[name];
+        known = true;
+      }
+    }
+    if (!known) throw CliError(1, "no served model has the load setting '" + set.name + "'", "see: multimodal show <model>");
+  }
   const auto offload = offload_value(args.offload);
   const auto home = multimodal_home();
   const auto files_dir = release_files_dir(home);
@@ -2975,7 +3027,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   options.home = home;
   options.threads = args.threads;
   options.verbose = args.verbose;
-  RunnerPool runners(std::move(options), files_dir, max_memory, !args.max_memory.empty(), idle_time, config_prefix);
+  RunnerPool runners(std::move(options), files_dir, max_memory, !args.max_memory.empty(), idle_time, config_prefix,
+                     std::move(load_settings));
   PullQueue pulls(files_dir, args.text_encoder);
   ProxyServer server;
   server.set_payload_max_length(max_recording_mb << 20);
@@ -3317,8 +3370,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
     auto& lease = pending.lease;
-    runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,
-                    [stream = downstream_stream] { return stream->connected(); }, request_log.start);
+    request_log.smaller_precision = [model = pending.model, precision = pending.precision,
+                                     device = pending.device](bool loaded) {
+      return smaller_precision_hint(*model, *precision, device, loaded);
+    };
+    try {
+      runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,
+                      [stream = downstream_stream] { return stream->connected(); }, request_log.start);
+    } catch (RunnerError& error) {
+      if (error.load_failure == RunnerError::LoadFailure::out_of_memory) error.hint = memory_hint(error.hint, false);
+      throw;
+    }
     log_from_here(lease->log_path);
     if (!pending.forward.encode.empty()) {
       static std::atomic<unsigned> encoders{0};

@@ -117,7 +117,8 @@ constexpr std::string_view help =
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b       --no-ui\n"
-    "  --allow-origin ORIGIN                  (a web app or extension that may use the models)\n\n"
+    "  --allow-origin ORIGIN                  (a web app or extension that may use the models)\n"
+    "  --set key=value                        (a setting that models are loaded with, such as lanes=8)\n\n"
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 
@@ -791,6 +792,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (show_stages && !started_before) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
   const auto device_detail = label + " on " + device.label;
+  // The runner has stopped by the time a hint is written, so what it held is free again.
+  const auto smaller_precision = [&] {
+    const auto named = smaller_precision_hint(*model, precision, device, false);
+    return named.empty() ? named : "; " + named;
+  };
   // Starts this command's own model runner, unless one is kept from the recording before.
   // --offload auto is worth naming in an out-of-memory hint only when the command did not set --offload and auto would
   // add offload to this run.
@@ -835,9 +841,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       clear_loading();
       if (!device.phone.empty())
         if (auto memory = phone_memory_error(error, *model, precision, files_dir, model->id)) throw *memory;
-      if (error.load_failure == RunnerError::LoadFailure::out_of_memory && error.hint == device_memory_hint &&
-          offload_untried())
-        throw RunnerError(error.what(), error.log_path, device_memory_offload_hint, error.load_failure);
+      if (error.load_failure == RunnerError::LoadFailure::out_of_memory && error.hint == device_memory_hint)
+        throw RunnerError(error.what(), error.log_path,
+                          (offload_untried() ? device_memory_offload_hint : error.hint) + smaller_precision(),
+                          error.load_failure);
       throw;
     } catch (...) {
       clear_loading();
@@ -1018,7 +1025,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
             return 4;  // out of memory: the same exit code as a model that cannot load
           }
         }
-        if (failure->hint == device_memory_hint && offload_untried()) failure->hint = device_memory_offload_hint;
+        if (failure->hint == device_memory_hint)
+          failure->hint = (offload_untried() ? device_memory_offload_hint : failure->hint) + smaller_precision();
         diagnostic(failure->what(), failure->hint, failure->log_path);
         return 5;
       }
@@ -1047,6 +1055,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
                            : "use fewer pictures, or add --set output_resolution=768"
                  : offload ? "free memory, choose a smaller precision, size or length, or add --offload auto"
                            : "free memory, or choose a smaller precision, size or length";
+        hint += smaller_precision();
       }
       // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
       diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);

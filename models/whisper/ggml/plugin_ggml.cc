@@ -58,6 +58,7 @@ struct Options {
   bool temperature_fallback;  // openai-whisper transcribe() fallback: retry at +0.2 when the thresholds fail
   std::string vad_model;  // whisper.cpp Silero VAD model; when set, only detected speech is decoded
   bool mmap;  // read the weights in place from the mmapped GGUF (whisper.cpp built with whisper_mapped_weights.patch)
+  bool encoder_flash;  // Metal: flash attention in the encoder alone, unless flash_attention is set to false
 };
 
 // A phone has not been shown to fit a second copy of the model, so it still needs the load option.
@@ -114,7 +115,8 @@ Options read_options(const std::string& text) {
           value.bool_or("short_audio_context", false), word_timestamps,
           kWordsOnDemand && !value.get("word_timestamps"),
           weight_type == "f32",
-          value.bool_or("temperature_fallback", false), value.string_or("vad_model", ""), value.bool_or("mmap", true)};
+          value.bool_or("temperature_fallback", false), value.string_or("vad_model", ""), value.bool_or("mmap", true),
+          value.bool_or("flash_attention", true)};
 }
 
 // Feeds whisper.cpp its legacy model stream from the GGUF pack (tools/whisper_gguf.py): the hparams come from
@@ -388,8 +390,15 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
   *aligns = align(options.word_timestamps);
   if (gpu) {
     const std::string name = gpu + std::to_string(load.device);
-    if (!ggml_backend_dev_by_name(name.c_str()))
-      throw std::runtime_error("whisper.cpp could not find " + name);
+    const auto device = ggml_backend_dev_by_name(name.c_str());
+    if (!device) throw std::runtime_error("whisper.cpp could not find " + name);
+#ifdef WHISPER_HAS_ENCODER_FLASH  // whisper.cpp built with tools/whisper_encoder_flash.patch
+    // The decoder keeps its explicit attention, so the same context still aligns words.
+    // shortcut: on only for the chip timed (the base M6, not Pro or Max). M1-M4 run another Metal kernel and M5 was not
+    // timed; add a chip here once it is.
+    config.encoder_flash_attn = load.device_kind == MM_DEVICE_METAL && options.encoder_flash &&
+                                std::string_view(ggml_backend_dev_description(device)) == "Apple M6";
+#endif
   }
   Context context(nullptr, whisper_free);
   if (model.extension() == ".gguf") {

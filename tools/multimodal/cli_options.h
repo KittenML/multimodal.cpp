@@ -99,6 +99,9 @@ bool offload_auto_applies(json config, const Device& device);
 // Says on standard error when a model is unlikely to fit in memory; never stops. `loading`: it loads now, not only pulls.
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id, bool loading);
+// After a GPU ran out of memory: names the largest smaller precision whose measured memory fits beside what other programs
+// hold, or "". `loaded`: the runner that failed still holds the weights of `precision`.
+std::string smaller_precision_hint(const Model& model, const Precision& precision, const Device& device, bool loaded);
 std::string model_hint(const Catalog& catalog, std::string_view query);
 std::string params_hint(const Model& model);
 std::string inputs_hint(const Model& model);

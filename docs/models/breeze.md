@@ -105,4 +105,6 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 `q8_0` is the default. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `breeze:q4_k`. On CPU, allow about 4.5 GB of host memory for `q8_0` or 3.9 GB for `q4_k`.
 
-For live PCM on a standalone server, [build from source](../build.md#development-builds) with `MM_GGML_TTS_STREAMING=ON` and set `"streaming":true` in the model options.
+On Linux x86-64 with an NVIDIA GPU, `POST /v1/audio/speech` with `"stream":true` and `"response_format":"pcm"` sends 24 kHz PCM while Breeze generates it. Streamed audio speaks the same text but is not sample-identical to buffered audio, and a streamed request takes 4 to 14% longer in total, depending on the precision. `"control":{"stream_frames_per_event":25}` (the largest chunk, in 80 ms frames; default 5, at most 50) removes most of that, at the price of longer playback stalls on a slow or busy card.
+
+On a Linux x86-64 CPU, [build from source](../build.md#development-builds) with `MM_GGML_TTS_STREAMING=ON` and set `"streaming":true` in the model options. Windows builds cannot stream Breeze yet.

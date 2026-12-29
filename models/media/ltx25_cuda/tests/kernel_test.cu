@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <type_traits>
 #include <vector>
@@ -650,6 +652,90 @@ static void kernels(const char* format, int type) {
     block<X>(150, 40, type);
 }
 
+// Q8_0 matrices that are read again in every step are tiled on the CPU while they are copied: the values and scales the
+// GEMM reads must be the card kernel's, also in the zero rows of a last band that is not full. K 16384: a band over 2 MB.
+static void cpu_tiles() {
+    using namespace ltx25;
+    for (const auto [M, K] : {std::make_pair(4128, 4096), std::make_pair(300, 16384)}) {
+        std::vector<char> rows((size_t)M * (K / 32) * 34);
+        for (char& c : rows) c = (char)rng();
+        const size_t n = (size_t)((M + 127) / 128) * (K / 64);
+        WStage *card = dev<WStage>(n), *host = up(std::vector<WStage>(n, WStage{{1}, {{1.f}}}));
+        const uint16_t* q = (const uint16_t*)up(rows);
+        ltx_tile_rows<<<M, 64>>>(q, card, 0, K);
+        Uploader U;
+        U.add(host, rows.data(), rows.size(), -1, 0, K);
+        U.run();
+        const auto a = down(card, n), b = down(host, n);
+        size_t wrong = 0;
+        for (size_t i = 0; i < n; ++i) {
+            wrong += memcmp(a[i].v, b[i].v, sizeof a[i].v) != 0;
+            for (int j = 0; j < 256; ++j) wrong += memcmp(&a[i].s[j / 2][j % 2], &b[i].s[j / 2][j % 2], 2) != 0;
+        }
+        bad += wrong != 0;
+        printf("%-34s %s, %zu differences (%d x %d)\n", "Q8_0 tiles made by the copy", wrong ? "FAILED" : "ok", wrong, M, K);
+        cudaFree(card), cudaFree(host), cudaFree((void*)q);
+    }
+}
+
+#ifndef _WIN32
+// The limits that decide whether blocks are read again, from files laid out as Linux shows them.
+static void limits() {
+    using namespace ltx25;
+    char tmp[] = "/tmp/ltx25-limits-XXXXXX";
+    if (!mkdtemp(tmp)) exit(1);
+    const std::string top = tmp, meminfo = top + "/meminfo", self = top + "/cgroup", root = top + "/fs";
+    const auto put = [](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories(std::filesystem::path(file).parent_path());
+        std::ofstream(file) << text << "\n";
+    };
+    const long long G = 1ll << 30;
+    const auto n = [&](long long gib) { return std::to_string(gib * G); };
+    int wrong = 0;
+    const auto memory = [&](long long gib, const char* what) {
+        const size_t got = memory_left(meminfo, self, root);
+        if (got != (size_t)(gib * G)) printf("    %s: %zu bytes, not %lld GiB\n", what, got, gib), ++wrong;
+    };
+    put(meminfo, "MemTotal: 67108864 kB\nMemAvailable:    33554432 kB");
+    put(self, "0::/a/b");
+    put(root + "/a/b/memory.max", "max");
+    memory(32, "v2, no limit");
+    put(root + "/a/memory.max", n(8));
+    put(root + "/a/memory.current", n(3));
+    put(root + "/a/memory.stat", "anon 1\nfile 2\nactive_file " + n(1) + "\ninactive_file " + n(1));
+    memory(7, "v2, a limit on the parent");
+    put(root + "/a/memory.high", n(4));
+    memory(3, "v2, memory.high below the limit");
+    put(self, "0::/");
+    memory(32, "v2, this cgroup is the root and has no limit");
+    put(self, "5:memory:/docker/x\n3:cpu,cpuacct:/docker/x\n2:cpuset:/");
+    put(root + "/memory/memory.limit_in_bytes", n(4));
+    put(root + "/memory/memory.usage_in_bytes", n(1));
+    put(root + "/memory/memory.stat", "total_active_file 0\ntotal_inactive_file 0");
+    memory(3, "v1, the container's own tree mounted at the top");
+    const int bound = usable_cpus(top + "/none", root);  // no cgroup: the CPUs this process is bound to
+    const auto cpus = [&](int quota, const char* what) {
+        const int got = usable_cpus(self, root), want = std::min(bound, quota);
+        if (got != want) printf("    %s: %d CPUs, not %d\n", what, got, want), ++wrong;
+    };
+    cpus(1 << 20, "v1, no quota files");
+    put(root + "/cpu/cpu.cfs_quota_us", "-1");
+    put(root + "/cpu/cpu.cfs_period_us", "100000");
+    cpus(1 << 20, "v1, no quota");
+    put(root + "/cpu/cpu.cfs_quota_us", "300000");
+    cpus(3, "v1 quota");
+    put(self, "0::/a/b");
+    put(root + "/a/b/cpu.max", "max 100000");
+    cpus(1 << 20, "v2, no quota");
+    put(root + "/a/cpu.max", "200000 100000");
+    cpus(2, "v2, a quota on the parent");
+    std::filesystem::remove_all(top);
+    bad += wrong != 0;
+    printf("%-34s %s\n", "memory and CPU limits", wrong ? "FAILED" : "ok");
+    printf("    here: %.1f GiB of memory left, %d CPUs\n", memory_left() / (double)G, usable_cpus());
+}
+#endif
+
 int main() {
     ltx25::allow_shared_memory();
     kernels<XStage>("Q8_0", GGML_TYPE_Q8_0);
@@ -657,6 +743,10 @@ int main() {
     kernels<XStage>("Q4_K", GGML_TYPE_Q4_K);
     kernels<XStage>("Q5_K", GGML_TYPE_Q5_K);
     beside_other_kernels();
+    cpu_tiles();
+#ifndef _WIN32
+    limits();
+#endif
     failed_allocation();
     printf(bad ? "%d checks FAILED\n" : "all checks passed\n", bad);
     return bad != 0;

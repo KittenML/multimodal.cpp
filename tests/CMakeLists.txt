@@ -39,6 +39,7 @@ mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_k
 set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_frontend}/cephonemizer/phonemizer.cpp
   PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
+mm_add_test(mm_ggml_tts_stream_limits_test SOURCES ggml_tts_stream_limits_test.cc LABELS cpu)
 mm_add_test(mm_qwen_reference_cache_test SOURCES qwen_reference_cache_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_mic_list_test SOURCES mic_list_test.cc LABELS cpu)
@@ -50,7 +51,7 @@ mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../m
 # The Lite engine's int8 GEMM with channel counts that leave a partial vector block, on both copies of the engine and
 # whatever MM_MODELS is, so that the cpu-asan build covers them.
 if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND MM_CPU_ISA STREQUAL "AVX2")
-  foreach(_engine IN ITEMS models/kitten_tts/lite subbackends/tts08)
+  foreach(_engine IN ITEMS models/kitten_tts/lite models/kitten_tts/tts08)
     get_filename_component(_name "${_engine}" NAME)
     mm_add_test(mm_${_name}_gemm_tail_test SOURCES kitten_gemm_tail_test.cc
       "${PROJECT_SOURCE_DIR}/${_engine}/src/backend/cpu/ops/gemm.cpp" LABELS cpu)
@@ -72,10 +73,15 @@ if(WIN32)
   endif()
 endif()
 
-if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
+if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   find_package(ggml 1.2 CONFIG REQUIRED)
-  mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
-  # 77: this ggml has no fused F32 attention, or there is no GPU.
+  if(APPLE)  # the Accelerate attention runs on the CPU
+    mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS cpu)
+    target_link_libraries(mm_nemotron_diar_attention_test PRIVATE "-framework Accelerate")
+  else()
+    mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
+  endif()
+  # 77: not a Mac, and no GPU with a fused F32 attention.
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
@@ -141,6 +147,11 @@ if(APPLE AND TARGET mm_model_cohere_asr)
     ENVIRONMENT "GGML_METAL_SHARED_BUFFERS_DISABLE=1")
   set_tests_properties(mm_ggml_metal_kernel_test mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test
     PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+if(NOT APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
+  mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
+  set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
@@ -350,7 +361,7 @@ if(NOT MSVC AND NOT WIN32 AND NOT ANDROID AND NOT IOS)
     endif()
   endif()
   foreach(_level IN LISTS _int8_levels)
-    foreach(_engine IN ITEMS models/kitten_tts/lite subbackends/tts08)
+    foreach(_engine IN ITEMS models/kitten_tts/lite models/kitten_tts/tts08)
       get_filename_component(_name "${_engine}" NAME)
       set(_test mm_int8_dot_${_name}_${_level}_test)
       set(_src "${PROJECT_SOURCE_DIR}/${_engine}/src")

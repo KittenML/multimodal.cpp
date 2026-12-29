@@ -4,6 +4,7 @@ from argparse import Namespace
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -38,6 +39,14 @@ for platform in ("linux-arm64-cpu", "linux-x64-cpu", "linux-x64-cuda"):
     assert set(kept) == kitten, (platform, sorted(kept))
     # q8_0 needs the runner that serves other models; only ternary is packaged
     assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]
+
+# A CUDA package's CLI is told the architectures of its runners' code: a GPU older than them gets the CPU.
+commands = []
+with mock.patch.object(package_release, "run", lambda command, *_: commands.append(command)), TemporaryDirectory() as tmp:
+    package_release.build_cli(Namespace(backend="cuda", android=None, version="1", preview=False),
+                              platforms["windows-x64-cuda"], Path(tmp), Path(tmp),
+                              {"CUDAARCHS": "89", "CMAKE_BUILD_PARALLEL_LEVEL": "1"})
+assert "-DCMAKE_CUDA_ARCHITECTURES=89" in commands[0], commands[0]
 
 # The glibc floor check, on readelf's output for a runner and the libstdc++ beside it.
 NEEDS = """Version symbols section '.gnu.version' contains 2 entries:
@@ -440,6 +449,7 @@ def windows_archives(root, backend, only):
         "LICENSE", "NOTICE", "tools/multimodal/ui/OFL.txt", "models/sano/NOTICE",
         "models/sano/hip/third_party/httplib/LICENSE", "packaging/licenses/silero-vad.txt",
         "packaging/licenses/umap-learn.txt", "packaging/licenses/hdbscan.txt", "packaging/licenses/nlohmann-json.txt",
+        "packaging/licenses/pytorch.txt", "packaging/licenses/mlx.txt",
         "ffmpeg/bin/ffmpeg.exe", "ffmpeg/share/licenses/ffmpeg/COPYING",
         "espeak/libespeak-ng.dll", "espeak/espeak-ng-data/phontab", "espeak/share/licenses/espeak-ng/COPYING",
     ):
@@ -525,6 +535,22 @@ with TemporaryDirectory(prefix="mm-windows-archives-") as tmp:
         if not only:
             assert app[f"{prefix}indic/multimodal-server.exe"] == b"cpu"
 
+
+# A CUDA or ROCm ggml built without tools/ggml_cuda_report_failure.patch ends the server when the card is full.
+gpu_ggml = ("GGML_CUDA=ON", "GGML_HIP=ON", "ENGINE_ENABLE_CUDA=ON", "ENGINE_ENABLE_HIP=ON")
+assert "ggml_cuda_report_failure" in (ROOT / "tools/package_release.py").read_text(encoding="utf-8")  # the shared ggml
+for platform, runners in platforms.items():
+    for name, recipe in runners.items():
+        steps = " ".join(arg for command in recipe.get("sdk", []) for arg in command)
+        scripts = [ROOT / "tools" / script for script in re.findall(r"build_\w+\.(?:sh|ps1)", steps)]
+        steps += "".join(script.read_text(encoding="utf-8") for script in scripts if script.is_file())
+        assert not any(flag in steps for flag in gpu_ggml) or "ggml_cuda_report_failure" in steps, \
+            f"{platform} {name} builds a GPU ggml without the out-of-memory patch"
+
+# The out-of-memory patch fails a graph on CUDA's own message, so a patch that raises any other one ends the runner again.
+for patch in (ROOT / "tools").glob("*.patch"):
+    assert not re.search(r"^\+.*\bggml_cuda_error\(", patch.read_text(encoding="utf-8", errors="replace"), re.M), \
+        f"{patch.name}: raise out of memory with CUDA_CHECK(cudaErrorMemoryAllocation), not a message of its own"
 
 # The build page lists every runner.
 page = (ROOT / "docs/build.md").read_text(encoding="utf-8")

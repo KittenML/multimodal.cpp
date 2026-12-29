@@ -110,4 +110,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 In v0.1.5, a single `f32` CPU request reached 4.6 GiB of process footprint on an Apple M6. [Memory measurements](https://github.com/KittenML/multimodal.cpp/issues/608)
 
+On a Mac with SME2 (M4 and later) the CPU path runs large convolutions on the chip's matrix unit. `KITTEN_ACCEL_SGEMM=0` turns that off; on an M6 it is slower without it (about 580 to 600 ms against 356 ms median).
+
 For Japanese, use the multilingual pack (`f32-multilingual`) with MeCab (`sudo apt install libmecab2` on Ubuntu or Debian). On an iPhone only English was checked: Japanese needs MeCab, which the runner app does not include. See the [Android](../hardware/android.md) and [iPhone](../hardware/iphone.md) guides and [build from source](../build.md#model-builds).

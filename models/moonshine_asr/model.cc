@@ -190,16 +190,15 @@ int power_of_two(int value) {
   return p;
 }
 
-}  // namespace
-
-struct Model::Impl {
-  ggml_backend_t backend;
+// What load() reads from the pack and no computation changes: every lane has the same.
+struct Weights {
   bool gpu = false;
-  std::unique_ptr<Mapping> mapping;
-  Context weights_context{nullptr, ggml_free};
-  ggml_backend_buffer_t weights = nullptr;
-  ggml_backend_buffer_t halved = nullptr;  // Arm CPU: the BF16 weights, held as F16
-  std::unique_ptr<Buffer> derived;
+  std::shared_ptr<ggml_context> weights_context;
+  std::shared_ptr<ggml_backend_buffer> weights;
+  std::shared_ptr<ggml_backend_buffer> halved;  // Arm CPU: the BF16 weights, held as F16
+  std::shared_ptr<Buffer> derived;
+  std::shared_ptr<Mapping> mapping;  // after the buffers that point into it, so that clearing frees them first
+  ggml_backend_set_n_threads_t set_threads = nullptr;  // CPU only
 
   Stack enc{}, dec{};
   int rope_dims = 0, max_positions = 0, bos = 0, eos = 0;
@@ -215,6 +214,12 @@ struct Model::Impl {
   ggml_tensor *position, *project = nullptr, *decoder_norm, *head;
   std::vector<EncoderLayer> encoder;
   std::vector<DecoderLayer> decoder;
+};
+
+}  // namespace
+
+struct Model::Impl : Weights {
+  ggml_backend_t backend;
 
   // Decoding state: self- and cross-attention keys and values of every slot, [head, length, heads * slots].
   int slot_limit = 1;
@@ -228,10 +233,7 @@ struct Model::Impl {
     encode_graph.drop();
     step_graph.drop();
     caches.reset();
-    derived.reset();
-    if (weights) ggml_backend_buffer_free(weights);
-    if (halved) ggml_backend_buffer_free(halved);
-    weights_context.reset();
+    static_cast<Weights&>(*this) = {};  // the last lane frees them
     ggml_backend_free(backend);
   }
 
@@ -247,7 +249,7 @@ struct Model::Impl {
 };
 
 void Model::Impl::load(const std::filesystem::path& path, int threads, const std::function<void()>& warm_up) {
-  mapping = std::make_unique<Mapping>(path);
+  mapping = std::make_shared<Mapping>(path);
   struct Gguf {
     gguf_context* p = nullptr;
     ~Gguf() { if (p) gguf_free(p); }
@@ -255,7 +257,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
   ggml_context* meta = nullptr;
   const auto utf8 = path.u8string();
   gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &meta});
-  weights_context.reset(meta);
+  weights_context.reset(meta, ggml_free);
   if (!gguf.p) fail("not a GGUF file");
   if (gguf_get_alignment(gguf.p) != 32) fail("bad alignment");
 
@@ -415,7 +417,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
   }
 
   const auto derive = [&] {
-    derived = std::make_unique<Buffer>(gain_of.size());
+    derived = std::make_shared<Buffer>(gain_of.size());
     std::vector<ggml_tensor*> made;
     for (size_t i = 0; i < gain_of.size(); ++i) made.push_back(ggml_new_tensor_1d(derived->context, GGML_TYPE_F32, E));
     derived->allocate(backend);
@@ -429,7 +431,8 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
   gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
   if (!gpu) {
     auto* base = const_cast<uint8_t*>(mapping->data);
-    weights = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest);
+    weights.reset(ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest),
+                  ggml_backend_buffer_free);
     if (!weights) fail("cannot wrap the mapped weights");
     std::vector<std::pair<ggml_tensor*, size_t>> bf16;
     for (const auto& [t, at] : placed) {
@@ -444,12 +447,13 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
         continue;
       }
 #endif
-      if (ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+      if (ggml_backend_tensor_alloc(weights.get(), t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
     }
     if (!bf16.empty()) {
-      halved = ggml_backend_alloc_ctx_tensors(meta, backend);  // the tensors left without data: these
+      // the tensors left without data: these
+      halved.reset(ggml_backend_alloc_ctx_tensors(meta, backend), ggml_backend_buffer_free);
       if (!halved) throw std::bad_alloc();
-      ggml_backend_buffer_set_usage(halved, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      ggml_backend_buffer_set_usage(halved.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
       std::vector<float> wide;
       for (const auto& [t, at] : bf16) {
         const auto n = ggml_nelements(t);
@@ -470,7 +474,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
       }
       std::sort(mapping->released.begin(), mapping->released.end());
     }
-    const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+    set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
         ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
     if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
     set_threads(backend, threads);
@@ -486,7 +490,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
       mapping->touch(4);
       file_read = true;
     })};
-    weights = ggml_backend_alloc_ctx_tensors(meta, backend);
+    weights.reset(ggml_backend_alloc_ctx_tensors(meta, backend), ggml_backend_buffer_free);
     if (!weights) throw std::bad_alloc();
     derive();
     // The first kernel launches load their code, 0.1 s on NVIDIA and 0.4 s on AMD. While the disk is still being read
@@ -522,7 +526,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
       ggml_backend_buffer_free(host);
     }
   }
-  ggml_backend_buffer_set_usage(weights, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  ggml_backend_buffer_set_usage(weights.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
   if (gpu) {
     ggml_backend_synchronize(backend);  // the mapping stays, for the embedding rows
@@ -744,7 +748,18 @@ Model::Model(const std::filesystem::path& pack, int threads, int slots, ggml_bac
   });
 }
 
+Model::Model(const Model& other, ggml_backend_t backend) : p_(std::make_unique<Impl>()) {
+  p_->backend = backend;
+  static_cast<Weights&>(*p_) = *other.p_;
+  p_->slot_limit = other.p_->slot_limit;
+  p_->slots.resize(p_->slot_limit);
+}
+
 Model::~Model() = default;
+
+void Model::set_threads(int threads) {
+  if (p_->set_threads) p_->set_threads(p_->backend, threads);
+}
 
 int Model::max_positions() const { return p_->max_positions; }
 int Model::eos() const { return p_->eos; }

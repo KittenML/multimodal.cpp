@@ -55,9 +55,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 4 on a CPU on Linux x86-64, and lets further ones wait. Other CPUs take one at a time. Send them in parallel; there is nothing to set. On a GPU, requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
+`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 8 on a CPU on Linux x86-64, and lets further ones wait. Other CPUs take one at a time. Send them in parallel; there is nothing to set. On a GPU, requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
 
 On a CPU the model computes on one thread per physical core, up to 8, unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+
+### Many requests on a many-core server
+
+The `lanes` setting is for a server that transcribes many recordings at once on a processor with more than 8 L3 caches, such as an AMD EPYC with 12 or 16 of them (`lscpu` shows the number; Linux x86-64). Recordings that arrive together are then worked on by up to that many workers, which share the threads. Raise it to 8 there to get more uploaded recordings through, and leave it at 1 everywhere else: with 8 caches or fewer it can make a server slower.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-small -F file=@speech.wav -F lanes=8
+```
+
+It is read when the model loads: start the server with `multimodal serve --set lanes=8`, or send it with every request, over HTTP as `lanes` or with `multimodal run ... --set lanes=8`. It costs memory (about 0.5 to 0.7 GB more under load with recordings of a few seconds), kept until the model unloads and not counted by `--max-memory`. The slowest requests can take longer than without it, and live streams gain little (Medium F32 streams get later), so keep it only if it helps your own load.
 
 ### Streaming
 

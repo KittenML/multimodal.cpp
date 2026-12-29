@@ -54,6 +54,7 @@ struct Norm { ggml_tensor *w, *b; };
 struct Packed {
   vc::cpu::PackedB b;
   const float* bias;
+  const float* plain = nullptr;  // SME2 Macs: the file's [N][K] weight, for Accelerate; b then holds only K and N
 };
 struct Linear {
   ggml_tensor *w, *b;  // b is null for the biasless projections
@@ -70,6 +71,23 @@ struct Layer {
 void linear_task(ggml_tensor* dst, int ith, int nth, void* data) {
   const Packed& packed = *static_cast<const Packed*>(data);
   const ggml_tensor *x = dst->src[0], *residual = dst->src[1];
+#ifdef MM_DIAR_ACCELERATE
+  if (packed.plain) {
+    // Two callers: with one the matrix units wait for it, with more they wait for each other (M6).
+    const int callers = std::min(nth, 2), M = static_cast<int>(x->ne[1]), K = packed.b.K, N = packed.b.N;
+    const int m0 = ith * M / callers, m1 = (ith + 1) * M / callers;
+    if (ith >= callers || m0 == m1) return;
+    float* y = static_cast<float*>(dst->data);
+    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, m1 - m0, N, K, 1.f,
+                static_cast<const float*>(x->data) + int64_t(m0) * K, K, packed.plain, K, 0.f, y + int64_t(m0) * N, N);
+    for (int m = m0; m < m1; ++m) {
+      float* row = y + int64_t(m) * N;
+      if (packed.bias) vDSP_vadd(row, 1, packed.bias, 1, row, 1, N);
+      if (residual) vDSP_vadd(row, 1, static_cast<const float*>(residual->data) + int64_t(m) * N, 1, row, 1, N);
+    }
+    return;
+  }
+#endif
   vc::cpu::Epilogue epilogue;
   epilogue.bias = packed.bias;
   if (residual) {
@@ -219,6 +237,13 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
             return;
           }
           if (l.w->type != GGML_TYPE_F32) return;
+          if (mm_diar::apple_sme2()) {
+            vc::cpu::PackedB shape;
+            shape.K = in, shape.N = out;
+            l.cpu = &w_->packed.emplace_back(Packed{std::move(shape), l.b ? static_cast<const float*>(l.b->data) : nullptr,
+                                                    static_cast<const float*>(l.w->data)});
+            return;
+          }
           l.cpu = &w_->packed.emplace_back(
               Packed{vc::cpu::pack_b_nr(static_cast<const float*>(l.w->data), in, out, in, true, 16),
                      l.b ? static_cast<const float*>(l.b->data) : nullptr});
@@ -378,8 +403,10 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
   ggml_tensor* x = norm(w_->input_norm, ggml_get_rows(c, rows, order));  // [dim, window * streams]
 
   // Exact attention is the fused F32 kernel where ggml has one, separate matrix multiplies otherwise. The kernel is
-  // CUDA only: another GPU backend would read its flag as plain flash attention, with keys and values in F16.
-  const Attention attention = !exact_attention ? Attention::kFlash
+  // CUDA only: another GPU backend would read its flag as plain flash attention, with keys and values in F16. An SME2
+  // Mac's CPU has its own F32 kernel, for both settings.
+  const Attention attention = cpu && apple_sme2() ? Attention::kAccelerate
+                              : !exact_attention  ? Attention::kFlash
                               : kFusedF32 && cuda ? Attention::kFusedF32
                                                   : Attention::kMatmul;
   const bool matmul = attention == Attention::kMatmul;
@@ -388,7 +415,7 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
   ggml_tensor* bias = nullptr;
   ggml_tensor* mask = nullptr;  // [keys, window, 1, streams]: every attention path wants a row per query
   if (masked) {
-    const ggml_type type = matmul ? GGML_TYPE_F32 : GGML_TYPE_F16;
+    const ggml_type type = matmul || attention == Attention::kAccelerate ? GGML_TYPE_F32 : GGML_TYPE_F16;
     bias = input(ggml_new_tensor_4d(c, type, keys, 1, 1, streams));
     mask = ggml_repeat_4d(c, bias, keys, window, 1, streams);
   }

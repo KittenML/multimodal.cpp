@@ -1,0 +1,51 @@
+Flash attention in the Whisper encoder alone (whisper_context_params::encoder_flash_attn): the decoder keeps the
+attention weights that word timestamps read. Written for whisper.cpp d2c6f05a, applied after whisper_dtw_per_call.patch
+and whisper_encoder_fa_pad.patch (which pads the keys to 64 so Metal takes its tensor-API kernel).
+
+diff --git a/include/whisper.h b/include/whisper.h
+index bff88ef..95dd685 100644
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -126,7 +126,11 @@ extern "C" {
+         struct whisper_aheads dtw_aheads;
+ 
+         size_t dtw_mem_size; // TODO: remove
++
++        // Flash attention in the encoder alone: the decoder keeps the attention weights that DTW reads.
++        bool encoder_flash_attn;
+     };
++#define WHISPER_HAS_ENCODER_FLASH 1
+ 
+     typedef struct whisper_token_data {
+         whisper_token id;  // token id
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index abf1eeb..940327a 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2121,7 +2121,8 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+     static const bool no_pad = getenv("WHISPER_ENC_FA_NO_PAD") != nullptr;
+     const int n_kv = no_pad ? n_ctx : std::min<int>(GGML_PAD(n_ctx, 64), kv_pad.size);
+     struct ggml_tensor * kq_mask = nullptr;
+-    if (wctx.params.flash_attn && n_kv != n_ctx) {
++    const bool flash = wctx.params.flash_attn || wctx.params.encoder_flash_attn;
++    if (flash && n_kv != n_ctx) {
+         kq_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_kv, n_ctx);
+         ggml_set_name(kq_mask, "kq_mask_enc");
+         ggml_set_input(kq_mask);
+@@ -2199,7 +2200,7 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+                         ggml_reshape_3d(ctx0, Qcur, n_state_head, n_head, n_ctx),
+                         0, 2, 1, 3);
+ 
+-            if (wctx.params.flash_attn) {
++            if (flash) {
+                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, ggml_view_1d(ctx0, kv_pad.k, n_ctx*n_state, 0)));
+                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, ggml_view_1d(ctx0, kv_pad.v, n_ctx*n_state, 0)));
+ 
+@@ -3804,6 +3805,7 @@ struct whisper_context_params whisper_context_default_params() {
+             /*.heads            =*/ NULL,
+         },
+         /*.dtw_mem_size         =*/ 1024*1024*128,
++        /*.encoder_flash_attn   =*/ false,
+     };
+     return result;
+ }

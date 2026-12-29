@@ -1,0 +1,452 @@
+//! Finds, installs, starts and stops the Multimodal.cpp engine. It is installed by the repository's own scripts.
+
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Read};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, fs, thread};
+
+const EXE: &str = if cfg!(windows) { "multimodal.exe" } else { "multimodal" };
+#[cfg(not(windows))]
+const INSTALLER: (&str, &str) = ("install.sh", include_str!("../../../install.sh"));
+#[cfg(windows)]
+const INSTALLER: (&str, &str) = ("install.ps1", include_str!("../../../install.ps1"));
+
+/// The process this app started: the installer, then the server's watcher. Nothing starts once the app is quitting.
+#[derive(Default)]
+pub struct Owned(Mutex<(bool, Option<Child>)>);
+
+impl Owned {
+    fn spawn(&self, command: &mut Command) -> Result<(Option<ChildStdout>, Option<ChildStderr>), String> {
+        // Its own group, so that quitting during an install also ends the downloads.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000); // CREATE_NO_WINDOW
+        let mut slot = self.0.lock().unwrap();
+        if slot.0 {
+            return Err("the app is closing".into());
+        }
+        let mut child = command.spawn().map_err(|error| format!("could not start {:?}: {error}", command.get_program()))?;
+        let pipes = (child.stdout.take(), child.stderr.take());
+        slot.1 = Some(child);
+        Ok(pipes)
+    }
+
+    /// Whether the process succeeded, once it has ended.
+    fn finished(&self) -> Option<bool> {
+        let mut slot = self.0.lock().unwrap();
+        let success = match slot.1.as_mut()?.try_wait() {
+            Ok(status) => status?.success(),
+            Err(_) => false,
+        };
+        slot.1 = None;
+        Some(success)
+    }
+
+    /// Ends what the app started, for good. A server it found running is not here, so it stays.
+    pub fn stop(&self) {
+        self.0.lock().unwrap().0 = true;
+        self.kill();
+    }
+
+    fn kill(&self) {
+        let mut slot = self.0.lock().unwrap();
+        let Some(mut child) = slot.1.take() else { return };
+        if child.stdin.take().is_some() {
+            wait(&mut child, Duration::from_secs(12)); // the watcher: it ends the server now that its input is closed
+        } else {
+            #[cfg(unix)]
+            {
+                // The installer and its downloads.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+                wait(&mut child, Duration::from_secs(10));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Gives a process this long to end by itself.
+fn wait(child: &mut Child, most: Duration) {
+    let deadline = Instant::now() + most;
+    while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What the app's second copy does (`--watch ENGINE ARGS…`): runs the server and ends it when its input closes, which
+/// it does when the app quits, crashes or is ended by force.
+pub fn watch(mut args: impl Iterator<Item = OsString>) -> ! {
+    let mut run = command(args.next().unwrap_or_default());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000); // CREATE_NO_WINDOW
+    let mut server = match run.args(args).stdin(Stdio::null()).spawn() {
+        Ok(server) => server,
+        Err(error) => {
+            eprintln!("could not start {:?}: {error}", run.get_program());
+            std::process::exit(1);
+        }
+    };
+    let (closed, app) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        let _ = closed.send(());
+    });
+    loop {
+        if let Ok(Some(status)) = server.try_wait() {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        if app.recv_timeout(Duration::from_millis(100)).is_ok() {
+            #[cfg(unix)]
+            {
+                // The server stops its model runners itself when asked this way.
+                unsafe { libc::kill(server.id() as i32, libc::SIGTERM) };
+                wait(&mut server, Duration::from_secs(10));
+            }
+            // On Windows the runners are in a job object of the server and end with it.
+            let _ = server.kill();
+            let _ = server.wait();
+            std::process::exit(0);
+        }
+    }
+}
+
+/// `program` without the folders an AppImage adds: the engine and the installer must not load its libraries.
+fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    if let Some(appdir) = env::var_os("APPDIR") {
+        for name in ["PATH", "LD_LIBRARY_PATH"] {
+            if let Some(value) = env::var_os(name) {
+                match outside(&value, Path::new(&appdir)) {
+                    Some(kept) => command.env(name, kept),
+                    None => command.env_remove(name),
+                };
+            }
+        }
+    }
+    command
+}
+
+/// The entries of a search path that are not under `folder`. An empty entry means the current folder, so it goes too.
+fn outside(value: &OsStr, folder: &Path) -> Option<std::ffi::OsString> {
+    let kept = env::split_paths(value).filter(|path| !path.as_os_str().is_empty() && !path.starts_with(folder));
+    env::join_paths(kept).ok().filter(|kept| !kept.is_empty())
+}
+
+fn var(name: &str) -> Option<PathBuf> {
+    env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// Where the install scripts put the engine, then PATH.
+pub fn find() -> Option<PathBuf> {
+    let installed = if cfg!(windows) {
+        var("LOCALAPPDATA").map(|folder| folder.join("Programs\\Multimodal.cpp\\bin"))
+    } else {
+        var("MULTIMODAL_PREFIX").or_else(|| var("HOME").map(|home| home.join(".local"))).map(|prefix| prefix.join("bin"))
+    };
+    let path = env::var_os("PATH").unwrap_or_default();
+    installed.into_iter().chain(env::split_paths(&path)).map(|folder| folder.join(EXE)).find(|file| file.is_file())
+}
+
+pub fn version(engine: &Path) -> Option<String> {
+    let mut run = command(engine);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000);
+    let output = run.arg("--version").stdin(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&output.stdout).split_whitespace().last().map(str::to_string)
+}
+
+fn forward(pipe: Option<impl Read + Send + 'static>, lines: mpsc::Sender<String>) {
+    let Some(pipe) = pipe else { return };
+    thread::spawn(move || {
+        for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+            let _ = lines.send(String::from_utf8_lossy(&line).trim_end().to_string());
+        }
+    });
+}
+
+/// Runs the install script. `report` gets a status line and, while it downloads, how far that is from 0 to 1.
+pub fn install(owned: &Owned, folder: &Path, report: &dyn Fn(String, Option<f64>)) -> Result<(), String> {
+    let script = folder.join(INSTALLER.0);
+    fs::write(&script, INSTALLER.1).map_err(|error| format!("could not write {}: {error}", script.display()))?;
+    let mut run = if cfg!(windows) {
+        let mut shell = command("powershell.exe");
+        // From a PowerShell 7 window it inherits that one's module path, and then has no Get-FileHash.
+        shell.env_remove("PSModulePath");
+        shell.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+        shell
+    } else {
+        command("sh")
+    };
+    run.arg(&script).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let started = SystemTime::now() - Duration::from_secs(5);
+    let clock = Instant::now();
+    let (out, err) = owned.spawn(&mut run)?;
+    let (send, lines) = mpsc::channel();
+    forward(out, send.clone());
+    forward(err, send);
+
+    let mut tail = VecDeque::new(); // the end of the output, for the message when it fails
+    let mut keep = |line: String| {
+        eprintln!("installer: {line}");
+        tail.push_back(line);
+        if tail.len() > 12 {
+            tail.pop_front();
+        }
+    };
+    let mut sizes = None;
+    let success = loop {
+        lines.try_iter().for_each(&mut keep);
+        if let Some(success) = owned.finished() {
+            break success;
+        }
+        let seconds = clock.elapsed().as_secs();
+        match downloading(started) {
+            Some((name, bytes)) => {
+                let total = sizes.get_or_insert_with(release_sizes).iter().find(|(file, _)| *file == name).map(|f| f.1);
+                let megabytes = bytes / 1_000_000;
+                match total.filter(|total| *total > 0) {
+                    Some(total) if bytes >= total => report(format!("Unpacking the engine ({seconds} s)"), None),
+                    Some(total) => report(
+                        format!("Downloading the engine: {megabytes} of {} MB", total / 1_000_000),
+                        Some(bytes as f64 / total as f64),
+                    ),
+                    None => report(format!("Downloading the engine: {megabytes} MB"), None),
+                }
+            }
+            None => report(format!("Installing the engine ({seconds} s)"), None),
+        }
+        thread::sleep(Duration::from_millis(300));
+    };
+    // What the script said last can still be on its way.
+    while let Ok(line) = lines.recv_timeout(Duration::from_millis(500)) {
+        keep(line);
+    }
+    if success {
+        Ok(())
+    } else {
+        Err(Vec::from(tail).join("\n"))
+    }
+}
+
+/// The newest release file in the install script's download folder: its name and the bytes there so far.
+fn downloading(since: SystemTime) -> Option<(String, u64)> {
+    let (root, prefix) = if cfg!(windows) {
+        (PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Programs"), ".mm-")
+    } else {
+        (env::temp_dir(), "tmp.") // the script's `mktemp -d`
+    };
+    fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter(|folder| folder.file_name().to_string_lossy().starts_with(prefix))
+        .flat_map(|folder| fs::read_dir(folder.path()).into_iter().flatten().flatten())
+        .filter_map(|file| {
+            let name = file.file_name().into_string().ok()?;
+            // Asked of the file itself: Windows updates a folder's listing late while a file grows.
+            let about = fs::metadata(file.path()).ok()?;
+            let changed = about.modified().ok()?;
+            (name.starts_with("multimodal-") && changed >= since).then_some((changed, name, about.len()))
+        })
+        .max()
+        .map(|(_, name, bytes)| (name, bytes))
+}
+
+/// The sizes of the newest release's files, to show a download as a share. Empty when GitHub does not answer.
+fn release_sizes() -> Vec<(String, u64)> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    let reply = agent
+        .get("https://api.github.com/repos/KittenML/multimodal.cpp/releases/latest")
+        .header("User-Agent", "multimodal-desktop")
+        .call()
+        .ok()
+        .and_then(|mut reply| reply.body_mut().read_to_string().ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let Some(reply) = reply else { return Vec::new() };
+    let assets = reply["assets"].as_array().into_iter().flatten();
+    assets.filter_map(|asset| Some((asset["name"].as_str()?.to_string(), asset["size"].as_u64()?))).collect()
+}
+
+/// An agent for the server on this computer: never through a proxy.
+pub fn local_agent(timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder().proxy(None).timeout_global(timeout).build().into()
+}
+
+fn get(port: u16, path: &str) -> Option<String> {
+    let agent = local_agent(Some(Duration::from_secs(3)));
+    agent.get(format!("http://127.0.0.1:{port}{path}")).call().ok()?.body_mut().read_to_string().ok()
+}
+
+/// Whether a `multimodal serve` with its web page answers on this port.
+fn serves_page(port: u16) -> bool {
+    get(port, "/").is_some_and(|page| page.contains("<title>Multimodal.cpp"))
+}
+
+/// The lock each `multimodal serve` holds in its user's folder for as long as it has the port.
+fn lock_path(port: u16) -> Option<PathBuf> {
+    // `multimodal_home()` in tools/multimodal/download.cc.
+    let home = var("MULTIMODAL_HOME").or_else(|| {
+        if cfg!(windows) {
+            var("LOCALAPPDATA").map(|folder| folder.join("multimodal"))
+        } else {
+            var("HOME").map(|folder| folder.join(".cache/multimodal"))
+        }
+    });
+    home.map(|home| home.join(format!("serve/{port}.lock")))
+}
+
+/// Whether the server on this port is this user's own. Anyone else on the computer can serve a page that looks the same.
+pub fn ours(port: u16) -> bool {
+    lock_path(port).is_some_and(|lock| held(&lock))
+}
+
+/// Returns when the server on this port ends, however it ends: the system then drops its lock.
+/// shortcut: a server stopped gently closes its port a moment before that; closing the gap needs a proof from the engine.
+pub fn until_gone(port: u16) {
+    if let Some(Ok(lock)) = lock_path(port).map(fs::File::open) {
+        let _ = lock.lock_shared();
+    }
+}
+
+fn held(lock: &Path) -> bool {
+    let Ok(file) = fs::File::open(lock) else { return false };
+    #[cfg(unix)]
+    if !file.metadata().is_ok_and(|about| std::os::unix::fs::MetadataExt::uid(&about) == unsafe { libc::geteuid() }) {
+        return false; // a MULTIMODAL_HOME that others write to
+    }
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+pub enum Port {
+    /// The user's own server is already there: use it, and leave it running.
+    Running(u16),
+    Free(u16),
+}
+
+pub fn port() -> Port {
+    // The page keeps its history per port, so the same one is taken each time where possible.
+    for port in 8000..8010 {
+        if ours(port) && serves_page(port) {
+            return Port::Running(port);
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Port::Free(port);
+        }
+    }
+    Port::Free(8000) // the server then says why it cannot listen
+}
+
+pub struct Failure {
+    pub message: String,
+    /// Trying again should install the latest engine first.
+    pub reinstall: bool,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure { message, reinstall: false }
+    }
+}
+
+/// Starts `multimodal serve` on loopback and waits until it shows its page.
+pub fn serve(owned: &Owned, engine: &Path, port: u16, log: &Path) -> Result<(), Failure> {
+    let file = fs::File::create(log).map_err(|error| format!("could not write {}: {error}", log.display()))?;
+    let also = file.try_clone().map_err(|error| error.to_string())?;
+    let app = env::current_exe().map_err(|error| error.to_string())?;
+    // Not `command`: the second copy of an AppImage needs its libraries. It takes them off the engine's path itself.
+    let mut run = Command::new(app);
+    run.arg("--watch").arg(engine).args(["serve", "--port", &port.to_string()]);
+    run.stdin(Stdio::piped()).stdout(also).stderr(file);
+    owned.spawn(&mut run)?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut answered = None;
+    loop {
+        if get(port, "/health").is_some() {
+            let mine = ours(port);
+            if mine && serves_page(port) {
+                return Ok(());
+            }
+            // An engine from before 0.1.4 takes no lock and has no page. One that lost the port to others ends at once.
+            if mine || answered.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(10) {
+                owned.kill();
+                return Err(Failure {
+                    message: format!("{} is older than this app: it has no web page. Try again installs the latest engine.", engine.display()),
+                    reinstall: true,
+                });
+            }
+        }
+        if owned.finished().is_some() || Instant::now() > deadline {
+            let said = fs::read_to_string(log).unwrap_or_default();
+            let mut last: Vec<&str> = said.lines().rev().take(12).collect();
+            last.reverse();
+            return Err(format!("The engine did not start.\n{}", last.join("\n")).into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appimage_folders_leave_the_search_path() {
+        let folder = Path::new("/tmp/.mount_app");
+        let value = env::join_paths(["/tmp/.mount_app/usr/lib", "/usr/lib", ""]).unwrap();
+        assert_eq!(outside(&value, folder), Some("/usr/lib".into()));
+        assert_eq!(outside(OsStr::new("/tmp/.mount_app/usr/bin"), folder), None);
+    }
+
+    /// Another user of this computer can listen on the port and serve a page with the same title.
+    #[test]
+    fn a_page_from_someone_else_is_not_used() {
+        let listener = (8000..8010).find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok()).unwrap();
+        let theirs = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 29\r\n\r\n<title>Multimodal.cpp</title>",
+                );
+            }
+        });
+        assert!(serves_page(theirs), "the pretend server does not answer");
+        assert!(!matches!(port(), Port::Running(used) if used == theirs), "someone else's page was taken");
+    }
+
+    #[test]
+    fn only_a_lock_that_is_held_counts() {
+        let path = env::temp_dir().join(format!("multimodal-desktop-lock-{}", std::process::id()));
+        assert!(!held(&path));
+        let server = fs::File::create(&path).unwrap();
+        assert!(!held(&path), "the file a server that has ended leaves");
+        server.lock().unwrap();
+        assert!(held(&path));
+        drop(server);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn quitting_ends_the_process_and_starts_no_other() {
+        let owned = Owned::default();
+        let mut run = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        if cfg!(windows) {
+            run.args(["-n", "60", "127.0.0.1"]);
+        } else {
+            run.arg("60");
+        }
+        owned.spawn(run.stdout(Stdio::null())).unwrap();
+        assert_eq!(owned.finished(), None);
+        let started = Instant::now();
+        owned.stop();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(owned.spawn(&mut run).is_err());
+    }
+}

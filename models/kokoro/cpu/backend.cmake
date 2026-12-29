@@ -1,5 +1,5 @@
 # models/kokoro/cpu (also used by the ARM backend): the tts08 CPU executor running the Kokoro
-# graph (engine/mm_kokoro.{h,cpp} + subbackends/tts08), lanes.json backends cpu-avx2 (x86-64-v3) and cpu-neon (arm64).
+# graph (engine/mm_kokoro.{h,cpp} + models/kitten_tts/tts08), lanes.json backends cpu-avx2 (x86-64-v3) and cpu-neon (arm64).
 # Needs the tts08 engine in the build (MM_WITH_TTS08=ON, as the cpu-avx2 and android-arm64 presets set); its CMake
 # defines mm_kokoro_static when MM_MODELS has kokoro.
 if(TARGET mm_kokoro_static)

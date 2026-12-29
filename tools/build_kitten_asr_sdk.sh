@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 set -euo pipefail
 
 usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH]'
@@ -85,6 +84,10 @@ if [[ $backend == metal || $backend == ios ]]; then
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$llama" apply -C2 --directory=ggml "$root/ggml_metal_report_failure.patch"
   git -C "$llama" apply "$engine/llama-metal-report-failure.patch"
+fi
+if [[ $backend == cuda || $backend == rocm ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+  git -C "$llama" apply --directory=ggml "$root"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
 fi
 
 mkdir -p "$destination"

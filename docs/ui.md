@@ -10,16 +10,16 @@
 multimodal serve
 ```
 
-Open http://127.0.0.1:8000. A new install has no models: each screen offers one to download, and **Models** lists the rest.
+Open http://127.0.0.1:8000. The sidebar has **Playground** (text to speech and speech to text), **Images**, **Video** and **Models**. A new install has no models: each screen offers one to download, and **Models** lists the rest.
 
 ## Speech
 
-Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made. Turn that off with **Play while it is made** in the settings.
+Pick a model and a voice, type the text and press **Generate**. With models that can stream, speech starts to play while it is made. Turn that off with **Play while it is made** in the settings.
 
 While a request is running, type the next text and choose **Queue speech**. Requests run in the order you add them. Use **Cancel** beside a waiting request to remove it, or **Stop** to end the current request.
 
 - Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices. `[pause:2s]` makes a pause.
-- Models that clone voices copy a recording of one person, from a file or the microphone. 5 to 30 seconds works best. Save the voice to use it again.
+- Models that clone voices copy a recording of one person, from a file or the microphone: press the voice button beside the model. 5 to 30 seconds works best. Save the voice to use it again.
 - Play, download, edit, repeat or keep each result as a favourite. **Command and API request** shows how to make a result without the page. A text with several voices gives one for each voice's part, each in its own file.
 - Write at least two spoken lines and choose **Make editable lines** to make one recording. Under **Recording lines**, play, redo, edit, move or remove a line. **Stop** cancels a redo and keeps the previous recording. **Save WAV** downloads the whole recording.
 
@@ -43,9 +43,9 @@ The player, here and on the Speech screen, has a **Playback speed** from 0.75× 
 
 ![The Images screen with a picture changed from another one](ui/images.png)
 
-Describe what you want and press the arrow. The page shows each step while it works.
+Describe what you want and press **Run**. The page shows each step while it works.
 
-- **How many**, in **Shape** on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
+- **How many**, on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
 - A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.
@@ -60,11 +60,11 @@ Describe what you want and press the arrow. The page shows each step while it wo
 
 Download and delete models, choose a precision, and see the memory and disk space they need and the device they run on.
 
-**Memory** shows the main memory that loaded models use. Open it to unload one of them, or all that are idle. On a phone-width window it is at the bottom of this screen.
+**Memory**, at the bottom of the sidebar, shows the main memory that loaded models use. Open it to unload one of them, or all that are idle. On a phone-width window, open the sidebar with the button at the top left.
 
 ## Good to know
 
-- Press the search button to jump to a screen, a model, a voice or saved settings.
+- Press **Go to** (Ctrl+K, or the magnifying glass on a phone) to jump to a screen, a model, a voice or saved settings.
 - Your results stay in the browser: the last 500, and favourites until you delete them.
 - The page is served only to this computer. Turn it off with `multimodal serve --no-ui`.
 - A GPU install runs models on the GPU when the model supports it. Start it with `multimodal serve --device cpu` to run them on the processor.

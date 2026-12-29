@@ -1,0 +1,436 @@
+Metal flash attention for long attentions with 64-wide F16 heads (Whisper's encoder: 1500 frames), for an attention whose
+caller opts in (GGML_TENSOR_FLAG_METAL_ENCODER, added here) on an Apple M6, the only chip it was run on: each SIMD group
+keeps the scores, probabilities and output of its 16 queries in registers, so a key block needs no threadgroup memory and
+no full barrier. M6, one layer of Whisper large-v3-turbo's encoder: 2.08 -> 0.80 ms. Graphs that do not opt in keep
+ggml's kernel.
+Adapted from PyTorch's MPS kernel (BSD-3-Clause, aten/src/ATen/native/mps/kernels/MppAttention.h), which adapts MLX's
+(MIT). It relies on the thread layout of MPP's cooperative tensors, which Apple does not document.
+For the shared ggml 4b326040. Test: test-backend-ops -o FLASH_ATTN_EXT (the metal_encoder=1 cases).
+
+diff --git a/include/ggml.h b/include/ggml.h
+index a223d69..c3b1693 100644
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -499,6 +499,8 @@ extern "C" {
+         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
+         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
+         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
++        // ...may take Metal's kernels for Whisper's encoder (MUL_MAT and FLASH_ATTN_EXT, Apple M6); its caller opts in
++        GGML_TENSOR_FLAG_METAL_ENCODER = 1 << 30,
+     };
+ 
+     enum ggml_tri_type {
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+index 7f3cb70..2943426 100644
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -1944,7 +1944,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap) {
++        bool has_scap,
++        bool sg) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+@@ -1955,7 +1956,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+ 
+     const char * type = op->src[1]->type == GGML_TYPE_BF16 ? "bf16" : "f16";
+ 
+-    snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d", type, dk, dv);
++    snprintf(base, 256, "kernel_flash_attn_ext_%s_%s_dk%d_dv%d", sg ? "sg" : "tensor", type, dk, dv);
+     snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d", base, has_mask, has_sinks, has_bias, has_scap);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
+index 4a9918c..dcd32af 100644
+--- a/src/ggml-metal/ggml-metal-device.h
++++ b/src/ggml-metal/ggml-metal-device.h
+@@ -223,7 +223,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap);
++        bool has_scap,
++        bool sg);
+ 
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+         ggml_metal_library_t lib,
+@@ -327,6 +328,7 @@ struct ggml_metal_device_props {
+     bool has_unified_memory;
+     bool has_bfloat;
+     bool has_tensor;
++    bool is_m6;
+     bool use_residency_sets;
+     bool use_shared_buffers;
+ 
+diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-device.m
+index f3937f5..e90e4f8 100644
+--- a/src/ggml-metal/ggml-metal-device.m
++++ b/src/ggml-metal/ggml-metal-device.m
+@@ -1534,6 +1534,8 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+                 }
+ 
+                 dev->props.has_tensor = ggml_metal_has_tensor(dev->mtl_device);
++                // shortcut: the encoder kernels ran on the base M6 only; add a chip here once its tests and timing pass
++                dev->props.is_m6 = [[dev->mtl_device name] isEqualToString:@"Apple M6"];
+ 
+                 const int64_t t_probe = ggml_time_us();
+ 
+diff --git a/src/ggml-metal/ggml-metal-impl.h b/src/ggml-metal/ggml-metal-impl.h
+index 7302328..987c2c6 100644
+--- a/src/ggml-metal/ggml-metal-impl.h
++++ b/src/ggml-metal/ggml-metal-impl.h
+@@ -142,6 +142,8 @@
+ #define OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE 16
+ #define OP_FLASH_ATTN_EXT_TENSOR_NCPSG       64
+ #define OP_FLASH_ATTN_EXT_TENSOR_NSG         8
++#define OP_FLASH_ATTN_EXT_SG_NQPSG           64 // the per-SIMD-group kernel: 16 queries for each of 4 SIMD groups
++#define OP_FLASH_ATTN_EXT_SG_NCPSG           32
+ 
+ #define OP_FLASH_ATTN_EXT_VEC_NQPSG 1
+ #define OP_FLASH_ATTN_EXT_VEC_NCPSG 32
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+index 05f0865..e55abb9 100644
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4023,9 +4023,15 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+ 
+     if (!use_sparse && ggml_metal_op_flash_attn_ext_use_tensor(op, props_dev->has_tensor)) {
+         // tensor API kernel
+-        const int nqptg = ne00 >= 512 ? OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE : OP_FLASH_ATTN_EXT_TENSOR_NQPSG; // queries per threadgroup
+-        const int ncpsg = OP_FLASH_ATTN_EXT_TENSOR_NCPSG; // cache values per threadgroup
+-        const int nsg   = OP_FLASH_ATTN_EXT_TENSOR_NSG;
++        // a long attention with 64-wide F16 heads and nothing but a mask (an encoder over 1500 frames) takes the
++        // per-SIMD-group kernel, where the caller opts in
++        const bool sg = (op->flags & GGML_TENSOR_FLAG_METAL_ENCODER) && props_dev->is_m6 && ne00 == 64 && ne20 == 64 && ne01 >= 896 &&
++            op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F16 && op->src[2]->type == GGML_TYPE_F16 &&
++            !has_sinks && !has_bias && !has_scap;
++
++        const int nqptg = sg ? OP_FLASH_ATTN_EXT_SG_NQPSG : ne00 >= 512 ? OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE : OP_FLASH_ATTN_EXT_TENSOR_NQPSG; // queries per threadgroup
++        const int ncpsg = sg ? OP_FLASH_ATTN_EXT_SG_NCPSG : OP_FLASH_ATTN_EXT_TENSOR_NCPSG; // cache values per threadgroup
++        const int nsg   = sg ? 4 : OP_FLASH_ATTN_EXT_TENSOR_NSG;
+ 
+         if (has_mask) {
+             assert(ggml_metal_op_flash_attn_ext_extra_blk(op) != 0);
+@@ -4097,7 +4103,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         // shared memory layout: queries (16-bit), scores (float), probabilities (16-bit), row scale (float), rescale flag (int)
+         const size_t smem = GGML_PAD(nqptg*ne00*sizeof(ggml_fp16_t) + nqptg*ncpsg*(sizeof(float) + sizeof(ggml_fp16_t)) + nqptg*sizeof(float) + sizeof(int32_t), 16);
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap);
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, sg);
+ 
+         GGML_ASSERT(nsg*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+@@ -4112,7 +4118,9 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_blk,  6);
+         ggml_metal_encoder_set_buffer  (enc, bid_dst,  7);
+ 
+-        ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++        if (!sg) {
++            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++        }
+ 
+         ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
+     } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
+diff --git a/src/ggml-metal/kernels/fa_tensor.metal b/src/ggml-metal/kernels/fa_tensor.metal
+index 8fba8f6..e6e71ba 100644
+--- a/src/ggml-metal/kernels/fa_tensor.metal
++++ b/src/ggml-metal/kernels/fa_tensor.metal
+@@ -296,4 +296,234 @@ template [[host_name("kernel_flash_attn_ext_tensor_bf16_dk256_dv256")]] kernel f
+ template [[host_name("kernel_flash_attn_ext_tensor_bf16_dk512_dv512")]] kernel flash_attn_ext_tensor_t kernel_flash_attn_ext_tensor<bfloat, 512, 512, OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE>;
+ template [[host_name("kernel_flash_attn_ext_tensor_bf16_dk576_dv512")]] kernel flash_attn_ext_tensor_t kernel_flash_attn_ext_tensor<bfloat, 576, 512, OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE>;
+ 
++// ---- long attentions with 64-wide heads (an encoder over 1500 frames) ----
++//
++// Each SIMD group owns 16 query rows and keeps their scores, probabilities and output in its own registers, so the loop
++// over key blocks has no threadgroup memory and no full barrier. Adapted from PyTorch's MPS kernel
++// (aten/src/ATen/native/mps/kernels/MppAttention.h, BSD-3-Clause), which adapts MLX's (MIT).
++//
++// It relies on how matmul2d lays a 16x16 cooperative tensor out over the 32 threads of a SIMD group: each thread holds
++// 8 values, rows {m, m + 8} x columns {n ... n + 3}. Apple does not document it: used only where it was run (Apple M6).
++
++// C[16,32] += A[16,16] x [B0 | B1], with B0 and B1 16x16 each (transposed first when TB)
++template<bool TB, typename TA>
++static inline void fa_sg_mma(
++        thread float (&c0)[8],
++        thread float (&c1)[8],
++        thread const TA   (&a) [8],
++        thread const half (&b0)[8],
++        thread const half (&b1)[8]) {
++    constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(16, 32, 16, false, TB, true, mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
++    mpp::tensor_ops::matmul2d<desc, execution_simdgroup> mm;
++
++    auto ta = mm.template get_left_input_cooperative_tensor<TA, half, float>();
++    auto tb = mm.template get_right_input_cooperative_tensor<TA, half, float>();
++    auto tc = mm.template get_destination_cooperative_tensor<decltype(ta), decltype(tb), float>();
++
++    FOR_UNROLL (short i = 0; i < 8; ++i) {
++        ta[i]     = a[i];
++        tb[i]     = b0[i];
++        tb[8 + i] = b1[i];
++        tc[i]     = c0[i];
++        tc[8 + i] = c1[i];
++    }
++
++    mm.run(ta, tb, tc);
++
++    FOR_UNROLL (short i = 0; i < 8; ++i) {
++        c0[i] = tc[i];
++        c1[i] = tc[8 + i];
++    }
++}
++
++// this thread's 8 values of a 16x16 block of a row-major half matrix; src points at its first one
++static inline void fa_sg_load(thread half (&f)[8], device const half * src, int ld) {
++    FOR_UNROLL (short j = 0; j < 4; ++j) {
++        f[j]     = src[j];
++        f[4 + j] = src[8*ld + j];
++    }
++}
++
++kernel void kernel_flash_attn_ext_sg_f16_dk64_dv64(
++        constant ggml_metal_kargs_flash_attn_ext & args [[buffer(0)]],
++        device const char * q    [[buffer(1)]],
++        device const char * k    [[buffer(2)]],
++        device const char * v    [[buffer(3)]],
++        device const char * mask [[buffer(4)]],
++        device const char * blk  [[buffer(6)]],
++        device       char * dst  [[buffer(7)]],
++        uint3  tgpig [[threadgroup_position_in_grid]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
++    constexpr int   BQ    = OP_FLASH_ATTN_EXT_SG_NQPSG; // queries per threadgroup, 16 per SIMD group
++    constexpr int   BK    = OP_FLASH_ATTN_EXT_SG_NCPSG; // keys per step
++    constexpr short DH    = 64;
++    constexpr float LOG2E = 1.44269504089f;
++
++    const int iq3 = tgpig[2];
++    const int iq2 = tgpig[1];
++    const int iq1 = tgpig[0]*BQ;
++
++    const int ikv2 = iq2/(args.ne02/args.ne_12_2);
++    const int ikv3 = iq3/(args.ne03/args.ne_12_3);
++
++    k += ikv2*args.nb12 + ikv3*args.nb13;
++    v += ikv2*args.nb22 + ikv3*args.nb23;
++
++    // the thread's place in a 16x16 fragment: column sn = 0, 4, 8 or 12, rows sm and sm + 8
++    const short qid = tiisg >> 2;
++    const short sm  = (qid & 4) | ((tiisg >> 1) & 3);
++    const short sn  = ((qid & 2) | (tiisg & 1))*4;
++
++    const int rows[2] = { iq1 + sgitg*16 + sm, iq1 + sgitg*16 + sm + 8 }; // this thread's two query rows
++
++    // the queries, rounded to half
++    half fq[DH/16][8];
++    FOR_UNROLL (short r = 0; r < 2; ++r) {
++        device const float * src = (device const float *) (q + iq2*args.nb02 + iq3*args.nb03 + rows[r]*args.nb01) + sn;
++
++        FOR_UNROLL (short d = 0; d < DH/16; ++d) {
++            FOR_UNROLL (short j = 0; j < 4; ++j) {
++                fq[d][4*r + j] = rows[r] < args.ne01 ? (half) src[16*d + j] : 0.0h;
++            }
++        }
++    }
++
++    const int ks = args.nb11/sizeof(half);
++    const int vs = args.nb21/sizeof(half);
++    const int ms = args.nb31/sizeof(half);
++
++    device const half * pm = (device const half *) (mask + (iq2%args.ne32)*args.nb32 + (iq3%args.ne33)*args.nb33);
++
++    if (FC_flash_attn_ext_tensor_has_mask) {
++        blk += (((iq3%args.ne33)*args.ne32 + (iq2%args.ne32))*((args.ne01 + BQ - 1)/BQ) + tgpig[0])*((args.ne11 + BK - 1)/BK);
++    }
++
++    float M[2] = { -INFINITY, -INFINITY }; // running max of each row (scores in log2 units)
++    float S[2] = { 0.0f, 0.0f };           // running sum of each row
++    float o[DH/16][8];                     // the output rows, not yet divided by S
++
++    FOR_UNROLL (short d = 0; d < DH/16; ++d) {
++        FOR_UNROLL (short i = 0; i < 8; ++i) {
++            o[d][i] = 0.0f;
++        }
++    }
++
++    // the host guarantees ne11 % BK == 0
++    for (int ib = 0, k0 = 0; k0 < args.ne11; ++ib, k0 += BK) {
++        char blk_cur = 2; // 0: every key of the block is masked, 2: the mask adds nothing
++
++        if (FC_flash_attn_ext_tensor_has_mask) {
++            blk_cur = blk[ib];
++
++            if (blk_cur == 0) {
++                continue;
++            }
++        }
++
++        // S = Q*K^T, 16 queries x 32 keys
++        float s[2][8];
++        FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++            FOR_UNROLL (short i = 0; i < 8; ++i) {
++                s[ik][i] = 0.0f;
++            }
++        }
++
++        FOR_UNROLL (short d = 0; d < DH/16; ++d) {
++            half fk[2][8];
++            FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++                fa_sg_load(fk[ik], (device const half *) k + (k0 + 16*ik + sm)*ks + 16*d + sn, ks);
++            }
++
++            fa_sg_mma<true>(s[0], s[1], fq[d], fk[0], fk[1]);
++        }
++
++        FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++            FOR_UNROLL (short i = 0; i < 8; ++i) {
++                s[ik][i] *= args.scale*LOG2E;
++            }
++        }
++
++        if (FC_flash_attn_ext_tensor_has_mask && blk_cur != 2) {
++            FOR_UNROLL (short r = 0; r < 2; ++r) {
++                if (rows[r] < args.ne31) {
++                    device const half * m = pm + rows[r]*ms + k0 + sn;
++
++                    FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++                        FOR_UNROLL (short j = 0; j < 4; ++j) {
++                            s[ik][4*r + j] += LOG2E*(float) m[16*ik + j];
++                        }
++                    }
++                }
++            }
++        }
++
++        // online softmax: each row's 16x32 scores are spread over the threads that differ in bits 0 and 3
++        FOR_UNROLL (short r = 0; r < 2; ++r) {
++            float m = M[r];
++            FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++                FOR_UNROLL (short j = 0; j < 4; ++j) {
++                    m = max(m, s[ik][4*r + j]);
++                }
++            }
++            m = max(m, simd_shuffle_xor(m, ushort(1)));
++            m = max(m, simd_shuffle_xor(m, ushort(8)));
++
++            float sum = 0.0f;
++            FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++                FOR_UNROLL (short j = 0; j < 4; ++j) {
++                    const float p = m == -INFINITY ? 0.0f : fast::exp2(s[ik][4*r + j] - m);
++                    s[ik][4*r + j] = p;
++                    sum += p;
++                }
++            }
++            sum += simd_shuffle_xor(sum, ushort(1));
++            sum += simd_shuffle_xor(sum, ushort(8));
++
++            const float f = m == -INFINITY ? 1.0f : fast::exp2(M[r] - m);
++
++            S[r] = S[r]*f + sum;
++            M[r] = m;
++
++            FOR_UNROLL (short d = 0; d < DH/16; ++d) {
++                FOR_UNROLL (short j = 0; j < 4; ++j) {
++                    o[d][4*r + j] *= f;
++                }
++            }
++        }
++
++        simdgroup_barrier(mem_flags::mem_none);
++
++        // O += P*V, 32 value columns at a time
++        FOR_UNROLL (short d = 0; d < DH/16; d += 2) {
++            FOR_UNROLL (short ik = 0; ik < 2; ++ik) {
++                half fv0[8];
++                half fv1[8];
++                device const half * pv = (device const half *) v + (k0 + 16*ik + sm)*vs + 16*d + sn;
++                fa_sg_load(fv0, pv,      vs);
++                fa_sg_load(fv1, pv + 16, vs);
++
++                fa_sg_mma<false>(o[d], o[d + 1], s[ik], fv0, fv1);
++            }
++        }
++    }
++
++    // drains the cooperative tensors before the output is read back
++    threadgroup_barrier(mem_flags::mem_none);
++
++    FOR_UNROLL (short r = 0; r < 2; ++r) {
++        if (rows[r] < args.ne01) {
++            const float div = M[r] == -INFINITY ? 0.0f : 1.0f/S[r];
++
++            device float * pdst = (device float *) dst + (((uint64_t) iq3*args.ne2*args.ne1 + iq2 + (uint64_t) rows[r]*args.ne1))*DH + sn;
++
++            FOR_UNROLL (short d = 0; d < DH/16; ++d) {
++                FOR_UNROLL (short j = 0; j < 4; ++j) {
++                    pdst[16*d + j] = o[d][4*r + j]*div;
++                }
++            }
++        }
++    }
++}
++
+ #endif // GGML_METAL_HAS_TENSOR
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index f374860..f9882a5 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -10589,6 +10589,37 @@ struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
+ };
+ 
+ // mask with 2 heads and 2 batches, broadcast over the Q heads and batches
++// Metal's per-SIMD-group kernel runs only for a node that opts in (Whisper's encoder does). With a mask, the first and
++// last query rows see no key at all
++template <class base>
++struct test_flash_attn_ext_opt_in : public base {
++    using base::base;
++
++    std::string vars() override {
++        return base::vars() + ",metal_encoder=1";
++    }
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * out = base::build_graph(ctx);
++        out->flags |= GGML_TENSOR_FLAG_METAL_ENCODER;
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        base::initialize_tensors(ctx);
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
++            if (strcmp(t->name, "m") == 0) {
++                const std::vector<ggml_fp16_t> ninf(t->ne[0], ggml_fp32_to_fp16(-INFINITY));
++                for (int64_t i3 = 0; i3 < t->ne[3]; ++i3) {
++                    for (int64_t q : { (int64_t) 0, t->ne[1] - 1 }) {
++                        ggml_backend_tensor_set(t, ninf.data(), i3*t->nb[3] + q*t->nb[1], ninf.size()*sizeof(ggml_fp16_t));
++                    }
++                }
++            }
++        }
++    }
++};
++
+ struct test_flash_attn_ext_mask_bcast : public test_flash_attn_ext {
+     using test_flash_attn_ext::test_flash_attn_ext;
+ 
+@@ -15231,6 +15262,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         }
+     }
+ 
++    // long attentions with 64-wide F16 heads (Whisper's encoder): Metal's per-SIMD-group kernel. Partial last query
++    // block, keys padded past the queries, grouped K/V heads, two batches
++    using fa_opt_in = test_flash_attn_ext_opt_in<test_flash_attn_ext>;
++    for (auto [nq, kv] : { std::pair<int, int>{1500, 1536}, {896, 896}, {1024, 1024}, {1025, 1088}, {2000, 2048} }) {
++        for (bool mask : { true, false }) {
++            test_cases.emplace_back(new fa_opt_in(64, 64, 20, {1, 1}, kv, nq, mask, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++        }
++        test_cases.emplace_back(new fa_opt_in(64, 64, 2, {4, 2}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++        test_cases.emplace_back(new fa_opt_in(64, 64, 4, {1, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}));
++        test_cases.emplace_back(new test_flash_attn_ext_opt_in<test_flash_attn_ext_large_logits>(64, 64, 4, {1, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++    }
++
+     // KV-head counts that do not divide the device count
+     for (int hs : { 128, 256, 512, }) {
+         for (int nh : { 1, 2, 6, }) {

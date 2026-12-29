@@ -42,7 +42,7 @@ elseif(MM_GPU STREQUAL "HIP")
   enable_language(HIP)
 endif()
 
-# CPU ISA flags for Multimodal.cpp CPU kernels (kernels/cpu, subbackends). x86: AVX2 = x86-64-v3 (AVX2, FMA, F16C,
+# CPU ISA flags for Multimodal.cpp CPU kernels (kernels/cpu, models/kitten_tts/tts08). x86: AVX2 = x86-64-v3 (AVX2, FMA, F16C,
 # BMI2): the Zen 2 lane CPU and every Haswell+ host. ARM: Armv8.0 baseline; dotprod / i8mm kernels are compiled
 # per function with target attributes and picked at run time (vc/platform.h), so one library serves every phone.
 set(MM_CPU_FLAGS "")

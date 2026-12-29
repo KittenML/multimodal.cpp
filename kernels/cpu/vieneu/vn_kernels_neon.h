@@ -24,6 +24,11 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#if defined(__APPLE__)
+#define ACCELERATE_NEW_LAPACK
+#include <Accelerate/Accelerate.h>
+#include <sys/sysctl.h>
+#endif
 
 #if !defined(__ARM_FEATURE_DOTPROD)
 #error "vn_kernels_neon.h needs -march=armv8.2-a+dotprod (all target phones: Oryon, X4/A720/A520, A78/A55)"
@@ -436,8 +441,47 @@ static inline bool wait_change_us(const A& a, T v, long us) {
   }
 }
 
+// Apple chips with SME2 (M4, A19 and later): the Apple-specific defaults apply to these (measured on M6 and A19 Pro).
+static inline bool apple_sme2() {
+#if defined(__APPLE__)
+  static const bool v = [] {
+    int x = 0;
+    size_t n = sizeof x;
+    return sysctlbyname("hw.optional.arm.FEAT_SME2", &x, &n, nullptr, 0) == 0 && x != 0;
+  }();
+  return v;
+#else
+  return false;
+#endif
+}
+
+#if defined(__APPLE__)
+// C[0:M, 16 p0 : 16 p1] = A[M][K] x W through Accelerate, which runs on the SME units of the chips apple_sme2() names.
+// The bf16 panels [p][k][16] are widened into one row-major fp32 block. One fused multiply-add per k, k ascending, per
+// output element, like gemm_bf16_panels (kernel_test checks the bits).
+static inline void gemm_accel(const float* A, size_t lda, int M, const uint16_t* W, int K, int p0, int p1, float* C,
+                              size_t ldc) {
+  static thread_local std::vector<float> w;
+  const int n = (p1 - p0) * 16;
+  if (w.size() < (size_t)K * n) w.resize((size_t)K * n);
+  for (int p = p0; p < p1; ++p)
+    for (int k = 0; k < K; ++k) {
+      const uint16_t* in = W + ((size_t)p * K + k) * 16;
+      float* out = w.data() + (size_t)k * n + (size_t)(p - p0) * 16;
+      const uint16x8_t lo = vld1q_u16(in), hi = vld1q_u16(in + 8);
+      vst1q_f32(out, bf_lo(lo));
+      vst1q_f32(out + 4, bf_hi(lo));
+      vst1q_f32(out + 8, bf_lo(hi));
+      vst1q_f32(out + 12, bf_hi(hi));
+    }
+  cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, M, n, K, 1.f, A, (int)lda, w.data(), n, 0.f,
+              C + (size_t)p0 * 16, (int)ldc);
+}
+#endif
+
 static inline long spin_us() {
-  static long s = [] { const char* e = getenv("VCVN_SPIN_US"); return e ? atol(e) : 2000L; }();
+  // SME2 Apple: idle workers that spin for longer take cores from the SME callers and the codec.
+  static long s = [] { const char* e = getenv("VCVN_SPIN_US"); return e ? atol(e) : apple_sme2() ? 200L : 2000L; }();
   return s;
 }
 

@@ -1,0 +1,13 @@
+diff --git a/src/ggml-backend.cpp b/src/ggml-backend.cpp
+index 88def15..2fa54ae 100644
+--- a/src/ggml-backend.cpp
++++ b/src/ggml-backend.cpp
+@@ -2537,6 +2537,8 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
+     ggml_backend_sched_split_graph(sched, graph);
+ 
+     if (!ggml_backend_sched_alloc_splits(sched)) {
++        // forget this graph: the next one would reuse its input copies, which live in a context that is rebuilt
++        ggml_backend_sched_reset(sched);
+         return false;
+     }
+ 

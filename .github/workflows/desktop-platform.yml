@@ -1,0 +1,148 @@
+name: Desktop app (one system)
+
+# Called by desktop.yml.
+on:
+  workflow_call:
+    inputs:
+      name: {type: string, required: true}
+      build_os: {type: string, required: true}
+      check_os: {type: string, required: true}
+      bundles: {type: string, required: true}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ${{ inputs.build_os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: desktop/src-tauri
+      - name: Icons
+        working-directory: desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2.13.1 icon ../ui/icon.svg
+      - name: Tests
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+      - name: Installers
+        run: npx --yes @tauri-apps/cli@2.13.1 build --bundles ${{ inputs.bundles }}
+        env:
+          # A repository variable. Without it the app sends nothing.
+          POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
+      - name: Collect the installers
+        run: |
+          mkdir out
+          find src-tauri/target/release/bundle -maxdepth 2 -type f \
+            \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
+          ls -l out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: multimodal-desktop-${{ inputs.name }}
+          path: desktop/out/
+          if-no-files-found: error
+      # The same app with a test hook and a test token, for the checks below. Not for users.
+      - name: Build with the test hook
+        run: |
+          npx --yes @tauri-apps/cli@2.13.1 build --features e2e ${{ runner.os == 'macOS' && '--bundles app' || '--no-bundle' }}
+          cd src-tauri/target/release
+          case "$RUNNER_OS" in
+            Linux) tar -cf ../../../hooked.tar multimodal-desktop ;;
+            macOS) tar -cf ../../../hooked.tar -C bundle/macos Multimodal.app ;;
+            Windows) tar -cf ../../../hooked.tar multimodal-desktop.exe ;;
+          esac
+        env:
+          POSTHOG_PROJECT_TOKEN: phc_e2e
+          POSTHOG_HOST: http://127.0.0.1:8765
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hooked-${{ inputs.name }}
+          path: desktop/hooked.tar
+          retention-days: 3
+
+  # On a machine that has built nothing: the installer brings what the app needs, and the app brings the engine.
+  check:
+    name: check
+    needs: build
+    runs-on: ${{ inputs.check_os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      GH_TOKEN: ${{ github.token }} # the install script's GitHub requests, past the shared address's limit
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - run: pip install psutil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: multimodal-desktop-${{ inputs.name }}
+          path: desktop/out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: hooked-${{ inputs.name }}
+          path: desktop
+      - run: mkdir hooked && tar -xf hooked.tar -C hooked
+      - name: Check the installed app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox wmctrl imagemagick pulseaudio pulseaudio-utils dbus-x11
+          sudo apt-get install -y ./out/*.deb
+          cat > session.sh <<'EOF'
+          set -e
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=silence
+          # A microphone that hears silence. WebKit does not list a sink's monitor as one.
+          pactl load-module module-remap-source master=silence.monitor source_name=mic
+          pactl set-default-source mic
+          openbox >/dev/null 2>&1 &
+          sleep 2
+          python e2e.py "$@"
+          EOF
+          session() { xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- bash session.sh "$@"; }
+          session installed /usr/bin/multimodal-desktop
+          chmod +x out/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 session installed "$(ls "$PWD"/out/*.AppImage)"
+          session hooked "$PWD/hooked/multimodal-desktop"
+      - name: Check the installed app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach out/*.dmg -nobrowse -mountpoint /tmp/dmg
+          cp -R /tmp/dmg/Multimodal.app /Applications/
+          hdiutil detach /tmp/dmg
+          codesign --verify --deep --strict --verbose=2 /Applications/Multimodal.app
+          codesign -d --verbose=2 --entitlements - /Applications/Multimodal.app
+          spctl -a -vv /Applications/Multimodal.app || true
+          python e2e.py installed /Applications/Multimodal.app/Contents/MacOS/multimodal-desktop
+          python e2e.py hooked "$PWD/hooked/Multimodal.app/Contents/MacOS/multimodal-desktop"
+      - name: Check the installed app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process (Get-ChildItem out\*-setup.exe).FullName -ArgumentList '/S' -Wait
+          python e2e.py installed "$env:LOCALAPPDATA\Multimodal Desktop\multimodal-desktop.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python e2e.py hooked "$PWD\hooked\multimodal-desktop.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: e2e-${{ inputs.name }}
+          path: desktop/e2e-out/

@@ -13,6 +13,7 @@
 | NVIDIA Tesla T4 | 32-bit | Multimodal.cpp<br>audio.cpp | **606 ms**<br>1.68 s | **2.90 GiB**<br>3.39 GiB | – |
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **344 ms**<br>1.56 s<br>1.36 s | **3.72 GiB**<br>4.85 GiB<br>4.16 GiB | 2+<br>1+<br>1 |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **3.05 s**<br>7.61 s | **1.87 GiB**<br>2.52 GiB | 0<br>0 |
+| Galaxy S25 | 4 s of speech, 8-bit | Multimodal.cpp<br>audio.cpp | **12.4 s**<br>13.5 s | **2.24 GiB**<br>3.80 GiB | 0<br>0 |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **973 ms**<br>1.71 s | **1.05 GiB**<br>3.11 GiB | – |
 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.01 s**<br>2.44 s | **2.20 GiB**<br>4.46 GiB | – |
 | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **568 ms**<br>981 ms | **1.54 GiB**<br>3.21 GiB | – |

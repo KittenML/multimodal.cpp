@@ -24,16 +24,18 @@
   "route": "/v1/audio/speech",
   "precisions": {
     "f32": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "cuda_min_compute_capability": [7, 5],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "android-arm64", "windows"],
-      "default_on": ["cpu"],
+      "default_on": ["cpu", "cuda"],
       "files": [
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf",
         "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf",
         "Chatterbox-Turbo-GGUF/LICENSE.perth"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 3.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.7}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.7}, "cuda": {"memory_gb": 4.8, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -49,7 +51,9 @@
       }
     },
     "bf16": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "cuda_min_compute_capability": [7, 5],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "android-arm64", "windows"],
       "default_on": [],
       "files": [
@@ -58,7 +62,7 @@
         "Chatterbox-Turbo-GGUF/LICENSE.perth"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.1}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.1}, "cuda": {"memory_gb": 4.0, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -74,7 +78,9 @@
       }
     },
     "f16": {
-      "backends": ["cpu"],
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "cuda_min_compute_capability": [7, 5],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "android-arm64", "windows"],
       "default_on": [],
       "files": [
@@ -83,7 +89,7 @@
         "Chatterbox-Turbo-GGUF/LICENSE.perth"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.1}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.1}, "cuda": {"memory_gb": 4.1, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -99,8 +105,9 @@
       }
     },
     "q8_0": {
-      "backends": ["cpu", "metal"],
-      "backend_platforms": {"metal": ["ios-arm64"]},
+      "backends": ["cpu", "cuda", "metal"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "metal": ["ios-arm64"]},
+      "cuda_min_compute_capability": [7, 5],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "android-arm64", "windows"],
       "default_on": ["metal"],
       "cpu_default_platforms": ["linux-arm64"],
@@ -110,7 +117,7 @@
         "Chatterbox-Turbo-GGUF/LICENSE.perth"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.4}},
+      "memory_by_backend": {"cpu": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.4}, "cuda": {"memory_gb": 3.8, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -126,8 +133,9 @@
       }
     },
     "q4_k": {
-      "backends": ["cpu", "metal"],
-      "backend_platforms": {"metal": ["ios-arm64"]},
+      "backends": ["cpu", "cuda", "metal"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "metal": ["ios-arm64"]},
+      "cuda_min_compute_capability": [7, 5],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "android-arm64", "windows"],
       "default_on": [],
       "cpu_default_platforms": ["android-arm64"],
@@ -137,7 +145,7 @@
         "Chatterbox-Turbo-GGUF/LICENSE.perth"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 2.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.3}},
+      "memory_by_backend": {"cpu": {"memory_gb": 2.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.3}, "cuda": {"memory_gb": 3.7, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",

@@ -218,7 +218,7 @@ std::string transcript_field(const json& value) {
 }
 
 // audio is one path, or an array of paths for a model that transcribes several files in one request.
-void set_multipart(httplib::Request& request, const json& fields, const json& audio,
+void set_multipart(httplib::Request& request, const Model& model, const json& fields, const json& audio,
                    std::set<std::string>* warned_wavs) {
     httplib::MultipartFormDataItems form;
     for (const auto& path : audio.is_array() ? audio : json::array({audio})) {
@@ -247,7 +247,8 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
         } else if (key == "diarizer" && value.is_object()) {  // the turns that `run` already asked for
             form.push_back({"speaker_turns", value.dump(), {}, {}});
         } else if (key == "model" || key == "language" || key == "prompt" || key == "temperature" || key == "diarizer" ||
-                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "vad_threshold" || key == "device") {
+                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "vad_threshold" || key == "device" ||
+                   !load_options(model, {{key, value}}).empty()) {  // for the router, which loads the model
             form.push_back({key, transcript_field(value), {}, {}});
         } else {
             control[key] = value;
@@ -278,7 +279,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
         fields["response_format"] = format;
         fields["stream"] = stream;
         if (!prompt.empty()) fields["prompt"] = prompt;
-        set_multipart(request, fields, inputs.at(main), warned_wavs);
+        set_multipart(request, model, fields, inputs.at(main), warned_wavs);
         return request;
     }
 
@@ -373,6 +374,7 @@ json live_session(const Model& model, const json& params) {
     json session = {{"model", model.server_model}, {"vad", true}};
     const auto fields = server_params(model, params);
     for (const auto& [key, value] : fields.items()) {
+        if (!load_options(model, {{key, value}}).empty()) continue;  // a session cannot change how the model is loaded
         if (key == "control") session["control"].update(value);
         else if (key == "language" || key == "prompt" || key == "vad" || key == "vad_threshold") session[key] = value;
         else if (!key.starts_with("timestamp_granularities")) session["control"][key] = value;

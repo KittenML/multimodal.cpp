@@ -6,7 +6,7 @@ index 11c15fe..891ce15 100644
      uint64_t nb1;
      uint64_t nb2;
      uint64_t nb3;
-+    int32_t  contig; // Multimodal.cpp patch: dst is contiguous (kernel_cpy_t_t skips the index divisions); 0 where not set
++    int32_t  contig; // Multimodal.cpp patch: dst is packed, nb0 = one element (kernel_cpy_t_t skips divisions); 0 where not set
  } ggml_metal_kargs_cpy;
  
  typedef struct {
@@ -26,12 +26,13 @@ index cace34b..0723fa6 100644
  int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
      ggml_tensor * op = ctx->node(idx);
  
-@@ -2397,6 +2402,8 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
+@@ -2397,6 +2402,9 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
          /*.nb1  =*/ nb1,
          /*.nb2  =*/ nb2,
          /*.nb3  =*/ nb3,
-+        // Multimodal.cpp patch: GGML_METAL_CPY_GENERAL=1 keeps the general (dividing) index path, for A/B
-+        /*.contig =*/ ggml_is_contiguous(op) && !ggml_metal_cpy_general(),
++        // Multimodal.cpp patch: GGML_METAL_CPY_GENERAL=1 keeps the general (dividing) index path, for A/B. nb0 too:
++        // ggml_is_contiguous ignores it when ne0 == 1, so a transposed [N, 1] would be written out of bounds
++        /*.contig =*/ ggml_is_contiguous(op) && op->nb[0] == ggml_type_size(op->type) && !ggml_metal_cpy_general(),
      };
  
      const int nw0 = nrptg == 1 ? (nk0 + nth - 1)/nth : 1;

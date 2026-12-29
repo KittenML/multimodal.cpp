@@ -684,7 +684,7 @@ option(MULTIMODAL_KOKORO "Build libmm_kokoro (Multimodal.cpp Kokoro-82M CPU plug
 # The Multimodal.cpp root build turns this on when MM_MODELS has kokoro and
 # links mm_kokoro_static into the kokoro plugin (models/kokoro/cpu/backend.cmake).
 if(MULTIMODAL_KOKORO OR (DEFINED MM_MODELS AND "kokoro" IN_LIST MM_MODELS))
-    set(VCK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../models/kokoro/cpu/engine")
+    set(VCK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../kokoro/cpu/engine")
     set(VCK_ENGINE_SOURCES ${OPS_SOURCES}
         src/engine/model.cpp src/engine/arch_loader.cpp src/engine/weights_loader.cpp src/engine/tensor_pool.cpp
         src/engine/fp16_store.cpp src/engine/cpu_affinity.cpp src/engine/op_type.cpp src/engine/weight_share.cpp

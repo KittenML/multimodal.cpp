@@ -13,7 +13,8 @@
 //   "g2p_cmd": ["python3", "<pack>/misaki_helper.py"]  the helper command (env MM_KOKORO_G2P_CMD = one path also works)
 //   "g2p_instances": 4, "g2p_langs": "a,b"   helper processes; misaki lang codes loaded in each (a = en-us, b = en-gb)
 //   "default_voice": "af_heart", "max_batch": 64, "microbatch": 8, "arena_mb": 64 (the activation arena at
-//   start; it grows to what the batches need), "warmup": 3,
+//   start; it grows to what the batches need), "warmup": 1 (runs before the first request: one sentence alone, then
+//   batches of 8, which make every idle server hold a batch's arena from the start),
 //   "verify_sha256": true, "max_input_chars": 100000,
 //   "coalesce_ms": 0    engine waits up to this long for requests already in the G2P stage to join a batch (0 = off)
 #include <hip/hip_runtime_api.h>
@@ -638,7 +639,7 @@ Status make_hip_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelIn
                                           size_t(opt.number_or("max_input_chars", 100000)));
   inst->set_coalesce_ms(opt.number_or("coalesce_ms", 0.0));  // off: no measurable gain through the server (screen-004)
   s = inst->start(ctx.device, gguf ? dir : dir + "/kokoro", int(opt.number_or("arena_mb", 64)), int(opt.number_or("microbatch", 8)),
-                  int(opt.number_or("warmup", 3)));
+                  int(opt.number_or("warmup", 1)));
   if (!s.ok()) return s;
   *out = std::move(inst);
   return Status::Ok();

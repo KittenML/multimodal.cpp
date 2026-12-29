@@ -32,6 +32,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -73,6 +74,7 @@ struct Piece {  // of a tensor, from mem or from a file to the device
     const char* mem;
     int fd;
     size_t off, n;
+    int K = 0;  // CUDA, Q8_0 rows of this width: they arrive as the GEMM's tiles
 };
 
 // ---- device memory, freed together ----
@@ -132,6 +134,106 @@ inline void near_card() {
         return card;
     }();
     if (CPU_COUNT(&cores) >= 4) sched_setaffinity(0, sizeof cores, &cores);
+#endif
+}
+#ifndef _WIN32
+// The first number in `file`, or the one after `key` on its line; `none` if there is none: no file, no such line, "max".
+inline long long read_number(const std::string& file, const char* key = "", long long none = -1) {
+    long long v = none;
+    if (FILE* f = fopen(file.c_str(), "r")) {
+        const size_t k = strlen(key);
+        for (char line[128]; fgets(line, sizeof line, f);)
+            if (!strncmp(line, key, k) && (!k || line[k] == ' ')) {
+                if (sscanf(line + k, "%lld", &v) != 1) v = none;
+                break;
+            }
+        fclose(f);
+    }
+    return v;
+}
+// f(directory) for this process's cgroup and each one above it. A line of /proc/self/cgroup is "0::/path" under cgroup
+// v2; under v1 there is one such as "4:memory:/path" for each controller.
+template <class F>
+inline void each_cgroup(const std::string& root, const std::string& self, const std::string& controller, F f) {
+    FILE* in = fopen(self.c_str(), "r");
+    if (!in) return;
+    for (char line[1024]; fgets(line, sizeof line, in);) {
+        const std::string s(line, strcspn(line, "\n"));
+        const size_t a = s.find(':'), b = a == std::string::npos ? a : s.find(':', a + 1);
+        if (b == std::string::npos) continue;
+        const std::string names = s.substr(a + 1, b - a - 1);
+        if (!names.empty() && ("," + names + ",").find("," + controller + ",") == std::string::npos) continue;
+        const std::string tree = names.empty() ? root : root + "/" + controller;
+        for (std::string path = s.substr(b + 1);;) {
+            f(tree + path);
+            const size_t up = path.rfind('/');
+            if (up == std::string::npos) break;
+            path.resize(up);
+        }
+    }
+    fclose(in);
+}
+// What this process may still take without swapping: MemAvailable, and in a container no more than the limit of its
+// cgroup, or of one above, leaves. The cgroup's cache of files counts as free.
+inline size_t memory_left(const std::string& meminfo = "/proc/meminfo", const std::string& self = "/proc/self/cgroup",
+                          const std::string& root = "/sys/fs/cgroup") {
+    long long left = std::max(read_number(meminfo, "MemAvailable:"), 0ll) << 10;
+    each_cgroup(root, self, "memory", [&](const std::string& d) {
+        long long max = read_number(d + "/memory.max"), high = read_number(d + "/memory.high"), used, cache;
+        if (high >= 0 && (max < 0 || high < max)) max = high;
+        const std::string stat = d + "/memory.stat";
+        if (max >= 0) {
+            used = read_number(d + "/memory.current", "", 0);
+            cache = read_number(stat, "active_file", 0) + read_number(stat, "inactive_file", 0);
+        } else if ((max = read_number(d + "/memory.limit_in_bytes")) >= 0) {  // v1, where no limit is a huge number
+            used = read_number(d + "/memory.usage_in_bytes", "", 0);
+            cache = read_number(stat, "total_active_file", 0) + read_number(stat, "total_inactive_file", 0);
+        } else
+            return;
+        left = std::min(left, std::max(max - std::max(used - cache, 0ll), 0ll));  // v1 without a limit: a huge max
+    });
+    return (size_t)left;
+}
+// The CPUs this process may use: those it is bound to, and no more than the CPU time its cgroups grant.
+inline int usable_cpus(const std::string& self = "/proc/self/cgroup", const std::string& root = "/sys/fs/cgroup") {
+    cpu_set_t set;
+    long long n = sched_getaffinity(0, sizeof set, &set) ? 0 : CPU_COUNT(&set);
+    each_cgroup(root, self, "cpu", [&](const std::string& d) {
+        long long quota = -1, period = 0;
+        if (FILE* f = fopen((d + "/cpu.max").c_str(), "r")) {  // v2: "400000 100000", or "max 100000"
+            if (fscanf(f, "%lld %lld", &quota, &period) != 2) quota = -1;
+            fclose(f);
+        } else {
+            quota = read_number(d + "/cpu.cfs_quota_us");  // -1: none
+            period = read_number(d + "/cpu.cfs_period_us");
+        }
+        if (quota >= 0 && period > 0) n = std::min(n, quota / period);
+    });
+    return (int)n;
+}
+#endif
+#if !defined(__HIP__) && !defined(_WIN32)
+// Whether a denoise step can read 8 GB of weights again without waiting long for them. Measured only on an RTX 4090
+// behind PCIe 4 x16. With 8 to 16 CPUs of a Core i5-13400 the default clip took about 1 % longer; with 4 of them 5 % (two
+// P-cores) to 56 % (four E-cores) longer.
+inline bool can_reread() {
+    const auto name = (int (*)(void*, char*, unsigned))nvml("nvmlDeviceGetName");
+    const auto gen = (int (*)(void*, unsigned*))nvml("nvmlDeviceGetMaxPcieLinkGeneration");
+    const auto width = (int (*)(void*, unsigned*))nvml("nvmlDeviceGetCurrPcieLinkWidth");
+    char card[96] = "";
+    unsigned g = 0, w = 0;
+    return name && gen && width && nvml_card() && !name(nvml_card(), card, sizeof card) &&
+           !strcmp(card, "NVIDIA GeForce RTX 4090") && !gen(nvml_card(), &g) && !width(nvml_card(), &w) && g >= 4 &&
+           w >= 16 && usable_cpus() >= 8;
+}
+#endif
+// 16 GiB to be had, so that the weights file can stay cached while the clip is made. A margin, not a measured limit:
+// with the file read from the NVMe disk in every step a clip took 33 s instead of 17.
+inline bool ram_for_cache() {
+#ifdef _WIN32
+    return false;  // the blocks are not read again there
+#else
+    return memory_left() >= size_t{16} << 30;
 #endif
 }
 // Whether another program computes on the card: NVML's utilization, averaged because a program can pause for a moment. Our
@@ -222,20 +324,45 @@ struct Pool {
 };
 
 #ifndef __HIP__
-// Q8_0 rows (34-byte groups: F16 scale + 32 int8) -> the GEMM's 128-row x 64-column tiles. One CTA per row.
+// Q8_0 rows (34-byte groups: F16 scale + 32 int8) -> the GEMM's 128-row x 64-column tiles. One CTA per row. A group is
+// read as 9 aligned words and its values are stored 16 bytes at a time: 2-byte loads and stores ran at a quarter of the
+// speed, and blocks that are read again are tiled in every step.
 __global__ void ltx_tile_rows(const uint16_t* __restrict__ q, WStage* __restrict__ out, int m0, int K) {
     const int m = m0 + blockIdx.x, l = m & 127, nk = K / 64;
+    const uint32_t* row = (const uint32_t*)(q + (size_t)blockIdx.x * (K / 32) * 17);  // 4-byte aligned: K / 32 is even
     for (int k = threadIdx.x; k < K / 32; k += blockDim.x) {
-        const uint16_t* s = q + ((size_t)blockIdx.x * (K / 32) + k) * 17;
+        const bool odd = k & 1;  // the group starts at byte 0 (even k) or 2 (odd k) of its first word
+        const uint32_t* s = row + (k * 34 >> 2);
+        uint32_t x[9];
+#pragma unroll
+        for (int i = 0; i < 9; ++i) x[i] = s[i];  // ends at the group's last byte (odd) or 2 bytes into the next group
         WStage& w = out[(size_t)(m >> 7) * nk + (k >> 1)];
-        *(uint16_t*)&w.s[l][k & 1] = s[0];
+        *(uint16_t*)&w.s[l][k & 1] = (uint16_t)(odd ? x[0] >> 16 : x[0]);
+#pragma unroll
         for (int h = 0; h < 2; ++h) {
-            uint16_t* d = (uint16_t*)&w.v[swz(l, (k & 1) * 2 + h)];
-            for (int i = 0; i < 8; ++i) d[i] = s[1 + h * 8 + i];
+            const uint32_t* v = x + 4 * h;
+            uint4 d;
+            d.x = odd ? v[1] : __funnelshift_r(v[0], v[1], 16);
+            d.y = odd ? v[2] : __funnelshift_r(v[1], v[2], 16);
+            d.z = odd ? v[3] : __funnelshift_r(v[2], v[3], 16);
+            d.w = odd ? v[4] : __funnelshift_r(v[3], v[4], 16);
+            *(uint4*)&w.v[swz(l, (k & 1) * 2 + h)] = d;
         }
     }
 }
 
+// ltx_tile_rows on the CPU, for the blocks that are read again in every step: tiling them on the card cost 14 ms of its
+// memory bandwidth per step. A band of 128 rows takes as many bytes as its tiles, so the copy to the card can do it.
+inline void tile_q8(const char* q, WStage* out, int rows, int K) {
+    for (int m = 0; m < rows; ++m) {
+        WStage* band = out + (size_t)(m >> 7) * (K / 64);
+        for (int k = 0; k < K / 32; ++k, q += 34) {
+            WStage& w = band[k >> 1];
+            memcpy(&w.s[m & 127][k & 1], q, 2);
+            for (int h = 0; h < 2; ++h) memcpy(&w.v[swz(m & 127, (k & 1) * 2 + h)], q + 2 + 16 * h, 16);
+        }
+    }
+}
 #endif
 
 __global__ void ltx_widen(const uint16_t* q, float* out, size_t n) {  // BF16 -> F32, exact
@@ -253,11 +380,12 @@ struct Uploader {
     // Under WSL a copy waits about 15 ms while kernels run, whatever its size. So one thread sends long stretches:
     // tensors side by side on the device go together.
     static constexpr int kThreads = 1;
-    static constexpr size_t kPiece = 64u << 20;
+    static constexpr size_t kPiece = 64u << 20, kBuffer = kPiece;
     static constexpr bool kJoin = true;
 #else
     static constexpr int kThreads = 4;
     static constexpr size_t kPiece = 2u << 20;
+    static constexpr size_t kBuffer = 2 * kPiece;  // 128 rows of 16384 Q8_0 values are 2.2 MB
     static constexpr bool kJoin = false;
 #endif
     char *pin = nullptr, *scratch = nullptr;
@@ -274,7 +402,7 @@ struct Uploader {
         std::async(std::launch::async, [&] {  // the memory comes from the socket of the thread that asks for it
             LTX_CK(cudaSetDevice(gpu));
             near_card();
-            LTX_CK(cudaHostAlloc((void**)&pin, kThreads * 2 * kPiece, 0));
+            LTX_CK(cudaHostAlloc((void**)&pin, kThreads * 2 * kBuffer, 0));
         }).get();
         for (int i = 0; i < kThreads; ++i) {
             LTX_CK(cudaStreamCreate(&st[i]));
@@ -304,10 +432,16 @@ struct Uploader {
         }
         return scratch;
     }
-    void add(void* dst, const void* mem, size_t n, int fd = -1, size_t off = 0) {
-        for (size_t o = 0; o < n; o += kPiece)
+    void add(void* dst, const void* mem, size_t n, int fd = -1, size_t off = 0, int K = 0) {
+        size_t piece = kPiece;
+        if (K) {  // whole bands of 128 rows, which become whole tiles
+            const size_t band = (size_t)K / 32 * 34 * 128;
+            piece = band * std::max<size_t>(1, kPiece / band);
+            if (piece > kBuffer) throw std::runtime_error("LTX-2.5: a row of the weights is too long");
+        }
+        for (size_t o = 0; o < n; o += piece)
             todo.push_back(
-                {(char*)dst + o, mem ? (const char*)mem + o : nullptr, fd, off + o, std::min(kPiece, n - o)});
+                {(char*)dst + o, mem ? (const char*)mem + o : nullptr, fd, off + o, std::min(piece, n - o), K});
     }
     void run(bool idle = true) {  // returns when every added piece is on the device; idle: starts when the device is
         if (idle) LTX_CK(finish(user));
@@ -326,29 +460,48 @@ struct Uploader {
         auto work = [&](int w) {
             try {
                 LTX_CK(cudaSetDevice(gpu));
+                std::vector<char> rows;  // what is tiled is read here first
                 for (int b = 0;; b ^= 1) {
                     const size_t i = next++;
                     if (i >= copies) break;
-                    char *const to = todo[first[i]].dst, *const from = pin + (w * 2 + b) * kPiece;
+                    char *const to = todo[first[i]].dst, *const from = pin + (w * 2 + b) * kBuffer;
                     size_t n = 0;
                     LTX_CK(cudaEventSynchronize(ev[w][b]));
                     for (size_t j = first[i]; j < first[i + 1]; ++j) {
                         const Piece& p = todo[j];
                         char* d = from + (p.dst - to);
                         n = p.dst - to + p.n;
-                        if (p.mem)
-                            memcpy(d, p.mem, p.n);
-                        else
+                        const auto read = [&](char* at, size_t skip, size_t len) {  // [skip, skip + len) of the piece
+                            if (p.mem)
+                                memcpy(at, p.mem + skip, len);
+                            else
 #ifdef _WIN32
-                            if (!ed_win::read_at(p.fd, d, p.n, p.off)) throw std::runtime_error("LTX-2.5: cannot read the weights file");
+                                if (!ed_win::read_at(p.fd, at, len, p.off + skip)) throw std::runtime_error("LTX-2.5: cannot read the weights file");
 #else
-                            for (size_t g = 0; g < p.n;) {
-                                const ssize_t k = pread(p.fd, d + g, p.n - g, p.off + g);
-                                if (k < 0 && errno == EINTR) continue;
-                                if (k <= 0) throw std::runtime_error("LTX-2.5: cannot read the weights file");
-                                g += k;
-                            }
+                                for (size_t g = 0; g < len;) {
+                                    const ssize_t k = pread(p.fd, at + g, len - g, p.off + skip + g);
+                                    if (k < 0 && errno == EINTR) continue;
+                                    if (k <= 0) throw std::runtime_error("LTX-2.5: cannot read the weights file");
+                                    g += k;
+                                }
 #endif
+                        };
+#ifndef __HIP__
+                        if (p.K) {  // the only piece of this copy: kJoin is off
+                            const size_t row = (size_t)p.K / 32 * 34, band = row * 128;
+                            n = (p.n + band - 1) / band * band;
+                            if (n > p.n) memset(from, 0, n);  // the tiles' rows beyond M are zero
+                            // A band at a time, so that its rows are still in the CPU's cache when they are tiled.
+                            rows.resize(band);
+                            for (size_t o = 0; o < p.n; o += band) {
+                                const size_t len = std::min(band, p.n - o);
+                                read(rows.data(), o, len);
+                                tile_q8(rows.data(), (WStage*)(from + o), (int)(len / row), p.K);
+                            }
+                            continue;
+                        }
+#endif
+                        read(d, 0, p.n);
                     }
                     LTX_CK(cudaMemcpyAsync(to, from, n, cudaMemcpyHostToDevice, st[w]));
                     LTX_CK(cudaEventRecord(ev[w][b], st[w]));
@@ -465,7 +618,12 @@ inline Mat load_mat(Pool& P, Uploader& U, int type, std::initializer_list<Src> t
     if (P.later) {
         size_t o = 0;
         for (auto& t : ts) {
-            if (a.w) P.later->push_back({(char*)a.w + o, nullptr, t.fd, t.off, t.bytes});  // null: only adding up sizes
+            int K = 0;
+#ifndef __HIP__
+            if (q8) K = a.K;  // tiled on the way, so each tensor has to start a band of 128 rows
+            if (K && o % ((size_t)K / 32 * 34 * 128)) throw std::runtime_error("LTX-2.5: cannot re-read this matrix");
+#endif
+            if (a.w) P.later->push_back({(char*)a.w + o, nullptr, t.fd, t.off, t.bytes, K});  // null: only adding up sizes
             o += t.bytes;
         }
         return a;
@@ -1030,6 +1188,11 @@ class Dit {
     // All types but Q8_0 on CUDA: when the weights do not fit, the matrices of kBlocks - streamed_ blocks are read again
     // in every pass, each into one of two buffers while the blocks before it run.
     int streamed_ = kBlocks;
+    // Q8_0 on an RTX 4090 under Linux: this many blocks are read again in every pass although all would fit. The peak
+    // is then the text encoder's (14.1 GiB at 768x448x49) instead of the denoiser's (20.5 GiB).
+    int again_q8_ = 0;
+    Pool buffer_[2];         // where the blocks that are read again go; parts of the weights arena
+    std::unique_ptr<Uploader> ring_;  // reads them: the first step loads other blocks through up_ at the same time
     // Which block is the n-th of them.
     int again(int n) const {  // spread out: a copy may take longer than one block
         return (n + 1) * kBlocks / (kBlocks - streamed_) - 1;
@@ -1075,12 +1238,31 @@ class Dit {
     void read_ahead(int n) {
         int gpu;
         LTX_CK(cudaGetDevice(&gpu));
-        coming_ = std::async(std::launch::async, [this, n, gpu] {
+        if (again_q8_ && !ring_) ring_.reset(new Uploader);
+        coming_ = std::async(std::launch::async, [this, n, gpu, &u = ring_ ? *ring_ : up_] {
             LTX_CK(cudaSetDevice(gpu));
             for (cudaEvent_t e : left_[n % 2]) LTX_CK(cudaEventSynchronize(e));
-            for (const Piece& p : pieces_[again(n)]) up_.add(p.dst, nullptr, p.n, p.fd, p.off);
-            up_.run(false);
+            for (const Piece& p : pieces_[again(n)]) u.add(p.dst, nullptr, p.n, p.fd, p.off, p.K);
+            u.run(false);
         });
+    }
+    // Block i into P: its matrices too, or, if they are read again in every pass, only placed in their buffer. `list`
+    // writes down where to copy them; only before the steps, because read_ahead() reads that list on its own thread.
+    void block_at(Pool& P, int i, bool list) {
+        const int s = kBlocks - streamed_;
+        for (int n = 0; n < s; ++n)
+            if (again(n) == i) {
+                Pool M;  // only says where
+                M.plan = true;
+                M.arena = buffer_[n % 2].arena;
+                M.cap = block_;
+                std::vector<Piece> unused;
+                M.later = list ? &pieces_[i] : &unused;
+                M.later->clear();
+                b_[i] = load_block(P, M, i);
+                return;
+            }
+        b_[i] = load_block(P, P, i);
     }
 
  public:
@@ -1159,6 +1341,12 @@ class Dit {
         size_t free, card;
         LTX_CK(cudaMemGetInfo(&free, &card));
         reread_bf16_ = card >= size_t{30} << 30 || (limit_ && limit_ < card);
+#ifndef _WIN32
+        const char* again = getenv("ED_LTX_STREAM_Q8");  // how many blocks; 0: none
+        if (type_ == GGML_TYPE_Q8_0 && !kWsl)
+            again_q8_ = again ? std::max(0, std::min(kBlocks, atoi(again))) & ~1
+                              : card < size_t{30} << 30 && can_reread() ? 20 : 0;
+#endif
 #endif
         Pool all;  // sizes only; also finds a missing tensor or a wrong type before the first clip
         all.plan = true;
@@ -1193,8 +1381,8 @@ class Dit {
     }
     // All weights, the buffer they are read through and the clip's own buffers must fit in free memory and stay under
     // the caller's limit. Asked before and after the clip's buffers are allocated, so weights are never loaded in vain.
-    // whole: no block may be left to be read again in every pass.
-    void check_room(bool whole) {
+    // whole: no block may be left to be read again in every pass. tokens: video tokens of all passes.
+    void check_room(bool whole, size_t tokens) {
         if (loaded()) {
             if (limit_ && weights.bytes + tail_.bytes + clip.bytes > limit_) throw OutOfMemory();
             if (!has_room(kMargin)) throw OutOfMemory();
@@ -1210,7 +1398,7 @@ class Dit {
             const size_t need = weight_bytes() + total_ / kBlocks + kRounding;
             const bool allowed = !limit_ || need + clip.bytes <= limit_;
             const bool lean = streamed_ == kBlocks || !streamed_ || need + clip.bytes <= stream_room();
-            if (lean && allowed && has_room(need + kMargin)) return;
+            if (lean && allowed && has_room(need + kMargin)) break;
             if (!streams() || whole || !streamed_) {
                 if (!allowed) throw OutOfMemory("this clip needs more than the memory limit");
                 throw OutOfMemory();
@@ -1219,6 +1407,11 @@ class Dit {
             // pass does not wait for the buffer of the last one.
             streamed_ -= streamed_ == kBlocks ? 4 : 2;
         }
+        // Q8_0: all of it fits, so hold less of it all the same, in clips whose steps take longer than the reading. In
+        // shorter ones the steps wait: at 512x320x25 (1,280 tokens) a clip took twice as long on a Core i5-13400, at
+        // 768x448x25 (2,688 tokens) 42 % longer.
+        if (streamed_ == kBlocks && !whole && again_q8_ && tokens >= 4096 && ram_for_cache())
+            streamed_ = kBlocks - again_q8_;
     }
     size_t weight_bytes() const {
         return total_ + (streamed_ < kBlocks ? 2 * block_ : 0) - read_bytes();
@@ -1229,6 +1422,7 @@ class Dit {
         return n;
     }
     bool loaded() const { return ready_ == kBlocks; }
+    int blocks_read_again() const { return kBlocks - streamed_; }  // in every pass
     bool gave() const { return gave_; }
     bool gives_back() const { return gives_back_; }  // whether make_room() gives up blocks on this card
     int type() const { return type_; }
@@ -1254,7 +1448,7 @@ class Dit {
 #ifndef __HIP__
         // A plan that reads blocks again holds for one share, one clip size and the memory that was free then. Kept, it
         // would sit under the upscaler and the video decode, and stay after the other program that shaped it has left.
-        keep = keep && (streamed_ == kBlocks || !bf16_weights());
+        keep = keep && (streamed_ == kBlocks || (!bf16_weights() && !again_q8_));
 #endif
         if (!keep) return drop_all();
         // The text encoder, the connectors and the video decode come next. Without the last blocks they stay near what
@@ -1305,8 +1499,16 @@ class Dit {
         weights.reserve(weight_bytes() - tail_bytes_);
 #endif
         load([&](Pool& P) { load_outer(P); });
+        if (streamed_ < kBlocks)
+            for (Pool& B : buffer_) {
+#ifdef __HIP__
+                weights.reserve(block_);
+#endif
+                B.arena = (char*)weights.raw(B.cap = block_);
+            }
 #ifndef __HIP__
-        if (streamed_ == kBlocks && !kWsl) {
+        // Also when some Q8_0 blocks are read again: the others are read by the first step, as when all stay.
+        if (!kWsl && (streamed_ == kBlocks || type_ == GGML_TYPE_Q8_0)) {
             const size_t most = place_blocks(weights, 0, cut_);
             if (cut_ < kBlocks) return place_tail(most);
             up_.tmp(most);
@@ -1314,19 +1516,11 @@ class Dit {
         }
         if (cut_ < kBlocks) tail_.reserve(tail_bytes_);
 #endif
-        Pool buffer[2];
-        if (streamed_ < kBlocks)
-            for (Pool& B : buffer) {
-#ifdef __HIP__
-                weights.reserve(block_);
-#endif
-                B.arena = (char*)weights.raw(B.cap = block_);
-            }
         for (int i = 0, n = 0; i < kBlocks; ++i) {
             if (kWsl && !has_room(kMargin)) throw OutOfMemory();  // another program took memory meanwhile
             const bool read = n < kBlocks - streamed_ && i == again(n);
             load([&](Pool& P) {
-                Pool& M = read ? buffer[n % 2] : P;  // where the matrices go
+                Pool& M = read ? buffer_[n % 2] : P;  // where the matrices go
                 if (read) M.used = 0;
                 pieces_[i].clear();
                 if (read || bf16_weights()) M.later = &pieces_[i];  // listed, not read now
@@ -1355,7 +1549,7 @@ class Dit {
         size_t most = 0;
         for (int i = from; i < to; ++i) {
             up_.want.clear();
-            b_[i] = load_block(place, place, i);
+            block_at(place, i, true);
             most = std::max(most, up_.wanted());
         }
         up_.want.clear();
@@ -1400,6 +1594,7 @@ class Dit {
         v_lat = nullptr;
         if (loaded() || gave_) return;
         ready_ = 0;  // the first step did not run or did not end
+        for (Pool& B : buffer_) B.clear();
         weights.clear();
         tail_.clear();
         up_.release();
@@ -1617,7 +1812,7 @@ class Dit {
         for (int i = 0, n = 0; i < kBlocks; ++i) {
             // The card runs block i - 1 meanwhile. One more than i, because the last norms read the next block's tables.
             for (; first && ready_ < std::min(i + 2, kBlocks); ++ready_)
-                load([&](Pool& P) { b_[ready_] = load_block(P, P, ready_); }, ready_ < cut_ ? nullptr : &tail_);
+                load([&](Pool& P) { block_at(P, ready_, false); }, ready_ < cut_ ? nullptr : &tail_);
             const bool read = n < kBlocks - streamed_ && i == again(n);
             if (read) {
                 if (!coming_.valid()) read_ahead(n);
@@ -1672,7 +1867,7 @@ class Dit {
     // cuBLAS allocates 32 MB inside the graph. Not beside the read buffer of the first step, which is larger.
     void upload() {
 #ifndef __HIP__
-        LTX_CK(cudaGraphUpload(exec_, st));
+        if (exec_) LTX_CK(cudaGraphUpload(exec_, st));  // none when blocks are read again
 #endif
     }
     // Velocity of step s for v_lat and a_lat; asynchronous on st.

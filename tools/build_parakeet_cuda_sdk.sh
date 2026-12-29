@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 set -euo pipefail
 
 prefix=$(realpath -m "${1:?usage: build_parakeet_cuda_sdk.sh PREFIX [CUDA_ARCH]}")
@@ -22,6 +21,8 @@ git -C "$source_dir" apply "$tools/parakeet_buffered_tdt.patch"
 git -C "$source_dir" apply "$tools/speech_qwen_asr_batch.patch"
 git -C "$source_dir" apply --check "$tools/speech_qwen_asr_cuda_transient.patch"
 git -C "$source_dir" apply "$tools/speech_qwen_asr_cuda_transient.patch"
+# A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+git -C "$source_dir/ggml" apply "$tools"/ggml_cuda_report_failure{,_cublas}.patch
 
 build="$source_dir/build"
 cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \

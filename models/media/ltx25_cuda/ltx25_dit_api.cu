@@ -182,12 +182,12 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         bool kept = m.loaded() || m.gave(), fits = false;
         for (;; kept = fits = false) {
             try {
-                m.check_room(q->whole);
+                m.check_room(q->whole, (size_t)c.passes * c.tv);
                 {
                     const Limit limit(30 + 1.8e9 / 2e7);  // it reads 1.8 GB, and a disk with 20 MB/s is not stuck
                     m.prepare(c, vc.data(), ac.data());
                 }
-                m.check_room(q->whole);
+                m.check_room(q->whole, (size_t)c.passes * c.tv);
                 fits = true;
                 t1 = now();
                 if (!kept) m.load_weights();
@@ -204,10 +204,12 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                 throw;
             }
         }
-        char text[200];
-        snprintf(text, sizeof text, "tables %.0f ms, weights %s %.0f ms, %.2f GB weights + %.2f GB buffers",
+        char text[200], again[64] = "";
+        if (m.blocks_read_again())
+            snprintf(again, sizeof again, ", %d of %d blocks read again in every step", m.blocks_read_again(), kBlocks);
+        snprintf(text, sizeof text, "tables %.0f ms, weights %s %.0f ms, %.2f GB weights + %.2f GB buffers%s",
                  (t1 - t0) * 1e3, kept ? "kept" : m.loaded() ? "loaded" : "reserved", (now() - t1) * 1e3,
-                 m.weight_bytes() / 1e9, m.clip.bytes / 1e9);
+                 m.weight_bytes() / 1e9, m.clip.bytes / 1e9, again);
         d->message = text;
         return 0;
     });

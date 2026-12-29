@@ -11,8 +11,10 @@ models=${5:-chatterbox_turbo}
 tool_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Order matters: sdk-turbo-metal.patch edits code that sdk-apple-cpu-chatterbox.patch adds, and sdk-turbo-clone.patch
 # (Chatterbox Turbo voice cloning) edits both.
+# sdk-streaming.patch adds the audio callback that a runner built with MM_GGML_TTS_STREAMING=ON calls.
 patches=("$tool_dir/../models/ggml_tts/sdk-apple-cpu-sgemm.patch" "$tool_dir/../models/ggml_tts/sdk-apple-cpu-chatterbox.patch"
-         "$tool_dir/../models/ggml_tts/sdk-turbo-metal.patch" "$tool_dir/../models/ggml_tts/sdk-turbo-clone.patch")
+         "$tool_dir/../models/ggml_tts/sdk-turbo-metal.patch" "$tool_dir/../models/ggml_tts/sdk-turbo-clone.patch"
+         "$tool_dir/../models/ggml_tts/sdk-streaming.patch")
 flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=$models"
        -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF
        -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
@@ -100,6 +102,11 @@ if [[ $variant == patched ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
       "$tool_dir/ggml_metal_report_failure.patch"
+  fi
+  if [[ $backend == cuda || $backend == rocm ]]; then
+    # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
+      "$tool_dir/ggml_cuda_report_failure.patch"
   fi
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"

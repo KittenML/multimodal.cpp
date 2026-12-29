@@ -193,7 +193,7 @@ function follow() {
     if (lost) S.after = null;
     lost = false;
     await refresh();
-    if (S.model !== model || !$("#voices").firstChild) drawVoices();
+    if (S.model !== model || !$("#voices").firstChild) drawBox();
     drawPulls();
   };
   events.onerror = () => { lost = true; $("#offline").hidden = false; };
@@ -283,13 +283,15 @@ function keepPreset(remove) {
   if (presetsHere().some(p => p.name === name) === remove) return note("The browser could not keep this change.");
   S.preset = remove ? "" : name;
   note(remove ? `${name} is deleted.` : `${name} is saved.`);
-  openMenu("settings");
+  drawSettings();
+  (remove ? $("#preset") : $(`#fields [data-preset="${CSS.escape(name)}"]`))?.focus({preventScroll: true});
 }
 async function usePreset(name) {
   const preset = presetsHere().find(p => p.name === name);
   if (preset && !await restore(preset, true)) return;
   S.preset = preset ? name : "";
-  openMenu("settings");
+  drawSettings();
+  $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
 const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an edited picture", embed_settings: "Keep these settings in the picture"};
 const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height"]; // the shape and size set those
@@ -298,7 +300,7 @@ const label = name => LABEL[name] ?? title(name).replaceAll("_", " ");
 const voiceName = voice => { const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), REGION[m[1]]] : [voice.split("_").filter(Boolean).map(title).join(" "), ""]; };
 // Some models name no default voice: the first one is chosen, and its card shows it.
 // Transcripts have times, so that they can play in step with their sound: for every word where the model gives them freely.
-const value = (m, name) => S.values[m.id]?.[name] ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name].default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
+const value = (m, name) => S.values[m.id]?.[name] ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name]?.default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
 // Settings that have one possible value, that another setting covers, or that need a video: the page attaches none.
 const fixed = p => p.type === "array" || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
 const isRefText = param => param.server === "reference_text";
@@ -624,7 +626,7 @@ function speak(text = box.value.trim()) {
   if (micOpen()) return note("Stop the recording first.");
   const key = keyOf(m.id), role = refRole(m), lines = cast(text, names(m)), format = lines.length ? "wav" : formatOf(m);
   if (!text) return box.focus();
-  at.problem = role && refRequired(m) && !S.ref && !copied(m) ? {message: "This model copies a voice.", hint: "Record one, or choose a file of 5 to 30 seconds, under the text."} : null;
+  at.problem = role && refRequired(m) && !S.ref && !copied(m) ? {message: "This model copies a voice.", hint: "Press Choose a voice to record one, or to pick a file of 5 to 30 seconds."} : null;
   if (at.problem) return drawDock();
   const tag = tagOf(m.id), options = speechOptions(m, tag, at.stream, format);
   const take = speechTake(m, key, text, lines, format);
@@ -785,7 +787,7 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   const {lines, tail} = previous ?? editableLines(text, names(m)), reference = S.ref, referenceText = S.refText;
   if (lines.length < (previous ? 1 : 2)) return note("Write at least two spoken lines.");
   if (refRequired(m) && !reference && !copied(m) && lines.some(line => !line.voice)) {
-    at.problem = {message: "This model copies a voice.", hint: "Record one, or choose a file of 5 to 30 seconds, under the text."};
+    at.problem = {message: "This model copies a voice.", hint: "Press Choose a voice to record one, or to pick a file of 5 to 30 seconds."};
     return drawDock();
   }
   const take = speechTake(m, keyOf(m.id), text, lines, "wav"), all = params(m, true);
@@ -1015,7 +1017,8 @@ function markLine(take) {
 // Results: a list, and one player for the chosen one
 const clock = s => `${s < 3600 ? "" : Math.floor(s / 3600) + ":"}${String(Math.floor(s / 60) % 60).padStart(s < 3600 ? 1 : 2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const path = bars => bars.map((v, i) => { const h = Math.max(.5, Math.min(1, v * 1.25) * 18); return `M${i * 4 + 2} ${20 - h}V${20 + h}`; }).join("");
-const facts = take => [take.first && `first sound ${(take.first / 1000).toFixed(1)} s`, take.took && `made in ${(take.took / 1000).toFixed(1)} s`].filter(Boolean).join(", ");
+const secs = ms => `${(ms / 1000).toFixed(ms < 10 ? 3 : ms < 1000 ? 2 : 1)} s`; // a fast model is not "0.0 s"
+const facts = take => [take.first && `first sound ${secs(take.first)}`, take.took && `made in ${secs(take.took)}`].filter(Boolean).join(", ");
 const who = take => [take.voice, take.name].filter(Boolean).join(", ");
 const row = take => document.getElementById("t-" + take.id);
 const current = () => S.takes.find(t => t.id === S.on);
@@ -1030,15 +1033,27 @@ function drawTake(take) {
   el.innerHTML = takeHTML(take);
   if (focus) $(`[data-tool="${focus}"]`, el)?.focus({preventScroll: true});
 }
+// The list names each day above its first result. A take's id is the time it was made.
+function dayNames() {
+  let last = "";
+  const midnight = at => new Date(at).setHours(0, 0, 0, 0);
+  for (const li of $$("#takes>li")) {
+    const at = Number(li.id.slice(2)), ago = Math.round((midnight(Date.now()) - midnight(at)) / 864e5);
+    const day = ago === 0 ? "Today" : ago === 1 ? "Yesterday" : new Date(at).toLocaleDateString([], {dateStyle: "long"});
+    li.dataset.day = day === last ? "" : day;
+    last = day;
+  }
+}
 function addTake(take, reveal = true) {
   $("#takes").prepend(element(take));
-  if (reveal) $("#results").scrollTop = 0;
+  dayNames();
   drawEmpty();
   tick();
 }
 function drawTakes() {
   const all = listed("speech"), shown = all.slice(0, S.shown);
   $("#takes").replaceChildren(...shown.map(element));
+  dayNames();
   $("#earlier").hidden = shown.length === all.length;
   drawEmpty();
 }
@@ -1054,6 +1069,7 @@ function giveBack(kind, text) { // the words of something that failed or was can
 function drop(take) {
   S.takes = S.takes.filter(t => t !== take);
   row(take)?.remove();
+  dayNames();
   if (S[take.kind].on === take.id) select(S.takes.findLast(t => t.kind === take.kind), take.kind);
   drawEmpty();
 }
@@ -1118,7 +1134,7 @@ function step() {
 
 // The box
 const box = $("#text");
-function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; drawCast(); }
+function grow() { box.style.flex = "none"; box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; box.style.flex = ""; drawCast(); } // measured unstretched
 const chip = (menu, inner, text) => `<button type="button" class="chip" id="c-${menu}" data-menu="${menu}" aria-haspopup="dialog" aria-expanded="${S.menu === menu}" ${text ? `aria-label="${text}" title="${text}"` : ""}>${inner}</button>`;
 function drawSpeechQueue() {
   const panel = $("#speech-queue"), list = $("ol", panel), focus = document.activeElement;
@@ -1157,13 +1173,14 @@ function drawDock() {
   if (!m) { $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
   const key = keyOf(m.id), p = precisionOf(m.id), job = S.pulls[key], bar = $("#bar"), focus = document.activeElement;
   const inside = bar.contains(focus);
-  const queue = S.kind === "speech" && S.job && ready(m.id);
-  swap(bar, chip("model", `<span>${esc(m.name)}</span>${icon("down")}`) + chip("settings", icon("settings"), "Settings")
+  const queue = S.kind === "speech" && S.job && ready(m.id), verb = S.kind === "speech" ? "Generate" : "Run";
+  const voice = S.kind === "speech" && (voices(m).length || refRole(m))
+    ? `<button type="button" class="chip" id="c-voice" popovertarget="voice-sheet" data-tone="${voices(m).indexOf(value(m, "voice")) % TONES}" aria-label="Voice: ${esc(voiceLabel(m))}">${glyph(voiceLabel(m))}<span>${esc(voiceLabel(m))}</span>${icon("down")}</button>` : "";
+  swap(bar, chip("model", `<span>${esc(m.name)}</span>${icon("down")}`) + voice
     + (queue ? '<button type="button" class="chip" id="queue-speech" data-act="speak">Queue speech</button>' : "")
-    + (S.job?.doing === "Listening" ? `<button type="button" class="get end" id="go" data-act="stop">${icon("stop")}Stop</button>`
-      : S.job ? `<button type="button" class="round end" id="go" data-act="stop" aria-label="Stop" title="Stop">${icon("stop")}</button>`
+    + (S.job ? `<button type="button" class="get end" id="go" data-act="stop">${icon("stop")}Stop</button>`
       : active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">Cancel</button></div>`
-      : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="round end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}" aria-label="${S.kind === "speech" ? "Speak" : "Create"}" title="${S.kind === "speech" ? "Speak" : "Create"}">${icon("send")}</button>` : `<button type="button" class="get end" id="go" data-act="record">${icon("record")}Record</button>`
+      : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ' <kbd aria-hidden="true">Enter</kbd>' : ""}</button>` : `<button type="button" class="get end" id="go" data-act="record">${icon("record")}Record</button>`
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}${load(p)}</button>` : ""));
   if (inside && document.activeElement === document.body) {
     const target = $("#go") ?? (focus.id === "queue-speech" ? box : null);
@@ -1177,22 +1194,18 @@ function drawDock() {
   if (alert.innerHTML !== html) swap(alert, html);
 }
 function drawVoices() {
-  if (S.kind === "transcription") { drawDrop(); swap($("#voices"), history()); return showTools(); }
+  if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
   if (S.kind in PICTURES) { if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); } return; }
-  swap($("#voices"), (m ? drawCopy(m) : "") + (m && names(m).size > 1 ? `<p class="words" id="cast"></p>` : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>No voice matches.</p>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>No voice matches.</p>` : ""));
   drawCast();
-  showVoice();
 }
-// On a phone the voices are one row that scrolls: the chosen one is brought into it, without moving the page.
-function showVoice() {
-  const on = $("#voices .cards [aria-pressed=true]");
-  if (on) on.parentNode.scrollLeft += on.getBoundingClientRect().left - on.parentNode.getBoundingClientRect().left - (on.parentNode.clientWidth - on.offsetWidth) / 2;
-}
+const voiceLabel = m => S.ref ? "Your recording" : copied(m) || (value(m, "voice") ? voiceName(value(m, "voice"))[0] : refRequired(m) ? "Choose a voice" : "Voice");
 function drawCast() { // who will read the text
   const el = $("#cast"), m = S.manifests[S.model];
   drawLineMode(m);
-  if (!el || !m) return;
+  el.hidden = S.kind !== "speech" || !m || names(m).size < 2;
+  if (el.hidden) return;
   const lines = cast(box.value, names(m));
   el.textContent = lines.length ? `${readers(m, lines)} will read this.` : `For several voices, start lines with a name, like “${voices(m).length ? voiceName(voices(m)[0])[0] : S.saved[0]}: Hello.” [pause:2s] makes a pause.`;
 }
@@ -1201,7 +1214,13 @@ function drawLineMode(m) {
   button.hidden = S.kind !== "speech" || !m || !ready(m.id) || !box.value.trim().includes("\n");
   button.disabled = !!S.speech.job;
 }
-const drawBox = () => { drawDock(); drawVoices(); };
+const drawBox = () => { drawDock(); drawVoices(); drawSettings(); };
+// Its ids are those of the Models rows too, so it is empty while that screen shows.
+function drawSettings() {
+  const m = S.manifests[S.model], shown = m && S.page !== "models";
+  $("#settings").hidden = !shown;
+  swap($("#fields"), shown ? settingsHTML(m) : "");
+}
 const menu = $("#menu");
 const MENU = {
   model() {
@@ -1225,14 +1244,14 @@ const MENU = {
     };
     return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(row).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" id="unload-idle" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
   },
-  settings() {
-    const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames");
-    const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice");
-    return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${translates(m) ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${runOn(entry) && `<label>Run on${runOn(entry)}</label><p class="dim">The next request loads the model there. A copy loaded on other hardware stays in memory until it unloads.</p>`}${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? "Play while it is made" : "Show words as they come"}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings to keep them" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
-  },
   save: saveMenu,
   go: () => `<input type="text" role="combobox" id="go-to" autocomplete="off" aria-expanded="true" aria-controls="places" placeholder="Go to a screen, model, voice" aria-label="Go to a screen, model, voice or saved settings"><div id="places" role="listbox" aria-label="Results">${drawPlaces("")}</div>`,
 };
+function settingsHTML(m) {
+  const entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames");
+  const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice");
+  return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${translates(m) ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${runOn(entry) && `<label>Run on${runOn(entry)}</label><p class="dim">The next request loads the model there. A copy loaded on other hardware stays in memory until it unloads.</p>`}${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? "Play while it is made" : "Show words as they come"}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
+}
 // Ctrl+K: every screen, model, voice and saved set of settings by its name.
 const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === kind);
 const use = async id => { await pickModel(id); location.hash = pageOf(S.models.get(id).kind); };
@@ -1241,7 +1260,7 @@ function drawPlaces(text) {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean), models = [...S.models.values()].filter(m => m.kind in FIRST_MODEL), speech = S.manifests[S.speech.model];
   places = [
     ...pages().map(([page, [name]]) => [name, "Screen", () => location.hash = page]),
-    ...presets().map(p => [p.name, "Saved settings", async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); } }]),
+    ...presets().map(p => [p.name, "Saved settings", async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); drawSettings(); } }]),
     ...models.filter(m => m.pulled).map(m => [m.name, KIND[m.kind], () => use(m.id)]),
     ["Light or dark look", "Page", () => theme(true)],
     // The rest shows once something is typed.
@@ -1265,7 +1284,7 @@ function openMenu(kind, again) { // `again`: a redraw, which leaves the keyboard
   S.menu = kind;
   menu.innerHTML = MENU[kind]();
   menu.className = kind;
-  menu.setAttribute("aria-label", {model: "Choose a model", settings: "Settings", memory: "Memory", code: "Command and API request", save: "Save", go: "Go to"}[kind]);
+  menu.setAttribute("aria-label", {model: "Choose a model", memory: "Memory", code: "Command and API request", save: "Save", go: "Go to"}[kind]);
   if (!menu.matches(":popover-open")) menu.showPopover();
   const from = opener(kind).getBoundingClientRect(), low = from.top > innerHeight / 2;
   menu.style.left = Math.max(12, Math.min(from.left, innerWidth - menu.offsetWidth - 12)) + "px";
@@ -1321,7 +1340,7 @@ function drawComputer() {
 }
 function drawModels() {
   if ($("#rows")) return drawRows();
-  $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" value="${esc(S.find)}" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND).filter(([kind]) => list(kind).length)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests"><summary>Recent requests</summary><ul></ul></details>`;
+  $("#models").innerHTML = `<div class="page"><div class="head"><div><p class="eyebrow">Library</p><h1>Models</h1><p class="about">Download and delete models, and choose their precision and where they run.</p></div></div><dl id="computer" class="card"></dl><div class="find"><input type="search" id="find" value="${esc(S.find)}" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND).filter(([kind]) => list(kind).length)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests" class="card"><summary>Recent requests</summary><ul></ul></details></div>`;
   drawComputer();
 }
 let lastRequests = "";
@@ -1338,9 +1357,21 @@ const PAGES = {create: ["Speech", "speech"], transcribe: ["Transcribe", "transcr
 const offered = kind => kind === "models" || !S.models.size || list(kind).length > 0 || S.takes.some(t => t.kind === kind);
 const pages = () => Object.entries(PAGES).filter(([, [, kind]]) => offered(kind));
 const ASK = {speech: "What should it say?", image: "Describe the picture", video: "Describe the scene and how it moves"};
+const narrow = matchMedia("(max-width:860px)");
+function side(toggled) { // collapsed to icons on a wide window, opened as a drawer on a narrow one
+  document.body.classList.toggle("side", toggled);
+  $("#side").setAttribute("aria-expanded", narrow.matches === toggled);
+}
+const TALK = {create: "Text to speech", transcribe: "Speech to text"};
+const talking = () => Object.entries(TALK).filter(([page]) => offered(PAGES[page][1]));
+const here = page => page === S.page ? ' aria-current="page"' : "";
 function drawTabs() {
-  const n = Object.values(S.pulls).filter(active).length;
-  swap($("#tabs"), pages().map(([page, [name, symbol]]) => `<a href="#${page}" id="to-${page}" ${page === S.page ? 'aria-current="page"' : ""}>${icon(symbol)}${name}${page === "models" && n ? `<small aria-label="${n} downloading">${n}</small>` : ""}</a>`).join(""));
+  const n = Object.values(S.pulls).filter(active).length, shown = pages().map(([page]) => page), talk = talking();
+  const item = (page, symbol, name, about, more = "", id = `to-${page}`, at = here(page)) => `<a class="item" href="#${page}" id="${id}" title="${name}"${at}><i>${icon(symbol)}</i><span><b>${name}</b><small>${about}</small></span>${more}</a>`;
+  swap($("#tabs"), `<p class="sec">Create</p>` + (talk.length ? item(talk[0][0], "speech", "Playground", "Speech and transcription", "", "to-playground", S.page in TALK ? ' aria-current="true"' : "")
+      + `<div class="sub">${talk.map(([page, name]) => `<a href="#${page}" id="to-${page}"${here(page)}>${name}</a>`).join("")}</div>` : "")
+    + (shown.includes("images") ? item("images", "image", "Images", "Pictures from words") : "") + (shown.includes("video") ? item("video", "video", "Video", "Short clips") : "")
+    + `<p class="sec">Models</p>` + item("models", "models", "Models", "Download and delete", n ? `<em aria-label="${n} downloading">${n}</em>` : ""));
 }
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
@@ -1360,6 +1391,26 @@ function theme(flip) {
   $("meta[name=theme-color]").content = getComputedStyle($("nav")).backgroundColor;
 }
 function drawPulls() { drawTabs(); drawRows(); drawDock(); }
+const TITLE = {speech: ["Create with speech", "Generate speech or transcribe audio one job at a time.", "Script"],
+  transcription: ["Create with speech", "Generate speech or transcribe audio one job at a time.", "Audio"],
+  image: ["Create images", "Describe a picture, or add one to change it.", "Input"], video: ["Create video", "Describe a short clip, or start it from a picture.", "Input"]};
+function layout(kind) {
+  const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
+  $(".head h1").textContent = title;
+  $(".head .about").textContent = about;
+  $("#left h2").textContent = input;
+  swap($("#switch"), S.page in TALK && talking().length > 1 ? talking().map(([page, name]) => `<a href="#${page}" id="at-${page}"${here(page)}>${name}</a>`).join("") : "");
+  if (studio.dataset.kind !== kind) $("#settings").open = !picture && !narrow.matches;
+  studio.dataset.kind = kind;
+  studio.classList.toggle("io", picture);
+  studio.classList.toggle("play", !picture);
+  if (kind === "speech") sheet.append($("#voices")); else { sheet.togglePopover(false); $("#bar").before($("#voices")); }
+  // Beside the work for sound; with the rest of what you give for a picture, above its button.
+  if (picture) $("#bar").before($("#settings")); else studio.append($("#settings"));
+  $("#stage").dataset.empty = kind === "video" ? "Your clip appears here" : "Your picture appears here";
+  if (picture) $("#output").append($("#player"));
+  else (kind === "speech" ? $("#bar") : $("#paper")).before($("#player"));
+}
 function show(kind) { // every kind shares one layout
   if (S.kind !== kind) hush();
   S.kind = kind;
@@ -1369,7 +1420,8 @@ function show(kind) { // every kind shares one layout
   box.setAttribute("aria-label", box.placeholder);
   openLibrary();
   if (kind in PICTURES) drawTiles();
-  $("#create").setAttribute("aria-label", $("#left h1").textContent = PAGES[S.page][0]);
+  $("#create").setAttribute("aria-label", PAGES[S.page][0]);
+  layout(kind);
   grow();
   drawBox();
   select(current(), kind);
@@ -1386,7 +1438,9 @@ function route() {
   document.title = `${PAGES[S.page][0]} | Multimodal.cpp`;
   $("#create").hidden = S.page === "models";
   $("#models").hidden = S.page !== "models";
-  if (S.page === "models") { drawModels(); drawPlayer(); } else show(PAGES[S.page][1]);
+  $("#where").textContent = S.page in TALK ? "Playground" : PAGES[S.page][0];
+  if (narrow.matches) side(false);
+  if (S.page === "models") { sheet.togglePopover(false); document.body.append($("#player")); drawSettings(); drawModels(); drawPlayer(); } else show(PAGES[S.page][1]);
   drawTabs();
 }
 const hush = () => { audio.pause(); endLive(); quiet(); };
@@ -1458,6 +1512,8 @@ function discard(gone) {
 }
 
 document.addEventListener("click", async event => {
+  // A tap on the dimmed page beside the open sidebar shuts it, and does nothing else.
+  if (narrow.matches && event.target === document.body) side(false);
   const spot = event.target.closest("[data-at]"), button = event.target.closest("button");
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;
@@ -1473,7 +1529,7 @@ document.addEventListener("click", async event => {
   else if (d.save) { closeMenu("save"); save(current(), d.save); }
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
-  else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); }
+  else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); sheet.togglePopover(false); drawDock(); $("#c-voice")?.focus(); }
   else if (d.pick) { await pickModel(d.pick); closeMenu(); drawBox(); $("#c-model").focus(); }
   else if (d.suggest) { if (modelSuggestion(S.kind)?.id === d.suggest) await pickModel(d.suggest); drawBox(); $("#c-model")?.focus(); }
   else if (d.act === "suggest-dismiss") { S[S.kind].suggestionDismissed = true; drawDock(); $("#c-model")?.focus(); }
@@ -1498,10 +1554,11 @@ document.addEventListener("click", async event => {
   else if (d.unload) unload(d.unload, d.device).catch(error => note(error.message));
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
+  else if (d.act === "side") side(!document.body.classList.contains("side"));
   else if (d.place) goTo(d.place);
   else if (d.preset) usePreset(d.preset);
   else if (d.act === "preset-keep" || d.act === "preset-delete") keepPreset(d.act === "preset-delete");
-  else if (d.act === "defaults") { const {voice} = S.values[S.model]; S.values[S.model] = voice ? {voice} : {}; S.preset = ""; drawBox(); openMenu("settings"); }
+  else if (d.act === "defaults") { const {voice} = S.values[S.model]; S.values[S.model] = voice ? {voice} : {}; S.preset = ""; drawBox(); $("#preset")?.focus({preventScroll: true}); }
   else if (d.act === "earlier") { S.shown += 50; drawTakes(); }
   else if (d.act === "copy") navigator.clipboard.writeText($("pre", menu).textContent).then(() => note("Copied."), () => note("Select the text to copy it."));
 });
@@ -1541,14 +1598,14 @@ document.addEventListener("change", ({target: el}) => {
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
   else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawVoices(); // Shape, Size and Length follow; redrawing Create would eat the click that ends the typing
   else if (el.dataset.precision) { S.picked[el.dataset.precision] = el.value; drawPulls(); }
-  else if (el.dataset.runOn) changeDevice(el.dataset.runOn, el.value);
-  const choice = S.menu === "settings" && $("#stream-row"); // the file type and the precision decide whether it shows
+  else if (el.dataset.runOn) changeDevice(el.dataset.runOn, el.value, !!el.closest("#fields"));
+  const choice = $("#stream-row"); // the file type and the precision decide whether it shows
   if (choice) choice.hidden = !streamShown(S.manifests[S.model]);
 });
-async function changeDevice(id, device) {
+async function changeDevice(id, device, beside) { // `beside`: chosen in the settings panel
   await useDevice(id, device);
   drawPulls();
-  if (S.menu === "settings") { openMenu("settings"); $("[data-run-on]", menu)?.focus(); }
+  if (beside) { drawSettings(); $("#fields [data-run-on]")?.focus(); }
   note(`${S.models.get(id).name} loads ${device ? "on " + deviceName(device) : "on the server's own choice of hardware"} with the next request.`);
 }
 $("form", lineEditor).addEventListener("submit", event => {
@@ -1572,7 +1629,10 @@ lineEditor.addEventListener("close", () => {
 });
 document.addEventListener("submit", event => event.preventDefault());
 document.addEventListener("toggle", ({target}) => { if (target.id === "requests") drawRequests(); }, true);
-document.addEventListener("pointerdown", event => { if (S.menu && !menu.contains(event.target) && !event.target.closest("[data-menu]")) closeMenu(); });
+document.addEventListener("pointerdown", event => {
+  if (S.menu && !menu.contains(event.target) && !event.target.closest("[data-menu]")) closeMenu();
+});
+narrow.addEventListener("change", () => side(false));
 document.addEventListener("pointerup", event => {
   const el = event.target.closest(".wave"), take = el && current();
   if (!take?.done) return;
@@ -1586,6 +1646,7 @@ document.addEventListener("keydown", event => {
   if (event.target.id === "go-to" && ["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); return markPlace(event.key === "ArrowDown" ? 1 : -1); }
   const slider = event.target.closest?.(".wave"), by = {ArrowLeft: -2, ArrowRight: 2}[event.key];
   if (event.key === "Escape" && S.menu) closeMenu(S.menu);
+  else if (event.key === "Escape" && narrow.matches && document.body.classList.contains("side")) { side(false); $("#side").focus(); }
   else if (event.target.id === "voice-name" && event.key === "Enter") { event.preventDefault(); $("#voice-save").click(); }
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
   // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
@@ -1603,7 +1664,11 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
 document.addEventListener("paste", ({clipboardData: {files}}) => { if (S.kind in PICTURES && S.page !== "models" && files.length) takeFiles([...files]); });
 // The keyboard of a phone changes the size too, and must not close the menu someone types in.
 addEventListener("resize", () => { if (S.menu && (matchMedia("(pointer:fine)").matches || !menu.contains(document.activeElement))) closeMenu(); grow(); });
-matchMedia("(max-width:720px)").addEventListener("change", showVoice); // a phone turned upright has the row again
+const sheet = $("#voice-sheet");
+sheet.addEventListener("toggle", ({newState}) => {
+  if (newState === "open") $('#voices [aria-pressed="true"]')?.scrollIntoView({block: "nearest"});
+  else { stopMic(); quiet(); } // a microphone does not go on where nobody sees it
+});
 addEventListener("hashchange", route);
 // Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (S.speech.job || speechQueue.length || S.transcription.job) event.preventDefault(); });
@@ -1616,6 +1681,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 theme();
+side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
 const restored = records("readonly", takes => takes.getAll()).catch(() => []).then(kept => {
   S.takes = kept;

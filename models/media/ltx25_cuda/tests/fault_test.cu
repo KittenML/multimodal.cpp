@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -144,8 +145,9 @@ static void clean(size_t before) {
 }
 int main(int argc, char** argv) {
     if (argc != 2) return printf("usage: fault_test DENOISER.gguf\n"), 2;
-    const int W = 16, H = 8, F = 2, A = 26, T = 1024, S = 2;
-    const size_t n = (size_t)W * H * F * 128 + (size_t)A * 128;
+    int W = 16, H = 8, F = 2;
+    const int A = 26, T = 1024, S = 2;
+    size_t n = (size_t)W * H * F * 128 + (size_t)A * 128;
     std::mt19937 rng(7);
     std::normal_distribution<float> d;
     std::vector<float> x(n), c((size_t)T * 6144), u(c.size()), sigmas{1.f, .5f};
@@ -443,6 +445,77 @@ int main(int argc, char** argv) {
         ltx25_dit_make_room(e, 0);
         expect(before - free_bytes() > weights * 3 / 4, "all blocks fit now and they are not kept on the card");
         ltx25_dit_release(e);
+        clean(before);
+    }
+    if (type == GGML_TYPE_Q8_0 && !kWsl) {
+        printf("4,096 video tokens: 20 of the 48 blocks are read again in every step\n");
+        setenv("ED_LTX_STREAM_Q8", "20", 1);  // on any card, not only where it is the default
+        H = 16, F = 8;                        // 2,048 tokens in each of the two passes
+        n = (size_t)W * H * F * 128 + (size_t)A * 128;
+        x.resize(n);
+        for (float& f : x) f = d(rng);
+        ltx25_dit_close(e);
+        e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
+        whole = 1;
+        expect(clip(0, want) == 0 && e->m->blocks_read_again() == 0, "a clip that must stay whole reads blocks again");
+        ltx25_dit_release(e);
+        whole = 0;
+        expect(clip(0, got) == 0 && e->m->blocks_read_again() == 20, "no blocks are read again");
+        expect(got == want, "a clip with blocks read again is different");
+        ltx25_dit_make_room(e, 0);  // the weights do not stay
+        clean(before);
+        const int allocs = count("malloc"), launches = count("launch"), reads = count("read"),
+                  copies = count("copy on an upload thread");
+        printf("%d allocations, %d reads, %d copies on upload threads\n", allocs, reads, copies);
+        for (int i : {0, allocs / 2, allocs - 1}) run("malloc", i);
+        run("cublasSgemm", 0);
+        for (int i : {0, launches - 4, launches - 1}) run("launch", i);
+        // Before the last block that is read ahead, which no step uses (below).
+        for (int i : {0, reads / 4, reads / 2, reads * 3 / 4}) run("read", i);
+        for (int i : {0, copies / 4, copies / 2, copies * 3 / 4}) run("copy on an upload thread", i);
+        // The last step reads the first block ahead for a pass that never comes: its failure must not matter.
+        for (auto [name, total] : {std::pair{"read", reads}, std::pair{"copy on an upload thread", copies}}) {
+            printf("%s, the last one\n", name);
+            fresh();
+            ltx25_dit_release(e);
+            spoil();
+            fail = name, left = total - 1, calls = 0;
+            expect(clip(0, got) == 0 && got == want, "the clip is different");
+            ltx25_dit_release(e);  // waits for the reader
+            expect(calls >= total, "the call was never made");
+            fail = "";
+            clean(before);
+            expect(clip(0, got) == 0 && got == want, "the next clip is different");
+        }
+        ltx25_request big{W, H, F, A, T, S, 25.f, sigmas.data(), c.data(), u.data(), nullptr};
+        for (int how = 0; how < 3; ++how) {
+            printf("cancelled before the first step, then %s\n", how == 0   ? "release"
+                                                                : how == 1 ? "make_room"
+                                                                           : "nothing");
+            ltx25_dit_release(e);
+            spoil();
+            expect(ltx25_dit_begin(e, &big) == 0 && e->m->blocks_read_again() == 20, "begin failed");
+            if (how == 0) ltx25_dit_release(e);
+            if (how == 1) ltx25_dit_make_room(e, 0);
+            if (how < 2) clean(before);
+            expect(clip(0, got) == 0 && got == want, "the next clip is different");
+        }
+        printf("a read fails in the second step, then the next clip on the weights that stayed\n");
+        ltx25_dit_release(e);
+        std::vector<float> first_step(n);
+        expect(ltx25_dit_begin(e, &big) == 0, "begin failed");
+        expect(ltx25_dit_velocity(e, 0, x.data(), 3.f, first_step.data()) == 0, "the first step failed");
+        fail = "read", left = 5, calls = 0;
+        expect(ltx25_dit_velocity(e, 1, x.data(), 3.f, first_step.data()) != 0, "the step did not report the failure");
+        fail = "";
+        expect(clip(0, got) == 0 && got == want, "the next clip is different");
+        printf("slow uploads\n");
+        ltx25_dit_release(e);
+        spoil();
+        slow = true;
+        expect(clip(0, got) == 0 && got == want, "a clip with slow uploads is different");
+        slow = false;
+        ltx25_dit_make_room(e, 0);
         clean(before);
     }
     ltx25_dit_close(e);

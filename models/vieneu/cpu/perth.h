@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "codec/moss_codec.h"  // vcmc::Par
+
 namespace vcvn {
 
 class Perth {
@@ -21,8 +23,9 @@ class Perth {
   ~Perth();
   static std::unique_ptr<Perth> load(const std::string& vcpk_path, std::string* err);
   // Watermark one 48 kHz mono block in place (n samples; output length == n, as librosa.fix_length makes it).
-  // Thread-safe: each call uses its own scratch.
-  bool apply48k(std::vector<float>& block, std::string* err) const;
+  // Each call uses its own scratch. With `par` the work is split over its threads (one caller per `par` at a time);
+  // the samples are the same bit for bit.
+  bool apply48k(std::vector<float>& block, std::string* err, vcmc::Par* par = nullptr) const;
 
  private:
   Perth() = default;

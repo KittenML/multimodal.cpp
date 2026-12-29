@@ -55,14 +55,16 @@ struct Engine {
   std::vector<Block> blocks;
   size_t arena_top = 0, arena_peak = 0, arena_kept = 0;  // arena_kept: arena_peak before the batch that runs
   int microbatch = 8;
+  int device = 0;
   int prof = 0;  // KK_PROFILE: 1 = keep stage timings (kk_last_profile), 2 = also print them
   std::string last_prof;
+
+  std::vector<float*> owned;  // second copies of weights (debug modes only; see load)
 
   ~Engine() {  // free everything kk_create allocated (model unload must return device memory)
     // teardown: errors are ignored on purpose (nothing useful can be done with them in a destructor)
     if (st) (void)hipStreamSynchronize(st);
-    for (auto& kv : WT) (void)hipFree(kv.second);
-    for (auto& kv : WTT) (void)hipFree(kv.second);
+    for (float* p : owned) (void)hipFree(p);
     for (int s = 0; s < 2; ++s) { if (fcw[s]) (void)hipFree(fcw[s]); if (fcb[s]) (void)hipFree(fcb[s]); }
     free_blocks();
     if (wdev) (void)hipFree(wdev);
@@ -210,6 +212,7 @@ struct Engine {
   void gemm(const float* X, int ldx, const float* Wt, int K, int N, float* Y, int ldy, int rows, float beta = 0.f) {
     if (rows <= 0) return;
     if (gemm_mode == 1 || beta != 0.f) {
+      if (!blas) BC(kk_blas_create(&blas, st));  // on first use: the default modes never call BLAS
       BC(kk_sgemm_tn(blas, N, rows, K, Wt, K, X, ldx, beta, Y, ldy));
       return;
     }
@@ -422,6 +425,10 @@ struct Engine {
     auto read_weight = [&](const float* source, float* dst, size_t count) {
       read_at(reinterpret_cast<const char*>(source) - wdev, dst, count * sizeof(float));
     };
+    const char* cv = getenv("KK_CONV");
+    if (cv) conv_mode = std::string(cv) == "tile" ? 1 : (std::string(cv) == "v2" ? 2 : 0);
+    const char* gm = getenv("KK_GEMM");
+    if (gm) gemm_mode = std::string(gm) == "blas" ? 1 : 0;
     std::string line;
     while (std::getline(idx, line)) {
       if (line.empty()) continue;
@@ -464,7 +471,20 @@ struct Engine {
       HC(hipMemcpy(fcb[s], hb.data(), hb.size() * 4, hipMemcpyHostToDevice));
       fcn[s] = tot;
     }
-    // conv taps (K, Cout, Cin) -> (K, Cin, Cout) copies for k_conv_v2
+    // k_conv_v2 and k_gemm read a weight transposed, and in the default modes no kernel reads it the other way too: the
+    // transpose is written over the uploaded tensor, so the card holds each weight once. KK_CONV and KK_GEMM, and the
+    // CUDA parity build, read both layouts and get a second copy.
+    const bool once = conv_mode == 2 && gemm_mode == 0;
+    auto place = [&](const float* devw, const std::vector<float>& t, bool over) {
+      float* dptr = const_cast<float*>(devw);
+      if (!over) {
+        HC(hipMalloc(&dptr, t.size() * 4));
+        owned.push_back(dptr);
+      }
+      HC(hipMemcpy(dptr, t.data(), t.size() * 4, hipMemcpyHostToDevice));
+      return dptr;
+    };
+    // conv taps (K, Cout, Cin) -> (K, Cin, Cout) for k_conv_v2
     for (auto& kv : W) {
       auto& dims = kv.second.first;
       if (dims.size() != 3) continue;
@@ -474,24 +494,24 @@ struct Engine {
       for (int k = 0; k < K; ++k)
         for (int co = 0; co < Co; ++co)
           for (int ci = 0; ci < Ci; ++ci) t[((size_t)k * Ci + ci) * Co + co] = src[((size_t)k * Co + co) * Ci + ci];
-      float* dptr;
-      HC(hipMalloc(&dptr, t.size() * 4));
-      HC(hipMemcpy(dptr, t.data(), t.size() * 4, hipMemcpyHostToDevice));
-      WT[kv.first] = dptr;
+      WT[kv.first] = place(kv.second.second, t, once && (K == 3 || K == 5 || K == 7 || K == 11));  // else k_conv_tile
     }
-    // Linear weights (N x K) -> (K x N) copies for k_gemm (every 2-D tensor; embeddings are copied too, unused)
+    // Linear weights (N x K) -> (K x N) for k_gemm
     auto add_t = [&](const float* hostw, const float* devw, int N, int K) {
       std::vector<float> t((size_t)K * N);
       for (int n_ = 0; n_ < N; ++n_)
         for (int k = 0; k < K; ++k) t[(size_t)k * N + n_] = hostw[(size_t)n_ * K + k];
-      float* dptr;
-      HC(hipMalloc(&dptr, t.size() * 4));
-      HC(hipMemcpy(dptr, t.data(), t.size() * 4, hipMemcpyHostToDevice));
-      WTT[devw] = dptr;
+      WTT[devw] = place(devw, t, once);
+    };
+    // 2-D tensors that no gemm takes: kernels index them as stored, and the .fc.w are read into fcw above
+    auto not_linear = [](const std::string& k) {
+      auto ends = [&](const char* s) { return k.size() >= strlen(s) && k.compare(k.size() - strlen(s), strlen(s), s) == 0; };
+      return k == "bert.wemb" || k == "bert.pemb" || k == "te.emb" || ends(".whhT_f") || ends(".whhT_b") ||
+             ends(".pool.w") || ends(".fc.w");
     };
     for (auto& kv : W) {
       auto& dims = kv.second.first;
-      if (dims.size() != 2) continue;
+      if (dims.size() != 2 || (once && not_linear(kv.first))) continue;
       std::vector<float> src((size_t)dims[0] * dims[1]);
       read_weight(kv.second.second, src.data(), src.size());
       add_t(src.data(), kv.second.second, (int)dims[0], (int)dims[1]);
@@ -520,17 +540,12 @@ struct Engine {
     HC(hipHostMalloc(&stage, stage_size));
     add_block(arena_mb << 20);
     HC(hipStreamCreate(&st));
-    BC(kk_blas_create(&blas, st));
     HC(hipEventCreate(&ev0));
     HC(hipEventCreate(&ev1));
     const char* e = getenv("KK_PROFILE");
     prof = e ? atoi(e) : 0;
     const char* dd = getenv("KK_DUMP");
     if (dd) dumpdir = dd;
-    const char* cv = getenv("KK_CONV");
-    if (cv) conv_mode = std::string(cv) == "tile" ? 1 : (std::string(cv) == "v2" ? 2 : 0);
-    const char* gm = getenv("KK_GEMM");
-    if (gm) gemm_mode = std::string(gm) == "blas" ? 1 : 0;
     const char* mb = getenv("KK_MICROBATCH");
     if (mb) microbatch = std::max(1, atoi(mb));
   }
@@ -542,6 +557,7 @@ struct Engine {
   // a server can publish the first micro-batches while later ones are still computing.
   void synth(const std::vector<Req>& R, const float* ext_noise, const int* forced_dur, std::vector<std::vector<float>>& audio,
              std::vector<int>& frames, const std::function<void(int, const std::vector<float>&, int)>& on_ready = {}) {
+    HC(hipSetDevice(device));  // per thread, and the arena may grow here: a caller may synthesize on another thread
     times.clear();
     arena_top = 0;
     arena_kept = arena_peak;
@@ -885,6 +901,7 @@ kk_engine* kk_create(const char* weights, int device, int arena_mb) {
   try {
     HC(hipSetDevice(device));
     auto e = std::make_unique<Engine>();
+    e->device = device;
     e->load(weights, arena_mb > 0 ? (size_t)arena_mb : 64);
     return reinterpret_cast<kk_engine*>(e.release());
   } catch (std::exception& ex) {

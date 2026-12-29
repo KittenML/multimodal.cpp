@@ -1,15 +1,21 @@
 // The parts the Moonshine plugin gives the model, with a stand-in for the model that writes one word for each: a live
-// stream that ends in the pause of its last part writes nothing more, and no part is longer than 30 seconds.
+// stream that ends in the pause of its last part writes nothing more and no part is longer than 30 seconds. With the
+// lanes option, recordings that arrive together are shared among the workers and each written once, busy workers use
+// all the threads between them, and a worker that cannot start does not hold the others up.
 #include "../models/moonshine_asr/model.h"
 
 #include "vc/registry.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <set>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 MM_DECLARE_PLUGINS(moonshine_asr);
@@ -18,6 +24,11 @@ namespace {
 
 std::mutex encoded_mutex;
 std::vector<int64_t> encoded;  // the samples of each part
+std::set<const void*> encoders;  // the models that took one
+std::set<int> thread_counts;     // the numbers of threads a model was given
+size_t most_slots = 0;           // the most recordings decoded in one step
+std::atomic<int> steps_a_part{1};
+std::atomic<bool> no_more_models{false};
 int failures = 0;
 
 void expect(bool ok, const char* what) {
@@ -97,19 +108,31 @@ struct Model::Impl {
 Model::Model(const std::filesystem::path&, int, int, ggml_backend_t backend) : p_(std::make_unique<Impl>()) {
   ggml_backend_free(backend);
 }
+Model::Model(const Model&, ggml_backend_t backend) : p_(std::make_unique<Impl>()) {
+  ggml_backend_free(backend);
+  if (no_more_models) throw std::runtime_error("out of memory");
+}
 Model::~Model() = default;
+void Model::set_threads(int threads) {
+  std::lock_guard lock(encoded_mutex);
+  thread_counts.insert(threads);
+}
 int Model::max_positions() const { return 4096; }
 int Model::eos() const { return 0; }
 std::string Model::piece(int) const { return " word"; }
 void Model::encode(std::span<const Audio> audio) {
   std::lock_guard lock(encoded_mutex);
+  encoders.insert(this);
   for (const Audio& one : audio) {
     encoded.push_back(one.count);
     p_->written[one.slot] = 0;
   }
 }
 void Model::step(std::span<const int> slots, int32_t* tokens) {
-  for (size_t i = 0; i < slots.size(); ++i) tokens[i] = p_->written[slots[i]]++ ? eos() : 1;
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));  // long enough for more recordings to arrive
+  for (size_t i = 0; i < slots.size(); ++i) tokens[i] = ++p_->written[slots[i]] > steps_a_part ? eos() : 1;
+  std::lock_guard lock(encoded_mutex);
+  most_slots = std::max(most_slots, slots.size());
 }
 void Model::release(int) {}
 }  // namespace mm_moonshine
@@ -157,8 +180,66 @@ int main() {
   const int uploaded = sink.done;
   expect(model->asr_submit({5, 0}, whole).ok(), "submit");
   expect(sink.wait(sink.done, uploaded + 1), "the upload did not end");
-  const std::lock_guard lock(encoded_mutex);
-  expect(*std::max_element(encoded.begin(), encoded.end()) <= 30 * 16000, "a part longer than 30 seconds");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    expect(*std::max_element(encoded.begin(), encoded.end()) <= 30 * 16000, "a part longer than 30 seconds");
+    encoders.clear();
+  }
+
+  model.reset();
+  context.options_json = R"({"threads":4,"lanes":4})";
+  expect(vc::ModelRegistry::instance().plugins().front()->load(context, &model).ok(), "load with 4 workers");
+  const int parts = sink.transcripts, ended = sink.done;
+  const auto second = tone(1, 0.1f);
+  whole.audio = second.data();
+  whole.audio_len = second.size() * sizeof(float);
+  for (uint64_t id = 100; id < 132; ++id) expect(model->asr_submit({id, 0}, whole).ok(), "submit");
+  expect(sink.wait(sink.done, ended + 32) && sink.transcripts == parts + 32, "32 recordings, not each written once");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    expect(encoders.size() > 1, "recordings that arrived together stayed on one worker");
+  }
+
+  // Three busy workers of three share 8 threads as 3, 3 and 2.
+  model.reset();
+  context.options_json = R"({"threads":8,"lanes":3})";
+  expect(vc::ModelRegistry::instance().plugins().front()->load(context, &model).ok(), "load with 3 workers");
+  steps_a_part = 100;  // half a second a part, so that the three overlap
+  const auto twenty = tone(20, 0.1f);  // long enough that the plugin lets it take 100 tokens
+  whole.audio = twenty.data();
+  whole.audio_len = twenty.size() * sizeof(float);
+  const int shared = sink.done;
+  for (uint64_t id = 200; id < 203; ++id) expect(model->asr_submit({id, 0}, whole).ok(), "submit");
+  expect(sink.wait(sink.done, shared + 3), "the three did not end");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    expect(thread_counts.count(3) == 1, "busy workers left threads idle");
+  }
+
+  // Workers that cannot start leave the recordings to the first, which takes a new one while it decodes another.
+  model.reset();
+  context.options_json = R"({"threads":4,"lanes":4})";
+  expect(vc::ModelRegistry::instance().plugins().front()->load(context, &model).ok(), "load with 4 workers");
+  no_more_models = true;
+  size_t before;
+  {
+    const std::lock_guard lock(encoded_mutex);
+    before = encoded.size();
+    most_slots = 0;
+  }
+  const int alone = sink.done;
+  expect(model->asr_submit({300, 0}, whole).ok(), "submit");
+  for (int i = 0; i < 4000; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const std::lock_guard lock(encoded_mutex);
+    if (encoded.size() > before) break;
+  }
+  expect(model->asr_submit({301, 0}, whole).ok(), "submit");
+  expect(sink.wait(sink.done, alone + 2), "the two did not end");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    expect(most_slots == 2, "a worker that could not start held up the recording it was started for");
+  }
 
   model.reset();
   return failures ? 1 : 0;

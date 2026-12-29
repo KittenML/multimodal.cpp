@@ -1,5 +1,8 @@
-// The Moonshine Streaming plugins (tiny, small, medium). One worker thread encodes the recordings that have arrived
-// and decodes all of them together, one token per step, so a new request joins while others are being written.
+// The Moonshine Streaming plugins (tiny, small, medium). A worker encodes the recordings that have arrived and decodes
+// all of them together, one token per step, so a new request joins while others are being written.
+// The lanes option gives a CPU more workers, over the same weights: threads that share one graph wait for each other,
+// which is slow between L3 caches, so under load a server with many caches does more with workers that share the threads.
+// A recording that is alone keeps them all.
 #include "model.h"
 #include "../cohere_asr/cpu_backend.h"
 
@@ -20,6 +23,7 @@
 #include <new>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -52,6 +56,7 @@ struct Job {
   int32_t cancellation = MM_OK;
   // The worker's own.
   int slot = -1;
+  int lane = -1;      // the worker that holds the slot
   size_t part = 0;    // samples of pcm the slot is transcribing
   int limit = 0;      // tokens the part may still take
   std::string text;   // of this part
@@ -124,6 +129,12 @@ size_t ready_part(Job& job) {
   return ratio < 0.02f || n >= cut ? at : 0;
 }
 
+// Whether a job that no worker holds may have a part to transcribe (ready_part decides).
+bool due(const std::shared_ptr<Job>& job) {
+  return job->slot < 0 &&
+         (job->closed || job->pcm.size() >= std::max<size_t>(kSampleRate, job->scanned + kSampleRate / 5));
+}
+
 // Bytes of `text` that end on a whole UTF-8 character.
 size_t whole_characters(const std::string& text) {
   size_t at = text.size();
@@ -138,10 +149,14 @@ size_t whole_characters(const std::string& text) {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, int batch, ggml_backend_t backend,
-           bool gpu)
-      : sink_(sink), model_(path, threads, batch, backend), batch_(batch), states_budget_(gpu ? 8192 : 2048),
-        worker_([this] { work(); }) {}
+  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, int batch, int lanes,
+           ggml_backend_t backend, bool gpu)
+      : sink_(sink), lanes_(lanes), threads_(threads), batch_(batch), states_budget_(gpu ? 8192 : 2048),
+        busy_(lanes_.size()), alive_(lanes_.size()), workers_(lanes_.size()) {
+    lanes_[0] = std::make_unique<mm_moonshine::Model>(path, threads, batch, backend);
+    alive_[0] = true;
+    workers_[0] = std::thread([this] { work(0); });
+  }
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -205,7 +220,7 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "more than 30 minutes of audio is waiting; send it more slowly", "audio");
     }
     job->pcm.insert(job->pcm.end(), pcm.begin(), pcm.end());
-    ready_.notify_one();
+    dispatch();
     return Status::Ok();
   }
 
@@ -215,7 +230,7 @@ class Instance final : public vc::ModelInstance {
     if (!job) return Status::Error(MM_ERR_INVALID_HANDLE, "unknown stream");
     if (job->closed) return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already finalized");
     job->closed = true;
-    ready_.notify_one();
+    dispatch();
     return Status::Ok();
   }
 
@@ -224,7 +239,7 @@ class Instance final : public vc::ModelInstance {
     for (auto& job : jobs_) {
       if (job->id == id) job->cancellation = reason == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
     }
-    ready_.notify_one();
+    ready_.notify_all();
     return Status::Ok();
   }
 
@@ -235,8 +250,10 @@ class Instance final : public vc::ModelInstance {
       stopping_ = true;
       for (auto& job : jobs_) job->cancellation = MM_ERR_CANCELLED;
     }
-    ready_.notify_one();
-    worker_.join();
+    ready_.notify_all();
+    for (std::thread& worker : workers_) {
+      if (worker.joinable()) worker.join();
+    }
   }
 
  private:
@@ -244,8 +261,24 @@ class Instance final : public vc::ModelInstance {
     std::lock_guard lock(mutex_);
     if (stopping_) return Status::Error(MM_ERR_NOT_READY, "Moonshine is shutting down");
     jobs_.push_back(std::move(job));
-    ready_.notify_one();
+    dispatch();
     return Status::Ok();
+  }
+
+  // Under the lock: wakes the workers and, while a recording is due, starts the first idle one if it is not running.
+  void dispatch() {
+    ready_.notify_all();
+    if (stopping_ || std::none_of(jobs_.begin(), jobs_.end(), due)) return;
+    const auto lane = static_cast<size_t>(std::find(busy_.begin(), busy_.end(), false) - busy_.begin());
+    if (lane == busy_.size() || alive_[lane]) return;
+    if (workers_[lane].joinable()) workers_[lane].join();  // it has returned
+    try {
+      workers_[lane] = std::thread([this, lane] { work(static_cast<int>(lane)); });
+      alive_[lane] = true;
+    } catch (const std::system_error&) {  // out of threads: the other workers take the recording
+      busy_[lane] = true;  // shortcut: not tried again until the model loads again
+      dispatch();          // the turn is the next idle worker's
+    }
   }
 
   Job* open_stream(uint64_t id) {
@@ -344,7 +377,7 @@ class Instance final : public vc::ModelInstance {
   }
 
   void add_token(Job& job, int token) {
-    std::string piece = model_.piece(token);
+    std::string piece = lanes_[0]->piece(token);  // reads the pack's tokens only
     // Each part's first space goes, as the publisher's decoder strips it; a space joins it to the part before.
     if (job.text.empty() && !piece.empty()) {
       if (piece.front() == ' ') piece.erase(0, 1);
@@ -358,17 +391,37 @@ class Instance final : public vc::ModelInstance {
     job.sent = whole;
   }
 
-  void finish_part(Job& job) {
+  // The caller then takes the job out of its slot, under the lock and together with the audio that was transcribed.
+  void finish_part(mm_moonshine::Model& model, Job& job) {
     transcript(job, job.text, true);
     if (!job.text.empty()) ++job.segments;
     job.text.clear();
     job.sent = 0;
-    model_.release(job.slot);
-    job.slot = -1;
+    model.release(job.slot);
   }
 
-  void work() {
+  // A CPU worker after the first gets its backend and caches when it first starts, and keeps them.
+  bool equip(int lane) noexcept {
+    try {
+      if (!lanes_[lane]) {
+        const ggml_backend_t backend = mm_cohere_asr::init_cpu_backend();
+        if (backend) lanes_[lane] = std::make_unique<mm_moonshine::Model>(*lanes_[0], backend);
+      }
+    } catch (const std::exception&) {  // out of memory: the other workers take the recordings
+    }
+    return lanes_[lane] != nullptr;
+  }
+
+  void work(int lane) {
+    const bool equipped = equip(lane);
     std::unique_lock lock(mutex_);
+    if (!equipped) {
+      alive_[lane] = false;
+      busy_[lane] = true;  // never idle, so the turn passes to another worker
+      dispatch();          // for the recordings it was started for
+      return;
+    }
+    mm_moonshine::Model& model = *lanes_[lane];
     std::vector<std::shared_ptr<Job>> active, admitted;
     std::vector<std::pair<std::shared_ptr<Job>, Status>> finished;
     std::vector<mm_moonshine::Model::Audio> audio;
@@ -377,11 +430,17 @@ class Instance final : public vc::ModelInstance {
     std::vector<int32_t> tokens;
     std::vector<bool> used(batch_, false);
     int held = 0;  // steps that recordings have waited to be encoded together
+    bool freed = false;  // a slot since the others were woken
+    int64_t worked = vc::monotonic_ns();
     for (;;) {
       // Cancelled, expired and fully transcribed requests end here.
       const int64_t now = vc::monotonic_ns();
       for (auto it = jobs_.begin(); it != jobs_.end();) {
         Job& job = **it;
+        if (job.slot >= 0 && job.lane != lane) {  // another worker's
+          ++it;
+          continue;
+        }
         if (job.cancellation == MM_OK && job.deadline > 0 && now >= job.deadline) {
           job.cancellation = MM_ERR_DEADLINE_EXCEEDED;
         }
@@ -390,8 +449,9 @@ class Instance final : public vc::ModelInstance {
         if (job.cancellation != MM_OK || over) {
           if (job.slot >= 0) {
             used[job.slot] = false;
-            model_.release(job.slot);
+            model.release(job.slot);
             std::erase(active, *it);
+            freed = true;
           }
           finished.emplace_back(*it, job.cancellation != MM_OK
                                          ? Status::Error(job.cancellation, "Moonshine request cancelled")
@@ -411,8 +471,15 @@ class Instance final : public vc::ModelInstance {
       copies.clear();
       int64_t longest = 0;
       int free = 0;
+      // New recordings go to idle workers, the first of them first (a lone user stays on one, and so does its memory),
+      // spread evenly over them. Once every worker is busy, each fills its free slots.
+      const auto arrived = std::count_if(jobs_.begin(), jobs_.end(), due);
+      busy_[lane] = !active.empty();
+      const auto idle = std::count(busy_.begin(), busy_.end(), false);
+      const bool turn = idle == 0 || std::find(busy_.begin(), busy_.end(), false) - busy_.begin() == lane;
+      const auto most = idle == 0 ? batch_ : (arrived + idle - 1) / idle;
       for (auto& job : jobs_) {
-        if (gather) break;
+        if (gather || !turn || static_cast<int64_t>(admitted.size()) >= most) break;
         if (job->slot >= 0) continue;
         while (free < batch_ && used[free]) ++free;
         if (free >= batch_) break;
@@ -422,6 +489,7 @@ class Instance final : public vc::ModelInstance {
         if (!admitted.empty() && states * static_cast<int64_t>(admitted.size() + 1) > states_budget_) break;
         longest = states;
         job->slot = free;
+        job->lane = lane;
         job->part = part;
         job->limit = std::max<int>(1, static_cast<int>(static_cast<int64_t>(part) * mm_moonshine::kTokensPerSecondX10 /
                                                        (10 * kSampleRate)) - 1);
@@ -431,12 +499,32 @@ class Instance final : public vc::ModelInstance {
         job->heard = power(job->pcm.data(), part);
         admitted.push_back(job);
       }
+      busy_[lane] = !active.empty() || !admitted.empty();
+      // Wake the others: after taking recordings it is another worker's turn, and after a slot came free it may be.
+      if (!admitted.empty() || freed) dispatch();
+      freed = false;
       if (finished.empty() && admitted.empty() && active.empty()) {
         if (stopping_ && jobs_.empty()) return;
+        // A worker after the first returns when idle for a second, and its OpenMP threads with it: while there are
+        // more of those than CPUs, libgomp hardly spins, which would slow a lone user.
+        if (lane && now - worked > 1'000'000'000) {
+          alive_[lane] = false;
+          return;
+        }
         ready_.wait_for(lock, std::chrono::milliseconds(200));  // wakes for deadlines of quiet streams
         continue;
       }
+      worked = now;
+      // The workers that have recordings share the threads; the first of them take what does not divide.
+      int running = 0, before = 0;
+      for (size_t i = 0; i < busy_.size(); ++i) {
+        if (!busy_[i] || !alive_[i]) continue;
+        ++running;
+        before += static_cast<int>(i) < lane;
+      }
+      running = std::max(running, 1);
       lock.unlock();
+      model.set_threads(std::max(1, threads_ / running + (before < threads_ % running)));
       for (const auto& [job, status] : finished) done(*job, status);
       finished.clear();
       try {
@@ -444,37 +532,40 @@ class Instance final : public vc::ModelInstance {
           for (size_t i = 0; i < admitted.size(); ++i) {
             audio.push_back({admitted[i]->slot, copies[i].data(), static_cast<int64_t>(copies[i].size())});
           }
-          model_.encode(audio);
+          model.encode(audio);
           active.insert(active.end(), admitted.begin(), admitted.end());
         }
         if (!active.empty()) {
           slots.clear();
           for (const auto& job : active) slots.push_back(job->slot);
           tokens.resize(slots.size());
-          model_.step(slots, tokens.data());
+          model.step(slots, tokens.data());
           for (size_t i = 0; i < active.size(); ++i) {
             Job& job = *active[i];
             if (tokens[i] < 0) {  // finite but extreme samples can overflow the model: only this request fails
               used[job.slot] = false;
-              model_.release(job.slot);
+              model.release(job.slot);
               {
                 std::lock_guard guard(mutex_);
                 jobs_.remove(active[i]);
               }
               done(job, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "Moonshine got no result from this audio"));
               active[i].reset();
+              freed = true;
               continue;
             }
-            const bool end = tokens[i] == model_.eos();
+            const bool end = tokens[i] == model.eos();
             if (!end) add_token(job, tokens[i]);
             if (!end && --job.limit > 0) continue;
             used[job.slot] = false;
-            finish_part(job);
+            finish_part(model, job);
             std::lock_guard guard(mutex_);
+            job.slot = -1;
             job.base += static_cast<int64_t>(job.part);
             job.pcm.erase(job.pcm.begin(), job.pcm.begin() + static_cast<std::ptrdiff_t>(job.part));
             job.scanned = 0;
             active[i].reset();
+            freed = true;
           }
           std::erase(active, nullptr);
         }
@@ -484,27 +575,29 @@ class Instance final : public vc::ModelInstance {
         lock.lock();
         active.insert(active.end(), admitted.begin(), admitted.end());
         for (const auto& job : active) {
-          if (!job || job->slot < 0) continue;  // already ended or listed twice
+          if (!job || job->slot < 0 || job->lane != lane) continue;  // ended, listed twice, or another worker's by now
           used[job->slot] = false;
-          model_.release(job->slot);
+          model.release(job->slot);
           job->slot = -1;
           jobs_.remove(job);
           done(*job, status);
         }
         active.clear();
+        freed = true;
       }
     }
   }
 
   vc::EventSink* sink_;
-  mm_moonshine::Model model_;
-  const int batch_;
+  std::vector<std::unique_ptr<mm_moonshine::Model>> lanes_;  // one a worker, over the same weights
+  const int threads_, batch_;
   const int64_t states_budget_;  // encoder states of one encode call, padding included
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
+  std::vector<bool> busy_, alive_;  // which workers have a recording; which are running
   bool stopping_ = false;
-  std::thread worker_;
+  std::vector<std::thread> workers_;
 };
 
 class Plugin final : public vc::ModelPlugin {
@@ -554,8 +647,9 @@ class Plugin final : public vc::ModelPlugin {
     int batch = wanted ? 16 : 4;
     const auto* count = options.get("threads");
     const auto* streams = options.get("batch");
-    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (streams != nullptr))) {
-      return Status::Error(MM_ERR_INVALID_ARGUMENT, "Moonshine supports the options threads and batch", "options");
+    const auto* workers = options.get("lanes");
+    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (streams != nullptr) + (workers != nullptr))) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "Moonshine supports the options threads, batch and lanes", "options");
     }
     const auto whole = [](const vc::json::Value* v, int low, int high) {
       return v->is_number() && v->num >= low && v->num <= high && std::floor(v->num) == v->num;
@@ -566,8 +660,13 @@ class Plugin final : public vc::ModelPlugin {
     if (streams && !whole(streams, 1, 256)) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Moonshine batch must be a whole number from 1 to 256", "batch");
     }
+    if (workers && !whole(workers, 1, 256)) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "Moonshine lanes must be a whole number from 1 to 256", "lanes");
+    }
     if (count) threads = static_cast<int>(count->num);
     if (streams) batch = static_cast<int>(streams->num);
+    // CPU only, and no more workers than threads to give them.
+    const int lanes = workers && !wanted ? std::min(static_cast<int>(workers->num), threads) : 1;
 
     ggml_backend_t backend = nullptr;
     mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend, CUDA too, as a module
@@ -586,7 +685,7 @@ class Plugin final : public vc::ModelPlugin {
     }
     try {
       *out = std::make_unique<Instance>(ctx.sink, std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack)),
-                                        threads, batch, backend, wanted != nullptr);
+                                        threads, batch, lanes, backend, wanted != nullptr);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the Moonshine weights", "backend");

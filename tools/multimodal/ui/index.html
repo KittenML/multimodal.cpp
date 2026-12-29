@@ -18,36 +18,58 @@
 <script type="module" blocking="render" src="/ui/app.js"></script>
 </head>
 <body>
-<nav>
-<img class="cat" src="/ui/kitten.svg" alt="">
-<button type="button" id="search" data-menu="go" aria-haspopup="dialog" aria-expanded="false" aria-label="Go to" title="Go to a screen, model or voice (Ctrl+K)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l4.5 4.5M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg></button>
+<nav id="sidebar" aria-label="Screens">
+<div class="brand"><img class="cat" src="/ui/kitten.svg" alt=""><span><b>KittenML</b><small>Multimodal.cpp</small></span></div>
 <div id="tabs"></div>
-<button type="button" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><b>0 MB</b>Memory</button>
+<div class="foot">
+<button type="button" class="item" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg></i><span><b>0 MB</b><small>Memory</small></span></button>
 <button type="button" id="theme" data-act="theme"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16z" fill="currentColor"/><circle cx="12" cy="12" r="8"/></svg></button>
+</div>
 </nav>
 <main>
+<header>
+<button type="button" id="side" data-act="side" aria-controls="sidebar" aria-label="Show or hide the sidebar" title="Show or hide the sidebar"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.500 18V6A1.5 1.5 0 0 1 5 4.5zM9.5 4.5v15"/></svg></button>
+<hr><b id="where"></b>
+<button type="button" id="search" data-menu="go" aria-haspopup="dialog" aria-expanded="false" title="Go to a screen, model or voice (Ctrl+K)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l4.5 4.5M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg><span>Go to</span><kbd>Ctrl K</kbd></button>
+</header>
 <p id="offline" role="alert" hidden>The server is not answering. Start it again with <code>multimodal serve</code>.</p>
 <section id="create" aria-label="Create">
+<div class="page">
+<div class="head"><div><p class="eyebrow">Playground</p><h1></h1><p class="about"></p></div><div class="switch" id="switch"></div></div>
+<div class="card studio">
 <form id="left">
-<h1>Create</h1>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech image video" rows="3"></textarea><div id="refs" data-for="image video" hidden></div><div id="bar"></div></div>
+<div class="ph"><h2></h2></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech image video" rows="3"></textarea><div id="refs" data-for="image video" hidden></div></div>
+<p class="words" id="cast" hidden></p>
 <div id="transcribe-microphone" data-for="transcription" hidden></div>
 <button type="button" class="chip" id="line-mode" data-act="speak-lines" hidden>Make editable lines</button>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>
+<div id="bar"></div>
 </form>
-<div id="results" tabindex="-1" aria-label="Results">
-<div id="library" role="group" aria-label="Earlier results" hidden></div>
-<div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title">Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1">Recording lines</h2><p class="dim" role="status"></p><ol></ol></section><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
-<div data-for="image video" hidden><figure id="stage"></figure><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
+<div id="output">
+<div class="ph"><h2>Output</h2></div>
+<div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title">Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1">Recording lines</h2><p class="dim" role="status"></p><ol></ol></section></div>
+<figure id="stage" data-for="image video" hidden></figure>
 <article id="paper" data-for="transcription" hidden></article>
+</div>
+<details id="settings"><summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><i>settings</i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary><div id="fields"></div></details>
+</div>
+<div id="results" class="card" tabindex="-1" role="group" aria-label="History">
+<div class="ph"><h2>History</h2></div>
+<div id="library" role="group" aria-label="Earlier results" hidden></div>
+<div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
+<div data-for="image video" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
+<div id="transcripts" data-for="transcription" hidden></div>
 <div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2>Type something and hear it</h2><p>Everything runs on this computer.</p></div>
+</div>
 </div>
 </section>
 <section id="models" aria-label="Models" hidden></section>
 <noscript>This page needs JavaScript.</noscript>
 </main>
 <footer id="player" aria-label="Player" hidden></footer>
+<div popover="auto" id="voice-sheet" role="dialog" aria-label="Voice"><div class="ph"><h2>Voice</h2><button type="button" class="chip" popovertarget="voice-sheet" popovertargetaction="hide">Close</button></div></div>
 <div popover="manual" id="menu" role="dialog" tabindex="-1"></div>
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
 <form method="dialog" class="fields words"><h2 id="speech-line-editor-title">Edit line</h2><label>Line text<textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip">Redo with this text</button><button type="button" class="chip" id="speech-line-cancel">Cancel</button></div></form>

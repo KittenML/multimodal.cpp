@@ -279,7 +279,7 @@ jobs:
             config=(-C Release)
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
-          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|mm_moonshine|mm_kitten_text_numbers|wespeaker|mm_sha256' --no-tests=error --output-on-failure
+          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|mm_moonshine|mm_kitten_text_numbers|wespeaker|mm_sha256|mm_nemotron_diar_attention' --no-tests=error --output-on-failure
       - name: Test the Linux GGUF quantizer
         if: runner.os == 'Linux'
         run: ctest --test-dir build/cohere -R '^gguf_quantize$' --no-tests=error --output-on-failure

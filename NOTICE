@@ -36,6 +36,11 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   merging of clusters and of windows into turns follows WeSpeaker
   (https://github.com/wenet-e2e/wespeaker), Copyright (c) 2022-2023 Xu Xiang,
   Apache-2.0.
+- The Metal flash attention for long attentions (tools/ggml_metal_fa_sg.patch) is
+  adapted from PyTorch's MPS kernel (https://github.com/pytorch/pytorch), BSD-3-Clause,
+  which adapts MLX (https://github.com/ml-explore/mlx), Copyright (c) 2023 Apple Inc.,
+  MIT; see packaging/licenses, or share/licenses/pytorch and share/licenses/mlx in
+  binary archives.
 - Wan2.2 and LTX-2.5 run through edge-dit.cpp (https://github.com/THU-MIG/edge-dit.cpp),
   Copyright 2026 edge-dit.cpp contributors, licensed under the Apache License,
   Version 2.0. Multimodal.cpp applies patches to revision

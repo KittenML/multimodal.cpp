@@ -1,5 +1,6 @@
-// C interface of the Kokoro-82M HIP forward (kokoro_hip.cpp, compiled as HIP). The plugin (backend_hip.cc) calls it
-// from ONE engine thread: kk_create on that thread makes the device current there.
+// C interface of the Kokoro-82M HIP forward (kokoro_hip.cpp, compiled as HIP). One call at a time per engine, from any
+// thread: kk_synth and kk_synth_cb make the engine's card current on the calling thread (the plugin uses one thread;
+// python/server.py creates on one and synthesizes on another).
 #pragma once
 
 #ifdef __cplusplus

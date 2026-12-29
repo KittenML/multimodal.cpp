@@ -28,6 +28,7 @@
 #include <atomic>
 #include <cmath>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -140,6 +141,23 @@ struct Placement {
   }
 };
 
+// Apple has no /sys, so every core looks alike below. The cores outside the efficiency level (the last perflevel).
+int apple_fast_cores() {
+#if defined(__APPLE__)
+  auto get = [](const char* name) {
+    int v = 0;
+    size_t n = sizeof v;
+    return sysctlbyname(name, &v, &n, nullptr, 0) == 0 ? v : 0;
+  };
+  const int levels = get("hw.nperflevels");
+  if (levels < 2) return 0;
+  const std::string eff = "hw.perflevel" + std::to_string(levels - 1) + ".physicalcpu";
+  return get("hw.physicalcpu") - get(eff.c_str());
+#else
+  return 0;
+#endif
+}
+
 // Ranks cores by cpu_capacity (fallback: max frequency), then id, fastest first; "big" cores have at least 60% of
 // the top capacity (excludes in-order little cores: S24 A520 = 369/1024, A36 A55 = 405/1024; S25 keeps all 8).
 // Defaults from the initial device screens (DECISIONS 14) and the updated screens (DECISIONS-updated):
@@ -171,6 +189,8 @@ Placement auto_placement() {
   const int nb = (int)big.size();
   p.lm_cpus = big;
   p.dec_threads = nb >= 8 ? 4 : std::min(2, nb);
+  // SME2 Macs: decode on every fast core, up to 6 (measured on an M6, 2 Super + 4 Performance).
+  if (vn::apple_sme2()) p.dec_threads = std::max(p.dec_threads, std::min(6, apple_fast_cores()));
   for (int i = p.dec_threads; i < nb && (int)p.codec_cpus.size() < 4; ++i) p.codec_cpus.push_back(big[i]);
   if (p.codec_cpus.empty()) p.codec_cpus.push_back(big.back());
   p.codec_threads = (int)p.codec_cpus.size();
@@ -203,6 +223,10 @@ struct CodecEngine {
   virtual ~CodecEngine() = default;
   virtual std::unique_ptr<CodecRun> stream() = 0;
   virtual const char* kind() const = 0;
+  virtual vcmc::Par* par() { return nullptr; }  // the codec's threads, free between decode calls
+  // Frames worth a decode call while their block is still open. The default (never) is for a codec whose bytes depend
+  // on how frames are split into calls.
+  virtual int eager_frames() const { return INT_MAX; }
 };
 
 // Par on a vn::Pool (the codec cores) with dynamic task claiming; the calling worker thread is thread 0.
@@ -225,6 +249,10 @@ struct PoolPar final : vcmc::Par {
 struct NativeCodec final : CodecEngine {
   std::unique_ptr<vcmc::Codec> codec;
   std::unique_ptr<vn::Pool> pool;
+  std::unique_ptr<PoolPar> shared;
+  vcmc::Par* par() override { return shared.get(); }
+  // SME2 Apple only (measured there). 2: one frame per call costs more codec time than it saves.
+  int eager_frames() const override { return vn::apple_sme2() ? 2 : INT_MAX; }
   struct Run final : CodecRun {
     NativeCodec* c;
     vcmc::StreamPtr s;
@@ -390,6 +418,7 @@ class ArmTts final : public ModelInstance {
         n->codec = vcmc::Codec::load(codec_pack, &e);
         if (n->codec) {
           n->pool = std::make_unique<vn::Pool>(cc);
+          n->shared = std::make_unique<PoolPar>(n->pool.get());
           c = std::move(n);
         }
       } else {
@@ -702,7 +731,8 @@ class ArmTts final : public ModelInstance {
       auto stream = codec_->stream();
       std::vector<int32_t> buf;
       size_t part_i = 0;
-      int target = place_.partition[0], done = 0, blocks = 0;
+      int target = place_.partition[0], done = 0, blocks = 0, have = 0;  // have: frames of the open block in pcm
+      pcm.clear();
       cur_chunk_audio.clear();
       while (!failed) {
         int n = vcvn_poll(eng_, rid, tmp.data(), kMaxFrames, &done, 20);
@@ -710,13 +740,19 @@ class ArmTts final : public ModelInstance {
         if (j.cancelled) break;
         buf.insert(buf.end(), tmp.begin(), tmp.begin() + (size_t)n * kNvq);
         all.insert(all.end(), tmp.begin(), tmp.begin() + (size_t)n * kNvq);
-        while ((int)(buf.size() / kNvq) >= target || (done && !buf.empty())) {
-          const int K = std::min<int>(target, (int)(buf.size() / kNvq));
-          pcm.clear();
-          const auto tc = clk::now();
-          if (!stream->decode(buf.data(), K, &pcm, &err)) { failed = true; break; }
-          codec_ms += ms_since(tc);
-          buf.erase(buf.begin(), buf.begin() + (size_t)K * kNvq);
+        while (!buf.empty() || (done && have > 0)) {
+          // A block (what the watermark and the client see) closes at `target` frames. Its frames are decoded as they
+          // arrive, so little is left to do when the LM finishes.
+          const int K = std::min<int>(target - have, (int)(buf.size() / kNvq));
+          if (!done && K < std::min(target - have, codec_->eager_frames())) break;
+          if (K > 0) {
+            const auto tc = clk::now();
+            if (!stream->decode(buf.data(), K, &pcm, &err)) { failed = true; break; }
+            codec_ms += ms_since(tc);
+            buf.erase(buf.begin(), buf.begin() + (size_t)K * kNvq);
+            have += K;
+          }
+          if (have < target && !(done && buf.empty())) break;
           const bool last = last_chunk && done && buf.empty();
           if (ci > 0 && blocks == 0) {
             // pause between chunks: core_utils.pause_pad_samples(prev chunk, this chunk's first block, gap seconds)
@@ -731,8 +767,10 @@ class ArmTts final : public ModelInstance {
             }
           }
           cur_chunk_audio.insert(cur_chunk_audio.end(), pcm.begin(), pcm.end());
-          if (j.watermark && !perth_->apply48k(pcm, &err)) { err = "watermark: " + err; failed = true; break; }
+          if (j.watermark && !perth_->apply48k(pcm, &err, codec_->par())) { err = "watermark: " + err; failed = true; break; }
           emit(pcm.data(), pcm.size(), last);
+          pcm.clear();
+          have = 0;
           blocks++;
           part_i = std::min(part_i + 1, place_.partition.size() - 1);
           target = place_.partition[part_i];

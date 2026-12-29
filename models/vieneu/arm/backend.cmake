@@ -21,6 +21,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   set_source_files_properties("${_vn_dir}/vn_prompt.cc" PROPERTIES COMPILE_OPTIONS "-O2;-Wno-sign-compare")
   find_package(Threads REQUIRED)
   target_link_libraries(mm_model_vieneu PUBLIC Threads::Threads)
+  if(APPLE)
+    target_link_libraries(mm_model_vieneu PUBLIC "-framework Accelerate")  # prefill GEMMs on SME2 chips
+  endif()
   target_compile_definitions(mm_model_vieneu PRIVATE MM_VIENEU_HAS_ARM=1)
 
   set(MM_VIENEU_ORT_DIR "" CACHE PATH "ONNX Runtime for the optional vendor-graph codec of the vieneu arm64 backend")

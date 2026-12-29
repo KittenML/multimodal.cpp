@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Compare exact publisher unit cases and unchanged controls with two built frontend CLIs.
-
-In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 """
 import argparse
 import json

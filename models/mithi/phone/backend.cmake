@@ -13,11 +13,11 @@ if(ANDROID OR MM_MITHI_PHONE)
     set(KITTEN_BUILD_C_LIBRARY ON CACHE BOOL "" FORCE)
     set(KITTEN_BUILD_PYTHON_MODULE OFF CACHE BOOL "" FORCE)
     set(ENABLE_CUDA OFF CACHE BOOL "" FORCE)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../../subbackends/tts08 ${CMAKE_BINARY_DIR}/mithi_phone_tts08 EXCLUDE_FROM_ALL)
+    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../kitten_tts/tts08 ${CMAKE_BINARY_DIR}/mithi_phone_tts08 EXCLUDE_FROM_ALL)
   endif()
   add_library(mithi_phone_engine STATIC ${CMAKE_CURRENT_LIST_DIR}/engine/phone_engine.cc)
   target_include_directories(mithi_phone_engine PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../engine/include
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../subbackends/tts08/src ${CMAKE_CURRENT_LIST_DIR}/src)
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../kitten_tts/tts08/src ${CMAKE_CURRENT_LIST_DIR}/src)
   target_compile_definitions(mithi_phone_engine PRIVATE MITHI_PHONE_IS_CPU_ENGINE=1)
   target_compile_features(mithi_phone_engine PUBLIC cxx_std_20)
   # -ffp-contract=off: the scalar glue (decode(), SineGen, sampler) rounds as written, like the reference
@@ -34,7 +34,7 @@ if(ANDROID OR MM_MITHI_PHONE)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # No OpenMP runtime on iOS: the parallel loops use tts08's pthread shim (linked into kitten_tts08 on iOS).
     target_include_directories(mithi_phone_engine BEFORE PRIVATE
-      ${CMAKE_CURRENT_LIST_DIR}/../../../subbackends/tts08/src/backend/cpu/omp_shim)
+      ${CMAKE_CURRENT_LIST_DIR}/../../kitten_tts/tts08/src/backend/cpu/omp_shim)
     target_compile_options(mithi_phone_engine PRIVATE "SHELL:-Xclang -fopenmp")
   elseif(OpenMP_CXX_FOUND)
     target_link_libraries(mithi_phone_engine PUBLIC OpenMP::OpenMP_CXX)
