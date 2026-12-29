@@ -340,11 +340,12 @@ int main(int argc, char** argv) {
                 "Nemotron 16-bit should batch on measured cards only");
       }
     }
-    // Drama on a Linux x86-64 CPU: one thread per usable CPU, at most 4, and two under a small CPU quota.
+    // Drama on a Linux x86-64 CPU: one thread per physical core, at most 4, and two under a small CPU quota.
     {
       const auto& drama = find(catalog, "drama");
-      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, const char* backend = "cpu") {
-        mm::set_target_platform(platform, cpus, quota);
+      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, const char* backend = "cpu",
+                              unsigned cores = 0) {
+        mm::set_target_platform(platform, cpus, quota, cores);
         auto entry = mm::runner_config(drama, drama.precisions.at("iq3_xxs"), backend, path).at("models").at(0);
         mm::set_target_platform("", 0);
         return entry;
@@ -352,6 +353,9 @@ int main(int argc, char** argv) {
       require(config("linux-x86_64", 2).at("options").at("threads") == 2 &&
                   config("linux-x86_64", 20).at("options").at("threads") == 4,
               "Drama should use one thread per CPU, at most 4");
+      require(config("linux-x86_64", 4, 0, "cpu", 2).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 6, 0, "cpu", 3).at("options").at("threads") == 3,
+              "Drama should count physical cores, not hardware threads");
       // A quota of 1.5 or 1.9 CPUs reads as one whole CPU.
       require(config("linux-x86_64", 8, 1).at("options").at("threads") == 2 &&
                   config("linux-x86_64", 8, 3).at("options").at("threads") == 3 &&
