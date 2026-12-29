@@ -172,8 +172,10 @@ KEPT = {0: [0, 31], 2: [0, 11], 4: [0, 11], 6: [0, 11], 8: [0, 11]}
 CONTEXT = {0: 150, 2: 300, 4: 480, 6: 480, 8: 480}
 
 
+# Derived weights are computed in float64 and rounded once: float32 sums differ between CPUs by an ulp, and the files
+# must come out byte for byte the same wherever they are converted.
 def weight_norm(sd, key):
-    g, v = sd[key + ".weight_g"].float(), sd[key + ".weight_v"].float()
+    g, v = sd[key + ".weight_g"].double(), sd[key + ".weight_v"].double()
     return g * v / v.flatten(1).norm(dim=1).reshape(g.shape)
 
 
@@ -263,10 +265,10 @@ def convert_speaker(release, out):
         return name
 
     norms = {k.removesuffix(".running_var") for k in state if k.endswith(".running_var")}
-    for prefix in norms:  # BatchNorm (inference): y = x * scale + shift
-        scale = state[prefix + ".weight"] / torch.sqrt(state[prefix + ".running_var"] + 1e-5)
+    for prefix in sorted(norms):  # BatchNorm (inference): y = x * scale + shift; a set's order changes every run
+        scale = state[prefix + ".weight"].double() / torch.sqrt(state[prefix + ".running_var"].double() + 1e-5)
         writer.add(rename(prefix) + ".scale", f32(scale))
-        writer.add(rename(prefix) + ".shift", f32(state[prefix + ".bias"] - state[prefix + ".running_mean"] * scale))
+        writer.add(rename(prefix) + ".shift", f32(state[prefix + ".bias"].double() - state[prefix + ".running_mean"] * scale))
     for name, value in state.items():
         prefix = name.rsplit(".", 1)[0]
         if prefix in norms:
@@ -280,7 +282,7 @@ def convert_speaker(release, out):
             value = value.reshape(groups, value.shape[0] // groups, g, 3, 3).permute(0, 1, 3, 4, 2)
             value = value.reshape(groups, value.shape[1], 9 * g)
         elif name.endswith("dense3.inputs_weights"):
-            value, name = torch.softmax(value, dim=1)[0, :, :, 0], "fuse"
+            value, name = torch.softmax(value.double(), dim=1)[0, :, :, 0], "fuse"
         elif name.endswith("pos_conv.pos_conv.0.weight"):
             pass  # [channels, 1, taps]
         elif value.ndim > 2:
