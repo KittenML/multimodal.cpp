@@ -172,6 +172,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 19.7 s<br>20.3 s |
 | Sano | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **143 ms**<br>291 ms |
 | VieNeu V3 Turbo | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **701 ms**<br>1.26 s |
+| OmniVoice | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 45.7 s<br>**43.4 s** |
 | Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | **7.16 s**<br>9.98 s |
 | Qwen3-ASR 0.6B | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>5.22 s |
 | Qwen3-ASR 0.6B | Galaxy S25 Ultra | 32-bit | Multimodal.cpp<br>audio.cpp | **3.92 s**<br>4.58 s |

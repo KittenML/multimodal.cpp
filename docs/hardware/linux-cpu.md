@@ -112,7 +112,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Nemotron 3 Diarization | Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **14.6 s**<br>63.4 s<br>75.5 s |
 | Nemotron 3 Diarization | Ryzen 9 7950X3D CPU, 8 cores | 100 s, 8-bit | Multimodal.cpp<br>audio.cpp | **670 ms**<br>1.37 s |
 | Nemotron 3 Diarization | Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 8-bit | Multimodal.cpp<br>audio.cpp | **13.4 s**<br>41.4 s |
-| MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s |
+| MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **157 s**<br>324 s<br>942 s |
 | Qwen Image 2.1 | Xeon 8573C CPU, 4 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.3 s**<br>113 s<br>16.2 s |
 | Qwen Image 2.1 | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **17.0 s**<br>41.1 s<br>17.4 s |
 | FLUX.3 Klein | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **16.8 s**<br>28.4 s<br>18.2 s |
@@ -129,3 +129,5 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.8 s**<br>16.5 s<br>21.7 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
+| LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |
+| LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **233 s**<br>338 s |

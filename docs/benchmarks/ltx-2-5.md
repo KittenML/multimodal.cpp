@@ -8,6 +8,8 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
 |---|---|---|---|---|---|---|
+| Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** | 46.5 GiB<br>69.3 GiB<br>**40.2 GiB** | 0<br>0<br>0 | 261 s<br>389 s<br>**157 s** |
+| Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **233 s**<br>338 s | **24.8 GiB**<br>40.9 GiB | 0<br>0 | **249 s**<br>374 s |
 | NVIDIA RTX 4090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **15.3 s**<br>26.9 s<br>– | 14.3 GiB<br>21.4 GiB<br>**9.02 GiB** | 0<br>0<br>0 | **27.5 s**<br>41.9 s<br>– |
 | NVIDIA RTX 5090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.5 s**<br>22.7 s | **20.9 GiB**<br>22.6 GiB | 0<br>0 | 38.1 s<br>**34.4 s** |
 | NVIDIA RTX 3060 | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **87.3 s**<br>129 s | **4.77 GiB**<br>11.1 GiB | 0<br>0 | 101 s<br>– |
