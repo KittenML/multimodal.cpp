@@ -1,7 +1,37 @@
+diff --git a/include/engine/models/omnivoice/noise_order.h b/include/engine/models/omnivoice/noise_order.h
+new file mode 100644
+index 0000000..05f9772
+--- /dev/null
++++ b/include/engine/models/omnivoice/noise_order.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <vector>
++
++namespace engine::models::omnivoice {
++
++// Position noise is drawn in candidate order, so the order must not depend on the thread count. Second half first is
++// what two threads (the default) have always given.
++template <class T>
++void noise_order(std::vector<T> & candidates) {
++    const size_t half = candidates.size() > 1 ? (candidates.size() + 1) / 2 : 0;
++    std::rotate(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(half), candidates.end());
++}
++
++}  // namespace engine::models::omnivoice
 diff --git a/src/models/omnivoice/generator.cpp b/src/models/omnivoice/generator.cpp
+index 14f2ab8..1958c2c 100644
 --- a/src/models/omnivoice/generator.cpp
 +++ b/src/models/omnivoice/generator.cpp
-@@ -2403,23 +2403,14 @@
+@@ -1,4 +1,5 @@
+ #include "engine/models/omnivoice/generator.h"
++#include "engine/models/omnivoice/noise_order.h"
+ 
+ #include "engine/framework/assets/tensor_source.h"
+ #include "engine/framework/debug/profiler.h"
+@@ -2403,24 +2404,8 @@ std::vector<OmniVoiceGeneratedAudioTokens> OmniVoiceQwen3DiffusionRuntime::gener
                  if (fill_counts[item] <= 0 || options[item].class_temperature != 0.0F) {
                      continue;
                  }
@@ -9,10 +39,8 @@ diff --git a/src/models/omnivoice/generator.cpp b/src/models/omnivoice/generator
 -                // split the slots into per-thread blocks and listed the last
 -                // block first. The position noise below is drawn in this
 -                // order, so it decides the result for a given seed.
-+                // The position noise below is drawn in candidate order, so the order must not depend on the thread
-+                // count. Second half first is what two threads (the default) have always given.
                  auto & item_candidates = candidates[item];
-                 const size_t item_slots = item_candidates.size();
+-                const size_t item_slots = item_candidates.size();
 -                const unsigned item_workers = std::min<unsigned>(
 -                    desired_threads,
 -                    static_cast<unsigned>(std::max<size_t>(1, item_slots)));
@@ -21,11 +49,44 @@ diff --git a/src/models/omnivoice/generator.cpp b/src/models/omnivoice/generator
 -                for (unsigned worker = 1; worker < item_workers; ++worker) {
 -                    last_block_begin = std::min(item_slots, last_block_begin + item_block);
 -                }
-+                const size_t second_half = item_slots > 1 ? (item_slots + 1) / 2 : 0;
-                 std::rotate(
-                     item_candidates.begin(),
+-                std::rotate(
+-                    item_candidates.begin(),
 -                    item_candidates.begin() + static_cast<std::ptrdiff_t>(last_block_begin),
-+                    item_candidates.begin() + static_cast<std::ptrdiff_t>(second_half),
-                     item_candidates.end());
+-                    item_candidates.end());
++                noise_order(item_candidates);  // the noise below is drawn in this order
                  if (options[item].position_temperature <= 0.0F) {
                      continue;
+                 }
+diff --git a/tests/unittests/test_omnivoice_noise_order.cpp b/tests/unittests/test_omnivoice_noise_order.cpp
+new file mode 100644
+index 0000000..71a98a2
+--- /dev/null
++++ b/tests/unittests/test_omnivoice_noise_order.cpp
+@@ -0,0 +1,27 @@
++// The order OmniVoice draws its position noise in is the one two threads gave, for any number of candidates.
++#include "engine/models/omnivoice/noise_order.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <numeric>
++#include <vector>
++
++int main() {
++    for (size_t n = 0; n <= 4096; ++n) {
++        std::vector<int> ours(n);
++        std::iota(ours.begin(), ours.end(), 0);
++        auto two_threads = ours;
++        // The single-request scorer before: one block per thread, the last block listed first.
++        const size_t workers = std::min<size_t>(2, std::max<size_t>(1, n));
++        const size_t block = (n + workers - 1) / workers;
++        size_t last = 0;
++        for (size_t worker = 1; worker < workers; ++worker) last = std::min(n, last + block);
++        std::rotate(two_threads.begin(), two_threads.begin() + static_cast<std::ptrdiff_t>(last), two_threads.end());
++        engine::models::omnivoice::noise_order(ours);
++        if (ours != two_threads) {
++            std::fprintf(stderr, "noise order of %zu candidates differs from two threads\n", n);
++            return 1;
++        }
++    }
++    std::puts("omnivoice_noise_order=true");
++}

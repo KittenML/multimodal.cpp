@@ -3,7 +3,7 @@
 # (-DMM_GGML_TTS_SDK=PREFIX). The deployed SDK patches are applied by default.
 set -euo pipefail
 
-destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock] [MODELS]}
+destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock|test] [MODELS]}
 backend=${2:?select a backend}
 arch=${3:-}
 variant=${4:-patched}
@@ -105,7 +105,7 @@ git -C "$source" remote add origin https://github.com/0xShug0/audio.cpp.git
 git -C "$source" -c http.version=HTTP/1.1 fetch --depth=1 origin "$revision"
 git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update --init --recursive --depth=1
-if [[ $variant == patched ]]; then
+if [[ $variant != stock ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
   if [[ $backend == cpu || $backend == android || $backend == metal ]]; then
     # BF16 matmuls on 64-bit Arm; no effect on other CPUs. --ignore-whitespace: this ggml copy has CRLF line endings.
@@ -126,6 +126,19 @@ if [[ $variant == patched ]]; then
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
       "$tool_dir/ggml_cuda_report_failure.patch"
   fi
+fi
+# "test" (PR CI, cpu, models "omnivoice;fish_drama3"): only the tests that a seed's audio does not follow the thread
+# count. They need the patched ggml and one header, not the engine.
+if [[ $variant == test ]]; then
+  cmake -S "$source/external/ggml" -B "$source/build-ggml" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+    -DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+  cmake --build "$source/build-ggml" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+  for name in cpu_attention_threads omnivoice_noise_order; do
+    g++ -O2 -std=c++17 -I"$source/include" -I"$source/external/ggml/include" "$source/tests/unittests/test_$name.cpp" \
+      "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/$name"
+    "$source/build-ggml/$name"
+  done
+  exit 0
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
