@@ -252,6 +252,8 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
     return std::abs(a) < std::abs(b);
   });
   const float peak = loudest == pcm.end() ? 0.0f : std::abs(*loudest);
+  // The decoder can invent words on digital silence. Keep even the quietest nonzero signal.
+  if (peak == 0.0f) return {};
   std::vector<float> prepared;
   const std::vector<float>* input = &pcm;
   if (rate != kSampleRate || peak > 1.0f || pcm.size() < kMinimumSamples) {

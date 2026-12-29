@@ -144,7 +144,7 @@ BF16 is the default on x86-64 Linux, Windows (CPU or NVIDIA) and Mac Metal. Turb
 
 On an ARM64 Linux CPU the default is `q8_0`, so that text to image fits a 16 GB machine: a 1024x1024 picture takes about 12 GiB of memory and 32 minutes on 8 Neoverse V3 cores.
 
-On a 12 GB Galaxy S25, `qwen-image-2.1-turbo:q4_k` made a 512x512 picture in about 15 minutes and 6.5 GiB.
+On a 12 GB Galaxy S25, `q4_k` made a 512x512 picture in 11 to 15 minutes with `qwen-image-2.1-turbo` and about 16 minutes with `qwen-image-2.1`, each in 6.5 GiB.
 
 An edit there needs more. At the default `output_resolution` of 1024, which sizes the reference, a 512x512 or 1024x1024 edit does not fit in 16 GB with `q8_0`, and `q4_k` does not fit the 1024x1024 one either. Set `output_resolution` to 768; a 768x768 edit then takes about 13 GiB and 23 minutes:
 

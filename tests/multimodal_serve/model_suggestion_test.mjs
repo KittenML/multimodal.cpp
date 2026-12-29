@@ -46,6 +46,14 @@ assert.equal(suggest("image")?.id, "small"); // missing cache data is treated as
 S.computer.disk_free_gb = .1;
 assert.equal(suggest("image"), undefined); // uncached downloads still obey disk accounting
 console.log("PASS first-run model suggestion boundaries");
+// A locally prepared pack can run even though the page cannot download it.
+const setup = runInNewContext("needsSetup", context);
+const prepared = {id: "f32", available: true, needs_conversion: true};
+other.pulled_precisions = ["q8"];
+assert.ok(setup(other.id, prepared));
+other.pulled_precisions.push("f32");
+assert.ok(!setup(other.id, prepared));
+assert.ok(setup(other.id, {...prepared, available: false}));
 // The model list says how much a download is, and nothing when the server cannot tell: never "0 MB".
 const menu = source.slice(source.indexOf("const MENU = {"), source.indexOf("\n  code() {")) + "\n};\nMENU.model()";
 const unsized = model("unsized", "speech", 1), sized = model("sized", "speech", 1);

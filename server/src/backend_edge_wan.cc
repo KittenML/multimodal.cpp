@@ -429,7 +429,7 @@ class EdgeVideoBackend final : public Backend {
     const std::string_view expected = ltx_ ? "ltxav" : "wan2.2-ti2v";
     if (!version || std::string_view(version) != expected || !ed_context_supports_video(context_.get()))
       throw std::invalid_argument("the Edge-dit model pack does not match the configured backend");
-    worker_.start();
+    worker_.start(ltx_);  // a second thread decodes the next video to edit while the request before it runs
   }
 
   ~EdgeVideoBackend() override { shutdown(); }
@@ -475,9 +475,10 @@ class EdgeVideoBackend final : public Backend {
     }
     const bool size_known = !editing || args.settings.contains("width");
     if (const auto error = check_settings(settings, editing, size_known)) return error;
-    Retake retake;
-    if (editing)
-      if (const auto error = read_source(args, settings, retake)) return error;
+    if (editing && args.settings.contains("strength"))
+      return invalid_setting("strength", "strength holds reference images; video editing keeps everything outside its time range");
+    if (editing && args.settings.contains("width") != args.settings.contains("height"))
+      return invalid_setting("size", "give both width and height, or neither");
     ReferenceImage reference, end_reference;
     if (!args.reference.empty() && !decode_png(args.reference, reference))
       return invalid_setting("image", "provide a readable PNG reference image up to 4096 pixels on each side");
@@ -506,12 +507,42 @@ class EdgeVideoBackend final : public Backend {
       if (std::ceil(std::llround(needed * audio.rate) * 16000.0 / audio.rate) <= 512)
         return invalid_setting("num_frames", "audio guidance needs a clip longer than 32 ms: more frames or a lower fps");
     }
-    return worker_.submit(args.deadline_ns, std::move(sink),
-                          [this, prompt = std::move(args.prompt), settings = std::move(settings),
-                           reference = std::move(reference), end_reference = std::move(end_reference),
-                           audio = std::move(audio), retake = std::move(retake)]() mutable {
-                            return run(prompt, settings, reference, end_reference, audio, retake);
-                          }, handle);
+    struct Queued {
+      MediaParams args;
+      json settings;
+      Retake retake;
+      bool decoded = false;  // the video to edit, into retake and settings; failed: why that did not work
+      std::exception_ptr failed;
+    };
+    const auto queued = std::make_shared<Queued>();
+    queued->args = std::move(args);
+    queued->settings = std::move(settings);
+    // The video to edit is decoded after it is queued, so that a disconnect, the deadline or a shutdown can end it:
+    // while the request before it runs, or else at the start of its own job.
+    const auto read = [this, queued](const std::function<bool()>& cancelled) {
+      try {
+        if (const auto error = read_source(queued->args, queued->settings, queued->retake, cancelled))
+          throw MediaRejected(error);
+      } catch (...) {
+        queued->failed = std::current_exception();
+      }
+      queued->decoded = true;
+    };
+    BufferedMediaQueue::Prepare ahead;
+    if (editing)
+      ahead = [read](const std::atomic<bool>& cancelled) {
+        if (!cancelled) read([&] { return cancelled.load(); });
+      };
+    return worker_.submit(queued->args.deadline_ns, std::move(sink),
+                          [this, queued, read, editing, reference = std::move(reference),
+                           end_reference = std::move(end_reference), audio = std::move(audio)]() mutable {
+                            if (editing) {
+                              if (!queued->decoded) read([this] { return worker_.cancelled(); });
+                              if (worker_.cancelled()) return json();  // the queue answers for a cancelled request
+                              if (queued->failed) std::rethrow_exception(queued->failed);
+                            }
+                            return run(queued->args.prompt, queued->settings, reference, end_reference, audio, queued->retake);
+                          }, handle, std::move(ahead));
   }
 
   void cancel(uint64_t id, int reason) override { worker_.cancel(id, reason); }
@@ -524,11 +555,7 @@ class EdgeVideoBackend final : public Backend {
   }
 
   // Decodes the video to edit and makes the request's size, length and frame rate its own.
-  Error read_source(const MediaParams& args, json& settings, Retake& retake) const {
-    if (args.settings.contains("strength"))
-      return invalid_setting("strength", "strength holds reference images; video editing keeps everything outside its time range");
-    if (args.settings.contains("width") != args.settings.contains("height"))
-      return invalid_setting("size", "give both width and height, or neither");
+  Error read_source(const MediaParams& args, json& settings, Retake& retake, const std::function<bool()>& cancelled) {
     VideoRequest request;
     if (args.settings.contains("width")) {
       request.width = settings.at("width").get<int>();
@@ -536,9 +563,10 @@ class EdgeVideoBackend final : public Backend {
     }
     if (args.settings.contains("num_frames")) request.frames = settings.at("num_frames").get<int>();
     request.max_pixels = max_pixels_;
-    if (args.deadline_ns > 0)  // the server arms its own deadline only once this request is submitted
+    if (args.deadline_ns > 0)
       request.max_decode_seconds = std::min(request.max_decode_seconds, static_cast<double>(args.deadline_ns - now_ns()) / 1e9);
-    if (const auto why = decode_source_video(args.video_reference, request, retake.source); !why.empty())
+    if (const auto why = decode_source_video_isolated(args.video_reference, request, retake.source, cancelled);
+        !why.empty())
       return invalid_setting("video_reference", why);
     const auto& source = retake.source;
     if (args.settings.contains("fps") && settings.at("fps").get<double>() != source.fps)

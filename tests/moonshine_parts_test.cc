@@ -12,11 +12,13 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <numeric>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 MM_DECLARE_PLUGINS(moonshine_asr);
@@ -29,6 +31,8 @@ std::set<const void*> encoders;  // the models that took one
 std::set<int> thread_counts;     // the numbers of threads a model was given
 size_t most_slots = 0;           // the most recordings decoded in one step
 std::atomic<int> steps_a_part{1};
+std::function<void()> on_encode;
+std::atomic<int> empty_from{0};  // simulate a decoder that gives no text for parts this long
 std::atomic<bool> no_more_models{false};
 int failures = 0;
 
@@ -42,9 +46,13 @@ struct Sink : vc::EventSink {
   std::mutex mutex;
   std::condition_variable more;
   int transcripts = 0, done = 0;
-  void publish(uint64_t, vc::EventRecord&& event) override {
+  std::vector<int64_t> times;
+  void publish(uint64_t id, vc::EventRecord&& event) override {
     std::lock_guard lock(mutex);
-    if (event.kind == MM_EVENT_TRANSCRIPT && event.is_final) ++transcripts;
+    if (event.kind == MM_EVENT_TRANSCRIPT && event.is_final) {
+      ++transcripts;
+      if (id == 55) times.insert(times.end(), {event.t0_ms, event.t1_ms});
+    }
     if (event.kind == MM_EVENT_DONE) ++done;
     more.notify_all();
   }
@@ -123,10 +131,11 @@ int Model::eos() const { return 0; }
 std::string Model::piece(int) const { return " word"; }
 void Model::encode(std::span<const Audio> audio) {
   std::lock_guard lock(encoded_mutex);
+  if (on_encode) std::exchange(on_encode, {})();
   encoders.insert(this);
   for (const Audio& one : audio) {
     encoded.push_back(one.count);
-    p_->written[one.slot] = 0;
+    p_->written[one.slot] = empty_from && one.count >= empty_from ? steps_a_part.load() : 0;
   }
 }
 void Model::step(std::span<const int> slots, int32_t* tokens) {
@@ -186,6 +195,66 @@ int main() {
     return *std::max_element(encoded.begin(), encoded.end());
   };
   expect(longest() <= 30 * 16000, "a part longer than 30 seconds");
+
+  // When a part gives no words, a pause can separate it into two shorter recordings.
+  auto pair = tone(8, 0.1f);
+  pair.resize(pair.size() + 4);  // a partial input frame
+  std::fill(pair.begin() + 3 * 16000, pair.begin() + 4 * 16000, 0.f);
+  const auto empty_part = [&](uint64_t id, int threshold, const char* control, int written, size_t attempts) {
+    empty_from = threshold;
+    {
+      const std::lock_guard lock(encoded_mutex);
+      encoded.clear();
+    }
+    auto request = params();
+    request.audio = pair.data();
+    request.audio_len = pair.size() * sizeof(float);
+    request.control_json = control;
+    const int before = sink.transcripts, ended = sink.done;
+    expect(model->asr_submit({id, 0}, request).ok(), "submit an empty part");
+    expect(sink.wait(sink.done, ended + 1), "empty part did not end");
+    expect(sink.transcripts == before + written, "wrong number of transcripts after an empty part");
+    const std::lock_guard lock(encoded_mutex);
+    expect(encoded.size() == attempts, "wrong number of attempts on an empty part");
+    if (encoded.size() > 1) {
+      expect(std::accumulate(encoded.begin() + 1, encoded.end(), int64_t{0}) == encoded[0], "lost or repeated audio");
+    }
+    if (encoded.size() == 3) {
+      expect(encoded[1] >= 3 * 16000 && encoded[1] <= 4 * 16000, "missed the pause");
+      expect(encoded[1] % mm_moonshine::kFrame == 0, "the retry split an input frame");
+    }
+  };
+  empty_part(50, 6 * 16000, nullptr, 2, 3);
+  empty_part(51, 1, nullptr, 0, 3);  // neither half gives any words
+  empty_part(52, 1, R"({"max_tokens":1})", 0, 1);
+  pair = tone(8, 0.1f);
+  empty_part(53, 1, nullptr, 0, 1);  // no pause
+  pair = tone(8, 0.f);
+  empty_part(54, 1, nullptr, 0, 1);
+  pair = tone(24, 0.1f);
+  for (int sec : {5, 17}) std::fill_n(pair.begin() + sec * 16000, 16000, 0.001f);
+  std::fill_n(pair.begin() + 12 * 16000, 16000, 0.f);
+  empty_part(56, 10 * 16000, nullptr, 4, 5);
+  empty_part(57, 1, nullptr, 0, 5);  // no further splits
+
+  // More audio arrives while the first part is being encoded. The louder second half must not make
+  // the following soft word count as the end of a pause. Times must still cover the original 8 s.
+  pair = tone(8, 0.12f);
+  std::transform(pair.begin(), pair.begin() + 3 * 16000, pair.begin(), [](float x) { return x / 3; });
+  std::fill(pair.begin() + 3 * 16000, pair.begin() + 4 * 16000, 0.f);
+  std::fill(pair.end() - 11200, pair.end(), 0.f);
+  empty_from = 6 * 16000;
+  const int pending = sink.done;
+  expect(model->asr_stream_open({55, 0}, params()).ok(), "open for retry");
+  on_encode = [&] {
+    const auto tail = tone(1, 0.013f);
+    expect(model->asr_stream_feed(55, tail.data(), tail.size() * sizeof(float)).ok(), "feed during encode");
+    expect(model->asr_stream_finalize(55).ok(), "finalize during encode");
+  };
+  expect(model->asr_stream_feed(55, pair.data(), pair.size() * sizeof(float)).ok(), "feed for retry");
+  expect(sink.wait(sink.done, pending + 1), "retry stream did not end");
+  expect(sink.times == std::vector<int64_t>({0, 3100, 3100, 8000, 8000, 9000}), "lost the soft word or its time");
+  empty_from = 0;
 
   // The server gives a live stream over whole, however long: each sample goes to the model once, 30 s at most at a time.
   {

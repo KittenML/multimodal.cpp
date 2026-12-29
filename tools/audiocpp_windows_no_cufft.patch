@@ -1,0 +1,32 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a7adde2..bfc0cfa 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3505,12 +3505,10 @@ endif()
+ if (ENGINE_ENABLE_CUDA AND NOT ENGINE_ENABLE_HIP)
+     target_sources(engine_runtime PRIVATE
+         src/framework/modules/pitch_extractors/rmvpe_cuda_runtime.cu
+-        src/framework/audio/istft_cuda_runtime.cu
+         src/framework/sampling/torch_random_cuda_runtime.cu
+     )
+     set_source_files_properties(
+         src/framework/modules/pitch_extractors/rmvpe_cuda_runtime.cu
+-        src/framework/audio/istft_cuda_runtime.cu
+         src/framework/sampling/torch_random_cuda_runtime.cu
+         PROPERTIES
+         CUDA_STANDARD 17
+@@ -3518,9 +3516,11 @@ if (ENGINE_ENABLE_CUDA AND NOT ENGINE_ENABLE_HIP)
+     )
+     set_source_files_properties(src/framework/modules/pitch_extractors/rmvpe_cuda_runtime.cu
+         PROPERTIES COMPILE_OPTIONS "--use_fast_math")
+-    target_compile_definitions(engine_core PRIVATE ENGINE_HAS_CUDA_RMVPE=1 ENGINE_HAS_CUDA_ISTFT=1 ENGINE_HAS_CUDA_TORCH_RANDOM=1)
+-    target_compile_definitions(engine_runtime PUBLIC ENGINE_HAS_CUDA_RMVPE=1 ENGINE_HAS_CUDA_ISTFT=1 ENGINE_HAS_CUDA_TORCH_RANDOM=1)
+-    target_link_libraries(engine_runtime PRIVATE CUDA::cudart CUDA::cufft)
++    # No ENGINE_HAS_CUDA_ISTFT: of the shipped models none reaches the cuFFT inverse STFT (only HiFT SineGen2, NeuTTS and
++    # MioCodec do), and linking cuFFT costs a 213 MB download. A call would report "CUDA ISTFT runtime was not built".
++    target_compile_definitions(engine_core PRIVATE ENGINE_HAS_CUDA_RMVPE=1 ENGINE_HAS_CUDA_TORCH_RANDOM=1)
++    target_compile_definitions(engine_runtime PUBLIC ENGINE_HAS_CUDA_RMVPE=1 ENGINE_HAS_CUDA_TORCH_RANDOM=1)
++    target_link_libraries(engine_runtime PRIVATE CUDA::cudart)
+ endif()
+ 
+ # Windows decodes narrow strings - argv, file paths, console output - with the

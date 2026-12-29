@@ -34,7 +34,9 @@ static int fails = 0;
 
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
+#include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <future>
 #include "video_input.h"
 extern "C" {
@@ -128,11 +130,15 @@ static void edge_mp4_test() {
 }
 
 // A clip from the engine's encoder: a red that brightens frame by frame, and a tone of `samples` stereo samples.
-static std::string clip_mp4(int width, int height, int fps, int count, int samples) {
+static std::string clip_mp4(int width, int height, int fps, int count, int samples, bool textured = false) {
   std::vector<std::vector<uint8_t>> pictures(count, std::vector<uint8_t>(width * height * 3));
   std::vector<ed_image_t> frames;
   for (int i = 0; i < count; ++i) {
-    for (size_t p = 0; p < pictures[i].size(); p += 3) pictures[i][p] = uint8_t(60 + 8 * i), pictures[i][p + 1] = 120, pictures[i][p + 2] = 40;
+    for (size_t p = 0; p < pictures[i].size(); p += 3) {
+      pictures[i][p] = uint8_t(60 + 8 * i);
+      pictures[i][p + 1] = uint8_t(textured ? 2 * (p / 3 % width) : 120);
+      pictures[i][p + 2] = uint8_t(textured ? 2 * (p / 3 / width) : 40);
+    }
     frames.push_back({uint32_t(width), uint32_t(height), 3, pictures[i].data()});
   }
   std::vector<float> stereo(samples * 2);
@@ -280,6 +286,26 @@ static void video_input_shape_test() {
   ntsc.rate = {30000, 1001};
   CHECK(vc::decode_source_video(remux(mp4, ntsc), {}, source).empty() && source.fps == 30);
   CHECK(source.frames == 21 && source.pcm.size() == size_t(std::llround(25.0 / 30 * 48000)) * 2);
+
+  // At input scale the centre crop must copy exact RGB bytes, even with padding after each decoded row.
+  const auto textured = clip_mp4(96, 96, 25, 9, 1024, true);
+  CHECK(vc::decode_source_video(textured, {}, source).empty());
+  const bool full = source.width == 96 && source.height == 96 && source.frames == 9 && source.rgb.size() == 9 * 96 * 96 * 3;
+  CHECK(full);
+  if (!full) return;
+  for (const auto& crop : {vc::VideoRequest{64, 96}, vc::VideoRequest{96, 64}}) {
+    vc::SourceVideo part;
+    CHECK(vc::decode_source_video(textured, crop, part).empty());
+    CHECK(part.width == crop.width && part.height == crop.height && part.frames == 9);
+    const int left = (96 - crop.width) / 2, top = (96 - crop.height) / 2;
+    std::vector<uint8_t> expected;
+    for (int frame = 0; frame < 9; ++frame)
+      for (int y = 0; y < crop.height; ++y) {
+        const auto row = source.rgb.begin() + ((frame * 96 + top + y) * 96 + left) * 3;
+        expected.insert(expected.end(), row, row + crop.width * 3);
+      }
+    CHECK(part.rgb == expected);
+  }
 }
 
 // Uploads that would take far more memory or sound than a clip needs, and running out of memory, are refused.
@@ -1148,6 +1174,91 @@ static void realtime_test() {
   CHECK(told("A dog") == "" && told("A dog ran") == "");     // what was sent cannot be taken back
 }
 
+#if defined(MM_TEST_EDGE_MP4) && defined(__linux__) && !defined(__ANDROID__)
+static size_t open_files() {
+  size_t count = 0;
+  for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) ++count;
+  return count;
+}
+
+// A program that stands in for a decoder that hangs, fails or crashes.
+static std::string stand_in(const char* name, const char* script) {
+  const auto path = std::filesystem::temp_directory_path() / name;
+  std::ofstream(path) << "#!/bin/sh\n" << script << "\n";
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  return path.string();
+}
+
+// Decoding in the child gives the frames and sound of decoding here. A child that runs out of memory or time, is
+// cancelled, fails or crashes is an error, and leaves no process or open file behind.
+static void video_input_child_test() {
+  const std::string mp4 = clip_mp4(128, 96, 25, 21, 48000 * 21 / 25);
+  const std::string large = clip_mp4(1280, 704, 25, 61, 1024);
+  if (mp4.size() <= 12 || large.size() <= 12) return;
+  const size_t files = open_files();
+  const auto nothing_left = [&] { return waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD && open_files() == files; };
+
+  vc::VideoRequest nine, small;
+  nine.frames = 9;
+  small.width = small.height = 64;
+  for (const auto& request : {vc::VideoRequest{}, nine, small}) {
+    vc::SourceVideo here, child;
+    CHECK(vc::decode_source_video(mp4, request, here).empty() && vc::decode_source_video_isolated(mp4, request, child).empty());
+    CHECK(child.width == here.width && child.height == here.height && child.fps == here.fps && child.frames == here.frames);
+    CHECK(child.rate == here.rate && child.channels == here.channels && child.rgb == here.rgb && child.pcm == here.pcm);
+  }
+  vc::SourceVideo source;
+  CHECK(vc::decode_source_video_isolated("not a video at all", {}, source) == "provide an MP4, MOV, MKV or WebM video");
+  CHECK(nothing_left());
+
+  // A stop signals the server's whole process group, the decoding child with it, at any time from its first moment on.
+  // The decode goes on: the server decides when it ends.
+  int signalled = 0;
+  const auto stop_signals = [&] {
+    std::ifstream children("/proc/thread-self/children");
+    for (pid_t child = 0; children >> child; ++signalled)
+      for (const int stop : {SIGINT, SIGTERM, SIGHUP}) kill(child, stop);
+    return false;
+  };
+  CHECK(vc::decode_source_video_isolated(mp4, {}, source, stop_signals).empty() && source.frames == 21);
+  CHECK(signalled > 0 && nothing_left());
+
+  vc::VideoRequest tight;  // 165 MB of frames: none of these is enough, whether it runs out at the start or partway
+  for (const int mib : {1, 16, 32, 64, 96}) {
+    tight.max_decode_memory = uint64_t(mib) << 20;
+    CHECK(vc::decode_source_video_isolated(large, tight, source).find("memory") != std::string::npos && source.rgb.empty());
+  }
+  CHECK(vc::decode_source_video_isolated(large, {}, source).empty() && source.frames == 61);
+
+  const std::string stalls = stand_in("mm_decoder_stalls", "exec sleep 60");
+  const std::string quits = stand_in("mm_decoder_quits", "exit 7");
+  const std::string crashes = stand_in("mm_decoder_crashes", "kill -SEGV $$");
+  vc::VideoRequest hurried;
+  hurried.max_decode_seconds = 0;
+  auto start = std::chrono::steady_clock::now();
+  CHECK(vc::decode_source_video_isolated(mp4, hurried, source, {}, stalls.c_str()).find("too long") != std::string::npos);
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20) && nothing_left());
+  // Cancelled while the upload is still going in: more than the socket holds, and nothing reads it.
+  start = std::chrono::steady_clock::now();
+  const auto soon = [&] { return std::chrono::steady_clock::now() - start > std::chrono::milliseconds(100); };
+  CHECK(vc::decode_source_video_isolated(std::string(4 << 20, 'x'), {}, source, soon, stalls.c_str()) == "cancelled");
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5) && nothing_left());
+  for (const auto& program : {quits, std::string("/no/such/decoder")}) {
+    bool threw = false;
+    try {
+      vc::decode_source_video_isolated(mp4, {}, source, {}, program.c_str());
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw && source.rgb.empty() && nothing_left());
+  }
+  CHECK(vc::decode_source_video_isolated(mp4, {}, source, {}, crashes.c_str()).find("decoding the video failed") == 0);
+  CHECK(nothing_left());
+  CHECK(vc::decode_source_video_isolated(mp4, {}, source).empty() && source.frames == 21 && nothing_left());
+  for (const auto& path : {stalls, quits, crashes}) std::filesystem::remove(path);
+}
+#endif
+
 // A picture or clip reply is written without walking its base64, and reads the same as before.
 static void media_reply_test() {
   using json = nlohmann::json;
@@ -1166,7 +1277,13 @@ static void media_reply_test() {
   for (const auto& reply : replies) CHECK(vc::dump_media(reply) == vc::dump_text(reply));
 }
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
+#ifdef MM_TEST_EDGE_MP4
+  if (argc == 2 && std::string_view(argv[1]) == vc::video_decoder_flag) return vc::video_decoder_child();
+#if defined(__linux__)
+  std::signal(SIGPIPE, SIG_IGN);  // as the server does
+#endif
+#endif
   realtime_test();
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
@@ -1188,6 +1305,9 @@ int main() {
   video_input_shape_test();
   video_input_memory_test();
   video_input_header_test();
+#if defined(__linux__) && !defined(__ANDROID__)
+  video_input_child_test();
+#endif
 #endif
   // shared "offload" model option
   {

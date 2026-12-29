@@ -37,6 +37,7 @@ WEIGHTS = {
     "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
+PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein")
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
     ("whisper", [], "transcription", ASR, ["transcribe", "translate"], "audio"),
@@ -188,10 +189,14 @@ class Router:
             path.write_text(json.dumps(manifest))
         if preview_fixture:
             # Exercise the production model gate while reusing the fake image runner and pinned fixture.
-            preview_model = json.loads((self.catalog / "flux.json").read_text())
-            preview_model.update(id="flux-3-image-klein", name="flux-3-image-klein", server_model="flux-3-image-klein", aliases=[])
-            preview_model["precisions"]["q8_0"]["aliases"] = []
-            (self.catalog / "flux-3-image-klein.json").write_text(json.dumps(preview_model), encoding="utf-8")
+            for model in PREVIEW_MODELS:
+                preview_model = json.loads((self.catalog / "flux.json").read_text())
+                preview_model["precisions"]["q8_0"]["aliases"] = []
+                preview_model["inputs"]["image"]["max_items"] = 10
+                preview_model.update(id=model, name=model, server_model=model, aliases=[])
+                if model == "flux-2-klein-4b":
+                    preview_model["inputs"]["mask"] = {"types": ["png"], "tasks": ["i2i"]}
+                (self.catalog / f"{model}.json").write_text(json.dumps(preview_model), encoding="utf-8")
         if text_encoder:
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -446,7 +451,7 @@ def voices_unpulled(router):
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
-        VOICE: True, "whisper": True, "ltx": False, "flux": True, "flux-3-image-klein": True,
+        VOICE: True, "whisper": True, "ltx": False, "flux": True, **dict.fromkeys(PREVIEW_MODELS, True),
     }, listing
     manifest = json.loads((router.catalog / f"{VOICE}.json").read_text())
     assert expect_ok(router.request("/v1/models/test-voice")) == manifest
@@ -566,27 +571,25 @@ def routing(router):
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
     assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
 
-    preview_base = {"model": "flux-3-image-klein", "prompt": "kite", "params": {"stream": True}}
-    for preview in (None, False):
-        request = {**preview_base, **({} if preview is None else {"preview": preview})}
-        generated_preview = expect_ok(router.request("/v1/generate", request))
-        assert generated_preview["route"] == IMAGES and generated_preview["request"].get("preview") is None, generated_preview
-        assert generated_preview["request"]["stream"] is True, generated_preview
-    generated_preview = expect_ok(router.request("/v1/generate", {**preview_base, "preview": True}))
-    assert generated_preview["route"] == IMAGES and generated_preview["request"]["preview"] is True, generated_preview
-    assert generated_preview["request"]["stream"] is True, generated_preview
-    non_flux_false = expect_ok(router.request("/v1/generate", {
-        "model": "flux", "prompt": "kite", "params": {"stream": True}, "preview": False,
-    }))
+    for model in PREVIEW_MODELS:
+        base = {"model": model, "prompt": "kite", "params": {"stream": True}}
+        for preview in (None, False, True):
+            request = {**base, **({} if preview is None else {"preview": preview})}
+            generated = expect_ok(router.request("/v1/generate", request))
+            assert generated["route"] == IMAGES and generated["request"]["stream"] is True, generated
+            assert generated["request"].get("preview") is (True if preview else None), generated
+        for change in ({"params": {}}, {"params": {"stream": False}}, {"preview": "yes"},
+                       {"inputs": {"image": "aGk="}}, {"inputs": {"image": ["aGk=", "aGk="]}}):
+            expect_error(router.request("/v1/generate", {**base, "preview": True, **change}), 400)
+
+    masked = {"model": "flux-2-klein-4b", "prompt": "kite", "params": {"stream": True},
+              "inputs": {"image": "aGk=", "mask": "aGk="}}
+    assert expect_ok(router.request("/v1/generate", masked))["route"] == EDITS
+    expect_error(router.request("/v1/generate", {**masked, "preview": True}), 400)
+    other = {"model": "flux", "prompt": "kite", "params": {"stream": True}}
+    non_flux_false = expect_ok(router.request("/v1/generate", {**other, "preview": False}))
     assert non_flux_false["route"] == IMAGES and non_flux_false["request"].get("preview") is None, non_flux_false
-    for body in (
-        {"model": "flux-3-image-klein", "prompt": "kite", "preview": True},
-        {"model": "flux", "prompt": "kite", "params": {"stream": True}, "preview": True},
-        {"model": "flux-3-image-klein", "prompt": "kite", "inputs": {"image": "aGk="},
-         "params": {"stream": True}, "preview": True},
-        {"model": "flux-3-image-klein", "prompt": "kite", "params": {"stream": True}, "preview": "yes"},
-    ):
-        expect_error(router.request("/v1/generate", body), 400)
+    expect_error(router.request("/v1/generate", {**other, "preview": True}), 400)
     print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
 
 
@@ -2974,6 +2977,8 @@ def page_phone(router):
         searching = "String(!!document.querySelector('#go-to'))"  # what the button under the dimmed page opens
         tap("#side")
         assert until(opened) == "true"
+        # Mobile WebKit does not send a click to the old body pseudo-element.
+        until('document.elementFromPoint(370, 500).matches("button[aria-controls=sidebar]")')
         assert tap("#search") > 270, "the sidebar covers the button"
         assert until(opened) == "false" and until(searching) == "false", "the tap went through the dimmed page"
         tap("#search")  # with the sidebar shut, the same tap does press it
@@ -2986,7 +2991,7 @@ def page_cloud_stop(router):
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
-    Cloud.status["deployed"], Cloud.models = True, [VOICE, "flux", "whisper"]
+    Cloud.status["deployed"], Cloud.models = True, [VOICE, "flux", "flux-2-klein-4b", "whisper"]
     sent = lambda: [(path, key) for method, path, key in Cloud.seen if method == "POST"]
     wrong = []
     with in_browser(browser, f"http://127.0.0.1:{router.port}/") as until:
@@ -3043,6 +3048,11 @@ def page_cloud_stop(router):
             wait(sent, "speech was not sent")
             write("speech behind it", "#queue-speech")
             show("images")
+            # Returning before a picture starts must restore the local preview control, even without a result to redraw it.
+            cloud("flux-2-klein-4b")
+            assert until("String(!!document.querySelector('#image-preview'))") == "false"
+            click("#cloud-here")
+            assert until("String(!!document.querySelector('#image-preview'))") == "true"
             cloud("flux")
             write("a picture that waits", '#go[data-act="create"]')
             time.sleep(0.5)
@@ -3382,7 +3392,7 @@ def main():
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_quiet_cloud": (page_quiet, [], {}),
-        "page_cloud_stop": (page_cloud_stop, [], {"mirror": True, "missing": {VOICE, "whisper"}, "sized": True}),
+        "page_cloud_stop": (page_cloud_stop, [], {"preview_fixture": True, "mirror": True, "missing": {VOICE, "whisper"}, "sized": True}),
         "page_destination": (page_destination, [], {"sized": True}),
         "default_budget": (default_budget, [], {}),
         # Two 12 GiB cards: 24 GB together, and one of them alone for the server that only uses that one.

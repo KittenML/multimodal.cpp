@@ -59,6 +59,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > sign.png
 ```
 
+On the local Images page, select **Show rough preview while generating** for the next batch. For the HTTP example above, add `"stream":true,"preview":true` and read the events instead of piping them to `jq`. Each step includes a small PNG in `preview_b64`. Previews are for text to image only.
+
 ### Image editing
 
 Give up to ten PNG or JPEG references in order. They may be any size from 64 pixels a side with an aspect ratio up to 8: images above 1 megapixel are scaled down to it and each side is cropped to a multiple of 16, as the publisher does. Without a size, the result takes the size of the first reference, scaled down to at most 2048 pixels a side.

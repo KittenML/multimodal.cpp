@@ -71,6 +71,7 @@ export const where = (id, remote) => {
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
 const has = (id, tag) => S.models.get(id).pulled_precisions?.includes(tag) ?? false;
+const needsSetup = (id, p) => !p.available || (p.needs_conversion && !has(id, p.id));
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
@@ -487,12 +488,16 @@ async function records(mode, work, signal) {
   signal?.throwIfAborted();
   if (!db) throw Error("no storage");
   return new Promise((done, fail) => {
-    const change = db.transaction(["takes", "sounds"], mode), result = work(change.objectStore("takes"), change.objectStore("sounds"));
+    const change = db.transaction(["takes", "sounds"], mode);
     const abort = () => {
       try { change.abort(); } catch (error) {
         if (error.name !== "InvalidStateError") throw error;
       }
     };
+    // A synchronous failure (e.g. uncloneable metadata) must also roll back earlier requests.
+    let result;
+    try { result = work(change.objectStore("takes"), change.objectStore("sounds")); }
+    catch (error) { abort(); throw error; }
     const detach = () => signal?.removeEventListener("abort", abort);
     signal?.addEventListener("abort", abort, {once: true});
     change.oncomplete = () => { detach(); done(result?.result); };
@@ -503,10 +508,11 @@ async function records(mode, work, signal) {
 async function erase(gone, more) {
   const stay = [];
   await records("readwrite", (takes, sounds) => {
+    // In private WebKit a refused Blob write can stall the next transaction unless it comes first.
+    more?.(takes, sounds);
     for (const t of gone) takes.get(t.id).onsuccess = ({target: {result}}) => {
       if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); }
     };
-    more?.(takes, sounds);
   });
   if (!stay.length) return;
   for (const t of stay) t.star = true;
@@ -520,7 +526,10 @@ const copy = async blob => new Blob([await blob.arrayBuffer()], {type: blob.type
 // would refuse the whole change.
 async function pictures(take) {
   const stored = await records("readonly", takes => takes.get(take.id)), kept = {};
-  const read = blob => copy(blob).catch(() => null);
+  const read = blob => copy(blob).catch(error => {
+    if (error.name === "NotFoundError") return null;
+    throw error; // A failed read need not mean the picture is gone.
+  });
   if (stored?.thumb) kept.thumb = await read(stored.thumb);
   if (stored?.refs) kept.refs = {};
   for (const [role, list] of Object.entries(stored?.refs ?? {})) {
@@ -552,7 +561,7 @@ async function keep(take, sound) {
   S.takes = S.takes.filter(t => !old.includes(t));
   for (const t of old) row(t)?.remove();
   try {
-    await erase(old, (takes, sounds) => { takes.put(take); sounds.put(sound, take.id); });
+    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); takes.put(take); });
   } catch { unsaved.set(take.id, sound); note("The browser could not keep this result. Save it if you need it."); }
 }
 const soundOf = async take => take.lineEdit ? editableSound(take) : unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
@@ -866,10 +875,14 @@ async function makeLine(m, body, line, rate, signal) {
   return clipPCM((await decode(await response.blob(), rate)).pcm, rate);
 }
 
-async function lineTakeFields(result, rate) {
+async function lineTakeFields(result, rate, parts) {
   const meter = meterOf(rate, 50), chunk = 262144;
   for (let at = 44; at < result.sound.size; at += chunk) {
     const pcm = new Int16Array(await result.sound.slice(at, at + chunk).arrayBuffer());
+    if (parts) {
+      if (pcm.byteLength !== Math.min(chunk, result.sound.size - at)) throw Error("Could not read the whole recording.");
+      parts.push(new Blob([pcm]));
+    }
     measure(meter, Float32Array.from(pcm, sample => sample / 32768));
   }
   const bars = squeeze(meter.heights);
@@ -1007,20 +1020,24 @@ function editedScript(lines, tail) {
 }
 
 async function storeLineEdit(take, result, signal) {
-  const fields = await lineTakeFields(result, take.rate);
+  // WebKit can save the entire old recording for each slice of a stored WAV.
+  // Keep the bytes we already read for the waveform, without any references to the old file.
+  const parts = [wavHeader(result.frames * 2, take.rate)];
+  const fields = await lineTakeFields(result, take.rate, parts);
+  const sound = new Blob(parts, {type: "audio/wav"});
   fields.lineEdit = {...take.lineEdit, revision: take.lineEdit.revision + 1};
   fields.voice = [...new Set(result.lines.map(line => speechLineVoice(take, line)))].join(", ");
   fields.text = editedScript(result.lines, fields.lineEdit.tail) || "Empty recording";
   signal.throwIfAborted();
   if (!S.takes.includes(take)) return;
-  if (unsaved.has(take.id)) unsaved.set(take.id, result.sound);
+  if (unsaved.has(take.id)) unsaved.set(take.id, sound);
   else {
     let saved = false;
     await records("readwrite", (takes, sounds) => {
       takes.get(take.id).onsuccess = ({target: {result: previous}}) => {
         if (previous?.lineEdit?.revision !== take.lineEdit.revision) return;
         takes.put({...previous, ...fields});
-        sounds.put(result.sound, take.id);
+        sounds.put(sound, take.id);
         saved = true;
       };
     }, signal);
@@ -1312,7 +1329,7 @@ function drawDock() {
     if (focus.id === "queue-speech") target?.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   const elsewhere = otherDevice(S.models.get(m.id)), hint = elsewhere ? `Choose ${deviceName(elsewhere)} under Run on, in Settings.` : `See: multimodal show ${m.id}`;
-  const failed = S.problem ?? (remote ? null : job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint} : null), warn = !remote && !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
+  const failed = S.problem ?? (remote ? null : job?.state === "failed" ? job.error : needsSetup(m.id, p) ? {message: "This model cannot be downloaded here.", hint} : null), warn = !remote && !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
   const suggestion = !remote && !failed && !active(job) && modelSuggestion(S.kind);
   const alert = $("#alert"), html = failed ? problem(failed) : suggestion ? `<div class="suggestion"><p class="warn">${esc(short(S.models.get(m.id), p))}</p><button type="button" class="chip" id="suggest-try" data-suggest="${esc(suggestion.id)}">Try ${esc(suggestion.name)}</button><button type="button" class="chip" id="suggest-dismiss" data-act="suggest-dismiss" aria-label="Dismiss suggestion">Dismiss</button></div>` : warn ? `<p class="warn">${esc(warn)}</p>` : "";
   if (alert.innerHTML !== html) swap(alert, html);
@@ -1347,7 +1364,12 @@ cloud.changed = () => {
   // A model that Cloud does not list runs here.
   for (const kind in FIRST_MODEL) if (S[kind].cloud && cloud.models.size && !cloud.models.has(S[kind].model)) S[kind].cloud = false;
   if (S.page === "models") drawRows();
-  else if (S.manifests[S.model]) { drawDock(); drawSettings(); drawEmpty(); }
+  else if (S.manifests[S.model]) {
+    drawDock();
+    if (S.kind in PICTURES) swap($("#voices"), drawShapes(S.manifests[S.model])); // previews run only here
+    drawSettings();
+    drawEmpty();
+  }
   if (S.menu === "model") openMenu("model", true);
   if (S.kind === "transcription" && S.files.cloud && S.files.length && !S.job && inCloud(S.model) && cloudReady()) useFiles(S.files);
 };
@@ -1686,8 +1708,6 @@ function discard(gone) {
 }
 
 document.addEventListener("click", async event => {
-  // A tap on the dimmed page beside the open sidebar shuts it, and does nothing else.
-  if (narrow.matches && event.target === document.body) side(false);
   const spot = event.target.closest("[data-at]"), button = event.target.closest("button");
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;

@@ -16,6 +16,7 @@
     "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
   },
   "params": {
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
     "reference_text": {"type": "string", "server": "reference_text"},
     "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct", "placeholder": "female, low pitch, british accent"},
     "language": {"type": "string", "flag": "--language", "server": "language"},
@@ -36,6 +37,7 @@
       "memory_gb": 0,
       "memory_by_backend": {"cpu": {"memory_gb": 1.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.8}, "cuda": {"memory_gb": 2.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.2, "memory_gb_source": "estimate"}},
       "server_config": {
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:cores:20"}}},
         "name": "omnivoice",
         "backend": "multimodal",
         "pack": "$file:OmniVoice-GGUF/omnivoice-q8_0.gguf",

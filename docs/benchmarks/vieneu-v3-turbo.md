@@ -12,3 +12,4 @@
 | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **655 ms**<br>765 ms<br>2.43 s | 1.79 GiB<br>**554 MiB**<br>954 MiB | 5<br>5<br>1 |
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **153 ms**<br>269 ms<br>486 ms | 3.54 GiB<br>**923 MiB**<br>1.58 GiB | **200**<br>15<br>46 |
 | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **278 ms**<br>1.02 s<br>933 ms | 3.16 GiB<br>**865 MiB**<br>1.52 GiB | **288**<br>3<br>25 |
+| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **701 ms**<br>1.26 s | 518 MiB<br>528 MiB | – |
