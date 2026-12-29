@@ -16,6 +16,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <vector>
+#include <windows.h>
+#endif
 
 #if defined(__linux__)
 #include <sched.h>
@@ -356,6 +363,22 @@ unsigned available_cores() {
   return available_cpus();
 }
 
+#ifdef _WIN32
+// Physical cores of the machine; 0 when Windows does not say. available_cores() counts logical CPUs there.
+unsigned windows_cores() {
+  DWORD bytes = 0;
+  GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+  std::vector<char> buffer(bytes);
+  const auto at = [&](DWORD offset) {
+    return reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + offset);
+  };
+  if (!bytes || !GetLogicalProcessorInformationEx(RelationProcessorCore, at(0), &bytes)) return 0;
+  unsigned cores = 0;
+  for (DWORD offset = 0; offset < bytes; offset += at(offset)->Size) ++cores;
+  return cores;
+}
+#endif
+
 unsigned cpu_limit(std::string_view limit) {
 #if defined(__ANDROID__)
   // Phones have no SMT, so the desktop "half" limits (one thread per physical core) become the performance cores.
@@ -368,7 +391,13 @@ unsigned cpu_limit(std::string_view limit) {
     return std::clamp(logical / 2, 1u, 16u);
   }
   // "cores:8": one thread for each physical core, at most 8.
-  if (limit.starts_with("cores:")) return std::min(cpu_limit("cores"), cpu_limit(limit.substr(6)));
+  if (limit.starts_with("cores:")) {
+    unsigned cores = cpu_limit("cores");
+#ifdef _WIN32
+    if (const auto physical = windows_cores(); physical && !target_cpus) cores = std::min(cores, physical);
+#endif
+    return std::min(cores, cpu_limit(limit.substr(6)));
+  }
   // "quota:4": one thread for each physical core, within a container's CPU quota, at most 4. Keep the two threads these
   // runners start with when two CPUs can run them (a 2-core machine, or a quota that rounds down to one CPU).
   if (limit.starts_with("quota:"))

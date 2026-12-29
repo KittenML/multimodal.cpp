@@ -362,11 +362,13 @@ int main(int argc, char** argv) {
                   config("linux-x86_64", 1).at("options").at("threads") == 1,
               "Drama should keep two threads under a small CPU quota");
       require(!config("linux-arm64", 20).contains("options"), "only Linux x86-64 should get a Drama CPU thread count");
-      // On a GPU the experts of at least four layers still run on the CPU.
+      // On CUDA the experts of at least four layers still run on the CPU.
       require(config("linux-x86_64", 20, 0, "cuda").at("options").at("threads") == 8 &&
-                  config("linux-x86_64", 2, 0, "rocm").at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 20, 0, "cuda", 2).at("options").at("threads") == 2 &&
+                  !config("linux-x86_64", 20, 0, "rocm").contains("options") &&
                   !config("linux-x86_64", 20, 0, "metal").contains("options"),
-              "Drama on CUDA and ROCm should use one thread per CPU core, at most 8");
+              "Drama on CUDA should use one thread per CPU core, at most 8");
+      require(drama.params.at("cpu_expert_layers").load, "a user cannot set where Drama's experts run");
     }
 #if defined(__linux__)
     // One thread per CPU core on Linux; accelerators keep four host threads.

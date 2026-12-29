@@ -460,6 +460,14 @@ class Instance final : public vc::ModelInstance {
       const auto slots = std::to_string(static_cast<int>(cache->num));
       set_session_option("fish_drama3.expert_cache_size", slots.c_str());
     }
+    // Layers of Drama3 whose experts run on the CPU (the first N). A session_options entry below overrides it.
+    if (const auto* layers = options.get("cpu_expert_layers")) {
+      if (std::string_view(family_.id) != "drama" || !layers->is_number() || layers->num < 0 || layers->num > 40 ||
+          layers->num != std::floor(layers->num))
+        throw std::invalid_argument("cpu_expert_layers requires a Drama3 integer between 0 and 40");
+      const auto count = std::to_string(static_cast<int>(layers->num));
+      set_session_option("fish_drama3.cpu_expert_layers", count.c_str());
+    }
     if (const auto* clone = options.get("clone_gguf")) {
       if (runtime != "chatterbox_turbo" || !clone->is_string() || !fs::is_regular_file(clone->str))
         throw std::invalid_argument("clone_gguf requires Chatterbox Turbo and a local clone encoder GGUF");

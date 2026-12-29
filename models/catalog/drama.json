@@ -19,7 +19,8 @@
     "reference_text": {"type": "string", "server": "reference_text"},
     "voice": {"type": "enum", "values": ["default"], "default": "default", "flag": "--voice", "server": "voice"},
     "text_chunk_mode": {"type": "enum", "values": ["sentence", "tag_aware"], "server": "control.text_chunk_mode"},
-    "max_pause_frames": {"type": "int", "min": 0, "max": 100000, "server": "control.max_pause_frames"}
+    "max_pause_frames": {"type": "int", "min": 0, "max": 100000, "server": "control.max_pause_frames"},
+    "cpu_expert_layers": {"type": "int", "min": 0, "max": 40, "server": "cpu_expert_layers", "load": true}
   },
   "outputs": {
     "sample_rate": 44100,
@@ -34,7 +35,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Drama3-Small-GGUF/drama3-small-iq3_xxs.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.9}, "cuda": {"memory_gb": 10.0, "memory_gb_source": "measured", "minimum_gb": 7.0}, "rocm": {"memory_gb": 10.0, "memory_gb_source": "estimate", "minimum_gb": 7.0}},
+      "memory_by_backend": {"cpu": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.9}, "cuda": {"memory_gb": 10.0, "memory_gb_source": "measured", "minimum_gb": 7.0}, "rocm": {"memory_gb": 10.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "drama",
         "backend": "multimodal",
@@ -43,10 +44,7 @@
         "dtype": "iq3_xxs",
         "quant": "iq3_xxs",
         "default_voice": "default",
-        "$backend": {
-          "cuda": {"options": {"threads": "$cpu_limit:cores:8"}},
-          "rocm": {"options": {"threads": "$cpu_limit:cores:8"}}
-        },
+        "$backend": {"cuda": {"options": {"threads": "$cpu_limit:cores:8"}}},
         "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     }

@@ -1392,9 +1392,10 @@ bool offload_auto_applies(json config, const Device& device) {
 }
 
 bool streams_on_a_full_card(const Model& model, const Precision& precision, const Device& device) {
-  if (device.backend != "cuda" ||
-      runner_config(model, precision, device.backend, ".").at("models").at(0).at("backend") != "flux2-klein")
-    return false;
+  if (device.backend != "cuda") return false;
+  const auto runner = runner_config(model, precision, device.backend, ".").at("models").at(0);
+  // FLUX.2 streams its weights when short of memory, and Drama puts experts on the CPU: both start, but run slower.
+  if (runner.at("backend") != "flux2-klein" && runner.value("name", std::string()) != "drama") return false;
   const auto memory = gpu_memory(device);
   return memory && memory->free < memory_gb(precision, device.backend) + runner_context_gib;
 }
@@ -1402,14 +1403,12 @@ bool streams_on_a_full_card(const Model& model, const Precision& precision, cons
 void set_offload(json& entry, const json& offload, const Device& device) {
   if (!offload.is_null() && reads_offload(entry.at("backend").get_ref<const std::string&>()))
     entry["options"]["offload"] = offload;
-  // Drama computes the experts of 4 of its 32 MoE layers on the CPU and needs about 10 GB. A card under 10.5 GiB holds
-  // it with all of them there (7 GB). An NVIDIA card from 22 GiB takes none: faster on an RTX 4090, at 11 GB. A 16 GB
-  // card ran out of memory that way. shortcut: measured on 8, 16 and 24 GB; move the limits when others are measured.
-  if (entry.value("name", std::string()) == "drama") {
-    if (const auto memory = gpu_memory(device); memory && memory->total < 10.5)
-      entry["options"]["session_options"]["cpu_expert_layers"] = "32";
-    else if (memory && memory->total >= 22 && device.backend == "cuda")
-      entry["options"]["session_options"]["cpu_expert_layers"] = "0";
+  // Drama computes the experts of the first 4 of its 40 MoE layers on the CPU. On an NVIDIA GPU the free memory picks
+  // another default: under 10.5 GiB, 32 of the 40 go there; from 22 GiB, none (faster on an RTX 4090). A user's
+  // cpu_expert_layers is written after this and wins. shortcut: measured on an RTX 4090 and 3070 Ti.
+  if (entry.value("name", std::string()) == "drama" && device.backend == "cuda") {
+    if (const auto memory = gpu_memory(device); memory && memory->free < 10.5) entry["options"]["cpu_expert_layers"] = 32;
+    else if (memory && memory->free >= 22) entry["options"]["cpu_expert_layers"] = 0;
   }
   if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;
   const auto card = rocm_total_memory(device.index);
