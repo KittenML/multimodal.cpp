@@ -111,7 +111,7 @@
         "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
         "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 3.7,
       "server_config": {
         "name": "zonos3-mini",
         "plugin": "zonos3",
@@ -133,6 +133,28 @@
             "max_inflight": 64
           }
         }
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        },
+        "cuda": {
+          "memory_gb": 3.7,
+          "memory_gb_source": "measured",
+          "minimum_gb": 1.5
+        },
+        "rocm": {
+          "memory_gb": 3.7,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 1.4
+        },
+        "metal": {
+          "memory_gb": 1.1,
+          "memory_gb_source": "measured"
+        }
       }
     },
     "q8_0": {
@@ -148,7 +170,7 @@
         "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
         "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 4.0,
       "server_config": {
         "name": "zonos3-mini",
         "plugin": "zonos3",
@@ -170,6 +192,28 @@
             "max_inflight": 64
           }
         }
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        },
+        "cuda": {
+          "memory_gb": 4.0,
+          "memory_gb_source": "measured",
+          "minimum_gb": 1.9
+        },
+        "rocm": {
+          "memory_gb": 4.0,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 1.7
+        },
+        "metal": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "measured"
+        }
       }
     },
     "f16": {
@@ -185,7 +229,7 @@
         "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
         "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 4.7,
       "server_config": {
         "name": "zonos3-mini",
         "plugin": "zonos3",
@@ -207,6 +251,28 @@
             "max_inflight": 64
           }
         }
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 2.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        },
+        "cuda": {
+          "memory_gb": 4.7,
+          "memory_gb_source": "measured",
+          "minimum_gb": 2.6
+        },
+        "rocm": {
+          "memory_gb": 4.7,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 2.4
+        },
+        "metal": {
+          "memory_gb": 2.2,
+          "memory_gb_source": "measured"
+        }
       }
     },
     "bf16": {
@@ -222,7 +288,7 @@
         "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
         "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 4.7,
       "server_config": {
         "name": "zonos3-mini",
         "plugin": "zonos3",
@@ -244,6 +310,24 @@
             "max_inflight": 64
           }
         }
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 2.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        },
+        "cuda": {
+          "memory_gb": 4.7,
+          "memory_gb_source": "measured",
+          "minimum_gb": 2.6
+        },
+        "rocm": {
+          "memory_gb": 4.7,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 2.4
+        }
       }
     },
     "f32": {
@@ -259,7 +343,7 @@
         "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
         "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 6.3,
       "server_config": {
         "name": "zonos3-mini",
         "plugin": "zonos3",
@@ -280,6 +364,24 @@
           "rocm": {
             "max_inflight": 64
           }
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 3.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        },
+        "cuda": {
+          "memory_gb": 6.3,
+          "memory_gb_source": "measured",
+          "minimum_gb": 4.2
+        },
+        "rocm": {
+          "memory_gb": 6.3,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 4.0
         }
       }
     }
