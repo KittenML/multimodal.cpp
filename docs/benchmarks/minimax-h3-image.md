@@ -8,7 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
 |---|---|---|---|---|---|---|
-| EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s | **110 GiB**<br>127 GiB | 0<br>0 | – |
+| EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **157 s**<br>324 s<br>942 s | 85.7 GiB<br>85.6 GiB<br>124 GiB | 0<br>0<br>0 | **221 s**<br>343 s<br>943 s |
 | NVIDIA RTX 5090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.59 s**<br>6.43 s | **29.8 GiB**<br>30.7 GiB | – | – |
 | NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.78 s**<br>7.02 s<br>49.0 s | 30.0 GiB<br>30.9 GiB<br>**10.2 GiB** | **7**<br>4<br>– | **22.4 s**<br>25.2 s<br>64.8 s |
 | NVIDIA RTX 5090 | 2048x2048, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.87 s**<br>10.9 s<br>51.0 s | 30.3 GiB<br>30.9 GiB<br>**10.2 GiB** | 2<br>2<br>– | – |

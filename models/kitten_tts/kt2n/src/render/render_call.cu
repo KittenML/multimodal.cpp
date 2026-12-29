@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -134,9 +135,11 @@ RenderArena::RenderArena(const ArenaConfig& cfg) : cfg_(cfg) {
     off = o + bytes;
     return o;
   };
-  const size_t o_enc1 = take(P * kEnc1PageBytes);
-  const size_t o_enc2 = take(P * kEnc2PageBytes);
-  const size_t o_est = take(P * kEstPageBytes);
+  o_enc1_ = take(P * kEnc1PageBytes);
+  o_enc2_ = take(P * kEnc2PageBytes);
+  o_est_ = take(P * kEstPageBytes);
+  if (cfg.mapped_pages > 0 && cfg.mapped_pages < cfg.pool_pages) lazy_ = LazyRange::reserve(cfg.device, off);
+  if (lazy_) off = 0;  // the pool arrays have their own range: base_ holds the rest
   const size_t o_noise = take(S * kMel * size_t(cfg.noise_cap) * sizeof(float));
   const size_t o_pre = take(S * 2 * kEncDim * sizeof(float));
   const size_t o_up = take(S * 2 * kEncDim * sizeof(float));
@@ -158,10 +161,16 @@ RenderArena::RenderArena(const ArenaConfig& cfg) : cfg_(cfg) {
   check(cudaMalloc(&base_, bytes_), "cudaMalloc(render arena)");
   zero_device(base_, bytes_, "zero render arena");
   char* b = static_cast<char*>(base_);
-  pool_.enc1 = reinterpret_cast<float*>(b + o_enc1);
-  pool_.enc2 = reinterpret_cast<float*>(b + o_enc2);
-  pool_.est = reinterpret_cast<uint16_t*>(b + o_est);
+  char* pb = lazy_ ? lazy_->base() : b;
+  pool_.enc1 = reinterpret_cast<float*>(pb + o_enc1_);
+  pool_.enc2 = reinterpret_cast<float*>(pb + o_enc2_);
+  pool_.est = reinterpret_cast<uint16_t*>(pb + o_est_);
   pool_.n_pages = cfg.pool_pages;
+  mapped_ = lazy_ ? 0 : cfg.pool_pages;
+  if (lazy_) {
+    if (!grow_pool(cfg.mapped_pages)) throw std::runtime_error("cudaMalloc(render pool): out of memory");
+    lazy_->mark();
+  }
   state_.target_noise = reinterpret_cast<float*>(b + o_noise);
   state_.enc_pre_tail = reinterpret_cast<float*>(b + o_pre);
   state_.enc_up_tail = reinterpret_cast<float*>(b + o_up);
@@ -185,6 +194,32 @@ RenderArena::RenderArena(const ArenaConfig& cfg) : cfg_(cfg) {
   voices_.n_voices = cfg.voices;
   voices_.max_prompt_frames = cfg.max_prompt_frames;
   voices_.max_prefix_pages = cfg.max_prefix_pages;
+}
+
+bool RenderArena::grow_pool(int32_t pages) {
+  if (pages <= mapped_) return true;
+  if (!lazy_ || pages > cfg_.pool_pages) return false;
+  const size_t P = size_t(cfg_.pool_pages), from = size_t(mapped_), n = size_t(pages - mapped_);
+  // Every array is planes of P pages in a row (per layer and K / V, or per flow step and layer): back [from, from + n)
+  // of each plane.
+  if (mapped_ > 0 && !lazy_->room(n * kPageBytes)) return false;  // all of it or none (create: map() checks)
+  auto back = [&](size_t array, size_t planes, size_t page_bytes) {
+    for (size_t i = 0; i < planes; ++i)
+      if (!lazy_->map(array + (i * P + from) * page_bytes, n * page_bytes)) return false;
+    return true;
+  };
+  constexpr size_t k1 = kEnc1Layers * 2, k2 = kEnc2Layers * 2, kE = kFlowSteps * kEstAttnLayers;
+  if (!back(o_enc1_, k1, kEnc1PageBytes / k1) || !back(o_enc2_, k2, kEnc2PageBytes / k2) ||
+      !back(o_est_, kE, kEstPageBytes / kE))
+    return false;
+  mapped_ = pages;
+  return true;
+}
+
+void RenderArena::trim_pool() {
+  if (!lazy_) return;
+  lazy_->trim();
+  mapped_ = cfg_.mapped_pages;
 }
 
 RenderArena::~RenderArena() {
@@ -349,6 +384,7 @@ struct RenderCaller::Impl {
   Role roles[kRoles];
   std::map<std::tuple<int, int, int, int, int>, cudaGraphExec_t> graphs;
   std::map<std::tuple<int, int, int, int, int>, int32_t> graph_nodes;
+  int capture_failures = 0;  // live captures that fell back to eager launches
   uint64_t serial = 0;
   size_t staging_bytes = 0;
   RenderPostStage post{};
@@ -408,10 +444,14 @@ struct RenderCaller::Impl {
     check(cudaGraphGetNodes(graph, nullptr, &n_nodes), "graph nodes");
     graph_nodes[key] = int32_t(n_nodes);
     cudaGraphExec_t exec = nullptr;
-    check(cudaGraphInstantiate(&exec, graph, 0), "graph instantiate");
+    const cudaError_t made = cudaGraphInstantiate(&exec, graph, 0);
     cudaGraphDestroy(graph);
+    check(made, "graph instantiate");
     // Do the first-launch setup now (stream-ordered), not inside the first live call.
-    check(cudaGraphUpload(exec, R.stream), "graph upload");
+    if (const cudaError_t up = cudaGraphUpload(exec, R.stream); up != cudaSuccess) {
+      cudaGraphExecDestroy(exec);
+      check(up, "graph upload");
+    }
     return graphs.emplace(key, exec).first;
   }
 
@@ -682,17 +722,28 @@ bool RenderCaller::launch(const CallPlan& plan, StreamRole role_kind, RenderTick
 
   bool captured = false;
   const CallDesc* d_call = reinterpret_cast<const CallDesc*>(R.d_desc);
-  if (m.cfg.use_graphs) {
+  bool eager = !m.cfg.use_graphs;
+  if (!eager) {
     const auto key =
         std::make_tuple(role, int(graph_phase(plan.phase)), plan.rows_bucket, plan.suffix_bucket, plan.keys_bucket);
     auto it = m.graphs.find(key);
     if (it == m.graphs.end()) {
-      it = m.capture(role, key);
-      captured = true;
+      try {
+        it = m.capture(role, key);
+        captured = true;
+      } catch (const std::exception& e) {
+        // No memory for one more graph (larger row buckets are captured live): the same kernels, launched eagerly.
+        if (m.capture_failures++ == 0) std::fprintf(stderr, "[decoder] graph capture failed, running eagerly: %s\n", e.what());
+        (void)cudaGetLastError();
+        eager = true;
+      }
     }
-    check(cudaGraphLaunch(it->second, R.stream), "graph launch");
-    if (timing != nullptr) timing->graph_nodes = m.graph_nodes[key];
-  } else {
+    if (!eager) {
+      check(cudaGraphLaunch(it->second, R.stream), "graph launch");
+      if (timing != nullptr) timing->graph_nodes = m.graph_nodes[key];
+    }
+  }
+  if (eager) {
     CallDesc h = m.host_call(role, plan.phase, plan.rows_bucket, plan.suffix_bucket);
     h.reserved[0] = plan.keys_bucket;
     if (shared) {

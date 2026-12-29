@@ -37,6 +37,7 @@ class LmBackend {
   virtual int voice_ready(int lm_voice) { return lm_voice >= 0 ? 1 : -1; }
   virtual int submit(const lm::RowRequest& row, std::string* err) = 0;
   virtual void cancel(uint64_t tag) = 0;
+  virtual bool trim() { return true; }  // gives back what submit() and add_voice grew; false: still in use
   // Appends the tokens of every completed step. block: wait for at least one event when rows are live.
   virtual int pump(std::vector<lm::TokenEvent>* events, bool block, std::string* err) = 0;
   // Execution-only experimental option. The LM driver orders a priority switch after earlier decode work.
@@ -98,6 +99,8 @@ struct RenderOut {
 // open_row: the renderer cannot take the row yet (no render-state slot, or its pool pages cannot be reserved).
 // The conductor puts the job back and retries on a later turn (admission back-pressure, never a failure).
 inline constexpr int kRenderBackpressure = 1;
+// prepare_prefix on an elastic pool that cannot grow: idle voice prefixes hold the room, so one must be dropped.
+inline constexpr int kRenderNoRoom = 2;
 
 class RenderBackend {
  public:
@@ -115,6 +118,9 @@ class RenderBackend {
     if (err) *err = "remove_voice: not supported";
     return -1;
   }
+  // Elastic pool: more pages may be backed now (requests overlap).
+  virtual void set_burst(bool) {}
+  virtual bool trim() { return true; }  // gives back what an elastic pool grew; false: still in use
   // Voice cache (engine-managed prefixes): build the voice's shared prefix now instead of at its first open_row. It is
   // queued on the GPU and returns without waiting; rows of the voice are ordered after it. 0 = built (or nothing to
   // build), kRenderBackpressure = the pool cannot hold it now (retry later), -1 = failure.
@@ -183,6 +189,11 @@ struct L7RenderOptions {
   int threads = 0;            // ggml builds: CPU threads (0 = half of the logical CPUs)
   int slots = 16;             // render-state slots (rows open at once)
   int pool_pages = 256;       // 64-frame K/V pages, 16.5 MB each
+  // Elastic pool (engine burst_streams): > 0: only this many pages take memory at create; up to pool_pages are backed
+  // while set_burst(true). rows_floor: pages that stay free of voice prefixes, so one row always fits.
+  int mapped_pages = 0;
+  int rows_floor = 0;
+  int seats = 0;  // pages are added for this many open rows; rows past them (finishing their renders) wait as before
   int voices = 64;            // voice table rows (catalogue + loaded / built voices)
   int max_rows = 16;          // largest rows bucket a call may use
   int workspace_mb = 1024;    // per stream role (urgent, bulk)

@@ -5,12 +5,13 @@
 mod engine;
 mod track;
 
+use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuItem};
-use tauri::webview::{PermissionKind, PermissionResponse};
+use tauri::webview::{DownloadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 /// What the app's own page shows until the server's page takes its place.
@@ -121,6 +122,10 @@ fn open_report(app: &AppHandle) {
         }
     });
 }
+
+/// Run in the page when a saved file has reached the Downloads folder: the window has no list of downloads to show it.
+const SAVED: &str = "{const note = document.getElementById('note'); const said = 'Saved to Downloads'; \
+    if (note) { note.textContent = said; setTimeout(() => { if (note.textContent === said) note.textContent = ''; }, 3000); }}";
 
 fn status(shared: &Shared, status: impl Into<String>, progress: Option<f64>) {
     let status = status.into();
@@ -302,11 +307,29 @@ fn main() {
                 }
             });
 
+            // Named only where files do go there: without such a folder they land elsewhere, and nothing is said.
+            let downloads = app.path().download_dir().ok();
+            let saving = Mutex::new(HashSet::new()); // macOS does not say at the end where a file went
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Multimodal.cpp")
                 .inner_size(1200.0, 800.0)
                 .disable_drag_drop_handler() // the page takes dropped files itself
-                .on_download(|_, _| true) // saved sound and pictures go to the Downloads folder
+                .on_download(move |page, event| {
+                    match event {
+                        DownloadEvent::Requested { url, destination } => {
+                            if downloads.is_some() && destination.parent() == downloads.as_deref() {
+                                saving.lock().unwrap().insert(url);
+                            }
+                        }
+                        DownloadEvent::Finished { url, success, .. } => {
+                            if saving.lock().unwrap().remove(&url) && success {
+                                let _ = page.eval(SAVED);
+                            }
+                        }
+                        _ => {}
+                    }
+                    true
+                })
                 .on_permission_request(|_, kind| match kind {
                     PermissionKind::Microphone => PermissionResponse::Allow,
                     _ => PermissionResponse::Default,

@@ -165,6 +165,11 @@ class RenderService {
   RenderArena& arena();
   RenderCaller& caller();
   HostPagePool& pool();
+  // Pages with memory (RenderServiceConfig.arena.mapped_pages), and backing up to `pages` of them: returns the count
+  // that has memory afterwards (unchanged when the GPU has no room).
+  int32_t mapped_pages() const;
+  int32_t grow_pool(int32_t pages);
+  bool trim_pool();  // back to the pages of create; false: one past them is in use
 
  private:
   int32_t launch_impl(ServiceCall&& call, std::string* err);

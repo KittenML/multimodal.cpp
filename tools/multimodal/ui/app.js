@@ -520,7 +520,10 @@ const copy = async blob => new Blob([await blob.arrayBuffer()], {type: blob.type
 // would refuse the whole change.
 async function pictures(take) {
   const stored = await records("readonly", takes => takes.get(take.id)), kept = {};
-  const read = blob => copy(blob).catch(() => null);
+  const read = blob => copy(blob).catch(error => {
+    if (error.name === "NotFoundError") return null;
+    throw error; // A failed read need not mean the picture is gone.
+  });
   if (stored?.thumb) kept.thumb = await read(stored.thumb);
   if (stored?.refs) kept.refs = {};
   for (const [role, list] of Object.entries(stored?.refs ?? {})) {

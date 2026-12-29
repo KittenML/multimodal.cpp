@@ -27,6 +27,7 @@
 #include "kt2n/kernels/step.h"
 #include "kt2n/kernels/step_o1.h"
 #include "kt2n/kernels/tern_proj.h"
+#include "kt2n/lazy_range.h"
 #include "kt2n/prefill.h"
 #include "lm_device.cuh"
 
@@ -136,6 +137,7 @@ class EngineImpl final : public Engine {
     return 0;
   }
   int submit(const RowRequest& row, std::string* err) override;
+  bool trim() override;
   void cancel(uint64_t tag) override {
     std::lock_guard<std::mutex> lk(mu_);
     cancels_.push_back(tag);
@@ -264,6 +266,12 @@ class EngineImpl final : public Engine {
   size_t arena_bytes_ = 0;
   char* kv_ = nullptr;
   int64_t slot_elems_ = 0;
+  // Config::mapped_rows: the K/V slots live in a reserved range and are backed as rows need them (mu_).
+  std::unique_ptr<LazyRange> kv_lazy_;
+  std::unique_ptr<LazyRange> vs_lazy_;  // Config::mapped_voice_store_bytes: backed as voices are placed (mu_)
+  size_t slot_bytes_ = 0;
+  int mapped_ = 0;          // rows whose K/V is backed (max_rows without mapped_rows)
+  std::vector<int> grown_;  // slots backed by submit(), for pump() to add to free_slots_
   void* scratch_buf_ = nullptr;
   size_t scratch_bytes_ = 0;
   void* attn_ws_ = nullptr;
@@ -331,6 +339,8 @@ void EngineImpl::release() {
   model_ = nullptr;
   if (arena_) cudaFree(arena_);
   arena_ = nullptr;
+  kv_lazy_.reset();
+  vs_lazy_.reset();
   if (ring_host_) cudaFreeHost(ring_host_);
   ring_host_ = nullptr;
   if (spk_stage_) cudaFreeHost(spk_stage_);
@@ -525,7 +535,35 @@ int EngineImpl::init(const Config& cfg, std::string* err) {
   slot_elems_ = static_cast<int64_t>(2) * L * 8 * cfg_.max_ctx * 128;
   // scratch_kv == false (max_rows == 1, no padding rows): K/V for the row slot only. The scratch slot keeps its
   // state entries (flags, positions, ...), never its K/V, which would start right after the row slot's.
-  const size_t kv_bytes = static_cast<size_t>(slot_elems_) * 2 * (cfg_.scratch_kv ? slots_ : slots_ - 1);
+  size_t kv_bytes = static_cast<size_t>(slot_elems_) * 2 * (cfg_.scratch_kv ? slots_ : slots_ - 1);
+  slot_bytes_ = static_cast<size_t>(slot_elems_) * 2;
+  mapped_ = cfg_.max_rows;
+  if (cfg_.mapped_rows > 0 && cfg_.mapped_rows < cfg_.max_rows && cfg_.scratch_kv) {
+    // Back the scratch slot (padding rows) and the first mapped_rows slots; submit() backs the rest.
+    kv_lazy_ = LazyRange::reserve(cfg_.device, kv_bytes);
+    if (kv_lazy_) {
+      mapped_ = cfg_.mapped_rows;
+      if (!kv_lazy_->map(0, static_cast<size_t>(mapped_) * slot_bytes_) ||
+          !kv_lazy_->map(static_cast<size_t>(scratch_) * slot_bytes_, slot_bytes_)) {
+        *err = "not enough GPU memory for the K/V slots";
+        return -1;
+      }
+      kv_lazy_->mark();
+      kv_bytes = 0;  // not in the arena
+    }
+  }
+  size_t vs_bytes = cfg_.voice_store_bytes;
+  if (kv_lazy_ && cfg_.mapped_voice_store_bytes > 0 && cfg_.mapped_voice_store_bytes < vs_bytes) {
+    vs_lazy_ = LazyRange::reserve(cfg_.device, vs_bytes);
+    if (vs_lazy_) {
+      if (!vs_lazy_->map(0, cfg_.mapped_voice_store_bytes)) {
+        *err = "not enough GPU memory for the voice store";
+        return -1;
+      }
+      vs_lazy_->mark();
+      vs_bytes = 0;  // not in the arena
+    }
+  }
   // Sized for the largest bucket, max_rows (the bucket list is capped at max_rows below).  The step's launch shapes
   // depend on the bucket and max_ctx only, never on these sizes (they are checked to be large enough).
   scratch_bytes_ = kt2n_step_scratch_bytes(cfg_.max_rows);
@@ -552,7 +590,7 @@ int EngineImpl::init(const Config& cfg, std::string* err) {
       {static_cast<size_t>(cfg_.max_rows) * kAudioN * 2, &logits_},
       {static_cast<size_t>(kMaxPrefillRows) * kAudioN * 2, &adm_logits_},
       {static_cast<size_t>(kMaxPrefillRows) * kH * 2, &speakers_dev_},
-      {cfg_.voice_store_bytes, &vs},
+      {vs_bytes, &vs},
       {sizeof(int64_t) * slots_, reinterpret_cast<void**>(&tok)},
       {sizeof(int64_t) * slots_, reinterpret_cast<void**>(&pos)},
       {sizeof(int32_t) * slots_, reinterpret_cast<void**>(&new_tokens)},
@@ -610,8 +648,8 @@ int EngineImpl::init(const Config& cfg, std::string* err) {
       p += align_up(part.bytes);
     }
   }
-  kv_ = static_cast<char*>(kvp);
-  voice_store_ = static_cast<char*>(vs);
+  kv_ = kv_lazy_ ? kv_lazy_->base() : static_cast<char*>(kvp);
+  voice_store_ = vs_lazy_ ? vs_lazy_->base() : static_cast<char*>(vs);
   vfree_.clear();
   vfree_[0] = cfg_.voice_store_bytes;
   voice_used_ = 0;
@@ -702,7 +740,7 @@ int EngineImpl::init(const Config& cfg, std::string* err) {
   // host row table
   slot_rows_.assign(slots_, HostRow{});
   slot_voice_.assign(slots_, -1);
-  for (int s = cfg_.max_rows - 1; s >= 0; --s) free_slots_.push_back(s);
+  for (int s = mapped_ - 1; s >= 0; --s) free_slots_.push_back(s);
   std::vector<int> want = cfg_.buckets.empty() ? std::vector<int>(std::begin(kBuckets), std::end(kBuckets)) : cfg_.buckets;
   for (int b : want)
     if (b >= 1 && b <= cfg_.max_rows) buckets_.push_back(b);
@@ -1031,6 +1069,7 @@ int EngineImpl::voice_ready(int voice) {
 bool EngineImpl::valloc_locked(size_t bytes, size_t* off) {
   for (auto it = vfree_.begin(); it != vfree_.end(); ++it) {  // first fit (lowest offset)
     if (it->second < bytes) continue;
+    if (vs_lazy_ && !vs_lazy_->map(it->first, bytes)) return false;  // no room on the GPU: as a full store
     *off = it->first;
     const size_t rest = it->second - bytes;
     vfree_.erase(it);
@@ -1056,6 +1095,31 @@ void EngineImpl::vfree_locked(size_t off, size_t bytes) {
     }
   }
   vfree_[off] = bytes;
+}
+
+bool EngineImpl::trim() {
+  if (!kv_lazy_) return true;
+  // The last rows' slots, and their hold on their voices, are freed by a pump, and an idle engine is not pumped.
+  if (live_rows() == 0) {
+    std::vector<TokenEvent> none;
+    std::string err;
+    if (pump(&none, false, &err) < 0) return false;
+  }
+  std::lock_guard<std::mutex> lk(mu_);
+  if (!pending_.empty() || static_cast<int>(free_slots_.size() + grown_.size()) < mapped_) return false;
+  kv_lazy_->trim();
+  mapped_ = cfg_.mapped_rows;
+  grown_.clear();
+  free_slots_.erase(std::remove_if(free_slots_.begin(), free_slots_.end(), [&](int s) { return s >= mapped_; }),
+                    free_slots_.end());
+  if (vs_lazy_) {
+    // the end of the last voice placed: the store's end minus the free range that reaches it
+    size_t used = cfg_.voice_store_bytes;
+    if (!vfree_.empty() && vfree_.rbegin()->first + vfree_.rbegin()->second == used) used = vfree_.rbegin()->first;
+    if (used > cfg_.mapped_voice_store_bytes) return false;
+    vs_lazy_->trim();
+  }
+  return true;
 }
 
 int EngineImpl::submit(const RowRequest& row, std::string* err) {
@@ -1085,7 +1149,11 @@ int EngineImpl::submit(const RowRequest& row, std::string* err) {
     if (err) *err = "budget must be >= 1 (and at most 4096 forced ids)";
     return -1;
   }
-  if (static_cast<int>(pending_.size()) + live_count_.load() >= cfg_.max_rows) {
+  // Every backed slot taken: back one more. With no room on the GPU the row waits for a slot, as when full.
+  if (mapped_ < cfg_.max_rows && static_cast<int>(pending_.size()) + live_count_.load() >= mapped_ &&
+      kv_lazy_->map(static_cast<size_t>(mapped_) * slot_bytes_, slot_bytes_))
+    grown_.push_back(mapped_++);
+  if (static_cast<int>(pending_.size()) + live_count_.load() >= mapped_) {
     if (err) *err = "engine full";
     return -1;
   }
@@ -1399,6 +1467,8 @@ int EngineImpl::pump(std::vector<TokenEvent>* events, bool block, std::string* e
   std::vector<uint64_t> cancels;
   {
     std::lock_guard<std::mutex> lk(mu_);
+    free_slots_.insert(free_slots_.begin(), grown_.rbegin(), grown_.rend());  // taken after the slots already free
+    grown_.clear();
     cancels.swap(cancels_);
     // cancels of rows not admitted yet: drop them from the queue (+ event)
     for (auto c = cancels.begin(); c != cancels.end();) {

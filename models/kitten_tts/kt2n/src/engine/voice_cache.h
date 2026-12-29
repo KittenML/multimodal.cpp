@@ -44,6 +44,8 @@ struct VoiceCacheLimits {  // 0 = no limit on that dimension
   uint64_t max_bytes = 0;
   int max_pages = 0;
   uint64_t max_lm_bytes = 0;
+  int max_voice_pages = 0;  // one voice alone, where create backs less than the budget (elastic seats)
+  uint64_t max_voice_lm_bytes = 0;
 };
 
 // The GPU side of a load, implemented by the engine (and by fakes in tests).
@@ -124,6 +126,8 @@ class VoiceCache {
   void pump();
   // Work in progress (queued, loading or dropping voices): the conductor should come back soon.
   bool busy() const { return !queue_.empty() || !loading_.empty() || !unloading_.empty(); }
+  // Drops every resident voice nothing pins (the engine gives back the memory they sit in).
+  void drop_idle();
   // Engine failure: forget queued loads (loads already running are finished by drain()).
   void clear_pending();
   // Shutdown: abandon queued loads and running loads without queued GPU work (VoiceLoader::load_in_flight), and poll

@@ -2607,6 +2607,10 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
   std::signal(SIGPIPE, SIG_IGN);
 #endif
+#ifdef MM_EDGE_WAN
+  // A video to edit is decoded by a second copy of this program, before any server, model or device starts.
+  if (argc == 2 && std::string_view(argv[1]) == vc::video_decoder_flag) return vc::video_decoder_child();
+#endif
   Options o;
   bool exit_on_stdin_eof = false;
   std::string keys_file;

@@ -8,6 +8,7 @@
 //
 // Options (mm_model_desc.options_json), each optional; the defaults are kitten-tts-native's:
 //   "max_streams": 1            kt2n max_streams (concurrent requests)
+//   "burst_streams": 0          more requests at once while GPU memory is free (kt2n burst_streams; CUDA)
 //   "memory_profile": "auto"    auto | default | low
 //   "voice_cache": "lru"        all | lru | none   (lru keeps max(max_streams, voice_cache_voices) voices)
 //   "voice_cache_voices": 0
@@ -299,6 +300,11 @@ class Kitten2 final : public vc::ModelInstance {
     ids_.erase(id);
   }
 
+  void share_device(bool shared) override {
+    std::lock_guard<std::mutex> lk(share_mu_);
+    if (engine_) kt2n_engine_share_device(engine_, shared);
+  }
+
   Status batch_policy_get(mm_batch_policy* out) const override {
     out->max_rows = 64;
     out->n_buckets = int32_t(sizeof(kBuckets) / sizeof(kBuckets[0]));
@@ -323,8 +329,12 @@ class Kitten2 final : public vc::ModelInstance {
     for (int i = 0; i < 500 && open_count_.load() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     stop_pump_ = true;
     if (pump_.joinable()) pump_.join();
-    kt2n_engine_destroy(engine_);
-    engine_ = nullptr;
+    if (engine_) kt2n_engine_share_device(engine_, 0);  // ends a share_device call that still waits
+    {
+      std::lock_guard<std::mutex> lk(share_mu_);
+      kt2n_engine_destroy(engine_);
+      engine_ = nullptr;
+    }
     // Every request ends with exactly one DONE (vc/model.h): anything kt2n did not finish in time ends here.
     std::vector<uint64_t> orphans;
     {
@@ -344,6 +354,7 @@ class Kitten2 final : public vc::ModelInstance {
   }
 
  private:
+  std::mutex share_mu_;  // share_device against shutdown
   void remember(uint64_t pub, uint64_t kid) {
     std::lock_guard<std::mutex> lk(mu_);
     if (finished_.erase(pub)) return;  // already finished before submit returned
@@ -476,6 +487,7 @@ class Kitten2Plugin final : public vc::ModelPlugin {
     if (ctx.engine_flags & MM_CFG_SPIN_KEEPWARM) c.flags |= KT2N_CFG_SPIN_KEEPWARM;
     c.device = cpu ? -1 : ctx.device;
     c.max_streams = max_streams;
+    c.burst_streams = int32_t(opt.number_or("burst_streams", 0));
     c.lm_file = bundle.model.c_str();
     c.s3gen_file = bundle.decoder.c_str();
     c.voices_file = bundle.voices.c_str();

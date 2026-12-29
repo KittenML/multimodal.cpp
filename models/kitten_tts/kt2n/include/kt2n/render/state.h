@@ -27,7 +27,10 @@ constexpr int32_t stable_prefix_tokens(int32_t prompt_tokens) {
 // Free-list page allocator with reference counts (shared voice-prefix pages). LIFO reuse.
 class HostPagePool final : public PagePool {
  public:
-  explicit HostPagePool(PoolView view);
+  // usable >= 0: only pages [0, usable) are handed out until extend() (the rest have no memory yet).
+  explicit HostPagePool(PoolView view, int32_t usable = -1);
+  void extend(int32_t usable);
+  bool shrink(int32_t usable);  // false (nothing changes): a page at or past `usable` is in use
   int32_t pages_total() const override { return view_.n_pages; }
   int32_t pages_free() const override { return int32_t(free_.size()); }
   bool alloc(int32_t n, int32_t* out_pages) override;
@@ -38,6 +41,7 @@ class HostPagePool final : public PagePool {
 
  private:
   PoolView view_;
+  int32_t usable_ = 0;
   std::vector<int32_t> free_;
   std::vector<int32_t> refs_;
 };

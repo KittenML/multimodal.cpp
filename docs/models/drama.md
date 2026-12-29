@@ -9,6 +9,8 @@ multimodal pull drama
 multimodal serve
 ```
 
+On a CPU the model computes on 2 threads unless `--threads` says otherwise. The CPU [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+
 ### Text to speech
 
 Drama3 reads a prompt and returns a 44.1 kHz WAV.
