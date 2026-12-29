@@ -25,6 +25,15 @@ Open a model for its chart and exact numbers on every device.
 | [VieNeu V3 Turbo](benchmarks/vieneu-v3-turbo.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | – | Galaxy S25 |
 | [Drama3 Small](benchmarks/drama3-small.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | – | – |
 | [OmniVoice](benchmarks/omnivoice.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | – | iPhone 17 Pro, Galaxy S25 |
+| [KittenTTS 2](benchmarks/kittentts-2.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | – | Galaxy S25 |
+| [KittenTTS 2 Mini](benchmarks/kittentts-2-mini.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | Galaxy S25 |
+| [KittenTTS 2 Nano](benchmarks/kittentts-2-nano.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
+| [KittenTTS 2 Pico](benchmarks/kittentts-2-pico.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
+| [KittenTTS Mini 0.8](benchmarks/kittentts-mini-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | Galaxy S25 |
+| [KittenTTS Micro 0.8](benchmarks/kittentts-micro-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
+| [KittenTTS Nano 0.8](benchmarks/kittentts-nano-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
+| [Kyutai TTS 1.6B](benchmarks/kyutai-tts-1-6b.md) | – | – | Ryzen 9 7950X3D | – | – |
+| [Mithi V1 Flash](benchmarks/mithi-v1-flash.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | – | – |
 
 ### Transcription
 

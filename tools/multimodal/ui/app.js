@@ -71,6 +71,7 @@ export const where = (id, remote) => {
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
 const has = (id, tag) => S.models.get(id).pulled_precisions?.includes(tag) ?? false;
+const needsSetup = (id, p) => !p.available || (p.needs_conversion && !has(id, p.id));
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
@@ -487,12 +488,16 @@ async function records(mode, work, signal) {
   signal?.throwIfAborted();
   if (!db) throw Error("no storage");
   return new Promise((done, fail) => {
-    const change = db.transaction(["takes", "sounds"], mode), result = work(change.objectStore("takes"), change.objectStore("sounds"));
+    const change = db.transaction(["takes", "sounds"], mode);
     const abort = () => {
       try { change.abort(); } catch (error) {
         if (error.name !== "InvalidStateError") throw error;
       }
     };
+    // A synchronous failure (e.g. uncloneable metadata) must also roll back earlier requests.
+    let result;
+    try { result = work(change.objectStore("takes"), change.objectStore("sounds")); }
+    catch (error) { abort(); throw error; }
     const detach = () => signal?.removeEventListener("abort", abort);
     signal?.addEventListener("abort", abort, {once: true});
     change.oncomplete = () => { detach(); done(result?.result); };
@@ -503,10 +508,11 @@ async function records(mode, work, signal) {
 async function erase(gone, more) {
   const stay = [];
   await records("readwrite", (takes, sounds) => {
+    // In private WebKit a refused Blob write can stall the next transaction unless it comes first.
+    more?.(takes, sounds);
     for (const t of gone) takes.get(t.id).onsuccess = ({target: {result}}) => {
       if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); }
     };
-    more?.(takes, sounds);
   });
   if (!stay.length) return;
   for (const t of stay) t.star = true;
@@ -555,7 +561,7 @@ async function keep(take, sound) {
   S.takes = S.takes.filter(t => !old.includes(t));
   for (const t of old) row(t)?.remove();
   try {
-    await erase(old, (takes, sounds) => { takes.put(take); sounds.put(sound, take.id); });
+    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); takes.put(take); });
   } catch { unsaved.set(take.id, sound); note("The browser could not keep this result. Save it if you need it."); }
 }
 const soundOf = async take => take.lineEdit ? editableSound(take) : unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
@@ -1315,7 +1321,7 @@ function drawDock() {
     if (focus.id === "queue-speech") target?.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   const elsewhere = otherDevice(S.models.get(m.id)), hint = elsewhere ? `Choose ${deviceName(elsewhere)} under Run on, in Settings.` : `See: multimodal show ${m.id}`;
-  const failed = S.problem ?? (remote ? null : job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint} : null), warn = !remote && !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
+  const failed = S.problem ?? (remote ? null : job?.state === "failed" ? job.error : needsSetup(m.id, p) ? {message: "This model cannot be downloaded here.", hint} : null), warn = !remote && !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
   const suggestion = !remote && !failed && !active(job) && modelSuggestion(S.kind);
   const alert = $("#alert"), html = failed ? problem(failed) : suggestion ? `<div class="suggestion"><p class="warn">${esc(short(S.models.get(m.id), p))}</p><button type="button" class="chip" id="suggest-try" data-suggest="${esc(suggestion.id)}">Try ${esc(suggestion.name)}</button><button type="button" class="chip" id="suggest-dismiss" data-act="suggest-dismiss" aria-label="Dismiss suggestion">Dismiss</button></div>` : warn ? `<p class="warn">${esc(warn)}</p>` : "";
   if (alert.innerHTML !== html) swap(alert, html);
@@ -1689,8 +1695,6 @@ function discard(gone) {
 }
 
 document.addEventListener("click", async event => {
-  // A tap on the dimmed page beside the open sidebar shuts it, and does nothing else.
-  if (narrow.matches && event.target === document.body) side(false);
   const spot = event.target.closest("[data-at]"), button = event.target.closest("button");
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;

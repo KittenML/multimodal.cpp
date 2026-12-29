@@ -344,6 +344,7 @@ class Instance final : public vc::ModelInstance {
       }
       return false;
     }, job.streaming ? static_cast<int64_t>(job.id) : 0, partial, job.reuse_draft ? &job.draft : nullptr, chunk_done);
+    if (result.is_null()) return Status::Ok();  // no segment to publish
     if (const auto* error = result.get("error"); error && error->is_string()) {
       if (result.bool_or("invalid_language", false))
         return Status::Error(MM_ERR_INVALID_LANGUAGE, error->str, "language");
