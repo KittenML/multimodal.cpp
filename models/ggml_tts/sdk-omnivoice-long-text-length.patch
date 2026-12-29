@@ -1,0 +1,161 @@
+diff --git a/include/engine/models/omnivoice/session.h b/include/engine/models/omnivoice/session.h
+index bcda64c..df9f757 100644
+--- a/include/engine/models/omnivoice/session.h
++++ b/include/engine/models/omnivoice/session.h
+@@ -114,4 +114,5 @@ private:
+     std::optional<OmniVoiceRequest> stream_request_;
+     std::vector<std::string> stream_text_chunks_;
++    std::vector<float> stream_chunk_seconds_;
+     std::optional<OmniVoiceAudioTokens> stream_first_chunk_reference_;
+     std::string stream_first_chunk_text_;
+diff --git a/src/models/omnivoice/session.cpp b/src/models/omnivoice/session.cpp
+index 78dbf7f..57392d2 100644
+--- a/src/models/omnivoice/session.cpp
++++ b/src/models/omnivoice/session.cpp
+@@ -281,4 +281,35 @@ std::string generator_rknn_impl_from_options(const runtime::SessionOptions & opt
+ }
+ 
++// The seconds each chunk of a long text is asked to last when the user set the pace (0: left to the prompt builder;
++// empty: all of them). Without a voice from the user, later chunks take the first as theirs, so a length derived from
++// that audio applied speed twice, and a first sentence given extra frames slowed all that followed it.
++std::vector<float> paced_chunk_seconds(
++    const OmniVoicePromptBuilder & builder,
++    const OmniVoiceGenerationOptions & options,
++    bool has_reference_audio,
++    const std::vector<std::string> & chunks,
++    const std::string & language) {
++    const bool by_speed = !options.duration_seconds.has_value() && options.speed != 1.0F && !has_reference_audio;
++    std::vector<float> seconds;
++    if (!options.duration_seconds.has_value() && !by_speed) {
++        return seconds;
++    }
++    float total = 0.0F;
++    for (const auto & chunk : chunks) {
++        seconds.push_back(static_cast<float>(
++            builder.estimate_target_tokens(chunk, std::nullopt, std::nullopt, 1.0F, language)));
++        total += seconds.back();
++    }
++    const float scale = by_speed ? 1.0F / (options.speed * static_cast<float>(builder.frame_rate()))
++                                 : *options.duration_seconds / total;
++    for (auto & value : seconds) {
++        value *= scale;
++    }
++    if (by_speed) {
++        seconds.front() = 0.0F;  // no voice to copy yet, and the builder keeps a short first sentence long enough
++    }
++    return seconds;
++}
++
+ }  // namespace
+ 
+@@ -525,21 +556,6 @@ runtime::TaskResult OmniVoiceSession::run(const runtime::TaskRequest & request)
+         OmniVoiceRequest chunk_request = omni_request;
+         int64_t chunk_codebooks = 0;
+-        chunk_request.generation.duration_seconds.reset();
+-        if (omni_request.generation.duration_seconds.has_value()) {
+-            const int64_t full_estimate = prompt_builder_.estimate_target_tokens(
+-                prompt.text,
+-                prompt.reference_text.empty() ? std::optional<std::string>() : std::make_optional(prompt.reference_text),
+-                prompt.reference_audio_tokens.has_value()
+-                    ? std::make_optional(prompt.reference_audio_tokens->frames)
+-                    : std::optional<int64_t>(),
+-                1.0F,
+-                prompt.language);
+-            const int64_t duration_target = std::max<int64_t>(
+-                1,
+-                static_cast<int64_t>(std::llround(
+-                static_cast<double>(*omni_request.generation.duration_seconds) *
+-                    static_cast<double>(prompt_builder_.frame_rate()))));
+-            chunk_request.generation.speed = static_cast<float>(full_estimate) / static_cast<float>(duration_target);
+-        }
++        const auto chunk_seconds = paced_chunk_seconds(
++            prompt_builder_, omni_request.generation, has_reference_audio, text_chunks, prompt.language);
+         const int sample_rate = assets_->config.audio_tokenizer.sample_rate;
+         const int64_t hop_length = assets_->config.audio_tokenizer.hop_length;
+@@ -555,4 +571,7 @@ runtime::TaskResult OmniVoiceSession::run(const runtime::TaskRequest & request)
+         for (size_t chunk_index = 0; chunk_index < text_chunks.size(); ++chunk_index) {
+             chunk_request.text = text_chunks[chunk_index];
++            if (!chunk_seconds.empty() && chunk_seconds[chunk_index] > 0.0F) {
++                chunk_request.generation.duration_seconds = chunk_seconds[chunk_index];
++            }
+             if (!has_reference_audio && chunk_index > 0) {
+                 chunk_request.reference_audio_tokens = *first_chunk_reference;
+@@ -653,4 +672,5 @@ std::vector<runtime::TaskResult> OmniVoiceSession::run_batch(const std::vector<r
+         std::optional<OmniVoiceAudioTokens> first_chunk_reference;
+         std::string first_chunk_text;
++        std::vector<float> chunk_seconds;
+         int64_t chunk_codebooks = 0;
+         runtime::AudioBuffer audio;
+@@ -687,23 +707,6 @@ std::vector<runtime::TaskResult> OmniVoiceSession::run_batch(const std::vector<r
+         item.text_chunks = plan_text_chunks(item.request, item.prompt);
+         item.chunk_request = item.request;
+-        item.chunk_request.generation.duration_seconds.reset();
+-        if (item.request.generation.duration_seconds.has_value()) {
+-            const int64_t full_estimate = prompt_builder_.estimate_target_tokens(
+-                item.prompt.text,
+-                item.prompt.reference_text.empty() ? std::optional<std::string>()
+-                                                   : std::make_optional(item.prompt.reference_text),
+-                item.prompt.reference_audio_tokens.has_value()
+-                    ? std::make_optional(item.prompt.reference_audio_tokens->frames)
+-                    : std::optional<int64_t>(),
+-                1.0F,
+-                item.prompt.language);
+-            const int64_t duration_target = std::max<int64_t>(
+-                1,
+-                static_cast<int64_t>(std::llround(
+-                    static_cast<double>(*item.request.generation.duration_seconds) *
+-                    static_cast<double>(prompt_builder_.frame_rate()))));
+-            item.chunk_request.generation.speed =
+-                static_cast<float>(full_estimate) / static_cast<float>(duration_target);
+-        }
++        item.chunk_seconds = paced_chunk_seconds(
++            prompt_builder_, item.request.generation, item.has_reference_audio, item.text_chunks, item.prompt.language);
+     }
+     const double prompt_ms = engine::debug::elapsed_ms(prompt_start, Clock::now());
+@@ -741,4 +744,7 @@ std::vector<runtime::TaskResult> OmniVoiceSession::run_batch(const std::vector<r
+             }
+             item.chunk_request.text = item.text_chunks[round];
++            if (!item.chunk_seconds.empty() && item.chunk_seconds[round] > 0.0F) {
++                item.chunk_request.generation.duration_seconds = item.chunk_seconds[round];
++            }
+             if (!item.has_reference_audio && round > 0) {
+                 item.chunk_request.reference_audio_tokens = *item.first_chunk_reference;
+@@ -881,4 +887,5 @@ void OmniVoiceSession::reset() {
+     stream_request_.reset();
+     stream_text_chunks_.clear();
++    stream_chunk_seconds_.clear();
+     stream_first_chunk_reference_.reset();
+     stream_first_chunk_text_.clear();
+@@ -1059,22 +1066,6 @@ void OmniVoiceSession::initialize_streaming_request(const runtime::TaskRequest &
+     stream_has_reference_audio_ = omni_request.reference_audio_tokens.has_value();
+     stream_text_chunks_ = plan_text_chunks(omni_request, prompt);
+-    const auto duration_seconds = omni_request.generation.duration_seconds;
+-    omni_request.generation.duration_seconds.reset();
+-    if (duration_seconds.has_value()) {
+-        const int64_t full_estimate = prompt_builder_.estimate_target_tokens(
+-            prompt.text,
+-            prompt.reference_text.empty() ? std::optional<std::string>() : std::make_optional(prompt.reference_text),
+-            prompt.reference_audio_tokens.has_value()
+-                ? std::make_optional(prompt.reference_audio_tokens->frames)
+-                : std::optional<int64_t>(),
+-            1.0F,
+-            prompt.language);
+-        const int64_t duration_target = std::max<int64_t>(
+-            1,
+-            static_cast<int64_t>(std::llround(
+-                static_cast<double>(*duration_seconds) *
+-                static_cast<double>(prompt_builder_.frame_rate()))));
+-        omni_request.generation.speed = static_cast<float>(full_estimate) / static_cast<float>(duration_target);
+-    }
++    stream_chunk_seconds_ = paced_chunk_seconds(
++        prompt_builder_, omni_request.generation, stream_has_reference_audio_, stream_text_chunks_, prompt.language);
+ 
+     const int sample_rate = assets_->config.audio_tokenizer.sample_rate;
+@@ -1098,4 +1089,7 @@ runtime::AudioBuffer OmniVoiceSession::synthesize_stream_chunk(size_t chunk_inde
+     OmniVoiceRequest chunk_request = *stream_request_;
+     chunk_request.text = stream_text_chunks_.at(chunk_index);
++    if (!stream_chunk_seconds_.empty() && stream_chunk_seconds_.at(chunk_index) > 0.0F) {
++        chunk_request.generation.duration_seconds = stream_chunk_seconds_.at(chunk_index);
++    }
+     if (!stream_has_reference_audio_ && chunk_index > 0) {
+         if (!stream_first_chunk_reference_.has_value()) {
