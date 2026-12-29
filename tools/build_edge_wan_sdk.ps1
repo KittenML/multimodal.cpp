@@ -32,10 +32,11 @@ if ($Backend -eq 'cpu') {
     $patches += @('edge_wan_cpu_attention.patch', 'edge_wan_context_cut.patch')
 }
 Copy-Item (Join-Path $PSScriptRoot 'edge_wan_unipc.hpp') (Join-Path $source 'src/dit_models/components/scheduler/wan_unipc.hpp')  # Wan's solver
-$patches += @('edge_wan_unipc.patch', 'edge_wan_preview.patch')
+$patches += 'edge_wan_unipc.patch'
 foreach ($patch in $patches) {
     Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot $patch))
 }
+Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot 'edge_wan_preview.patch'))
 if ($Backend -eq 'cpu') {
     Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
         (Join-Path $PSScriptRoot 'edge_ltx_cpu_im2col.patch'))
