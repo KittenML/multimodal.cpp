@@ -112,8 +112,8 @@ struct Prompt {
   int length() const { return static_cast<int>(rows.size()) + 3 + (speaker.empty() ? 0 : 1); }
 };
 
-// The backbone with decoding state for `slots` streams. Streams that decode occupy slots [0, n), so one graph steps
-// them all as one batch; `move` keeps that range dense when a stream ends.
+// The backbone with decoding state for up to `slots` streams, allocated as they appear. Streams that decode occupy
+// slots [0, n), so one graph steps them all as one batch; `move` keeps that range dense when a stream ends.
 class Backbone {
  public:
   Backbone(const Pack& pack, ggml_backend_t backend, int slots, int context);
@@ -137,10 +137,11 @@ class Backbone {
   ggml_tensor* attention(Call& call, int layer, ggml_tensor* x);
   ggml_tensor* feed_forward(Call& call, int layer, ggml_tensor* x);
   void output(Call& call, ggml_tensor* hidden, std::vector<float>& logits);
+  void reserve(int streams);
 
   const Pack& pack_;
   ggml_backend_t backend_;
-  int slots_, context_;
+  int slots_, context_, capacity_ = 0;  // streams the state holds now
   std::vector<int> position_;
   std::unique_ptr<State> state_;
   std::unique_ptr<Graph> graph_, step_graph_;  // prefill and move; the decode step

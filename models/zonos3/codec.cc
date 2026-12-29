@@ -68,7 +68,6 @@ struct Codec::Impl {
   std::vector<float> mixer;     // [2][127]
   std::vector<float> resample;  // [735][770]
   std::array<std::pair<int, int>, kNew> span;  // each phase's nonzero taps [first, last): at most 33 of the 770
-  std::vector<float> work;
 
   ggml_tensor* at(const std::string& name) const { return pack.at(name); }
   ggml_tensor* linear(ggml_context* c, ggml_tensor* x, const std::string& name) const {
@@ -256,6 +255,7 @@ struct Codec::Impl {
                   const std::array<std::vector<float>, 2>& im, int64_t columns) {
     constexpr int L = InverseRfft::kLanes;
     static_assert(kFramesPerCode % L == 0);
+    thread_local std::vector<float> work;  // streams are rendered on several threads
     for (int i = 0; i < 2; ++i) {
       const int n = kFfts[i], bins = n / 2 + 1;
       const int64_t offset = s.columns * kHop - s.ola_base[i];

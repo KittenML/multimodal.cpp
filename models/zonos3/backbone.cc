@@ -49,7 +49,7 @@ struct Backbone::Call {
 
 Backbone::Backbone(const Pack& pack, ggml_backend_t backend, int slots, int context)
     : pack_(pack), backend_(backend), slots_(slots), context_(context), position_(static_cast<size_t>(slots), 0),
-      state_(std::make_unique<State>(backend)), graph_(std::make_unique<Graph>(backend)),
+      graph_(std::make_unique<Graph>(backend)),
       step_graph_(std::make_unique<Graph>(backend)), layers_(kLayers) {
   for (int i = 0; i < kLayers; ++i) {
     Layer& l = layers_[static_cast<size_t>(i)];
@@ -65,16 +65,12 @@ Backbone::Backbone(const Pack& pack, ggml_backend_t backend, int slots, int cont
       l.a_log = at("gdn_A_log");
       l.dt_bias = at("gdn_dt_bias");
       l.conv = at("gdn_conv.weight");
-      l.state = state_->add(kGdnDim, kGdnDim, kGdnHeads, slots);
-      l.history = state_->add(kChannels, kKernel - 1, slots);
     } else {
       l.q = at("attn_q.weight");
       l.k = at("attn_k.weight");
       l.v = at("attn_v.weight");
       l.temp = at("attn_temp");
       l.gate = at("attn_gate.weight");
-      l.keys = state_->add(kHeadDim, context, kKvHeads, slots);
-      l.values = state_->add(kHeadDim, context, kKvHeads, slots);
     }
     if (i == 0) {
       l.up = at("ffn_up.weight");
@@ -91,10 +87,43 @@ Backbone::Backbone(const Pack& pack, ggml_backend_t backend, int slots, int cont
       l.router_bias = at("router_bias");
     }
   }
-  state_->allocate();
+  reserve(1);
 }
 
 Backbone::~Backbone() = default;
+
+// A slot's state is 10.5 MB (two KV caches of `context` rows and nine recurrences), so it is allocated when a stream
+// first needs it: one user pays for one. The capacity doubles, and nothing changes if the allocation fails.
+void Backbone::reserve(int streams) {
+  if (streams <= capacity_) return;
+  const int capacity = std::min(slots_, std::max(streams, 2 * capacity_));
+  auto state = std::make_unique<State>(backend_);
+  std::vector<Layer> layers = layers_;
+  for (Layer& l : layers) {
+    if (l.gdn) {
+      l.state = state->add(kGdnDim, kGdnDim, kGdnHeads, capacity);
+      l.history = state->add(kChannels, kKernel - 1, capacity);
+    } else {
+      l.keys = state->add(kHeadDim, context_, kKvHeads, capacity);
+      l.values = state->add(kHeadDim, context_, kKvHeads, capacity);
+    }
+  }
+  state->allocate();
+  // The slot is every tensor's last dimension, so the old state is the start of the new one.
+  std::vector<uint8_t> data;
+  for (size_t i = 0; capacity_ && i < layers_.size(); ++i)
+    for (auto field : {&Layer::state, &Layer::history, &Layer::keys, &Layer::values}) {
+      const ggml_tensor* from = layers_[i].*field;
+      if (!from) continue;
+      data.resize(ggml_nbytes(from));
+      ggml_backend_tensor_get(from, data.data(), 0, data.size());
+      ggml_backend_tensor_set(layers[i].*field, data.data(), 0, data.size());
+    }
+  step_call_.reset();  // it reads the old state
+  layers_ = std::move(layers);
+  state_ = std::move(state);
+  capacity_ = capacity;
+}
 
 // Gated DeltaNet: a causal depthwise convolution (kernel 4) over q, k, v, then the gated delta-rule recurrence, which
 // ggml has as one op (state [value, key] per head), then a per-head RMS norm and a SiLU output gate.
@@ -270,6 +299,8 @@ void Backbone::output(Call& call, ggml_tensor* hidden, std::vector<float>& logit
 void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logits) {
   const int n = prompt.length();
   if (n > context_) throw std::invalid_argument("the prompt is longer than the model context");
+  if (slot >= slots_) throw std::invalid_argument("bad stream slot");
+  reserve(slot + 1);
   position_[static_cast<size_t>(slot)] = 0;
   for (Layer& l : layers_) {
     if (!l.gdn) continue;

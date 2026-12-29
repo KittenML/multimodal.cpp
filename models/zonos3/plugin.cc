@@ -1,7 +1,7 @@
 // Multimodal.cpp model plugin "zonos3": Zyphra's ZONOS3-Mini text to speech (Apache-2.0) on the shared ggml, on the
 // CPU, CUDA, ROCm or Metal. desc.pack is the backbone GGUF of tools/convert_zonos3_gguf.py; options_json:
 //   {"codec": "zonos3-codec-f16.gguf", "speaker": "zonos3-speaker.gguf" (both default to the files beside the pack),
-//    "batch": streams decoded together (default 16 on a GPU, 8 on the CPU), "context": rows per stream (default 4096),
+//    "batch": streams decoded together (default 64 on a GPU, 8 on the CPU), "context": rows per stream (default 4096),
 //    "threads": CPU threads}
 // Requests: voice (a built-in speaker embedding; none = no speaker row), control_json
 // {"reference_audio_b64": WAV} to speak like a clip, seed, temperature, top_k, top_p, min_p, repetition_penalty,
@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <fstream>
 #include <mutex>
 #include <numeric>
@@ -27,6 +28,7 @@
 #include "../nemotron_asr/host.h"
 #include "model.h"
 #include "vc/audio.h"
+#include "vc/platform/thread_pool.h"
 #include "../../core/src/registry/json_lite.h"
 #include "vc/model.h"
 #include "vc/registry.h"
@@ -187,6 +189,13 @@ class Instance final : public vc::ModelInstance {
     if (!voices_.empty()) embeddings_ = pack_->f32("voice_embeddings");
     if (embeddings_.size() != voices_.size() * kSpeakerDim || languages_.size() != voices_.size())
       throw std::runtime_error("ZONOS3: the voices do not match their embeddings");
+    if (overlap_) {
+      vc::platform::PoolOptions pool;
+      pool.n_threads = std::min(8, default_threads());
+      pool.placement = vc::platform::Placement::kNone;
+      pool.pin_caller = false;
+      pool_ = std::make_unique<vc::platform::ThreadPool>(pool);
+    }
     worker_ = std::thread([this] { work(); });
   }
 
@@ -593,6 +602,27 @@ class Instance final : public vc::ModelInstance {
     streams.pop_back();
   }
 
+  // The streams' host work (sampling; the codec's half after the network) is independent per stream: on a GPU it is
+  // spread over a few threads, as one thread cannot keep up with more than about two dozen streams.
+  template <class F>
+  void each(size_t count, F&& fn) {
+    if (!pool_) {
+      for (size_t i = 0; i < count; ++i) fn(i);
+      return;
+    }
+    std::mutex guard;
+    std::exception_ptr failed;
+    pool_->parallel_for(static_cast<int64_t>(count), [&](int64_t i, int) {
+      try {
+        fn(static_cast<size_t>(i));
+      } catch (...) {
+        std::lock_guard lock(guard);
+        failed = std::current_exception();
+      }
+    });
+    if (failed) std::rethrow_exception(failed);
+  }
+
   void work() {
     std::vector<std::unique_ptr<Stream>> streams;
     std::vector<Row> rows;
@@ -636,10 +666,8 @@ class Instance final : public vc::ModelInstance {
         rows.clear();
         for (const auto& s : streams) rows.push_back(s->last);
         // The host's half of the codec for the chunks analyzed after the last step runs while the device steps.
-        backbone_->step(rows, logits, [&] {
-          for (auto& s : streams) send(*s, false);
-        });
-        for (size_t i = 0; i < streams.size(); ++i) sample(*streams[i], logits.data() + i * kCodebooks * kVocab);
+        backbone_->step(rows, logits, [&] { each(streams.size(), [&](size_t i) { send(*streams[i], false); }); });
+        each(streams.size(), [&](size_t i) { sample(*streams[i], logits.data() + i * kCodebooks * kVocab); });
         // shortcut: the codec decodes one stream at a time; batch it if it limits the streams a GPU can carry.
         for (auto& s : streams) advance(*s);
         for (size_t i = streams.size(); i-- > 0;) {
@@ -657,6 +685,7 @@ class Instance final : public vc::ModelInstance {
   vc::EventSink* sink_;
   ggml_backend_t backend_;
   const bool overlap_;  // a device that computes while the host renders audio
+  std::unique_ptr<vc::platform::ThreadPool> pool_;  // with such a device only; the CPU backend has its own threads
   const int slots_;
   std::unique_ptr<Pack> pack_, codec_pack_, speaker_pack_;
   std::unique_ptr<Backbone> backbone_;
@@ -698,7 +727,7 @@ class Plugin final : public vc::ModelPlugin {
     const auto pack = path(ctx.desc->pack);
     auto codec = pack.parent_path() / "zonos3-codec-f16.gguf";
     auto speaker = pack.parent_path() / "zonos3-speaker.gguf";
-    int slots = wanted ? 16 : 8, context = 4096, threads = 0;
+    int slots = wanted ? 64 : 8, context = 4096, threads = 0;
     for (const auto& [key, value] : options.obj) {
       const auto whole = [&value](int low, int high) {
         return value.is_number() && value.num >= low && value.num <= high && std::floor(value.num) == value.num;
