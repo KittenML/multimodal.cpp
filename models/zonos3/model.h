@@ -68,12 +68,17 @@ class Graph {
   ggml_tensor* input(ggml_type type, std::initializer_list<int64_t> shape, const void* data);
   void output(ggml_tensor* tensor, std::vector<float>* into);  // read after the run
   void keep(ggml_tensor* tensor);                              // a node to run that no output depends on
-  void run();
+  void run();    // build, then compute
+  void build();  // expand and allocate the graph
+  // Uploads the inputs from their buffers, computes and reads the outputs; a built graph can be computed again.
+  // `meanwhile` runs on the host between the launch and the wait (on the CPU backend: after the compute).
+  void compute(const std::function<void()>& meanwhile = {});
 
  private:
   ggml_backend_t backend_;
   ggml_gallocr_t allocator_ = nullptr;
   ggml_context* ctx_ = nullptr;
+  ggml_cgraph* graph_ = nullptr;
   // The context's memory is kept, so a graph built again has its tensors at the same addresses: ggml-cuda replays a
   // captured CUDA graph only when nothing in the graph, tensor headers included, has changed.
   std::unique_ptr<uint8_t[]> memory_;
@@ -118,8 +123,10 @@ class Backbone {
   int length(int slot) const { return position_[static_cast<size_t>(slot)]; }
   // Runs a whole prompt into `slot` and returns the last row's logits [kCodebooks * kVocab].
   void prefill(int slot, const Prompt& prompt, std::vector<float>& logits);
-  // One row per slot [0, rows.size()); logits gets [rows.size() * kCodebooks * kVocab].
-  void step(std::span<const std::array<int32_t, kColumns>> rows, std::vector<float>& logits);
+  // One row per slot [0, rows.size()); logits gets [rows.size() * kCodebooks * kVocab]. `meanwhile` as in
+  // Graph::compute. The graph is built once per batch width and KV span.
+  void step(std::span<const std::array<int32_t, kColumns>> rows, std::vector<float>& logits,
+            const std::function<void()>& meanwhile = {});
   void move(int from, int to);
 
  private:
@@ -129,7 +136,7 @@ class Backbone {
   ggml_tensor* gdn(Call& call, int layer, ggml_tensor* x);
   ggml_tensor* attention(Call& call, int layer, ggml_tensor* x);
   ggml_tensor* feed_forward(Call& call, int layer, ggml_tensor* x);
-  void run(Call& call, ggml_tensor* x, std::vector<float>& logits);
+  void output(Call& call, ggml_tensor* hidden, std::vector<float>& logits);
 
   const Pack& pack_;
   ggml_backend_t backend_;
@@ -137,6 +144,9 @@ class Backbone {
   std::vector<int> position_;
   std::unique_ptr<State> state_;
   std::unique_ptr<Graph> graph_, step_graph_;  // prefill and move; the decode step
+  std::unique_ptr<Call> step_call_;             // the built step graph's inputs, rewritten in place
+  std::vector<int32_t> step_ids_;
+  std::vector<float> step_logits_;
   std::vector<Layer> layers_;
 };
 
@@ -153,6 +163,10 @@ class Codec {
   // Decodes the next code frames (-1 leaves that codebook out) and appends the 44.1 kHz samples that are final;
   // `flush` appends the rest. After F frames and a flush exactly 2940 * F samples have been produced.
   void decode(CodecStream& stream, std::span<const std::array<int32_t, kCodebooks>> frames, std::vector<float>& out);
+  // `decode` in its two halves: `analyze` is the network (device), `render` the inverse STFTs, mixer and resampler
+  // (host) over everything analyzed and not yet rendered.
+  void analyze(CodecStream& stream, std::span<const std::array<int32_t, kCodebooks>> frames);
+  void render(CodecStream& stream, std::vector<float>& out);
   void flush(CodecStream& stream, std::vector<float>& out);
 
  private:

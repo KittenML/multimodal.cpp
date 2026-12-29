@@ -260,13 +260,11 @@ ggml_tensor* Backbone::forward(Call& call, ggml_tensor* x) {
   return ggml_mul(c, ggml_rms_norm(c, mix(kSources - 1), kEps), pack_.at("output_norm.weight"));
 }
 
-void Backbone::run(Call& call, ggml_tensor* hidden, std::vector<float>& logits) {
+void Backbone::output(Call& call, ggml_tensor* hidden, std::vector<float>& logits) {
   ggml_context* c = call.c;
   ggml_tensor* out = ggml_mul_mat(c, pack_.at("output.weight"), hidden);  // [10 * 4098, rows]
   out = ggml_scale(c, ggml_tanh(c, ggml_scale(c, out, 1.0f / kSoftcap)), kSoftcap);
   call.graph->output(out, &logits);
-  call.graph->run();
-  for (int b = 0; b < call.streams; ++b) position_[static_cast<size_t>(call.first_slot + b)] += call.n;
 }
 
 void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logits) {
@@ -317,43 +315,57 @@ void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logit
   }
   add_rows(sum);
   ggml_tensor* hidden = forward(call, x);
-  run(call, ggml_view_2d(c, hidden, kDim, 1, hidden->nb[1], static_cast<size_t>(n - 1) * hidden->nb[1]), logits);
+  output(call, ggml_view_2d(c, hidden, kDim, 1, hidden->nb[1], static_cast<size_t>(n - 1) * hidden->nb[1]), logits);
+  call.graph->run();
+  position_[static_cast<size_t>(slot)] += n;
 }
 
-void Backbone::step(std::span<const std::array<int32_t, kColumns>> rows, std::vector<float>& logits) {
+void Backbone::step(std::span<const std::array<int32_t, kColumns>> rows, std::vector<float>& logits,
+                    const std::function<void()>& meanwhile) {
   const int s = static_cast<int>(rows.size());
   if (s < 1 || s > slots_) throw std::invalid_argument("bad stream count");
-  Call call;
-  call.graph = step_graph_.get();
-  call.c = call.graph->begin();
-  call.streams = s;
   int longest = 0;
-  call.positions.resize(static_cast<size_t>(s));
-  for (int b = 0; b < s; ++b) {
-    call.positions[static_cast<size_t>(b)] = position_[static_cast<size_t>(b)];
-    longest = std::max(longest, position_[static_cast<size_t>(b)] + 1);
-  }
+  for (int b = 0; b < s; ++b) longest = std::max(longest, position_[static_cast<size_t>(b)] + 1);
   if (longest > context_) throw std::invalid_argument("the stream is longer than the model context");
-  call.cached = std::min(context_, (longest + 255) / 256 * 256);
-  call.mask.assign(static_cast<size_t>(call.cached) * kGroup * s, 0.0f);
-  for (int b = 0; b < s; ++b)
-    for (int j = 0; j < kGroup; ++j) {
-      const int seen = position_[static_cast<size_t>(b)] + 1;
-      std::fill_n(call.mask.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(b * kGroup + j) * call.cached + seen),
-                  call.cached - seen, -std::numeric_limits<float>::infinity());
+  const int cached = std::min(context_, (longest + 255) / 256 * 256);
+  if (!step_call_ || step_call_->streams != s || step_call_->cached != cached) {
+    step_call_.reset();
+    auto built = std::make_unique<Call>();
+    Call& call = *built;
+    call.graph = step_graph_.get();
+    call.c = call.graph->begin();
+    call.streams = s;
+    call.cached = cached;
+    call.positions.assign(static_cast<size_t>(s), 0);
+    call.mask.assign(static_cast<size_t>(cached) * kGroup * s, 0.0f);
+    step_ids_.assign(static_cast<size_t>(kColumns) * s, 0);
+    ggml_context* c = call.c;
+    ggml_tensor* sum = nullptr;
+    for (int cb = 0; cb < kColumns; ++cb) {
+      ggml_tensor* table = pack_.at(cb < kCodebooks ? "audio_embd." + std::to_string(cb) + ".weight" : "text_embd.weight");
+      ggml_tensor* column = call.graph->input(GGML_TYPE_I32, {s}, step_ids_.data() + static_cast<size_t>(cb) * s);
+      ggml_tensor* embedded = ggml_get_rows(c, table, column);
+      sum = sum ? ggml_add(c, sum, embedded) : embedded;
     }
-  ggml_context* c = call.c;
-  std::vector<int32_t> ids(static_cast<size_t>(kColumns) * s);
-  for (int b = 0; b < s; ++b)
-    for (int cb = 0; cb < kColumns; ++cb) ids[static_cast<size_t>(cb) * s + b] = rows[static_cast<size_t>(b)][static_cast<size_t>(cb)];
-  ggml_tensor* sum = nullptr;
-  for (int cb = 0; cb < kColumns; ++cb) {
-    ggml_tensor* table = pack_.at(cb < kCodebooks ? "audio_embd." + std::to_string(cb) + ".weight" : "text_embd.weight");
-    ggml_tensor* column = call.graph->input(GGML_TYPE_I32, {s}, ids.data() + static_cast<size_t>(cb) * s);
-    ggml_tensor* embedded = ggml_get_rows(c, table, column);
-    sum = sum ? ggml_add(c, sum, embedded) : embedded;
+    output(call, forward(call, sum), step_logits_);
+    call.graph->build();
+    step_call_ = std::move(built);
   }
-  run(call, forward(call, sum), logits);
+  // Only the inputs change from step to step, and the graph reads them from these buffers.
+  Call& call = *step_call_;
+  std::fill(call.mask.begin(), call.mask.end(), 0.0f);
+  for (int b = 0; b < s; ++b) {
+    const int position = position_[static_cast<size_t>(b)];
+    call.positions[static_cast<size_t>(b)] = position;
+    for (int j = 0; j < kGroup; ++j)
+      std::fill_n(call.mask.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(b * kGroup + j) * cached + position + 1),
+                  cached - position - 1, -std::numeric_limits<float>::infinity());
+    for (int cb = 0; cb < kColumns; ++cb)
+      step_ids_[static_cast<size_t>(cb) * s + b] = rows[static_cast<size_t>(b)][static_cast<size_t>(cb)];
+  }
+  call.graph->compute(meanwhile);
+  logits.swap(step_logits_);
+  for (int b = 0; b < s; ++b) ++position_[static_cast<size_t>(b)];
 }
 
 void Backbone::move(int from, int to) {

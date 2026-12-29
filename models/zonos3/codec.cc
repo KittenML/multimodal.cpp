@@ -54,6 +54,8 @@ struct CodecStream {
   int64_t mix_base = 0, columns = 0;
   std::vector<float> buffer;
   int64_t buffer_base = 0, samples_in = 0, next_block = 0;
+  std::array<std::vector<float>, 2> re, im;  // spectra analyzed and not yet rendered
+  int64_t pending = 0;                       // their columns
 };
 
 struct Codec::Impl {
@@ -319,14 +321,33 @@ std::shared_ptr<CodecStream> Codec::open() {
   return s;
 }
 
-void Codec::decode(CodecStream& s, std::span<const std::array<int32_t, kCodebooks>> frames, std::vector<float>& out) {
+void Codec::analyze(CodecStream& s, std::span<const std::array<int32_t, kCodebooks>> frames) {
   std::array<std::vector<float>, 2> re, im;
   for (size_t done = 0; done < frames.size(); done += kChunk) {
     const auto chunk = frames.subspan(done, std::min<size_t>(kChunk, frames.size() - done));
     impl_->network(s, chunk, re, im);
-    impl_->synthesize(s, re, im, static_cast<int64_t>(chunk.size()) * kFramesPerCode);
-    impl_->mix(s, out, false);
+    for (size_t i = 0; i < 2; ++i) {
+      s.re[i].insert(s.re[i].end(), re[i].begin(), re[i].end());
+      s.im[i].insert(s.im[i].end(), im[i].begin(), im[i].end());
+    }
+    s.pending += static_cast<int64_t>(chunk.size()) * kFramesPerCode;
   }
+}
+
+void Codec::render(CodecStream& s, std::vector<float>& out) {
+  if (!s.pending) return;
+  impl_->synthesize(s, s.re, s.im, s.pending);
+  for (size_t i = 0; i < 2; ++i) {
+    s.re[i].clear();
+    s.im[i].clear();
+  }
+  s.pending = 0;
+  impl_->mix(s, out, false);
+}
+
+void Codec::decode(CodecStream& s, std::span<const std::array<int32_t, kCodebooks>> frames, std::vector<float>& out) {
+  analyze(s, frames);
+  render(s, out);
 }
 
 void Codec::flush(CodecStream& s, std::vector<float>& out) {

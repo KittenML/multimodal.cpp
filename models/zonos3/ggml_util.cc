@@ -106,16 +106,30 @@ void Graph::output(ggml_tensor* tensor, std::vector<float>* into) {
 void Graph::keep(ggml_tensor* tensor) { kept_.push_back(tensor); }
 
 void Graph::run() {
-  ggml_cgraph* graph = ggml_new_graph_custom(ctx_, kNodes, false);
-  for (ggml_tensor* t : kept_) ggml_build_forward_expand(graph, t);
-  for (auto& [t, unused] : outputs_) ggml_build_forward_expand(graph, t);
-  if (!ggml_gallocr_alloc_graph(allocator_, graph)) {
+  build();
+  compute();
+}
+
+void Graph::build() {
+  graph_ = ggml_new_graph_custom(ctx_, kNodes, false);
+  for (ggml_tensor* t : kept_) ggml_build_forward_expand(graph_, t);
+  for (auto& [t, unused] : outputs_) ggml_build_forward_expand(graph_, t);
+  if (!ggml_gallocr_alloc_graph(allocator_, graph_)) {
     ggml_gallocr_free(allocator_);  // a failed reserve would be reused: start over
     allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     throw std::bad_alloc();
   }
+}
+
+void Graph::compute(const std::function<void()>& meanwhile) {
   for (auto& [t, data] : inputs_) ggml_backend_tensor_set(t, data, 0, ggml_nbytes(t));
-  if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) fail("the graph did not run");
+  if (!meanwhile) {
+    if (ggml_backend_graph_compute(backend_, graph_) != GGML_STATUS_SUCCESS) fail("the graph did not run");
+  } else {
+    if (ggml_backend_graph_compute_async(backend_, graph_) != GGML_STATUS_SUCCESS) fail("the graph did not run");
+    meanwhile();
+    ggml_backend_synchronize(backend_);
+  }
   for (auto& [t, into] : outputs_) {
     into->resize(static_cast<size_t>(ggml_nelements(t)));
     ggml_backend_tensor_get(t, into->data(), 0, ggml_nbytes(t));

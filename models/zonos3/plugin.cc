@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <numeric>
 #include <random>
@@ -107,6 +108,22 @@ struct Stream {
   int generated() const { return static_cast<int>(rows.size()) - kSilenceRows; }
 };
 
+// The CPU threads a request uses when none are asked for. ggml's threads meet at a barrier after every op, so one
+// slow core holds up all of them: an ARM chip with 10 fast and 10 slow cores took 2.8 times as long with 20 threads as
+// with 10. shortcut: fast cores are told apart by Linux's cpu_capacity; elsewhere it is one thread per physical core.
+int default_threads() {
+  std::vector<long> capacity;
+  for (long value = 0;; capacity.push_back(value)) {
+    std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(capacity.size()) + "/cpu_capacity");
+    if (!(file >> value)) break;
+  }
+  const int cores = mm_nemotron::default_threads();
+  if (capacity.empty()) return cores;
+  const long top = *std::max_element(capacity.begin(), capacity.end());
+  const auto fast = std::count_if(capacity.begin(), capacity.end(), [top](long value) { return value * 5 >= top * 4; });
+  return std::clamp(static_cast<int>(fast), 1, cores);
+}
+
 // One codebook of the publisher's sampler (zonos3.tts.sampler): the pad is never drawn, then temperature, top-k (ties
 // kept), softmax, top-p and min-p. `l` holds kVocab logits, repeated codes already penalised; it is written to.
 int32_t draw(float* l, const Job& job, std::mt19937_64& rng) {
@@ -153,7 +170,10 @@ class Instance final : public vc::ModelInstance {
  public:
   Instance(const vc::LoadContext& ctx, ggml_backend_t backend, const std::filesystem::path& pack,
            const std::filesystem::path& codec, const std::filesystem::path& speaker, int slots, int context)
-      : sink_(ctx.sink), backend_(backend), slots_(slots) {
+      : sink_(ctx.sink),
+        backend_(backend),
+        overlap_(ggml_backend_dev_type(ggml_backend_get_device(backend)) != GGML_BACKEND_DEVICE_TYPE_CPU),
+        slots_(slots) {
     pack_ = std::make_unique<Pack>(pack, "zonos3", backend);
     codec_pack_ = std::make_unique<Pack>(codec, "zonos3-codec", backend);
     if (std::filesystem::is_regular_file(speaker))
@@ -417,8 +437,8 @@ class Instance final : public vc::ModelInstance {
     return std::max(n, 0);
   }
 
-  // Decodes frames [s.decoded, end) and sends their audio. A codebook that has not arrived is left out.
-  void decode(Stream& s, int end, bool last) {
+  // The codec network over frames [s.decoded, end). A codebook that has not arrived is left out.
+  void analyze(Stream& s, int end) {
     std::vector<Codes> frames;
     for (int f = s.decoded; f < end; ++f) {
       Codes codes;
@@ -428,31 +448,38 @@ class Instance final : public vc::ModelInstance {
       }
       frames.push_back(codes);
     }
-    std::vector<float> pcm;
-    if (!frames.empty()) {
-      codec_->decode(*s.codec, frames, pcm);
-      s.decoded = end;
-    }
-    if (last) codec_->flush(*s.codec, pcm);
-    emit(s, pcm, last);
+    if (frames.empty()) return;
+    codec_->analyze(*s.codec, frames);
+    s.decoded = end;
   }
 
+  // Turns what was analyzed into audio (host) and sends it; `last` also flushes the codec's tail.
+  void send(Stream& s, bool last) {
+    std::vector<float> pcm;
+    codec_->render(*s.codec, pcm);
+    if (last) codec_->flush(*s.codec, pcm);
+    if (last || !pcm.empty()) emit(s, pcm, last);
+  }
+
+  // Decodes what the last row made ready. On a GPU the audio is rendered and sent during the next backbone step.
   void advance(Stream& s) {
     if (s.finished) {
-      const int target = complete(s);
-      decode(s, std::max(target, s.decoded), true);
+      analyze(s, std::max(complete(s), s.decoded));
+      send(s, true);
       return;
     }
-    if (!s.job->streaming) return;
     int ready = complete(s);
-    if (s.decoded == kSilenceRows) {  // the first chunk: a frame is decodable once its first codebook arrived
+    // The first streamed chunk: a frame is decodable once its first codebook arrived.
+    if (s.job->streaming && s.decoded == kSilenceRows) {
       int early = static_cast<int>(s.rows.size());
       if (s.eos >= 0) early = std::min(early, s.eos);
       while (early > std::max(ready, s.decoded) && s.rows[static_cast<size_t>(early - 1)][0] >= kCodes) --early;
       ready = early;
     }
-    const int need = std::min(kMaxChunk, 1 + s.decoded - kSilenceRows);
-    if (ready - s.decoded >= need) decode(s, ready, false);
+    const int need = s.job->streaming ? std::min(kMaxChunk, 1 + s.decoded - kSilenceRows) : kMaxChunk;
+    if (ready - s.decoded < need) return;
+    analyze(s, ready);
+    if (!overlap_) send(s, false);
   }
 
   // Output gain (-3 dB headroom) and the soft limiter with its knee at -1 dBFS, then the event.
@@ -608,7 +635,10 @@ class Instance final : public vc::ModelInstance {
         if (streams.empty()) continue;
         rows.clear();
         for (const auto& s : streams) rows.push_back(s->last);
-        backbone_->step(rows, logits);
+        // The host's half of the codec for the chunks analyzed after the last step runs while the device steps.
+        backbone_->step(rows, logits, [&] {
+          for (auto& s : streams) send(*s, false);
+        });
         for (size_t i = 0; i < streams.size(); ++i) sample(*streams[i], logits.data() + i * kCodebooks * kVocab);
         // shortcut: the codec decodes one stream at a time; batch it if it limits the streams a GPU can carry.
         for (auto& s : streams) advance(*s);
@@ -626,6 +656,7 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   ggml_backend_t backend_;
+  const bool overlap_;  // a device that computes while the host renders audio
   const int slots_;
   std::unique_ptr<Pack> pack_, codec_pack_, speaker_pack_;
   std::unique_ptr<Backbone> backbone_;
@@ -687,7 +718,7 @@ class Plugin final : public vc::ModelPlugin {
     if (!wanted) {
       backend = mm_cohere_asr::init_cpu_backend();
       if (backend) {
-        if (!threads) threads = mm_nemotron::default_threads();
+        if (!threads) threads = default_threads();
         auto* device = ggml_backend_get_device(backend);
         auto* set = reinterpret_cast<ggml_backend_set_n_threads_t>(
             ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
