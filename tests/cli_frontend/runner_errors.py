@@ -160,6 +160,7 @@ def test(executable, backend="cpu"):
             "z-image": ("z-image", {}),
             "ltx": ("edge-ltx", {"max_vram_gb": 23.3, "dit_offload": True}),
             "flux3": ("flux-image-3", {}),
+            "wan": ("wan", {}),
             "qwen-q8": ("qwen-image-21", {"offload": "auto"}),
             "qwen-turbo-f32": ("qwen-image-21", {"stream_denoise_blocks": True}),
             "klein-f32": ("flux2-klein", {"stream_text": True}),
@@ -255,7 +256,7 @@ def test(executable, backend="cpu"):
             "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
         ]
-        for model in ("qwen-f32", "ltx", "flux3"):
+        for model in ("qwen-f32", "ltx", "flux3", "wan"):
             assert hints(model) == offload_hints, (model, hints(model))
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
@@ -266,7 +267,7 @@ def test(executable, backend="cpu"):
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
             ]
-        for model in list(offload_runners)[5:]:
+        for model in list(offload_runners)[6:]:
             assert not any("--offload" in line for line in hints(model)), (model, hints(model))
         # --offload goes only to a runner that reads it: some model plugins refuse an option they do not know.
         for model, (backend_name, _) in offload_runners.items():

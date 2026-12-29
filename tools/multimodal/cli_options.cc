@@ -971,7 +971,7 @@ bool newer_than_tested(const Precision& precision, const Device& device) {
 bool reads_offload(const std::string& runner) {
   return runner == "qwen-image-21" || runner == "flux2-klein" || runner == "flux-image-3" ||
          runner == "minimax-h3-image" || runner == "edge-wan" || runner == "edge-ltx" || runner == "z-image" ||
-         runner == "ideogram4";
+         runner == "ideogram4" || runner == "wan";
 }
 
 }  // namespace
@@ -1401,7 +1401,7 @@ bool offload_auto_applies(json config, const Device& device) {
   // No resident layers is its default: every denoising layer streams already.
   if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
   // "auto" budgets from the free memory, which max_vram_gb 0 does already. DiT segments and loading by phase stream.
-  if (runner == "edge-wan" || runner == "edge-ltx")
+  if (runner == "edge-wan" || runner == "edge-ltx" || runner == "wan")
     return options.value("max_vram_gb", 21.0) != 0 && options.value("dit_segment_mb", 0) == 0 &&
            !options.value("stage_weights", false);
   return true;  // z-image and ideogram4
