@@ -110,7 +110,14 @@ collect() { mkdir -p "$2/lib" "$2/include"; find "$1" -name '*.a' -exec cp {} "$
 # patch is made for ggml 4b32604; the other revisions with split kernel files differ a few lines around it (-C1).
 on_demand_kernels() {
   local options=(-C1 "--directory=${2:-}" "$repo/tools/ggml_metal_on_demand.patch")
-  git -C "$1" apply --reverse --check "${options[@]}" 2>/dev/null || git -C "$1" apply "${options[@]}"
+  # not a reverse check: tensor_bfloat (below) changes lines of this patch, and a re-run must still see it as applied
+  grep -q 'tensor API probes took' "$1/${2:+$2/}src/ggml-metal/ggml-metal-device.m" || git -C "$1" apply "${options[@]}"
+}
+# tensor_bfloat REPOSITORY [GGML_DIR]: no Metal tensor API where it cannot take bfloat (the first iOS 26.0, whose tensor
+# matmuls return wrong values). After on_demand_kernels, which writes the probe this changes.
+tensor_bfloat() {
+  grep -q 'bfloat on this OS' "$1/${2:+$2/}src/ggml-metal/ggml-metal-device.m" ||
+    git -C "$1" apply -C1 "--directory=${2:-}" "$repo/tools/ggml_metal_tensor_bfloat.patch"
 }
 # report_failures REPOSITORY [GGML_DIR]: a Metal graph the GPU could not run (out of memory, or an app in the background)
 # fails its own request, and the next one runs.
@@ -367,6 +374,7 @@ image)
       git -C "$S/media-ggml" apply "$repo/tools/$patch.patch"
   done
   on_demand_kernels "$S/media-ggml"
+  tensor_bfloat "$S/media-ggml"
   report_failures "$S/media-ggml"
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
