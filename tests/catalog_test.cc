@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
       const auto& model = find(catalog, id);
       return mm::validate_request(model, params, no_inputs, model.tasks.front());
     };
-    for (const auto* id : {"wan2.2-ti2v-5b", "ltx-2.5", "ltx-2.5-distilled", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
+    for (const auto* id : {"wan2.2-ti2v-5b", "wan2.1-t2v-1.3b", "ltx-2.5", "ltx-2.5-distilled", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
       require(media_error(id, {{"seed", -1}, {"size", "512x320"}}).empty(), std::string(id) + " refused a random seed or a size");
       require(!media_error(id, {{"seed", -2}}).empty(), std::string(id) + " accepted seed -2");
       const bool image = find(catalog, id).kind == "image";
@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
     for (const auto& [id, params] : std::initializer_list<std::pair<const char*, json>>{
              {"wan2.2-ti2v-5b", {{"frames", 10}}}, {"wan2.2-ti2v-5b", {{"width", 500}}}, {"wan2.2-ti2v-5b", {{"size", "512x300"}}},
              {"wan2.2-ti2v-5b", {{"guidance_scale", 0}}}, {"wan2.2-ti2v-5b", {{"flow_shift", 0}}},
+             {"wan2.1-t2v-1.3b", {{"frames", 10}}}, {"wan2.1-t2v-1.3b", {{"width", 500}}},
              {"ltx-2.5", {{"strength", 1.5}}}, {"ltx-2.5-distilled", {{"strength", -0.1}}},
              {"qwen-image-2.1", {{"size", "520x512"}}}, {"qwen-image-2.1", {{"guidance_scale", 0}}}, {"flux", {{"height", 520}}}})
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
@@ -268,6 +269,18 @@ int main(int argc, char** argv) {
           require(mm::param_default(wan.params.at(name), backend) == value &&
                       defaults.at(name == "frames" ? "num_frames" : name) == value,
                   "Wan " + tag + " on " + backend + " should default to a watchable clip: " + name);
+      }
+    const auto& small = find(catalog, "wan2.1-t2v-1.3b");
+    for (const auto& [tag, precision] : small.precisions)
+      for (const auto& backend : precision.backends) {
+        const bool slow = backend == "cpu" || backend == "metal";
+        const auto defaults = mm::runner_config(small, precision, backend, path).at("models").at(0).at("defaults");
+        for (const auto& [name, value] : std::map<std::string, int>{
+                 {"width", 832}, {"height", 480}, {"frames", slow ? 33 : 81},
+                 {"steps", 50}, {"guidance_scale", 5}, {"flow_shift", 3}})
+          require(mm::param_default(small.params.at(name), backend) == value &&
+                      defaults.at(name == "frames" ? "num_frames" : name) == value,
+                  "Wan2.1 " + tag + " on " + backend + " should default to the publisher's clip: " + name);
       }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
