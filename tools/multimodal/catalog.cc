@@ -386,18 +386,19 @@ unsigned cpu_limit(std::string_view limit) {
   if (limit == "quota" || limit == "half-quota" || limit == "cores") return std::min(phone, 128u);
   if (limit == "half-hardware-16") return std::min(phone, 16u);
 #endif
+#ifdef _WIN32
+  // "cores:N" asks for physical cores, and "cores" counts logical CPUs on Windows.
+  if (limit.starts_with("cores:") && !target_cpus) {
+    if (const auto physical = windows_cores())
+      return std::min({physical, cpu_limit("cores"), cpu_limit(limit.substr(6))});
+  }
+#endif
   if (limit == "half-hardware-16") {
     const auto logical = target_cpus ? target_cpus : std::thread::hardware_concurrency();
     return std::clamp(logical / 2, 1u, 16u);
   }
   // "cores:8": one thread for each physical core, at most 8.
-  if (limit.starts_with("cores:")) {
-    unsigned cores = cpu_limit("cores");
-#ifdef _WIN32
-    if (const auto physical = windows_cores(); physical && !target_cpus) cores = std::min(cores, physical);
-#endif
-    return std::min(cores, cpu_limit(limit.substr(6)));
-  }
+  if (limit.starts_with("cores:")) return std::min(cpu_limit("cores"), cpu_limit(limit.substr(6)));
   // "quota:4": one thread for each physical core, within a container's CPU quota, at most 4. Keep the two threads these
   // runners start with when two CPUs can run them (a 2-core machine, or a quota that rounds down to one CPU).
   if (limit.starts_with("quota:"))
