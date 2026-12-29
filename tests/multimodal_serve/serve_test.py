@@ -166,7 +166,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, short_card=False):
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, short_card=False, whisper_weights=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -175,6 +175,17 @@ class Router:
         self.files = self.home / "models" / release["repository"] / release["revision"]
         self.files.mkdir(parents=True)
         write_manifests(self.catalog)
+        if whisper_weights:
+            path = self.catalog / "whisper.json"
+            manifest = json.loads(path.read_text())
+            path.unlink()
+            manifest.update(id="whisper-turbo", aliases=["whisper"])
+            precision = manifest["precisions"]["q8_0"]
+            precision["server_config"].update(pack="$file:" + WEIGHTS["whisper"], revision="pinned", quant="q8_0", dtype="q8_0w+fp32")
+            (self.catalog / "whisper-turbo.json").write_text(json.dumps(manifest))
+            manifest.update(id="other-asr", aliases=[])
+            precision["aliases"] = []
+            (self.catalog / "other-asr.json").write_text(json.dumps(manifest))
         if sized:  # what the page's picture screen reads of every real picture model
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -1770,18 +1781,69 @@ def live_lanes(router, lanes):
         "Sec-WebSocket-Key": "c2VydmUtdGVzdC1rZXkhIQ==", "Sec-WebSocket-Version": "13"})
 
 
-def recording(router, lanes=None):
-    """A transcription upload, with the load setting `lanes` as this text."""
+def recording(router, lanes=None, *, model=b"whisper", weights=()):
+    """A transcription upload with optional load settings."""
     field = lambda name, value: b'--serve-test\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (name, value)
-    form = field(b"model", b"whisper") + (b"" if lanes is None else field(b"lanes", lanes))
-    form += b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\nRIFF\r\n--serve-test--\r\n'
+    form = field(b"model", model) + (b"" if lanes is None else field(b"lanes", lanes))
+    form += b"".join(field(b"weights", name.encode()) for name in weights)
+    form += b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n\r\nRIFF\r\n--serve-test--\r\n'
     return router.request(ASR, form, "multipart/form-data; boundary=serve-test")
 
 
 def loaded_as(router, options, how):
     """The options of the transcription runner; then it is unloaded, so that the next request starts one."""
-    assert runner_options(router, "whisper") == options, (how, runner_options(router, "whisper"))
+    assert runner_options(router, "whisper*") == options, (how, runner_options(router, "whisper*"))
     eventually(lambda: expect_ok(router.request("/v1/models/unload", {"model": "whisper"}))["unloaded"], "still in use")
+
+
+def recording_weights(router):
+    from runpy import run_path
+    whisper_gguf = run_path(str(Path(__file__).parents[1] / "cli_frontend" / "routes.py"))["whisper_gguf"]
+    addons = router.home / "addons"
+    addons.mkdir(exist_ok=True)
+    mine = addons / "mine.gguf"
+    for name in (mine.name, "other.gguf", "wrong.bin", ".hidden.gguf"):
+        (addons / name).write_bytes(whisper_gguf(ftype=7))
+    (addons / "half.gguf").write_bytes(whisper_gguf(ftype=1))
+    (router.files / WEIGHTS["whisper"]).unlink()
+    starts = router.starts("whisper")
+    model = b"whisper-turbo:q8_0"
+    for name in ("", "missing.gguf", "wrong.bin", ".hidden.gguf", "./mine.gguf", "../addons/mine.gguf", r".\mine.gguf", str(mine)):
+        expect_error(recording(router, model=model, weights=[name]), 400)
+    assert "f16" in expect_error(recording(router, model=model, weights=["half.gguf"]), 400)["message"]
+    expect_error(recording(router, model=model, weights=[mine.name, mine.name]), 400)
+    expect_error(recording(router, model=b"other-asr:q8_0", weights=[mine.name]), 400)
+    try:
+        (addons / "link.gguf").symlink_to(mine)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:  # Windows without symlink privileges
+            raise
+    else:
+        expect_error(recording(router, model=model, weights=["link.gguf"]), 400)
+    assert router.starts("whisper") == starts
+
+    def upload(*weights):
+        reply = expect_ok(recording(router, model=model, weights=weights))
+        form = reply["contents"]
+        assert reply["multipart"] and "fake-asr" in form and "RIFF" in form, reply
+        assert 'name="weights"' not in form and ".gguf" not in form, form
+        eventually(lambda: not at_work(router, "whisper-turbo"), "transcription runner still busy")
+        [loaded] = expect_ok(router.request("/v1/models/loaded"))["data"]
+        assert loaded.get("weights") == next(iter(weights), None), loaded
+        return reply["port"]
+
+    first = upload(mine.name)
+    assert upload(mine.name) == first
+    second = upload("other.gguf")
+    router.pull_fixture("whisper")
+    default = upload()
+    assert len({first, second, default}) == 3
+    assert router.starts("whisper") == starts + [first, second, default]
+    configs = [json.loads(p.read_text(encoding="utf-8"))["models"][0] for p in (router.home / "runners").glob("*.json")]
+    packs = {Path(entry["pack"]): entry for entry in configs}
+    assert set(packs) == {mine, addons / "other.gguf", router.files / WEIGHTS["whisper"]}, configs
+    for path in (mine, addons / "other.gguf"):
+        assert not {"revision", "quant", "dtype"} & packs[path].keys(), packs[path]
 
 
 def recording_load_option(router):
@@ -1799,6 +1861,7 @@ def recording_load_option(router):
                     router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}, "params": {"lanes": 9}})):
         assert "out of range (1-8)" in expect_error(refused, 400)["message"], refused
     print("A transcription model is loaded as the request wants it that starts its runner")
+    recording_weights(router)
 
 
 def serve_set(router):
@@ -3423,7 +3486,7 @@ def main():
         "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True}),
         "server_text_encoder": (server_text_encoder, ["--text-encoder", "q4_k"], {"text_encoder": True, "mirror": True}),
         "load_option": (load_option, [], h3),
-        "recording_load_option": (recording_load_option, [], {}),
+        "recording_load_option": (recording_load_option, [], {"whisper_weights": True}),
         "serve_set": (serve_set, ["--set", "lanes=5", "--set", "pack_weights=on"], {}),
         "h3_budget": (lambda router: h3_budget(router, {"offload": "auto"}), [], h3),
         "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),

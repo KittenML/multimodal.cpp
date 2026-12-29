@@ -46,6 +46,13 @@ python models/whisper/ggml/tools/whisper_gguf.py verify turbo-f16.gguf ggml-mode
 multimodal run whisper-turbo:f16 speech.wav --device cpu --set weights=turbo-f16.gguf
 ```
 
+For HTTP, put the file in the server’s `~/.multimodal/addons` directory (`%LOCALAPPDATA%\multimodal\addons` on Windows, or `$MULTIMODAL_HOME/addons` if set). Anyone who can use this server can select it by name.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=whisper-turbo:f16 -F weights=turbo-f16.gguf -F file=@speech.wav
+```
+
 For an OpenAI-format large-v3-turbo fine-tune (`dims` and `model_state_dict`), use the catalog F16 GGUF as a template. The converter keeps its tokenizer and mel filters and replaces every weight from the checkpoint. This requires the original vocabulary and model dimensions.
 
 ```sh
