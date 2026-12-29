@@ -42,7 +42,10 @@ struct FluxImage3Tuning {
   // Denoiser attention as one flash-attention op (F16 K/V, FP32 scores and sums). On an x86 CPU with AVX2: the fused kernels
   // of cpu_gemm.h, in BF16 arithmetic with bfloat16_matmuls and in FP32 without.
   bool fused_attention = false;
-  int streamed_layers = 0;            // ROCm: so many joint blocks take turns in the place of one on the card (0 = off)
+  // Blocks may wait in host memory when a request is short (lent_blocks.h); false for "none" on a Radeon.
+  bool lend_blocks = true;
+  int streamed_layers = 0;            // ROCm: so many joint blocks take turns in the place of one on the card (0 = off);
+                                      // with lend_blocks, two more are lent from the start instead
   bool cpu_repack = false;            // packed Q4_K/Q4_0 denoiser on a CPU: GGML CPU_REPACK GEMM layout (same types, other sum order)
 };
 

@@ -115,6 +115,14 @@ class Graph {
       return;
     }
     if (!inputs_) throw std::runtime_error("FLUX Image graph input allocation failed");
+    if (auto* lent = memory.lent; lent && lent->radeon()) {  // make the room before the graph takes it (lent_blocks.h)
+      const std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> sizer(
+          ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
+      size_t bytes = 0;
+      ggml_gallocr_reserve_n_size(sizer.get(), graph_, nullptr, nullptr, &bytes);
+      lent->hold(lent->free_limit(bytes + memory.scratch.bytes(graph_)), blocks);
+      if (blocks && !lent->reserve_places()) throw std::runtime_error("FLUX Image weights allocation failed");
+    }
     if (blas) {
       ggml_backend_t backends[] = {blas, backend};
       scheduler_.reset(ggml_backend_sched_new(backends, nullptr, 2, 8192, false, true));
@@ -233,7 +241,7 @@ struct FluxImage3Pipeline::Model {
         denoiser(diffusion, device, storage, tuning.cpu_repack,
                  tuning.fused_attention && !is_cpu_backend(device) && !tuning.cpu_repack && !denoiser_blas &&
                      flux_image_3_fused_supported(device),
-                 float16_sums, cpu_kernels, LentBlocks::supported(device),
+                 float16_sums, cpu_kernels, tuning.lend_blocks && LentBlocks::supported(device),
                  denoiser_blas ? 0 : tuning.streamed_layers, text.copy_queue()),
         fused_attention(denoiser.fused()), memory{GpuScratch(device), nullptr}, vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
@@ -243,9 +251,16 @@ struct FluxImage3Pipeline::Model {
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
     // Under WSL the first allocation after a large one was freed can take a second.
     if (fused_attention && std::string_view(ggml_backend_name(device)).starts_with("CUDA")) memory.kept = std::make_unique<PhaseMemory>(device);
-    if (auto blocks = memory.kept ? denoiser.lend_source() : LentBlocks::Source{}; !blocks.tensors.empty()) {
+    const bool radeon = is_rocm(ggml_backend_get_device(device));
+    if (auto blocks = memory.kept || radeon ? denoiser.lend_source() : LentBlocks::Source{}; !blocks.tensors.empty()) {
       lender = std::make_unique<LentBlocks>(device, std::move(blocks));
       memory.lent = lender.get();
+      // "streamed_layers" where blocks are lent, so that a short request can lend more: two blocks more than that wait in
+      // system memory and take turns in two places, which frees no less card memory than they would taking turns in one.
+      if (radeon && tuning.streamed_layers > 1) {
+        lender->hold(lender->free_limit(0), false);  // the blocks have no memory yet: load them within what is free
+        lender->keep_out(size_t(tuning.streamed_layers) + 2);
+      }
     }
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
@@ -373,7 +388,7 @@ struct FluxImage3Pipeline::Model {
     if (bfloat16_matmuls && !float32_compute && !cpu_kernels) flux_image_3_bfloat16_matmuls(operations.get(), next);
     if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
     if (memory.lent && memory.lent->lent()) {  // bring back what a graph of this size did not need
-      memory.kept->release();
+      if (memory.kept) memory.kept->release();
       memory.lent->free_places();
       auto& before = lent_for[total];
       // Another program may have given memory back since: then start again with every block on the card.
@@ -447,7 +462,7 @@ struct FluxImage3Pipeline::Model {
     }
     auto latent = read(next, noise.size());
     if (memory.lent && memory.lent->lent()) {  // what there is room for now, with nothing kept, for the check above
-      memory.kept->release();
+      if (memory.kept) memory.kept->release();
       memory.lent->free_places();
       lent_for[total].room = memory.lent->room();
     }
@@ -496,7 +511,7 @@ struct FluxImage3Pipeline::Model {
         return work();
       } catch (const std::runtime_error& error) {
         if (!memory.lent || std::string_view(error.what()).find("allocation failed") == std::string_view::npos) throw;
-        memory.kept->release();
+        if (memory.kept) memory.kept->release();
         if (!memory.lent->free_places() && !memory.lent->lend()) throw;
       }
     }

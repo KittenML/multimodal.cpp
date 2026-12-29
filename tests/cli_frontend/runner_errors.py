@@ -169,6 +169,7 @@ def test(executable, backend="cpu"):
             path = catalog / (model + ".json")
             content = json.loads(path.read_text())
             backends = ["cpu", "cuda", "metal"] if model == "klein" else ["cpu", "cuda"]
+            backends += ["rocm"] if model in ("klein", "z-image") else []
             content["precisions"]["f32"].update(backends=backends, default_on=backends,
                                                 server_config={"backend": backend_name, "options": options})
             path.write_text(json.dumps(content))
@@ -237,7 +238,7 @@ def test(executable, backend="cpu"):
             found = []
             for mode, code, error in (("memory", 5, "error: decode failed: out of memory"),
                                       ("vram", 4, f"error: {model} could not load: pipeline load failed: out of memory")):
-                build = "metal" if device == "metal" else "cuda"
+                build = {"metal": "metal", "rocm:0": "rocm"}.get(device, "cuda")
                 result = cli(mode, model, "hello", "--device", device, *args, MULTIMODAL_TEST_BACKEND=build)
                 lines = result.stderr.splitlines()
                 assert result.returncode == code and lines[0].startswith(error), result
@@ -253,12 +254,22 @@ def test(executable, backend="cpu"):
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
         # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and Z-Image
-        # on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
+        # on NVIDIA (Metal never names --offload auto).
         for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0")):
             assert hints(model, device=device) == [
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
             ]
+        # On a Radeon they do on an RX 7000 or 9000 only: rocminfo stands in, where no driver would answer in its place.
+        if sys.platform == "linux" and not (Path("/dev/kfd").exists() or Path("/dev/dxg").exists()):
+            for gfx, own in (("gfx1100", True), ("gfx1201", True), ("gfx1030", False), ("gfx1103", False)):
+                rocminfo = root / "rocminfo"
+                rocminfo.write_text(f"#!/bin/sh\necho '  Name:                    {gfx}'\n")
+                rocminfo.chmod(0o700)
+                for model in ("klein", "z-image"):
+                    found = hints(model, device="rocm:0")
+                    assert all(("--offload auto" in line) is not own for line in found), (gfx, model, found)
+            (root / "rocminfo").unlink()
         for model in list(offload_runners)[5:]:
             assert not any("--offload" in line for line in hints(model)), (model, hints(model))
         # --offload goes only to a runner that reads it: some model plugins refuse an option they do not know.

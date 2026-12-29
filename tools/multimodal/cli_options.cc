@@ -1385,6 +1385,20 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
   return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
 }
 
+namespace {
+
+// Whether FLUX.2, FLUX.3 and Z-Image keep what does not fit on this GPU in system memory without --offload
+// (lent_blocks.h): on NVIDIA, and on a Radeon RX 7000 or 9000 with up to 24 GB, as is_recent_radeon() in radeon.h.
+bool streams_by_itself(const Device& device) {
+  if (device.backend != "rocm") return device.backend == "cuda";
+  const auto gfx = device_architecture(device).gfx;
+  const auto memory = gpu_memory(device);
+  return (gfx.starts_with("gfx110") || gfx.starts_with("gfx120")) && gfx != "gfx1103" &&  // gfx1103 is in a processor
+         (!memory || memory->total <= 25);
+}
+
+}  // namespace
+
 bool offload_auto_applies(json config, const Device& device) {
   if (device.backend == "cpu" || device.backend == "metal") return false;  // no separate device memory to free
   auto& entry = config.at("models").at(0);
@@ -1395,8 +1409,7 @@ bool offload_auto_applies(json config, const Device& device) {
   if (!reads_offload(runner)) return false;
   // Each runner's other settings can already do what "auto" would.
   if (runner == "qwen-image-21") return !options.value("stream_denoise_blocks", false);
-  if ((runner == "flux2-klein" || runner == "z-image") && device.backend == "cuda")
-    return false;  // they stream by themselves
+  if ((runner == "flux2-klein" || runner == "z-image") && streams_by_itself(device)) return false;
   if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
   // No resident layers is its default: every denoising layer streams already.
   if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
@@ -1408,12 +1421,15 @@ bool offload_auto_applies(json config, const Device& device) {
 }
 
 bool streams_on_a_full_card(const Model& model, const Precision& precision, const Device& device) {
-  if (device.backend != "cuda") return false;
+  if (!streams_by_itself(device)) return false;
   const auto config = runner_config(model, precision, device.backend, ".");
   const auto& entry = config.at("models").at(0);
   const auto& runner = entry.at("backend");
-  // FLUX.2 and Z-Image stream their weights when short of memory, and Drama puts experts on the CPU: they start slower.
-  if (runner != "flux2-klein" && runner != "z-image" && entry.value("name", std::string()) != "drama") return false;
+  // FLUX.2, Z-Image and, on a Radeon, FLUX.3 stream their weights when short of memory, and Drama on NVIDIA puts experts
+  // on the CPU: they start slower.
+  if (runner != "flux2-klein" && runner != "z-image" && !(runner == "flux-image-3" && device.backend == "rocm") &&
+      !(entry.value("name", std::string()) == "drama" && device.backend == "cuda"))
+    return false;
   const auto memory = gpu_memory(device);
   return memory && memory->free < memory_gb(precision, device.backend) + runner_context_gib;
 }

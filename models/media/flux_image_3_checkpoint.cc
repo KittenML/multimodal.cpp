@@ -349,10 +349,15 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
       if (!storage_->waiting_buffer) throw std::runtime_error("no page-locked host memory for the FLUX.3 layers that take turns");
     }
   }
+  // Blocks of which some wait in system memory from the start (LentBlocks::keep_out) are not loaded here: the lender
+  // loads each once, instead of all of them into one buffer and then again apart.
+  const bool deferred = lendable && streamed_layers > 1 && is_rocm(device);
   if (lendable) {
     storage_->path = path;
     storage_->backend = backend;
     storage_->file = std::move(source);
+  }
+  if (lendable && !deferred) {
     auto* type = ggml_backend_get_default_buffer_type(backend);
     size_t bytes = 0;
     for (const auto& own : storage_->blocks) bytes += ggml_backend_alloc_ctx_tensors_from_buft_size(own.context.get(), type);
@@ -366,6 +371,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
           throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   }
   for (const auto& own : storage_->blocks) {
+    if (deferred) break;
     locations.insert(locations.end(), own.locations.begin(), own.locations.end());
     bfloat16_bytes.insert(bfloat16_bytes.end(), own.bfloat16_bytes.begin(), own.bfloat16_bytes.end());
   }

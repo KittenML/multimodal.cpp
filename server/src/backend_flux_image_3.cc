@@ -4,6 +4,7 @@
 #include "image_scale.h"
 #include "latent_preview.h"
 #include "png_encode.h"
+#include "radeon.h"
 #include "util.h"
 
 #include <ggml-backend.h>
@@ -184,9 +185,30 @@ int activation_planes(const json& options) {
   return planes;
 }
 
-// Automatic offload streams text layers while the denoiser stays resident. On AMD cards with up to 24 GB, six of the
-// denoiser's joint blocks then also take turns in the place of one.
-json flux_options(json options) {
+// Whether a recent Radeon's free memory cannot hold the denoiser and decoder, with 512 MiB for any request at all. The
+// text encoder does not count: it is copied in layer by layer or runs on the CPU.
+// shortcut: asked once, at load. A program that takes card memory later leaves a run without the option slow (FLUX.3 at
+// 1024, 5 GB taken: 23 to 36 s a picture, main 26 to 89 s; 8 s with "auto"); ask per request if users meet it.
+bool radeon_short_of_memory(const json& assets, const std::string& device) {
+  ggml_backend_load_all();
+  auto* found = ggml_backend_dev_by_name(device.c_str());
+  if (!found || !media::is_recent_radeon(found)) return false;
+  size_t free = 0, total = 0, needed = size_t(512) << 20;
+  ggml_backend_dev_memory(found, &free, &total);
+  for (const char* part : {"diffusion", "vae"}) {
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(assets.at(part).get<std::string>(), error);
+    if (!error) needed += bytes;  // a directory of safetensors is left to the load to report
+  }
+  return needed > free;
+}
+
+// Automatic offload streams text layers while the denoiser stays resident. On AMD cards with up to 24 GB, part of the
+// denoiser then also waits in system memory: the card gives back the room of six joint blocks ("streamed_layers": 6).
+// Without the option, a Radeon that is short of memory from the start does the same.
+json flux_options(json options, const json& assets) {
+  if (!options.contains("offload") && radeon_short_of_memory(assets, options.value("device", "CUDA0")))
+    options["offload"] = "auto";
   if (const auto offload = parse_offload(options); offload.streams())
     options["stream_text"] = true, options.emplace("streamed_layers", 6);
   else if (offload.mode == Offload::Mode::none)
@@ -219,13 +241,17 @@ media::FluxImage3Tuning flux_tuning(const json& options, ggml_backend* image_bac
   tuning.fused_attention = options.value("fused_attention", false);
   tuning.cpu_repack = options.value("cpu_repack", false);
   tuning.streamed_layers = options.value("streamed_layers", 0);
+  // "none" stops lending on a Radeon. An NVIDIA card lends with it too: q4_k at 1024x1024 needs that on 12 GB.
+  tuning.lend_blocks = parse_offload(options).mode != Offload::Mode::none ||
+                       std::string_view(ggml_backend_name(image_backend)).starts_with("CUDA");
   return tuning;
 }
 
 class FluxImageBackend final : public Backend {
  public:
   FluxImageBackend(const std::string& name, const json& config)
-      : name_(name), identity_(config.at("identity")), options_(flux_options(config.value("options", json::object()))),
+      : name_(name), identity_(config.at("identity")),
+        options_(flux_options(config.value("options", json::object()), config.at("assets"))),
         device_(options_.value("device", "CUDA0")), image_backend_(open_device(device_, options_.value("threads", 6))),
         text_backend_(open_device(options_.value("text_device", std::string("CPU")), options_.value("text_threads", 6))),
         denoiser_blas_(open_denoiser_blas(options_.value("cpu_blas", false), options_.value("threads", 6),

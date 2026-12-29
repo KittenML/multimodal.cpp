@@ -1,6 +1,7 @@
 // Blocks that wait in system memory (lent_blocks.h) must give the same bytes as blocks that stay on the card: a chain of
 // matmul blocks, computed with none, some and all of them lent, twice in a row, and again after they were brought back.
-// A shortage or a failed load while the blocks are divided must leave them usable by the next call. Exit code 77 without an NVIDIA GPU or a ggml that computes a graph in parts.
+// A shortage or a failed load while the blocks are divided must leave them usable by the next call. Exit code 77 without an NVIDIA GPU or a recent Radeon (radeon.h), or a ggml that computes a graph in
+// parts.
 #include "lent_blocks.h"
 
 #include <ggml-alloc.h>
@@ -121,10 +122,11 @@ struct Model {
 
 int main() {
   ggml_backend_load_all();
-  std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(ggml_backend_init_by_name("CUDA0", nullptr),
-                                                                     &ggml_backend_free);
+  auto* card = ggml_backend_init_by_name("CUDA0", nullptr);
+  if (!card) card = ggml_backend_init_by_name("ROCm0", nullptr);
+  std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(card, &ggml_backend_free);
   if (!backend || !vc::media::LentBlocks::supported(backend.get())) {
-    std::puts("no NVIDIA GPU with graph parts; skipped");
+    std::puts("no NVIDIA or recent Radeon GPU with graph parts; skipped");
     return 77;
   }
   Model model;
@@ -174,6 +176,17 @@ int main() {
     check("held to " + std::to_string(blocks) + " blocks");
   }
 
+  // keep_out(): at least that many stay out, through restore() and hold().
+  lent.free_places();
+  lent.restore(0);
+  lent.keep_out(5);
+  check("5 kept out");
+  lent.free_places();
+  lent.restore(0);
+  lent.hold((kBlocks + 1) * one, true);
+  if (lent.lent() != 5) std::printf("5 kept out, then %zu lent\n", lent.lent()), ++failures;
+  check("still 5 kept out");
+
   // Blocks without memory yet are not counted as the card's (room()): they are part of what is free.
   {
     Model empty;
@@ -187,11 +200,11 @@ int main() {
     const bool right = room < free + one * kBlocks / 2;  // another program's memory may move `free` a little
     std::printf("no block loaded: room %zu, free %zu: %s\n", room, free, right ? "right" : "COUNTED TWICE");
     failures += !right;
-    blocks.lend();  // loads them, three waiting outside
+    blocks.keep_out(4);
     const auto got = run(backend.get(), empty.weights, input, &blocks);
     const bool same = got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float));
-    std::printf("loaded with some lent, %zu: %s\n", blocks.lent(), same ? "same bytes" : "DIFFERENT");
-    failures += !same || !blocks.lent();
+    std::printf("loaded with 4 kept out, %zu lent: %s\n", blocks.lent(), same ? "same bytes" : "DIFFERENT");
+    failures += !same || blocks.lent() != 4;
   }
 
   // A shortage or a load failure while the blocks are divided: the call fails, the next ones work.
