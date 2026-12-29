@@ -2,7 +2,7 @@
 """Convert the publisher's Wan2.1 T2V weights (Wan-AI/Wan2.1-T2V-1.3B) into GGUF files.
 
     python3 tools/convert_wan_gguf.py MODEL_DIR OUT_DIR [--dtype bf16|f32|f16]
-        [--only transformer|vae|tokenizer|text_encoder] [--text-encoder DIFFUSERS_DIR/text_encoder]
+        [--only transformer|vae|tokenizer]
 
 Writes the transformer, the VAE and the umT5 tokenizer. --dtype sets the matrices and convolution kernels (default
 bf16; the publisher stores the transformer in FP32 and the VAE in FP32, and runs the transformer in BF16). Vectors and
@@ -12,10 +12,7 @@ Quantize the transformer further with vc-gguf-quantize, from the BF16 file:
     vc-gguf-quantize OUT_DIR/wan2.1-t2v-1.3b-bf16.gguf OUT_DIR/wan2.1-t2v-1.3b-q8_0.gguf q8_0 \\
         --keep modulation --keep text_embedding --keep time_embedding --keep time_projection --keep head
 
-The F16 and quantized text encoders are the umT5-XXL GGUF files that Wan2.2 TI2V-5B uses (llama.cpp's tensor names).
---text-encoder writes the same names at --dtype, from the FP32 encoder in the publisher's Diffusers repository: the FP32
-and BF16 files of Wan2.2 keep transformers' names, which are longer than GGML reads (64). Needs numpy, and torch for
-the VAE.
+The text encoder files are the umT5-XXL GGUF files that Wan2.2 TI2V-5B uses. Needs numpy, and torch for the VAE.
 """
 import argparse
 import json
@@ -117,37 +114,6 @@ def vae(model, out, dtype):
     write(out / f"wan2.1-vae-{dtype.lower()}.gguf", [("general.architecture", STRING, "wan-vae")], tensors)
 
 
-UMT5_NAMES = {
-    "layer.0.layer_norm": "attn_norm", "layer.0.SelfAttention.q": "attn_q", "layer.0.SelfAttention.k": "attn_k",
-    "layer.0.SelfAttention.v": "attn_v", "layer.0.SelfAttention.o": "attn_o",
-    "layer.0.SelfAttention.relative_attention_bias": "attn_rel_b", "layer.1.layer_norm": "ffn_norm",
-    "layer.1.DenseReluDense.wi_0": "ffn_gate", "layer.1.DenseReluDense.wi_1": "ffn_up",
-    "layer.1.DenseReluDense.wo": "ffn_down",
-}
-
-
-def umt5_name(name):
-    """transformers' name -> llama.cpp's."""
-    if name in ("shared.weight", "encoder.embed_tokens.weight"):
-        return "token_embd.weight"
-    if name == "encoder.final_layer_norm.weight":
-        return "enc.output_norm.weight"
-    block, rest = name.removeprefix("encoder.block.").split(".", 1)
-    return f"enc.blk.{int(block)}.{UMT5_NAMES[rest.removesuffix('.weight')]}.weight"
-
-
-def text_encoder(source, out, dtype):
-    source = source / "model.safetensors.index.json"
-    tensors = {}
-    for name, stored, shape, path, start, count in sorted(safetensors_tensors(source)):
-        new = umt5_name(name)
-        target = "F32" if "norm" in new or "rel_b" in new else dtype  # as llama.cpp's files keep them
-        tensors[new] = (new, target, extents_of(shape),
-                        lambda p=path, s=start, c=count, a=stored, b=target: converted(read(p, s, c), a, b))
-    write(out / f"umt5-xxl-encoder-{dtype.lower()}.gguf", [("general.architecture", STRING, "t5encoder")],
-          list(tensors.values()))
-
-
 def varint(data, at):
     value = shift = 0
     while True:
@@ -196,20 +162,16 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--dtype", choices=("bf16", "f32", "f16"), default="bf16")
-    parser.add_argument("--only", choices=("transformer", "vae", "tokenizer", "text_encoder"), action="append")
-    parser.add_argument("--text-encoder", type=Path, help="the text_encoder folder of the Diffusers repository")
+    parser.add_argument("--only", choices=("transformer", "vae", "tokenizer"), action="append")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     width = json.loads((args.model / "config.json").read_text())["dim"]
     size = {1536: "1.3b", 5120: "14b"}[width]
-    parts = args.only or ["transformer", "vae", "tokenizer"] + ["text_encoder"] * bool(args.text_encoder)
+    parts = args.only or ["transformer", "vae", "tokenizer"]
     if "transformer" in parts:
         transformer(args.model, args.out, args.dtype.upper(), size)
     if "vae" in parts:
         vae(args.model, args.out, args.dtype.upper())
     if "tokenizer" in parts:
         tokenizer(args.model, args.out)
-    if "text_encoder" in parts:
-        if not args.text_encoder:
-            parser.error("--only text_encoder needs --text-encoder")
-        text_encoder(args.text_encoder, args.out, args.dtype.upper())
+

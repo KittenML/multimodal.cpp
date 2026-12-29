@@ -104,23 +104,33 @@ struct Umt5::Impl {
   GpuScratch* scratch = nullptr;
   std::vector<Layer> layers;
   ggml_tensor* final_norm = nullptr;
+  std::string embedding;
 
   Impl(const std::filesystem::path& file, const std::filesystem::path& tokenizer, ggml_backend* device)
       : backend(device), weights(file, device), vocabulary(tokenizer) {
+    // Two namings of the same tensors: llama.cpp's and transformers' (the FP32 and BF16 files).
+    const bool llama = weights.contains("token_embd.weight");
+    const std::string hf = "text_encoders.t5xxl.transformer.";
+    embedding = llama ? "token_embd.weight" : hf + "shared.weight";
     for (int i = 0;; ++i) {
       const std::string block = "enc.blk." + std::to_string(i) + ".";
-      if (!weights.contains(block + "attn_q.weight")) break;
-      const auto at = [&](const char* name) { return weights.at(block + name + ".weight"); };
-      layers.push_back({at("attn_norm"), at("attn_q"), at("attn_k"), at("attn_v"), at("attn_rel_b"), at("attn_o"),
-                        at("ffn_norm"), at("ffn_gate"), at("ffn_up"), at("ffn_down")});
+      const std::string layer = hf + "encoder.block." + std::to_string(i) + ".layer.";
+      const auto name = [&](const char* a, const char* b) { return (llama ? block + a : layer + b) + ".weight"; };
+      if (!weights.contains(name("attn_q", "0.SelfAttention.q"))) break;
+      const auto at = [&](const char* a, const char* b) { return weights.at(name(a, b)); };
+      layers.push_back({at("attn_norm", "0.layer_norm"), at("attn_q", "0.SelfAttention.q"),
+                        at("attn_k", "0.SelfAttention.k"), at("attn_v", "0.SelfAttention.v"),
+                        at("attn_rel_b", "0.SelfAttention.relative_attention_bias"), at("attn_o", "0.SelfAttention.o"),
+                        at("ffn_norm", "1.layer_norm"), at("ffn_gate", "1.DenseReluDense.wi_0"),
+                        at("ffn_up", "1.DenseReluDense.wi_1"), at("ffn_down", "1.DenseReluDense.wo")});
     }
     if (layers.empty()) throw std::runtime_error("no umT5 layers in " + file.string());
-    final_norm = weights.at("enc.output_norm.weight");
+    final_norm = weights.at(llama ? "enc.output_norm.weight" : hf + "encoder.final_layer_norm.weight");
   }
 
   // Rows of the embedding, read on the host: the table stays in the file, not on the device.
   std::vector<float> embed(const std::vector<int>& ids) const {
-    const auto& table = weights.source("token_embd.weight");
+    const auto& table = weights.source(embedding);
     const auto row = ggml_row_size(table.type, kWidth);
     std::vector<float> result(ids.size() * kWidth);
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -166,8 +176,10 @@ std::vector<float> Umt5::encode(const std::vector<int>& ids, GpuScratch& scratch
   auto* c = g.context.get();
   auto* x = wan::input(c, GGML_TYPE_F32, kWidth, n);
   auto* buckets = wan::input(c, GGML_TYPE_I32, n * n);
+  // The BF16 file holds vectors in BF16 too, which GGML cannot combine with FP32 rows.
+  const auto wide = [&](ggml_tensor* t) { return t->type == GGML_TYPE_F32 ? t : ggml_cast(c, t, GGML_TYPE_F32); };
   const auto norm = [&](ggml_tensor* value, ggml_tensor* weight) {
-    return ggml_mul(c, ggml_rms_norm(c, value, kEpsilon), weight);
+    return ggml_mul(c, ggml_rms_norm(c, value, kEpsilon), wide(weight));
   };
   auto* h = x;
   for (const auto& layer : impl_->layers) {
@@ -178,7 +190,7 @@ std::vector<float> Umt5::encode(const std::vector<int>& ids, GpuScratch& scratch
     };
     // [keys, queries, heads]; T5 does not divide the scores by the square root of the head width.
     auto* scores = ggml_mul_mat(c, heads(layer.k), heads(layer.q));
-    auto* bias = ggml_reshape_3d(c, ggml_get_rows(c, layer.bias, buckets), kHeads, n, n);
+    auto* bias = ggml_reshape_3d(c, wide(ggml_get_rows(c, layer.bias, buckets)), kHeads, n, n);
     scores = ggml_add(c, scores, ggml_cont(c, ggml_permute(c, bias, 2, 0, 1, 3)));
     auto* values = ggml_cont(c, ggml_permute(c, heads(layer.v), 1, 0, 2, 3));
     auto* out = ggml_mul_mat(c, values, ggml_soft_max(c, scores));

@@ -77,6 +77,29 @@ int narrowing(const std::string& path) {
   return std::puts("FAIL: an inexact F32 value was narrowed"), 1;
 }
 
+// GGML cannot write a tensor name of 64 bytes or more, so this GGUF is written by hand.
+int long_names(const std::string& path) {
+  const std::string name = "text_encoders.t5xxl.transformer.encoder.block.23.layer.1.DenseReluDense.wi_1.weight";
+  std::string file = "GGUF";
+  const auto put = [&file](uint64_t value, int bytes) { file.append(reinterpret_cast<const char*>(&value), size_t(bytes)); };
+  put(3, 4), put(1, 8), put(0, 8);  // version, tensors, metadata
+  put(name.size(), 8);
+  file += name;
+  put(2, 4), put(4, 8), put(2, 8), put(GGML_TYPE_F32, 4), put(0, 8);
+  file.resize((file.size() + 31) / 32 * 32);
+  const float values[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  file.append(reinterpret_cast<const char*>(values), sizeof(values));
+  std::ofstream(path, std::ios::binary).write(file.data(), std::streamsize(file.size()));
+  const auto records = vc::media::read_gguf_records(path);
+  const auto found = records.find(name);
+  if (found == records.end() || found->second.type != GGML_TYPE_F32 || found->second.dimensions != 2 ||
+      found->second.shape[0] != 4 || found->second.shape[1] != 2 || found->second.bytes != sizeof(values) ||
+      found->second.offset != file.size() - sizeof(values))
+    return std::puts("FAIL: a long tensor name was not read"), 1;
+  vc::media::MiniMaxH3Weights weights(path);
+  return std::memcmp(weights.at(name).data, values, sizeof(values)) ? (std::puts("FAIL: long-named data"), 1) : 0;
+}
+
 // The FP16 values of 256 packed numbers, unpacked as the kernels do it.
 std::vector<ggml_fp16_t> unpacked(const uint8_t* packed) {
   std::vector<ggml_fp16_t> result;
@@ -212,6 +235,8 @@ int main(int argc, char** argv) {
       perms(mapped.at("block.0.mapped").data) != "r--p")
     return std::puts("FAIL: the file's mapping is not what was asked for"), 1;
 #endif
-  if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf")) return 1;
+  if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf") ||
+      long_names(std::string(argv[1]) + ".long.gguf"))
+    return 1;
   return std::puts("PASS"), 0;
 }
