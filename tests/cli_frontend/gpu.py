@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 if os.name != "nt":
     import pty
     import select
@@ -117,6 +118,20 @@ def cpu_for_missing_precisions(root, catalog, env, check, gpu, binary):
     check(["pull", "vieneu:int8"], 3, started, note=f"vieneu-v3-turbo:int8 {missing}")
     assert listed("vieneu-v3-turbo") == {"bf16": (True, None), "int8": (True, "cpu")}
     assert listed("parakeet")["bf16"] == (True, "cpu") and listed("parakeet")["q8_0"] == (True, None)
+
+    # Too little free memory for a precision that the catalog keeps off such a GPU: the CPU takes it, unless it is named.
+    if gpu == "CUDA":  # the stand-in's first card has about 15 GB free
+        def short(precisions):
+            if "q8_0" in precisions:
+                precisions["q8_0"]["cpu_if_gpu_memory_short"] = [f"linux-{platform.machine().replace('aarch64', 'arm64')}"]
+                precisions["q8_0"]["memory_by_backend"] = {
+                    backend: {"memory_gb": gb, "memory_gb_source": "measured"} for backend, gb in (("cpu", 1), ("cuda", 20))}
+        catalog_with("short", short)
+        check(["pull", "parakeet"], 3, started,
+              note="parakeet:q8_0 runs on the CPU: this GPU does not have enough free memory for it")
+        named = subprocess.run([binary, "pull", "parakeet", "--device", "cuda"], env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=10)
+        assert named.returncode == 3 and "runs on the CPU" not in named.stderr, named
 
     # More memory than this computer has: refused, as with --device, and not offered by the server.
     def huge(precisions):

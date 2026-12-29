@@ -55,7 +55,9 @@ def check_gpu_packages(manifests, packaging, sources):
                         raise ValueError(f"{model}:{tag}: {package} has only the CPU runner {runner!r}")
                     continue  # The CLI refuses a model without any runner.
                 config = precision["server_config"]
-                plugin = {**config, **config.get("$backend", {}).get(backend, {})}.get("plugin") or config["name"]
+                patches = config.get("$backend", {})  # "<backend>-<platform>" stands in for the backend's there
+                patch = patches.get(f"{backend}-{systems[system]}", patches.get(backend, {}))
+                plugin = {**config, **patch}.get("plugin") or config["name"]
                 built = next(step.partition("=")[2] for step in recipe["configure"] if step.startswith("-DMM_MODELS="))
                 files = [file for name in built.split(";") if name != "stub" for file in (sources / name).rglob("*.cc")]
                 if files and not any(f'"{plugin}"' in file.read_text(encoding="utf-8") for file in files):
@@ -171,6 +173,16 @@ def check_manifests(manifests, checksums, runners_path):
                 if backend not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
                 check_memory_peak(model, tag, backend, peak)
+            cuda_platforms = set(precision.get("backend_platforms", {}).get("cuda") or PLATFORMS)
+            if "cuda" not in precision["backends"]:
+                cuda_platforms = set()
+            for cuda_platform, peak in precision.get("cuda_memory_by_platform", {}).items():
+                if cuda_platform not in cuda_platforms:
+                    raise ValueError(f"{model}:{tag}: CUDA memory peak for unavailable platform")
+                check_memory_peak(model, tag, cuda_platform, peak)
+            short = set(precision.get("cpu_if_gpu_memory_short", []))
+            if short and not (short <= cuda_platforms and "cpu" in precision["backends"]):
+                raise ValueError(f"{model}:{tag}: cpu_if_gpu_memory_short needs CUDA and the CPU on those platforms")
             cpu_peaks = precision.get("cpu_memory_by_platform", {})
             if (not isinstance(cpu_peaks, dict) or cpu_peaks and (
                     "cpu" not in precision["backends"] or not set(cpu_peaks) <= set(cpu_platforms or PLATFORMS))):
