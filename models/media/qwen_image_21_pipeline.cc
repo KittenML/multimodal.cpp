@@ -11,6 +11,9 @@
 #include "qwen_image_21_noise.h"
 #include "ggml_weight_stream.h"
 #include "qwen_image_21_preprocess.h"
+#include "qwen_image_21_text_copy.h"
+#include "parallel_load.h"
+#include "registered_memory.h"
 #include "qwen_image_21_vae.h"
 #include "qwen_image_tokenizer.h"
 #include "vc/ggml_finish.h"
@@ -29,7 +32,6 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
-#include <future>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -361,8 +363,12 @@ class TextEncoder {
     }
     if (text_device_ && !text_weights.empty()) {
       if (text_weights != "bf16" && text_weights != "q8_0") throw std::invalid_argument("Qwen Image text_weights must be bf16 or q8_0");
-      // Page-locking takes seconds, so it runs beside the rest of the load.
-      locking_ = std::async(std::launch::async, [this, q8 = text_weights == "q8_0"] { lock_layers(q8); });
+      q8_ = text_weights == "q8_0";
+#if defined(__linux__)
+      setenv("GGML_CUDA_REGISTER_HOST", "1", 0);  // for lock_file(): ggml registers host memory only with this set
+#endif
+      for (const auto& layer : sources_)
+        for (const auto* source : layer) copy_bytes_ += device_bytes(*source, q8_);
     }
     if (!stream_weights_) {
       buffer_ = allocate(constants_.get(), backend_);
@@ -371,16 +377,26 @@ class TextEncoder {
     }
   }
 
-  // Waits for lock_layers(). Before the first prompt.
-  void finish_loading() {
-    if (locking_.valid()) locking_.get();
+  // Makes the page-locked copy of the streamed layers on a thread of its own, once. Call it after a picture: neither the
+  // server's start nor the first picture then waits for it. Until it is ready, prompts stream the layers from the file.
+  void make_copy() {
+    if (!copy_bytes_ || copier_.joinable()) return;
+    copier_ = std::thread([this] {
+      try {
+        build_copy();
+      } catch (const std::exception& error) {
+        copy_buffers_.clear();  // nothing reads a copy that was never complete
+        registered_.clear();
+        std::fprintf(stderr, "qwen-image: text encoder stays in the file: %s\n", error.what());
+      }
+    });
   }
 
   // The ring copies from the file's mapping when that is faster than reading the file. Pages that are not mapped yet then
   // fault one by one, which took the second request 0.9 s longer. Call this once the model is loaded to map them in the
   // background; until they are, the ring reads the file.
   void map_pages() {
-    if (!ring_ || locked_) return;
+    if (!ring_) return;
     populate_ = std::thread([this] {
       const auto map = [this](size_t first) {
         for (size_t layer = first; layer < sources_.size(); layer += 4)
@@ -398,12 +414,13 @@ class TextEncoder {
   // many as fit beside `reserve` bytes of free memory. When `most` allows every layer, it keeps none under half of them:
   // the time saved is small beside the memory it takes. The first three layers always stream: an edit adds its reference
   // features after them.
-  void keep_resident(size_t reserve, size_t most) {
+  void keep_resident(size_t reserve, size_t most) const {
     if (!ring_ || !most) return;
     const auto lock = turn_.own();
     if (shared_ || !resident_.empty()) return;
+    const bool copied = copied_, q8 = q8_ && copied;
     size_t layer_bytes = 0, free = 0, total = 0;
-    for (const auto* source : sources_.front()) layer_bytes += source->bytes;
+    for (const auto* source : sources_.front()) layer_bytes += device_bytes(*source, q8);
     ggml_backend_dev_memory(ggml_backend_get_device(text_device_), &free, &total);
     const size_t count = free > reserve ? std::min({(free - reserve) / layer_bytes, layers_.size() - 3, most}) : 0;
     if (!count || (most >= layers_.size() && count < layers_.size() / 2)) return;
@@ -413,7 +430,7 @@ class TextEncoder {
     for (size_t layer = 0; layer < count; ++layer)
       for (size_t i = 0; i < kTextWeights.size(); ++i) {
         const auto* like = layers_[first + layer].*kTextWeights[i];
-        layers[layer].*kTextWeights[i] = ggml_new_tensor(context.get(), sources_[first + layer][i]->type, ggml_n_dims(like), like->ne);
+        layers[layer].*kTextWeights[i] = ggml_new_tensor(context.get(), device_type(*sources_[first + layer][i], q8), ggml_n_dims(like), like->ne);
       }
     Buffer buffer(ggml_backend_alloc_ctx_tensors(context.get(), text_device_), &ggml_backend_buffer_free);
     if (!buffer) return;  // the device has less than it reports: every layer streams
@@ -426,11 +443,22 @@ class TextEncoder {
         groups[layer].push_back({layers[layer].*kTextWeights[i], sources.back()->data});
       }
     const auto nothing = [](size_t) {};  // through the ring, which also reads ahead from a file not yet in memory
-    copy_weights(groups, sources, nothing, nothing);
+    copy_weights(groups, sources, nothing, nothing, copied);
     ggml_backend_synchronize(ring_->queue());
+    resident_q8_ = q8;
     resident_context_ = std::move(context);
     resident_buffer_ = std::move(buffer);
     resident_ = std::move(layers);
+  }
+
+  // Uploads the resident layers again, in the form of the copy. Under turn_.
+  void rekeep() const {
+    const size_t most = resident_.size();
+    ggml_backend_synchronize(text_device_);
+    resident_.clear();
+    resident_buffer_.reset();
+    resident_context_.reset();
+    keep_resident(0, most);  // their memory was just freed, and the new form is smaller
   }
 
   // Frees the resident layers for a phase that finds too little memory; later prompts stream every layer. False when there
@@ -455,7 +483,9 @@ class TextEncoder {
 
   ~TextEncoder() {
     stop_ = true;
+    if (copier_.joinable()) copier_.join();  // within one layer
     if (populate_.joinable()) populate_.join();
+    unlock_file();  // before weights_ unmaps
   }
 
   VisionEmbedding encode_vision(QwenImage21Extent extent, std::span<const uint8_t> rgba) const {
@@ -698,34 +728,133 @@ class TextEncoder {
     ggml_tensor* mask;
   };
 
-  // Keeps the streamed layers in one page-locked copy that the device reads straight. The copy from the file through the
-  // ring runs at the speed of one memcpy (16 GB/s), this at the speed of the bus, and with q8_0 half the bytes cross it.
-  void lock_layers(bool q8) {
-    size_t bytes = 0;
+  // The type and size the device holds of a streamed weight. q8: as the page-locked copy of a Q8_0 or Q4_K preset.
+  static ggml_type device_type(const MiniMaxH3Weight& source, bool q8) {
+    return q8 && source.type == GGML_TYPE_BF16 && source.dimensions == 2 && source.shape[0] % 32 == 0 ? GGML_TYPE_Q8_0 : source.type;
+  }
+  static size_t device_bytes(const MiniMaxH3Weight& source, bool q8) {
+    const auto type = device_type(source, q8);
+    return type == source.type ? source.bytes : ggml_row_size(type, source.shape[0]) * size_t(source.shape[1]);
+  }
+
+  // BF16 is as the file holds it. Where the driver can page-lock a mapped file (read-only, which is what ggml's call asks
+  // for), lock the file's own pages: no second copy. False: this host cannot.
+  bool lock_file() {
+#if defined(__linux__)
+    auto* device = ggml_backend_get_device(text_device_);
+    if (!is_cuda(device)) return false;
+    auto* registry = ggml_backend_dev_backend_reg(device);
+    const auto lock = reinterpret_cast<bool (*)(void*, size_t)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_register_host_buffer"));
+    unlock_ = reinterpret_cast<void (*)(void*)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_unregister_host_buffer"));
+    if (!lock || !unlock_) return false;
+    const auto page = uintptr_t(sysconf(_SC_PAGESIZE));
+    std::map<uintptr_t, uintptr_t> pages;  // where the pages of each tensor start and end
     for (const auto& layer : sources_)
-      for (const auto* source : layer) bytes += source->bytes;
-    if (q8) bytes = bytes / 64 * 34;  // 34 bytes for 32 values that BF16 holds in 64
-    // Page-locked memory cannot be swapped out, so it takes at most a third of the machine's.
-    if (bytes > host_memory_bytes() / 3) return;
-    try {
-      weights_.pin(ggml_backend_dev_host_buffer_type(ggml_backend_get_device(text_device_)),
-                   [](std::string_view name) { return name.starts_with("model.language_model.layers."); }, true, false, {}, q8);
-      locked_ = true;
-    } catch (const std::runtime_error& error) {  // the ring streams from the file instead
-      std::fprintf(stderr, "qwen-image: text encoder stays in the file: %s\n", error.what());
+      for (const auto* source : layer) {
+        auto& end = pages[uintptr_t(source->data) / page * page];
+        end = std::max(end, (uintptr_t(source->data) + source->bytes + page - 1) / page * page);
+      }
+    for (auto next = pages.begin(); next != pages.end();) {
+      auto [begin, end] = *next++;
+      while (next != pages.end() && next->first <= end) end = std::max(end, (next++)->second);
+      if (!lock(reinterpret_cast<void*>(begin), end - begin)) {
+        unlock_file();
+        return false;
+      }
+      locked_.push_back(reinterpret_cast<void*>(begin));
     }
+    return true;
+#else
+    return false;
+#endif
+  }
+  void unlock_file() {
+    for (void* run : locked_) unlock_(run);
+    locked_.clear();
+  }
+
+  // Copies the streamed layers into page-locked memory: the device then reads them at the speed of the bus, where the ring
+  // copies from the file at the speed of one memcpy (16 GB/s), and with q8_0 half the bytes cross it. Requests run beside
+  // this, so it goes one layer at a time, and the memory is filled before it is locked where the driver can do that: the
+  // driver's own page-locked allocator clears 7 to 13 GB with every other GPU call waiting.
+  void build_copy() {
+    // The first picture's reply goes out first: locking memory holds up GPU calls, and BF16's one lock delayed the reply by
+    // 0.4 s. shortcut: a fixed second; have the server say when the reply has gone if one ever takes longer to make.
+    for (int i = 0; i < 100 && !stop_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!qwen_image_copy_fits(copy_bytes_)) throw std::runtime_error("not enough free system memory for a page-locked copy");
+    while (!mapped_) std::this_thread::sleep_for(std::chrono::milliseconds(10));  // map_pages() is done
+    if (stop_) return;
+    auto* type = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(text_device_));
+    if (!type) throw std::runtime_error("the device has no page-locked memory");
+    const auto start = std::chrono::steady_clock::now();
+    const auto ready = [&](const char* how) {
+      copied_ = true;
+      std::fprintf(stderr, "qwen-image: text encoder page-locked%s, %.1f GB in %.1f s\n", how, double(copy_bytes_) / 1e9,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    };
+    if (!q8_ && lock_file()) return ready(" in place");
+    constexpr size_t kPiece = 34 << 17;  // 4 MiB of whole Q8_0 blocks
+    struct Piece {
+      const MiniMaxH3Weight* source;
+      uint8_t* to;
+      size_t begin, bytes;
+    };
+    for (const auto& layer : sources_) {
+      if (stop_) return;
+      size_t size = 0;
+      for (const auto* source : layer) size += GGML_PAD(device_bytes(*source, q8_), 64);
+      Context arena(ggml_init({ggml_tensor_overhead(), nullptr, true}), &ggml_free);
+      auto* block = ggml_new_tensor_1d(arena.get(), GGML_TYPE_I8, int64_t(size));
+      auto registered = RegisteredMemory::create(arena.get(), ggml_backend_get_device(text_device_));
+#if defined(__linux__)
+      // Not the huge pages it asks for: beside a memory full of file pages the kernel stalls to make room for them (29 s
+      // instead of 5 for 7 GB, and slow requests all that time).
+      if (registered) madvise(block->data, size, MADV_NOHUGEPAGE);
+#endif
+      Buffer buffer(nullptr, &ggml_backend_buffer_free);
+      if (!registered) {
+        buffer.reset(ggml_backend_buft_alloc_buffer(type, size));
+        if (!buffer) throw std::runtime_error("could not allocate page-locked system memory");
+      }
+      auto* to = static_cast<uint8_t*>(registered ? block->data : ggml_backend_buffer_get_base(buffer.get()));
+      std::vector<Piece> pieces;
+      for (const auto* source : layer) {
+        copy_[source->data] = to;
+        const size_t bytes = device_bytes(*source, q8_);
+        for (size_t begin = 0; begin < bytes; begin += kPiece)
+          pieces.push_back({source, to + begin, begin, std::min(bytes - begin, kPiece)});
+        to += GGML_PAD(bytes, 64);
+      }
+      parallel_load(pieces.size(), 4, [&] {  // four threads leave processor time for requests
+        return [&](size_t i) {
+          const auto& [source, at, begin, bytes] = pieces[i];
+          if (device_type(*source, q8_) == source->type) std::memcpy(at, source->data + begin, bytes);
+          else qwen_image_q8_0(at, source->data + begin / 34 * 64, bytes / 34);
+        };
+      });
+      if (registered && !registered->lock()) throw std::runtime_error("could not page-lock system memory");
+      arenas_.push_back(std::move(arena));
+      registered_.push_back(std::move(registered));
+      copy_buffers_.push_back(std::move(buffer));
+    }
+    ready("");
+    for (const auto& layer : sources_)
+      for (const auto* source : layer) weights_.discard(*source);  // the file's pages leave the process
   }
 
   // Queues the copies of streamed text weights on the ring's queue, group by group: before() and after() as in WeightRing::run.
+  // A copy's source is the file's data of one of `sources`. copied: from the page-locked copy, which is ready then; its
+  // targets hold device_type() of the weight for q8_. One value for a whole prompt, as the copy is made beside requests.
   template <class Before, class After>
-  void copy_weights(const std::vector<std::vector<WeightRing::Copy>>& groups, std::span<const MiniMaxH3Weight* const> sources,
-                    const Before& before, const After& after) const {
-    if (!locked_) {
-      ring_->run(groups, before, after, [&](const uint8_t* data, size_t bytes) {
+  void copy_weights(std::vector<std::vector<WeightRing::Copy>>& groups, std::span<const MiniMaxH3Weight* const> sources,
+                    const Before& before, const After& after, bool copied) const {
+    if (!copied)
+      return ring_->run(groups, before, after, [&](const uint8_t* data, size_t bytes) {
         if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
       }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
-      return;
-    }
+    if (!copy_.empty())  // empty: the file's own pages are locked
+      for (auto& group : groups)
+        for (auto& copy : group) copy.source = copy_.at(copy.source);
     ring_->open();
     try {
       for (size_t group = 0; group < groups.size(); ++group) {
@@ -821,12 +950,14 @@ class TextEncoder {
       ggml_cgraph* graph{};
       Event loaded{nullptr, &ggml_backend_event_free}, computed{nullptr, &ggml_backend_event_free};
     };
+    const bool copied = copied_, q8 = q8_ && copied;  // one form for the whole prompt
+    if (q8 && !resident_.empty() && !resident_q8_) rekeep();  // kept from the file, before the copy was ready
     auto operations = tensor_context(16 << 20);
     auto* ctx = operations.get();
     Qwen3VLTextWeights staged{};
     for (size_t i = 0; i < kTextWeights.size(); ++i) {
       const auto* like = layers_.front().*kTextWeights[i];
-      staged.*kTextWeights[i] = ggml_new_tensor(data.get(), sources_.front()[i]->type, ggml_n_dims(like), like->ne);
+      staged.*kTextWeights[i] = ggml_new_tensor(data.get(), device_type(*sources_.front()[i], q8), ggml_n_dims(like), like->ne);
     }
     auto* residual = ggml_dup_tensor(data.get(), inputs.hidden);
     std::vector<ggml_tensor*> deepstack;
@@ -901,7 +1032,7 @@ class TextEncoder {
       ggml_backend_event_record(half.computed.get(), queue);
       const size_t layer = group / 2;
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
-    });
+    }, copied);
     if (kept) submit(kept);
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
@@ -933,16 +1064,24 @@ class TextEncoder {
   mutable Buffer resident_buffer_{nullptr, &ggml_backend_buffer_free};
   mutable std::vector<Qwen3VLTextWeights> resident_;
   mutable bool encoding_ = false;  // under turn_
+  mutable bool resident_q8_ = false;  // under turn_: the form of resident_
   std::unique_ptr<WeightRing> ring_;  // with text_device_
-  bool locked_ = false;               // sources_ are page-locked, in the form the device holds
+  bool q8_ = false;                   // the device holds the BF16 matrices of the streamed layers in Q8_0
+  size_t copy_bytes_ = 0;             // of their page-locked copy; 0: none is made
+  std::map<const uint8_t*, const uint8_t*> copy_;  // a weight's data in the file -> in the copy; read once copied_
+  std::vector<Context> arenas_;       // of the copy, one of each of these three for each layer: its memory's layout,
+  std::vector<std::unique_ptr<RegisteredMemory>> registered_;  // then the memory, filled and then locked,
+  std::vector<Buffer> copy_buffers_;                           // or from the driver's allocator
+  std::vector<void*> locked_;         // or, without a copy, the runs of the file's pages that lock_file() locked
+  void (*unlock_)(void*) = nullptr;
+  std::atomic<bool> copied_{false};
   mutable std::unique_ptr<Ahead> ahead_;
   bool direct_ = false;
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
   mutable std::unique_ptr<VisionWeights> vision_;
   std::atomic<bool> stop_{false}, mapped_{false}, shared_{false};
-  std::thread populate_;
-  std::future<void> locking_;  // lock_layers(); the last member, so that it ends before what it writes
+  std::thread populate_, copier_;
 };
 
 }  // namespace
@@ -983,7 +1122,6 @@ struct QwenImage21Pipeline::Model {
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
         bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention), text_layers(resident_text_layers) {
-    text.finish_loading();
     limits = qwen_image_21_limits(device);
     if ((cache_edit_prefix || transpose_attention_values) && device != "CPU")
       throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
@@ -1763,6 +1901,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   auto rgba = model_->decode(latents, grid_width, grid_height);
   phase("vae_decode");
   std::fprintf(stderr, "qwen-image phases ms:%s\n", phases.c_str());
+  model_->text.make_copy();
   return {std::move(rgba), std::move(latents)};
 }
 

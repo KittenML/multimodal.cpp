@@ -28,7 +28,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -195,30 +194,6 @@ std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::file
   return records;
 }
 
-// The Q8_0 blocks of ggml_quantize_chunk (an FP16 scale and 32 rounded values), straight from BF16 and in loops that the
-// compiler vectorizes. Page-locking the 13 GB Qwen Image text encoder took 4.8 s through an F32 copy and
-// ggml_quantize_chunk, and 1.5 s with this.
-static void quantize_q8_0(const ggml_bf16_t* stored, uint8_t* to, size_t blocks) {
-  for (size_t block = 0; block < blocks; ++block, stored += 32, to += 34) {
-    float values[32];
-    int32_t most = 0;  // the bits of the largest magnitude
-    for (int i = 0; i < 32; ++i) {
-      const uint32_t bits = uint32_t(stored[i].bits) << 16;
-      values[i] = std::bit_cast<float>(bits);
-      most = std::max(most, int32_t(bits & 0x7fffffff));
-    }
-    const float scale = std::bit_cast<float>(most) / 127.0f, inverse = scale != 0 ? 1.0f / scale : 0.0f;
-    const ggml_fp16_t half = ggml_fp32_to_fp16(scale);
-    std::memcpy(to, &half, sizeof(half));
-    auto* quants = reinterpret_cast<int8_t*>(to + sizeof(half));
-    for (int i = 0; i < 32; ++i) {
-      const float value = values[i] * inverse, size = std::fabs(value);
-      const int whole = int(size), rounded = whole + int(size - float(whole) >= 0.5f);  // as roundf
-      quants[i] = int8_t(value < 0 ? -rounded : rounded);
-    }
-  }
-}
-
 class MiniMaxH3Weights::Mapping {
  public:
   void read(const std::filesystem::path& path) {
@@ -262,13 +237,12 @@ class MiniMaxH3Weights::Mapping {
   // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
   // or the page cache.
   void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
-           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}, bool q8_0 = false) {
+           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}) {
     struct Part {
       const Shard* shard;
       size_t offset, target, bytes;
       bool narrow, pack;
       const std::string* name;
-      int64_t width;  // values in a row of a matrix to quantize, else 0
     };
     const size_t alignment = ggml_backend_buft_get_alignment(type);
     struct Place {
@@ -284,19 +258,12 @@ class MiniMaxH3Weights::Mapping {
       const auto* shard = shard_of(weight.data);
       const size_t offset = size_t(weight.data - shard->data);
       const bool halve = narrow && weight.type == GGML_TYPE_F32;
-      const bool quantizes = q8_0 && weight.type == GGML_TYPE_BF16 && weight.dimensions == 2 && weight.shape[0] % 32 == 0;
-      auto form = pack && pack(name) ? packed(weight) : weight;
+      const auto form = pack && pack(name) ? packed(weight) : weight;
       const bool packs = form.type != weight.type;
-      if (quantizes) form.type = GGML_TYPE_Q8_0, form.bytes = ggml_row_size(GGML_TYPE_Q8_0, weight.shape[0]) * size_t(weight.shape[1]);
-      const size_t row = quantizes ? size_t(weight.shape[0]) * sizeof(ggml_bf16_t) : 0;
-      size_t part = size_t(halve || packs || row ? 8 : 64) << 20;  // a changed part passes through a buffer of its own
-      if (row) part = std::max<size_t>(part / row, 1) * row;       // whole rows
-      for (size_t done = 0; done < weight.bytes; done += part) {
-        const size_t to = row ? done / row * ggml_row_size(GGML_TYPE_Q8_0, weight.shape[0])
-                              : packs ? done / kPackedSource * kPackedBytes : done / (halve ? 2 : 1);
-        parts.push_back({shard, offset + done, total + to, std::min(part, weight.bytes - done), halve, packs, &name,
-                         row ? weight.shape[0] : 0});
-      }
+      const size_t part = size_t(halve || packs ? 8 : 64) << 20;  // a changed part passes through a buffer of its own
+      for (size_t done = 0; done < weight.bytes; done += part)
+        parts.push_back({shard, offset + done, total + (packs ? done / kPackedSource * kPackedBytes : done / (halve ? 2 : 1)),
+                         std::min(part, weight.bytes - done), halve, packs, &name});
       places.push_back({&weight, form, total});
       total += GGML_PAD(form.bytes / (halve ? 2 : 1), alignment);
     }
@@ -308,15 +275,6 @@ class MiniMaxH3Weights::Mapping {
         const auto& part = parts[index];
         auto* target = static_cast<uint8_t*>(base) + part.target;
         if (!good || inexact || large) return;
-        if (part.width) {
-          std::vector<ggml_bf16_t> stored(part.bytes / sizeof(ggml_bf16_t));
-          if (!part.shard->read(part.offset, reinterpret_cast<uint8_t*>(stored.data()), part.bytes)) {
-            good = false;
-            return;
-          }
-          quantize_q8_0(stored.data(), target, stored.size() / 32);
-          return;
-        }
         if (part.pack) {
           const auto result = read_packed(*part.shard, part.offset, target, 0, part.bytes / kPackedSource * kPackedBytes);
           if (result == Packing::unread) good = false;
@@ -515,22 +473,9 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   mapping_->read(path);
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
-
-size_t host_memory_bytes() {
-#if defined(_WIN32)
-  MEMORYSTATUSEX memory{sizeof(memory)};
-  return GlobalMemoryStatusEx(&memory) ? size_t(memory.ullTotalPhys) : 0;
-#else
-  size_t bytes = size_t(sysconf(_SC_PHYS_PAGES)) * size_t(sysconf(_SC_PAGESIZE)), limit = 0;
-  std::ifstream group("/sys/fs/cgroup/memory.max");
-  if (group >> limit) bytes = std::min(bytes, limit);  // "max" does not parse
-  return bytes;
-#endif
-}
-
 void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected,
-                           bool huge_pages, bool narrow, const std::function<bool(std::string_view)>& pack, bool q8_0) {
-  mapping_->pin(pinned_host, selected, huge_pages, narrow, pack, q8_0);
+                           bool huge_pages, bool narrow, const std::function<bool(std::string_view)>& pack) {
+  mapping_->pin(pinned_host, selected, huge_pages, narrow, pack);
 }
 void MiniMaxH3Weights::unpin() { mapping_->unpin(); }
 MiniMaxH3Weight MiniMaxH3Weights::packed(const MiniMaxH3Weight& source) {

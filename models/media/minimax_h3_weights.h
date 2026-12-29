@@ -49,9 +49,6 @@ struct CannotPack : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// Physical memory, or the limit of the process's control group where that is lower.
-size_t host_memory_bytes();
-
 class MiniMaxH3Weights {
  public:
   // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the
@@ -85,9 +82,8 @@ class MiniMaxH3Weights {
   // Linux server with defrag=madvise, 1 s without).
   // narrow: the copy of an F32 tensor holds BF16 (half the bytes); throws unless every value is exactly BF16.
   // pack: which of the selected tensors are copied in the form of packed(); throws CannotPack for a value without that form.
-  // q8_0: the BF16 matrices among the selected tensors are copied in Q8_0, the blocks that ggml_quantize_chunk makes.
   void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
-           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}, bool q8_0 = false);
+           bool narrow = false, const std::function<bool(std::string_view)>& pack = {});
   // The tensors of the last pin() come from the file again, and their page-locked memory is free.
   void unpin();
   // Type, shape and size of a tensor for the block kernels (gpu_block.h): a BF16 matrix has 13 bits for each value there
