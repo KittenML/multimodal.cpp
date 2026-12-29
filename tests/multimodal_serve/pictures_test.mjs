@@ -174,7 +174,16 @@ assert.deepEqual(S.values[klein.id], {width: 512, height: 512});
 const unsized = manifest("flux-2-klein-4b");
 S.manifests[unsized.id] = unsized;
 Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: unsized.id, refs: {}}});
+assert.match(drawShapes(unsized), /id="image-preview"/);
+assert.doesNotMatch(drawShapes(unsized), /id="image-preview" checked/);
+globalThis.inCloud = () => true;
+assert.doesNotMatch(drawShapes(unsized), /id="image-preview"/);
+globalThis.inCloud = () => false;
+await addRefs([new File(["x"], "mask.png", {type: "image/png"})], "mask");
+assert.doesNotMatch(drawShapes(unsized), /id="image-preview"/);
+unref("image", "mask", 0);
 await addRefs([new File(["x"], "wide.png", {type: "image/png"})], "image");
+assert.doesNotMatch(drawShapes(unsized), /id="image-preview"/);
 drawRefs(unsized);
 assert.equal(S.values[unsized.id]?.width, undefined);
 pickSize(unsized, {shape: 1});
@@ -344,3 +353,26 @@ for (const [answer, said] of [
   await make(answer);
   assert.equal(S.image.problem.message, said);
 }
+
+// FLUX.2 uses a square preview at automatic size. A retry or a repeat needs no preview.
+S.models.set(unsized.id, unsized);
+S.image = {model: unsized.id, refs: {}};
+globalThis.manifest = async () => unsized;
+globalThis.params = () => ({});
+page.setPreview(true);
+let running;
+const failedPreview = await make(() => { running = panel.innerHTML; return failure(); });
+assert.match(running, /canvas width="1024" height="1024"/);
+assert.equal(JSON.parse(bodies.at(-1)).preview, true);
+assert.doesNotMatch(page.drawShapes(unsized), /id="image-preview" checked/);
+const success = () => [{b64_json: "eA=="}];
+answers.push(success);
+page.usePicture(failedPreview, "retry");
+await settle();
+assert.equal(failedPreview.done, true);
+assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+answers.push(success);
+page.usePicture(failedPreview, "again");
+await settle();
+assert.notEqual(S.takes.at(-1), failedPreview);
+assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);

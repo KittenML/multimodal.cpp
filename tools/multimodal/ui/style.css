@@ -37,6 +37,7 @@ progress::-moz-progress-bar{background:var(--act)}
 #results{overflow:clip}
 
 /* sidebar */
+#close-side{display:none;outline-offset:-4px}
 nav{grid-area:1/1/3;display:flex;flex-direction:column;gap:2px;padding:14px 12px 12px;overflow-y:auto;border-right:1px solid var(--line);background:var(--bg)}
 .brand{display:flex;align-items:center;gap:10px;padding:2px 6px 8px}
 .brand img{width:40px;height:40px}
@@ -306,7 +307,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .studio #player:not(.seen){grid-area:auto;width:auto;flex:none;margin:0 0 12px;background:var(--bg);box-shadow:none}
 .studio #output>#player:not(.seen){margin:12px 0 0}
 .studio #player:not(.seen) p{grid-column:2/5;white-space:normal}.studio #player:not(.seen) .volume{grid-column:5}
-@media(max-width:1180px){.studio #player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto}.studio #player:not(.seen) .tools{grid-column:1/-1;grid-row:auto}.studio #player:not(.seen) p{grid-column:2/-1}.studio #player:not(.seen) .volume{grid-row:auto;grid-column:2/-1;justify-self:start}}
+@media(max-width:1280px){.studio #player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto}.studio #player:not(.seen) .tools{grid-column:1/-1;grid-row:auto}.studio #player:not(.seen) p{grid-column:2/-1}.studio #player:not(.seen) .volume{grid-row:auto;grid-column:2/-1;justify-self:start}}
+@media(min-width:861px) and (max-width:960px){.studio #player .wave{grid-column:2/-1}.studio #player time{grid-column:2/4}.studio #player:not(.seen) p{grid-row:auto}}
 #player.seen{grid-template-columns:minmax(0,1fr);width:100%;margin:0;padding:0;border:0;background:none;box-shadow:none}
 #player.seen b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #player.seen .tools{grid-row:1;flex-wrap:wrap;justify-content:flex-end;margin-bottom:6px}
@@ -413,7 +415,7 @@ body{grid-template:minmax(0,1fr) auto/minmax(0,1fr)}
 main{grid-area:1/1}
 nav{position:fixed;inset:0 auto 0 0;z-index:8;width:270px;translate:-100% 0;visibility:hidden}
 body.side nav{translate:0;visibility:visible}
-body.side::after{content:"";position:fixed;inset:0;z-index:7;background:#0007;cursor:pointer}
+body.side #close-side{display:block;position:fixed;inset:0;z-index:7;background:#0007}
 #player{grid-area:2/1;width:calc(100% - 16px);margin-bottom:8px}
 header{padding:0 10px;gap:8px}
 #search span,#search kbd{display:none}

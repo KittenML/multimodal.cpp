@@ -455,8 +455,8 @@ def windows_archives(root, backend, only):
         "espeak/libespeak-ng.dll", "espeak/espeak-ng-data/phontab", "espeak/share/licenses/espeak-ng/COPYING",
     ):
         file(name)
-    libraries = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll")
-    for name in libraries:
+    libraries = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
+    for name in (*libraries, "cufft64_12.dll"):  # the toolkit has cuFFT; nothing shipped links it
         file(f"cuda/bin/{name}")
 
     def cli(args, _recipes, _build, stage, _env):
@@ -533,6 +533,7 @@ with TemporaryDirectory(prefix="mm-windows-archives-") as tmp:
         assert set(app[f"{prefix}runtime/cuda-libraries.txt"].decode().splitlines()) == {"13000", *libraries}
         assert all(f"{prefix}runtime/{library}" in runtime and f"{prefix}runtime/{library}" not in app
                    for library in libraries)
+        assert not any("cufft" in name for name in (*app, *runtime))
         if not only:
             assert app[f"{prefix}indic/multimodal-server.exe"] == b"cpu"
 

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/cast.js", import.meta.url), "utf8");
-const {assembleLines, cast, clipPCM, editLine, editableLines, joined, lineWav} = await import("data:text/javascript," + encodeURIComponent(source));
+const {assembleLines, cast, clipPCM, editLine, editableLines, joined, lineWav, wavHeader} = await import("data:text/javascript," + encodeURIComponent(source));
 const voices = new Map([["bella", "af_bella"], ["af_bella", "af_bella"], ["uncle fu", "uncle_fu"]]);
 const read = text => cast(text, voices).map(({voice, text}) => [voice, text]);
 
@@ -98,3 +98,34 @@ for (const [i, line] of changed.lines.entries()) {
 }
 await assert.rejects(editLine(100, corrected.lines, tail, corrected.sound, 4, "redo", () => Promise.reject(Error("failed")), "This draft failed."), /failed/);
 assert.equal(corrected.lines[3].text, correction);
+
+// WebKit can persist every slice of an IndexedDB file as the entire file. Edit across waveform read boundaries.
+const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
+const between = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+const take = {id: 1, rate: 100, lineEdit: {revision: 0, tail}};
+const large = await editLine(100, corrected.lines, tail, corrected.sound, 4, "redo",
+  async () => new Blob([new Int16Array(300000).fill(512)]));
+let saved;
+const records = async (_, work) => {
+  const request = {};
+  work({get: () => request, put() {}}, {put(sound) {
+    saved = sound === large.sound ? firstTake.sound : sound;
+  }});
+  request.onsuccess({target: {result: take}});
+};
+const store = new Function("wavHeader", "records", "take", `
+  const S = {takes: [take]}, unsaved = new Map(), now = {};
+  const current = () => null, drawTake = () => {}, speechLineVoice = (_, line) => line.voice;
+  ${between("const meterOf =", "const voiceOf =")}
+  ${between("async function lineTakeFields(", "async function speakEditable(")}
+  ${between("function editedScript(", "function openLineEditor(")}
+  return storeLineEdit;
+`)(wavHeader, records, take);
+const signal = new AbortController().signal;
+await store(take, large, signal);
+assert.equal(saved.type, "audio/wav");
+assert.equal(saved.size, large.sound.size);
+assert.deepEqual(await saved.arrayBuffer(), await large.sound.arrayBuffer());
+const shortRead = {size: large.sound.size, slice: () => new Blob([new Int16Array(1)])};
+await assert.rejects(store(take, {...large, sound: shortRead}, signal), /whole recording/);
+assert.equal(take.lineEdit.revision, 1);

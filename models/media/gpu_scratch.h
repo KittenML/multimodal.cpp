@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dit_ops.h"
 #include "radeon.h"
 
 #include <ggml-backend.h>
@@ -25,6 +26,8 @@ class GpuScratch {
     rocm_ = name.starts_with("ROCm");
     pooled_ = rocm_ || name.starts_with("CUDA");
     recent_radeon_ = is_recent_radeon(ggml_backend_get_device(backend));
+    const int capability = dit_compute_capability(backend);
+    fp32_bf16_ = !rocm_ && capability > 0 && capability < 800;  // before Ampere
   }
 
   // Whether the card has room for the blocks and kernels still missing to run `graphs` one after another. Call it when the
@@ -171,6 +174,10 @@ class GpuScratch {
         }
       } else if (node->op != GGML_OP_MUL_MAT) {
         continue;
+      } else if (fp32_bf16_ && left->type == GGML_TYPE_BF16) {  // ggml multiplies in FP32: weights 512 MiB at a time
+        first = std::min<size_t>(ggml_nelements(left) * 4, size_t(512) << 20);
+        rest = (right->type == GGML_TYPE_F32 ? 0 : ggml_nelements(right) * 4) +
+               (node->type == GGML_TYPE_F32 ? 0 : ggml_nelements(node) * 4);
       } else if (ggml_prec_get_acc(node) == GGML_PREC_F32 && ggml_prec_get_src(node, 1) != GGML_PREC_F16) {
         if (left->type != GGML_TYPE_F32) first = ggml_nelements(left) * 4;
         if (right->type != GGML_TYPE_F32) (first ? rest : first) = ggml_nelements(right) * 4;
@@ -192,7 +199,7 @@ class GpuScratch {
   }
 
   ggml_backend* backend_;
-  bool rocm_, pooled_, recent_radeon_;
+  bool rocm_, pooled_, recent_radeon_, fp32_bf16_;
   Need had_;  // of the graphs that have run
   size_t released_ = releases(backend_);  // when had_ was last right
   std::bitset<size_t(GGML_OP_COUNT) * GGML_TYPE_COUNT> loaded_;  // operations and weight types of the graphs that have run

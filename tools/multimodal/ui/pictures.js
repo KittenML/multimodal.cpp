@@ -34,6 +34,8 @@ function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a mode
 const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
+const canPreview = (m, there) => S.kind === "image" && !there && ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id)
+  && !Object.values(S.image.refs).some(list => list.length);
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
   if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
   const was = sizedBy(m) ?? {width: S.values[m.id]?.width, height: S.values[m.id]?.height};
@@ -54,7 +56,7 @@ export function drawShapes(m) {
   const sizes = [...new Set([[w, h], ...areas.map(area => sizeFor(m, w / h, area))].map(size => size.join(" x ")))].sort((a, b) => a.split(" x ")[0] - b.split(" x ")[0]);
   const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
-  const preview = S.kind === "image" && m.id === "flux-3-image-klein" && !pictured("image")
+  const preview = canPreview(m, inCloud(m.id))
     ? `<label class="check"><input type="checkbox" id="image-preview" ${previewEnabled ? "checked" : ""}> Show rough preview while generating</label>` : "";
   return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
     <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? "Automatic" : size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
@@ -184,7 +186,7 @@ export async function create(there = inCloud(S.model)) {
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
   if (!text) return $("#text").focus();
   at.problem = null;
-  const requestedPreview = kind === "image" && m.id === "flux-3-image-klein" && !pictured(kind) && previewEnabled;
+  const requestedPreview = previewEnabled && canPreview(m, there);
   const requestedPreviewGeneration = previewGeneration;
   previewEnabled = false;
   const all = params(m, true), refs = {};
@@ -282,6 +284,7 @@ async function work() {
       : error.message ? error : {message: String(error), hint: ""};
   }
   clearInterval(watch);
+  previewTakes.delete(take); // Retry reuses the same take, without another opt-in.
   now = null;
   rememberRetryFocus(take, replay);
   drawQueue();
@@ -403,8 +406,10 @@ export async function drawStage(fresh) {
   const take = current(), el = $("#stage"), url = shown, focus = el.contains(document.activeElement);
   if (!take) el.replaceChildren();
   else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">${take.singleCloud ? "Retry in Cloud" : "Retry"}</button><button type="button" class="chip" data-tool="dismiss-failure">Dismiss</button></div>`;
-  else if (!take.done) el.innerHTML = `<div class="wait"><canvas width="${take.width}" height="${take.height}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
-  else {
+  else if (!take.done) {
+    const side = previewTakes.has(take) ? 1024 : undefined; // FLUX.2 with automatic size and no reference
+    el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
+  } else {
     const file = await soundOf(take).catch(() => null);
     if (current() !== take) { revealRetry.delete(take); return; }
     if (!file) { revealRetry.delete(take); el.innerHTML = "<p>This one is no longer in the browser.</p>"; }

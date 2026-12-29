@@ -1,5 +1,6 @@
 #include "buffered_media_queue.h"
 #include "flux2_klein.h"
+#include "latent_preview.h"
 #include "offload_option.h"
 #include "png_encode.h"
 #include "repaint_picture.h"
@@ -129,6 +130,7 @@ class Flux2KleinBackend final : public Backend {
   json info() const override {
     return {{"backend", "flux2-klein"}, {"task", "image"}, {"device", device_}, {"reference_image", true}};
   }
+  bool takes_preview() const override { return true; }
   bool takes_mask() const override { return true; }
   json stats() override { return json::object(); }
 
@@ -145,6 +147,7 @@ class Flux2KleinBackend final : public Backend {
     }
     if (auto error = validate(settings)) return error;
     if (!request.reference.empty()) request.image_references.insert(request.image_references.begin(), std::move(request.reference));
+    if (request.preview && !request.image_references.empty()) return invalid("preview", "previews require text to image");
     if (request.image_references.size() > 10) return invalid("image", "FLUX.2 Klein accepts up to ten references");
     std::vector<media::QwenImage21Reference> references;
     try {
@@ -175,9 +178,9 @@ class Flux2KleinBackend final : public Backend {
         return invalid("strength", "strength leaves no denoising step: raise it or the steps");
     }
     return queue_.submit(request.deadline_ns, std::move(sink),
-                         [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
+                         [this, count = request.count, preview = request.preview, prompt = std::move(request.prompt), settings = std::move(settings),
                           references = std::move(references), marks = std::move(marks)]() mutable {
-                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references, marks); });
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references, marks, preview); });
                          }, handle);
   }
 
@@ -214,7 +217,7 @@ class Flux2KleinBackend final : public Backend {
   }
 
   json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references,
-                const media::QwenImage21Reference& marks) {
+                const media::QwenImage21Reference& marks, bool preview) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -245,6 +248,11 @@ class Flux2KleinBackend final : public Backend {
         throw std::runtime_error("could not read the FLUX.2 benchmark noise");
       request.noise = noise;
     }
+    std::string picture;
+    if (preview) request.preview = [&](std::span<const float> latent, media::QwenImage21Extent size) {
+      picture = preview_png(latent.data(), latent.size() / kFluxPreview.channels, size.width, size.height, kFluxPreview);
+    };
+    request.step_done = [&](int step, int steps) { queue_.progress(step, steps, std::move(picture)); };
     const auto output = runtime_.generate(request, check_cancel);
     check_cancel();
     auto effective = identity_;

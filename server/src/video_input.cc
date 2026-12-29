@@ -262,19 +262,27 @@ class Picture {
     if (sws_scale(scaler_, frame->data, frame->linesize, 0, source_height_, rows, strides) != source_height_)
       return damaged;
 
-    const int w = turns_ & 1 ? source_height_ : source_width_, h = turns_ & 1 ? source_width_ : source_height_;
-    for (int y = 0; y < h; ++y) {
-      uint8_t* to = upright_.data() + size_t(y) * w * 3;
-      for (int x = 0; x < w; ++x) {
-        const int sx = turns_ == 0 ? x : turns_ == 1 ? y : turns_ == 2 ? source_width_ - 1 - x : source_width_ - 1 - y;
-        const int sy = turns_ == 0 ? y : turns_ == 1 ? source_height_ - 1 - x : turns_ == 2 ? source_height_ - 1 - y : x;
-        std::memcpy(to + x * 3, raw_.data() + size_t(sy) * stride + sx * 3, 3);
-      }
-    }
-
     const size_t first = out.size();
     out.resize(first + size_t(width) * height * 3);
     uint8_t* to = out.data() + first;
+    if (copy_rows_) {
+      // At the original scale the bilinear weights are zero. Copy the centre crop without the stride padding.
+      const auto* from = raw_.data() + size_t((source_height_ - height) / 2) * stride + (source_width_ - width) / 2 * 3;
+      for (int y = 0; y < height; ++y)
+        std::memcpy(to + size_t(y) * width * 3, from + size_t(y) * stride, size_t(width) * 3);
+      return {};
+    }
+
+    const int w = turns_ & 1 ? source_height_ : source_width_, h = turns_ & 1 ? source_width_ : source_height_;
+    for (int y = 0; y < h; ++y) {
+      uint8_t* row = upright_.data() + size_t(y) * w * 3;
+      for (int x = 0; x < w; ++x) {
+        const int sx = turns_ == 0 ? x : turns_ == 1 ? y : turns_ == 2 ? source_width_ - 1 - x : source_width_ - 1 - y;
+        const int sy = turns_ == 0 ? y : turns_ == 1 ? source_height_ - 1 - x : turns_ == 2 ? source_height_ - 1 - y : x;
+        std::memcpy(row + x * 3, raw_.data() + size_t(sy) * stride + sx * 3, 3);
+      }
+    }
+
     for (int y = 0; y < height; ++y) {
       const uint8_t* top = upright_.data() + size_t(rows_[y].first) * w * 3;
       const uint8_t* bottom = upright_.data() + size_t(rows_[y].second) * w * 3;
@@ -332,10 +340,13 @@ class Picture {
       resized_height = std::max(height, int(std::ceil(shown_height * scale)));
     }
     if (width < 32 || height < 32) return "the video must be at least 32 pixels on each side";
-    columns_ = taps(w, resized_width, width);
-    rows_ = taps(h, resized_height, height);
+    copy_rows_ = turns_ == 0 && w == resized_width && h == resized_height;
+    if (!copy_rows_) {
+      columns_ = taps(w, resized_width, width);
+      rows_ = taps(h, resized_height, height);
+      upright_.resize(size_t(w) * h * 3);
+    }
     raw_.resize(size_t((source_width_ * 3 + 63) / 64 * 64) * source_height_ + 64);
-    upright_.resize(size_t(w) * h * 3);
 
     const auto pixel = static_cast<AVPixelFormat>(format_);
     const AVPixFmtDescriptor* layout = av_pix_fmt_desc_get(pixel);
@@ -358,6 +369,7 @@ class Picture {
   const VideoRequest& request_;
   const int turns_;
   int source_width_ = 0, source_height_ = 0, format_ = -1;
+  bool copy_rows_ = false;
   SwsContext* scaler_ = nullptr;
   std::vector<uint8_t> raw_, upright_;
   std::vector<Tap> columns_, rows_;
