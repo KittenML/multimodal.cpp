@@ -122,7 +122,8 @@ if(MM_SERVER_WITH_FLUX_IMAGE_3)
     "${media_root}/flux_image_3.cc" "${media_root}/flux_image_3_cpu.cc" "${media_root}/flux_image_3_checkpoint.cc"
     "${media_root}/flux_image_3_pipeline.cc" "${media_root}/flux_image_3_text.cc" "${media_root}/flux_image_3_vae.cc"
     src/backend_flux2_klein.cc "${media_root}/flux2_klein.cc"
-    src/backend_z_image.cc "${media_root}/z_image.cc" "${media_root}/qwen_image_tokenizer.cc")
+    src/backend_z_image.cc "${media_root}/z_image.cc" "${media_root}/qwen_image_tokenizer.cc"
+    src/backend_ideogram4.cc "${media_root}/ideogram4.cc")
   target_compile_definitions(mm_server_host PRIVATE MM_FLUX_IMAGE_3=1)
   # Packed FP32 CPU matmuls (cpu_blas + weight_storage packed) call OpenBLAS directly when it is installed.
   set(BLA_VENDOR OpenBLAS)
@@ -296,6 +297,12 @@ if(MM_BUILD_TESTS)
     mm_target(mm_flux2_klein_test)
     add_test(NAME flux2_klein COMMAND mm_flux2_klein_test)
     set_tests_properties(flux2_klein PROPERTIES LABELS "cpu;server")
+    add_executable(mm_ideogram4_test tests/ideogram4_test.cc)
+    target_include_directories(mm_ideogram4_test PRIVATE "${media_root}")
+    target_link_libraries(mm_ideogram4_test PRIVATE mm_server_host)
+    mm_target(mm_ideogram4_test)
+    add_test(NAME ideogram4 COMMAND mm_ideogram4_test)
+    set_tests_properties(ideogram4 PROPERTIES LABELS "cpu;server")
     add_executable(mm_flux_cpu_q8_test tests/flux_cpu_q8_test.cc)
     target_include_directories(mm_flux_cpu_q8_test PRIVATE "${media_root}")
     target_link_libraries(mm_flux_cpu_q8_test PRIVATE mm_server_host)

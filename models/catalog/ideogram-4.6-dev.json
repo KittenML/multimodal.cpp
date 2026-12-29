@@ -1,0 +1,159 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "ideogram-4.6-dev",
+  "aliases": ["ideogram-4.6"],
+  "name": "Ideogram 4.6 dev",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "ideogram-4.6-dev",
+  "license": "Ideogram Non-Commercial Model Agreement",
+  "license_url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev/blob/3293483fef40536b15b2edbb9696ecb870432493/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL",
+  "gated": false,
+  "tasks": ["t2i", "i2i"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
+  },
+  "params": {
+    "width": {"type": "int", "server": "width", "min": 256, "max": 4096, "step": 16},
+    "height": {"type": "int", "server": "height", "min": 256, "max": 4096, "step": 16},
+    "size": {"type": "size", "server": "size", "min": 256, "max": 4096, "step": 16, "values": ["auto"], "flag": "--size"},
+    "steps": {"type": "int", "server": "steps", "default": 12, "min": 1, "max": 100, "flag": "--steps"},
+    "embed_settings": {"type": "bool", "server": "embed_settings", "default": true},
+    "seed": {"type": "int", "server": "seed", "default": 42, "min": -1, "max": 9223372036854775807, "flag": "--seed"},
+    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 1, "max": 1},
+    "mu": {"type": "float", "server": "mu", "default": 1.25, "min": -10, "max": 10},
+    "std": {"type": "float", "server": "std", "default": 2.25, "min": 0.01, "max": 10},
+    "alpha": {"type": "float", "server": "alpha", "default": 0.25, "min": -10, "max": 10},
+    "snapback": {"type": "bool", "server": "snapback", "default": true}
+  },
+  "outputs": {"formats": ["png"], "default": "png", "stream": false},
+  "route": "/v1/images/generations",
+  "text_encoders": {
+    "bf16": {"file": "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf", "memory_gb": 14.1},
+    "q8_0": {"file": "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-q8_0.gguf", "memory_gb": 8.0},
+    "q4_k": {"file": "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-q4_k.gguf", "memory_gb": 4.8}
+  },
+  "precisions": {
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": [
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-bf16.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+      ],
+      "memory_gb": 20.5,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ideogram-4.6-dev",
+        "backend": "ideogram4",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {"model_revision": "3293483fef40536b15b2edbb9696ecb870432493", "dtype": "bf16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-bf16.gguf",
+          "text": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+          "vae": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+        },
+        "options": {"device": "CUDA0", "offload": "auto"},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
+        "$backend": {
+          "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
+          "rocm": {"options": {"device": "ROCm0"}}
+        }
+      }
+    },
+    "fp8": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-fp8.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+      ],
+      "memory_gb": 11.9,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ideogram-4.6-dev",
+        "backend": "ideogram4",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {"model_revision": "3293483fef40536b15b2edbb9696ecb870432493", "dtype": "fp8", "quant": "fp8"},
+        "assets": {
+          "diffusion": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-fp8.gguf",
+          "text": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+          "vae": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+        },
+        "options": {"device": "CUDA0", "offload": "auto"},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
+        "$backend": {
+          "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
+          "rocm": {"options": {"device": "ROCm0"}}
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-q8_0.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+      ],
+      "memory_gb": 12.8,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ideogram-4.6-dev",
+        "backend": "ideogram4",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {"model_revision": "3293483fef40536b15b2edbb9696ecb870432493", "dtype": "q8_0", "quant": "q8_0"},
+        "assets": {
+          "diffusion": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-q8_0.gguf",
+          "text": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+          "vae": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+        },
+        "options": {"device": "CUDA0", "offload": "auto"},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
+        "$backend": {
+          "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
+          "rocm": {"options": {"device": "ROCm0"}}
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-q4_k.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+        "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+      ],
+      "memory_gb": 11.8,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ideogram-4.6-dev",
+        "backend": "ideogram4",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {"model_revision": "3293483fef40536b15b2edbb9696ecb870432493", "dtype": "q4_k", "quant": "q4_k"},
+        "assets": {
+          "diffusion": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-q4_k.gguf",
+          "text": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
+          "vae": "$file:Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-vae-bf16.gguf"
+        },
+        "options": {"device": "CUDA0", "offload": "auto"},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
+        "$backend": {
+          "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
+          "rocm": {"options": {"device": "ROCm0"}}
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_image": "now",
+    "image_to_image": "now"
+  }
+}

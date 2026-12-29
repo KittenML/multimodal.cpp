@@ -1233,7 +1233,8 @@ json image_form(const httplib::Request& request, bool masks) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
                                           "flow_shift", "sigmas", "stream", "output_compression",
-                                          "max_sequence_length", "embed_settings", "strength"};
+                                          "max_sequence_length", "embed_settings", "strength",
+                                          "mu", "std", "alpha", "snapback"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -1549,8 +1550,6 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (body.contains("preview") && !body["preview"].is_null() && !body["preview"].is_boolean())
         invalid_proxy_input("preview must be a boolean", "use preview: true or leave preview out");
     const bool preview = body.contains("preview") && !body["preview"].is_null() && body["preview"].get<bool>();
-    if (preview && (model.kind != "image" || model.server_model != "flux-3-image-klein"))
-        invalid_proxy_input("preview requires streamed FLUX.3 text-to-image", "use preview: true with stream: true for FLUX.3 image generation");
     auto params = json::object();
     for (const auto& [key, value] : given.items()) {
         if (!params.emplace(param_name(model, key), value).second)
@@ -1622,6 +1621,15 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
                 }
             }
         }
+    }
+
+    if (preview) {
+        if (!streaming || model.kind != "image" || task != "t2i" || target != "/v1/images/generations" ||
+            (model.server_model != "flux-2-klein-4b" && model.server_model != "flux-3-image-klein") ||
+            (!inputs.empty() && (inputs.size() != 1 || !inputs.contains("prompt"))))
+            invalid_proxy_input("preview requires streamed text-to-image with FLUX.2 Klein 4B or FLUX.3 Image Klein",
+                                "set params.stream to true and leave out reference images and masks");
+        fields["preview"] = true;
     }
 
     // The catalog accepts local paths too. Preserve input cardinality without
@@ -1706,11 +1714,6 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (!fields.contains(text_field) || fields[text_field] == "")
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
-    if (preview) {
-        if (!streaming || target != "/v1/images/generations")
-            invalid_proxy_input("preview requires streamed FLUX.3 text-to-image", "use preview: true with stream: true for FLUX.3 image generation");
-        fields["preview"] = true;
-    }
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
     try {
         ForwardRequest forward{std::move(target), fields.dump(), "application/json"};

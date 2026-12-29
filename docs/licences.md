@@ -31,8 +31,20 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Qwen Image 2.1 Turbo | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE) | Non-commercial research and evaluation under the published terms |
 | FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Open download. The publisher's licence applies. |
 | Z-Image Turbo | [Apache-2.0](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md) | Open download |
+| Ideogram 4.6 dev | [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) | Gated publisher download. Non-commercial use, or commercial use while annual revenue is under US$1 million. Not offered as a hosted service. [Conditions](#ideogram-46). |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
 | LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Open download. The publisher's licence applies. |
+
+## Ideogram 4.6
+
+The Ideogram 4.6 weights, and the GGUF files converted from them, are under the [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) (last updated 9 December 2026). It is not an open-source licence.
+
+- Use is allowed for non-commercial purposes, and for commercial use only while the user's annual revenue, with affiliates, is under US$1 million.
+- Do not offer it as a hosted service (API, web access or any other remote means). The agreement forbids a commercial model service, and this project does not offer the model as a hosted service at all.
+- A copy of the weights or of a converted file may be passed on only under terms at least as strict as the agreement, with a copy of the agreement, its `Notice` text file, a prominent statement that the files were modified, and the same warranty disclaimer and liability limits. Do not imply that Ideogram made or endorses a converted file. `tools/convert_ideogram46_gguf.py` writes the agreement and the `Notice` next to the files it makes.
+- Follow Ideogram's [usage policy](https://ideogram.ai/legal/usage-policy), and do not remove or bypass safety measures in the model.
+
+The text encoder is Qwen3-VL (Apache-2.0). The publisher's inference code, which the engine follows, is Apache-2.0.
 
 ## Bundled runtimes
 
