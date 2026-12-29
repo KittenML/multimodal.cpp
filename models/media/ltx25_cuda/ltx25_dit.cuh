@@ -5,9 +5,9 @@
 // attention F16 q/k/v with F32 sums; everything else F32.
 #pragma once
 #include "ltx_block_kernels.cuh"
+#include "memory_left.h"
 #ifndef __HIP__
 #include "ltx_kquant.cuh"
-#include "memory_left.h"
 #include <cublasLt.h>
 #include <cublas_v2.h>
 #endif
