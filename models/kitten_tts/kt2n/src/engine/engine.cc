@@ -4037,7 +4037,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       std::fprintf(stderr, "[mem] lm sizing: host_embedding %d max_prefill_tokens %d voice_store %zu MiB max_rows %d\n",
                    lc.host_embedding ? 1 : 0, lc.max_prefill_tokens, lc.voice_store_bytes >> 20, lc.max_rows);
     if (burst) {  // every seat's K/V slot has an address; today's are backed at create
-      lc.mapped_rows = std::min(lc.max_rows, e->row_cap + 1);  // + one finishing beside them; more are backed on demand
+      lc.mapped_rows = std::min(lc.max_rows, std::max(1, e->row_cap));  // one more beside them is backed on demand
       lc.mapped_voice_store_bytes = size_t(cache_base_lm + cache_base_lm / 8 + (size_t{1} << 20));
       lc.max_rows = std::min(64, std::max(lc.max_rows, burst + 2));
     }
