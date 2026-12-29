@@ -71,8 +71,11 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen3-TTS CustomVoice | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 918 ms<br>**858 ms**<br>10.7 s |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, F16 cache | Multimodal.cpp<br>audio.cpp | 2.82 s<br>**2.51 s** |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, BF16 cache | Multimodal.cpp<br>PyTorch | 1.37 s<br>**1.20 s** |
-| Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 78.5 ms<br>**75.8 ms**<br>102 ms |
-| Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, beam 5 | Multimodal.cpp<br>PyTorch | **97.8 ms**<br>186 ms |
+| VieNeu V3 Turbo | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **153 ms**<br>269 ms<br>486 ms |
+| Drama3 Small | NVIDIA RTX 4090 | 3-bit | Multimodal.cpp<br>audio.cpp | 2.76 s<br>**2.25 s** |
+| OmniVoice | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 304 ms<br>**260 ms**<br>272 ms |
+| Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | 87.3 ms<br>86.4 ms<br>111 ms<br>106 ms |
+| Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, beam 5 | Multimodal.cpp<br>CTranslate2<br>PyTorch | **109 ms**<br>117 ms<br>196 ms |
 | Qwen3-ASR 0.6B | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **132 ms**<br>198 ms<br>197 ms |
 | Parakeet TDT 0.6B v3 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.9 ms**<br>59.3 ms<br>93.6 ms |
 | Nemotron 3.5 ASR | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **31.1 ms**<br>55.2 ms<br>33.3 ms |

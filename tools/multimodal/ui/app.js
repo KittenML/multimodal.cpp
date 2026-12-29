@@ -520,7 +520,10 @@ const copy = async blob => new Blob([await blob.arrayBuffer()], {type: blob.type
 // would refuse the whole change.
 async function pictures(take) {
   const stored = await records("readonly", takes => takes.get(take.id)), kept = {};
-  const read = blob => copy(blob).catch(() => null);
+  const read = blob => copy(blob).catch(error => {
+    if (error.name === "NotFoundError") return null;
+    throw error; // A failed read need not mean the picture is gone.
+  });
   if (stored?.thumb) kept.thumb = await read(stored.thumb);
   if (stored?.refs) kept.refs = {};
   for (const [role, list] of Object.entries(stored?.refs ?? {})) {
@@ -1686,8 +1689,6 @@ function discard(gone) {
 }
 
 document.addEventListener("click", async event => {
-  // A tap on the dimmed page beside the open sidebar shuts it, and does nothing else.
-  if (narrow.matches && event.target === document.body) side(false);
   const spot = event.target.closest("[data-at]"), button = event.target.closest("button");
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;

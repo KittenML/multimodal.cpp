@@ -63,6 +63,8 @@ std::string keys(const json& object) {
 }
 
 std::string number(double value) {
+  // Keep exact integer limits such as a 32-bit seed usable as command-line arguments.
+  if (std::abs(value) < 0x1p53 && value == std::trunc(value)) return std::to_string(static_cast<int64_t>(value));
   std::ostringstream out;
   out << value;
   return out.str();

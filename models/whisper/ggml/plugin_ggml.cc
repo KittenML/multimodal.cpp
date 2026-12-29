@@ -58,7 +58,7 @@ struct Options {
   bool temperature_fallback;  // openai-whisper transcribe() fallback: retry at +0.2 when the thresholds fail
   std::string vad_model;  // whisper.cpp Silero VAD model; when set, only detected speech is decoded
   bool mmap;  // read the weights in place from the mmapped GGUF (whisper.cpp built with whisper_mapped_weights.patch)
-  bool encoder_flash;  // Metal: flash attention in the encoder alone, unless flash_attention is set to false
+  bool auto_flash;  // flash_attention is not set to false: flash attention may be picked for a chip or a request
 };
 
 // A phone has not been shown to fit a second copy of the model, so it still needs the load option.
@@ -396,8 +396,11 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
     // The decoder keeps its explicit attention, so the same context still aligns words.
     // shortcut: on only for the chip timed (the base M6, not Pro or Max). M1-M4 run another Metal kernel and M5 was not
     // timed; add a chip here once it is.
-    config.encoder_flash_attn = load.device_kind == MM_DEVICE_METAL && options.encoder_flash &&
+    config.encoder_flash_attn = load.device_kind == MM_DEVICE_METAL && options.auto_flash &&
                                 std::string_view(ggml_backend_dev_description(device)) == "Apple M6";
+#endif
+#ifdef WHISPER_HAS_DECODER_FLASH_NO_WORDS  // whisper.cpp built with tools/whisper_decoder_flash_no_words.patch
+    config.decoder_flash_no_words = options.auto_flash;  // CUDA: requests without word timestamps
 #endif
   }
   Context context(nullptr, whisper_free);

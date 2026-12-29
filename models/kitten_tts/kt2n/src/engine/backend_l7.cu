@@ -50,7 +50,7 @@ class L7Render final : public RenderBackend {
   // Stand-in arm: the service owns its stage list.
   L7Render(const render::RenderServiceConfig& cfg, std::vector<render::RenderStage> program, const char* name)
       : owned_(std::make_unique<render::RenderService>(cfg, std::move(program))), svc_(owned_.get()), name_(name),
-        book_(svc_->pool().pages_total(), 0, false, false, nullptr) {}
+        book_(svc_->mapped_pages(), 0, false, false, nullptr) {}
 #if KT2N_ENGINE_WITH_RENDERER
   // Real arm.
   L7Render(std::unique_ptr<render::Renderer> r, const L7RenderOptions& o)
@@ -60,7 +60,8 @@ class L7Render final : public RenderBackend {
         prewarm_tokens_(std::max(16, o.prewarm_tokens)), prewarm_geometries_(o.prewarm_geometries),
         max_prompt_tokens_(o.urgent_ws_prompt_tokens), managed_(o.engine_managed_prefixes),
         evict_while_reserved_(o.evict_while_reserved), demo_gives_back_prefix_(o.demo_gives_back_prefix), fitted_(o.fitted),
-        book_(svc_->pool().pages_total(), o.prefix_cap_pages, o.evict_while_reserved, o.engine_managed_prefixes,
+        rows_floor_(o.mapped_pages > 0 ? o.rows_floor : 0), seats_(o.seats),
+        book_(svc_->mapped_pages(), o.prefix_cap_pages, o.evict_while_reserved, o.engine_managed_prefixes,
               [this](int voice) {
                 const int rc = unbuild_prefix(voice);
                 if (rc == 0) note_pool();
@@ -189,6 +190,8 @@ class L7Render final : public RenderBackend {
       }
       if (reserve_) {
         need = svc_->pages_needed(l7(voice), budget, demo);  // the decoder's exact count (gtest RowPagesNeededIsExact)
+        if (need > book_.avail() && int(row_need_.size()) < seats_)
+          grow_to(book_.prefix_pages() + book_.reserved() + need);
         auto a = book_.admit_row(voice, need);
         if (a != RenderPageBook::Admit::kOk && skip_prefix && book_.built(voice) && need > book_.avail()) {
           // The row's own voice prefix gives its pages back (unbuilt; the same pages' contents when rebuilt). Busy
@@ -261,7 +264,15 @@ class L7Render final : public RenderBackend {
     // The prefix takes pool pages for good: never pages that open rows have reserved. The engine's cache sizes the
     // pool so its voices' prefixes and the rows' reservations both fit; when rows hold more than their share now,
     // the load waits for them.
-    if (reserve_ && prefix_pages_bound(voice) > book_.avail()) {
+    if (reserve_ && rows_floor_ > 0) {
+      // Elastic pool: beside every resident prefix the rows' share stays backed, so that one row always fits.
+      const int prefixes = book_.prefix_pages() + prefix_pages_bound(voice);
+      if (!grow_to(prefixes + std::max(book_.reserved(), rows_floor_))) {
+        backpressure_++;
+        // Open rows hold the pages: wait for them. Else idle voices do: the cache drops one.
+        return prefixes + rows_floor_ > book_.total() ? kRenderNoRoom : kRenderBackpressure;
+      }
+    } else if (reserve_ && prefix_pages_bound(voice) > book_.avail()) {
       backpressure_++;
       return kRenderBackpressure;
     }
@@ -345,6 +356,7 @@ class L7Render final : public RenderBackend {
     if (it != row_need_.end() && vb != row_voice_budget_.end()) {
       const int full = svc_->pages_needed(l7(vb->second.voice), 2 * vb->second.budget + 3, vb->second.demo);
       const int extra = std::max(0, full - it->second);
+      if (extra > book_.avail()) grow_to(book_.prefix_pages() + book_.reserved() + extra);
       book_.extend(vb->second.voice, extra);  // idle prefixes' pages first, else counted as an overcommit
       it->second += extra;
     }
@@ -428,6 +440,14 @@ class L7Render final : public RenderBackend {
       r.graph_captured = o.graph_captured;
       out->push_back(std::move(r));
     }
+  }
+  void set_burst(bool on) override { burst_ = on; }
+  bool trim() override {
+    if (rows_floor_ <= 0) return true;
+    if (!row_need_.empty() || svc_->inflight() > 0 || !svc_->trim_pool()) return false;
+    book_.grow(svc_->mapped_pages());
+    note_pool();
+    return true;
   }
   int inflight() const override { return svc_->inflight(); }
   const char* name() const override { return name_; }
@@ -514,6 +534,16 @@ class L7Render final : public RenderBackend {
     prewarm_ms_ = prewarm_ms_.load() + st.ms;
     return 0;
   }
+  // Elastic pool: have `pages` pages backed, growing only while requests overlap. False: not that many (no overlap,
+  // past the pool's range, or no room on the GPU). Always true when they already are.
+  bool grow_to(int pages) {
+    if (pages <= book_.total()) return true;
+    const int most = svc_->pool().pages_total();
+    if (rows_floor_ <= 0 || !burst_ || pages > most) return false;
+    book_.grow(svc_->grow_pool(std::min(most, (pages + 15) / 16 * 16)));  // 16 pages fill a 2 MiB granule per plane
+    note_pool();
+    return pages <= book_.total();
+  }
   // `live`: built while serving, so a graph its build call captures counts as a live capture.
   int build_prefix(int voice, std::string* err, bool live = false) {
     const int free0 = svc_->pool().pages_free();
@@ -544,6 +574,8 @@ class L7Render final : public RenderBackend {
   bool evict_while_reserved_ = false;
   bool demo_gives_back_prefix_ = false;  // L7RenderOptions::demo_gives_back_prefix
   bool fitted_ = false;                  // L7RenderOptions::fitted
+  int rows_floor_ = 0;                   // > 0: elastic pool (L7RenderOptions::rows_floor)
+  int seats_ = 0;                        // L7RenderOptions::seats
   RenderPageBook book_;  // pool pages: prefixes, reservations and the eviction rules (after svc_: it reads the pool)
   std::atomic<long> launch_page_retries_{0};  // launches retried after idle prefixes gave their pages back
   std::atomic<int> prewarmed_voices_{0};
@@ -583,10 +615,11 @@ class L7Render final : public RenderBackend {
   std::atomic<long> voices_removed_{0};
   std::atomic<double> prefix_build_ms_{0};
   std::atomic<long> backpressure_{0};
+  bool burst_ = false;  // conductor only
   std::atomic<int> pool_total_{0}, pool_free_{0}, pool_free_min_{1 << 30};
   void note_pool() {
     const int f = svc_->pool().pages_free();
-    pool_total_ = svc_->pool().pages_total();
+    pool_total_ = svc_->mapped_pages();
     pool_free_ = f;
     if (f < pool_free_min_.load()) pool_free_min_ = f;
   }
@@ -597,6 +630,7 @@ render::RenderServiceConfig service_config(const L7RenderOptions& o) {
   cfg.arena.device = o.device;
   cfg.arena.slots = o.slots;
   cfg.arena.pool_pages = o.pool_pages;
+  cfg.arena.mapped_pages = o.mapped_pages;
   cfg.arena.voices = o.voices;
   cfg.caller.device = o.device;
   cfg.caller.max_rows = std::max(1, std::min(64, o.max_rows));

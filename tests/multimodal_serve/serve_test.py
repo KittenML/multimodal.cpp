@@ -1779,6 +1779,18 @@ def share_device(router):
     while told(VOICE) != [True, False] and time.monotonic() < deadline:
         time.sleep(0.02)
     assert told(VOICE) == [True, False], told(VOICE)
+    (router.state / f"device-hold-{RUNNERS[VOICE]}").touch()  # it takes a while to give its memory back
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(router.request, "/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}})
+        deadline = time.monotonic() + 4
+        while told(VOICE) != [True, False, True] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        second = executor.submit(router.request, IMAGES, {"model": "flux", "prompt": "kite"})
+        done, _ = wait([second], timeout=1)
+        (router.state / "release").touch()
+        assert not done, "a second model loaded while the first runner still held memory"
+        expect_ok(first.result())
+        expect_ok(second.result())
     print("Runners hear when they share their device and when they are alone on it again")
 
 
@@ -2962,6 +2974,8 @@ def page_phone(router):
         searching = "String(!!document.querySelector('#go-to'))"  # what the button under the dimmed page opens
         tap("#side")
         assert until(opened) == "true"
+        # Mobile WebKit does not send a click to the old body pseudo-element.
+        until('document.elementFromPoint(370, 500).matches("button[aria-controls=sidebar]")')
         assert tap("#search") > 270, "the sidebar covers the button"
         assert until(opened) == "false" and until(searching) == "false", "the tap went through the dimmed page"
         tap("#search")  # with the sidebar shut, the same tap does press it

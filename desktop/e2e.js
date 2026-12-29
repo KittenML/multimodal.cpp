@@ -123,6 +123,9 @@
     link.href = URL.createObjectURL(sound);
     link.download = "multimodal-e2e.wav";
     link.click();
+    const note = () => document.getElementById("note")?.textContent || "";
+    for (let tries = 0; tries < 30 && note() !== "Saved to Downloads"; tries++) await sleep(100);
+    say("note " + note());
     await sleep(3000);
     say("done");
     // Linux opens the report from the menu itself (e2e.py). Late enough that in the runs which end or lose their

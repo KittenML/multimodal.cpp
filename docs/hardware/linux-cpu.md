@@ -63,6 +63,11 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen3-TTS CustomVoice | Ryzen 9 9950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **3.63 s**<br>7.59 s<br>8.59 s |
 | Qwen3-TTS CustomVoice | Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **2.87 s**<br>3.94 s |
 | BreezeTTS 2 | EPYC 7713 CPU | 32-bit | Multimodal.cpp<br>Breeze.cpp<br>PyTorch | 29.3 s<br>28.9 s<br>48.3 s |
+| Sano | Ryzen 7 7700X CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | **28.4 ms**<br>345 ms<br>194 ms |
+| VieNeu V3 Turbo | Ryzen 7 7700X CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **666 ms**<br>923 ms<br>3.94 s |
+| VieNeu V3 Turbo | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **655 ms**<br>765 ms<br>2.43 s |
+| Drama3 Small | Ryzen 7 7700X CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **18.9 s**<br>19.8 s |
+| OmniVoice | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.7 s<br>17.0 s<br>**5.62 s** |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **2.20 s**<br>3.11 s<br>2.44 s<br>2.57 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.28 s<br>2.41 s<br>**1.18 s** |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 8-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2 | 1.95 s<br>1.91 s<br>**1.65 s** |
@@ -101,7 +106,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Nemotron 3 Diarization | Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **14.6 s**<br>63.4 s<br>75.5 s |
 | Nemotron 3 Diarization | Ryzen 9 7950X3D CPU, 8 cores | 100 s, 8-bit | Multimodal.cpp<br>audio.cpp | **670 ms**<br>1.37 s |
 | Nemotron 3 Diarization | Ryzen 9 7950X3D CPU, 8 cores | 100 s, low latency, 8-bit | Multimodal.cpp<br>audio.cpp | **13.4 s**<br>41.4 s |
-| MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s |
+| MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **157 s**<br>324 s<br>942 s |
 | Qwen Image 2.1 | Xeon 8573C CPU, 4 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.3 s**<br>113 s<br>16.2 s |
 | Qwen Image 2.1 | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **17.0 s**<br>41.1 s<br>17.4 s |
 | FLUX.3 Klein | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **16.8 s**<br>28.4 s<br>18.2 s |
@@ -118,3 +123,5 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.8 s**<br>16.5 s<br>21.7 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
+| LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |
+| LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **233 s**<br>338 s |

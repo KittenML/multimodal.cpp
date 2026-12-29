@@ -346,21 +346,26 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
                        log, std::move(hint), load_failure);
 }
 
-void follow_log(StopToken stop, const fs::path& path) {
+// Prints the runner's log as it grows: all of it with --verbose, else only its notes (a run that is slower than usual).
+void follow_log(StopToken stop, const fs::path& path, bool all) {
     std::ifstream input(path);
     if (!input) return;
     std::string pending;
+    const auto show = [&] {
+        if (all ? !stack_frame(pending) : pending.starts_with("note: "))
+            verbose_line((all ? "[runner] " : "") + pending + "\n");
+    };
     for (;;) {
         std::string line;
         while (std::getline(input, line)) {
             pending += line;
             if (!input.eof()) {
-                if (!stack_frame(pending)) verbose_line("[runner] " + pending + "\n");
+                show();
                 pending.clear();
             }
         }
         if (stop.stop_requested()) {
-            if (!pending.empty() && !stack_frame(pending)) verbose_line("[runner] " + pending + "\n");
+            if (!pending.empty()) show();
             return;
         }
         input.clear();
@@ -857,7 +862,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     handle.process_ = std::make_unique<RunnerHandle::Process>();
     auto launch_options = runner_launch_options(binary, runner, options);
     handle.process_->launch(args, binary, handle.log_path, launch_options);
-    if (options.verbose) handle.process_->log_follower = StopThread(follow_log, handle.log_path);
+    handle.process_->log_follower = StopThread(follow_log, handle.log_path, options.verbose);
 
     httplib::Client health("127.0.0.1", handle.port);
     health.set_connection_timeout(100ms);

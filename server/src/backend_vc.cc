@@ -557,6 +557,10 @@ class VcBackend final : public Backend {
     return st == MM_OK ? Error{} : from_vc(st, &e);
   }
 
+  void share_device(bool shared) override {
+    if (engine_ && model_) mm_model_share_device(engine_->e, model_, shared);
+  }
+
   void cancel(uint64_t h, int reason) override {
     if (!engine_ || !model_) return;
     const int32_t why = reason == 1 ? MM_CANCEL_DEADLINE : reason == 2 ? MM_CANCEL_SHUTDOWN : MM_CANCEL_REQUEST;

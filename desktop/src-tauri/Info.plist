@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Multimodal uses the microphone to transcribe what you say. The sound stays on this computer.</string>
+  <string>Multimodal uses the microphone to transcribe what you say. The sound stays on this computer unless you choose a Cloud model.</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

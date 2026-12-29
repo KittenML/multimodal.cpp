@@ -1,0 +1,13 @@
+# Drama3 Small benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/drama.md)
+
+![Results of Drama3 Small on each device](drama3-small.png)
+
+## All results
+
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
+|---|---|---|---|---|---|
+| Ryzen 7 7700X CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **18.9 s**<br>19.8 s | 11.3 GiB<br>11.2 GiB | 0<br>0 |
+| NVIDIA RTX 4090 | 3-bit | Multimodal.cpp<br>audio.cpp | 2.76 s<br>**2.25 s** | 10.0 GiB<br>9.93 GiB | **2**<br>1 |
+| AMD Radeon RX 7900 XTX | 3-bit | Multimodal.cpp<br>audio.cpp | 7.27 s<br>**5.75 s** | **10.5 GiB**<br>11.1 GiB | 1<br>1 |

@@ -46,5 +46,19 @@ int main() {
   if (unneeded) return fail("the first request has nothing to wait for");
   queue.cancel(ids[2], 0);
   if (sinks[2]->status.get_future().get() != MM_ERR_CANCELLED || !gave_up) return fail("cancel reaches the preparation");
+  // A running request sees its cancellation, by a cancel and by a shutdown.
+  for (const bool shutdown : {false, true}) {
+    const auto running = std::make_shared<Result>();
+    std::promise<void> started;
+    uint64_t id = 0;
+    queue.submit(0, running, [&] {
+      started.set_value();
+      while (!queue.cancelled()) std::this_thread::sleep_for(1ms);
+      return vc::json();
+    }, &id);
+    started.get_future().wait();
+    shutdown ? queue.stop() : queue.cancel(id, 0);
+    if (running->status.get_future().get() != MM_ERR_CANCELLED) return fail("a running request sees its cancellation");
+  }
   std::puts("buffered media queue ok");
 }

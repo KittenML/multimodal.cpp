@@ -1,5 +1,6 @@
 """Exercise fatal runner diagnostics and per-runner CUDA environment using loopback fixtures."""
 
+import contextlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -80,11 +81,12 @@ def fake_runner():
     HTTPServer(("127.0.0.1", port), Runner).serve_forever()
 
 
-def serve_and_check(executable, root, env, status):
+@contextlib.contextmanager
+def router(executable, root, env, *args):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    server = subprocess.Popen([executable, "serve", "--port", str(port), "--device", "cuda:0", "--no-ui"],
+    server = subprocess.Popen([executable, "serve", "--port", str(port), "--device", "cuda:0", "--no-ui", *args],
                               cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 15
@@ -95,19 +97,40 @@ def serve_and_check(executable, root, env, status):
             except OSError:
                 assert time.monotonic() < deadline and server.poll() is None, "the router did not start"
                 time.sleep(0.02)
+        yield port
+    finally:
+        server.terminate()
+        server.wait(15)
+
+
+def speech(port, model):
+    return urllib.request.Request(f"http://127.0.0.1:{port}/v1/audio/speech",
+                                  json.dumps({"model": model, "input": "hello"}).encode(),
+                                  {"Content-Type": "application/json"})
+
+
+# FLUX.2 streams on a full card instead of failing to load, so the router unloads idle models before it starts.
+def serve_and_stream(executable, root, env):
+    for free, steps in (("24000", [("big", {"big"}), ("big-klein", {"big", "big-klein"})]),
+                        ("4096", [("big", {"big"}), ("big-klein", {"big-klein"}), ("big", {"big", "big-klein"})])):
+        with router(executable, root, dict(env, MM_TEST_FREE_MIB=free), "--max-memory", "64GB") as port:
+            for model, expected in steps:
+                with contextlib.suppress(urllib.error.HTTPError):  # the runner refuses the text and stays loaded
+                    urllib.request.urlopen(speech(port, model), timeout=15)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models/loaded", timeout=15) as reply:
+                    loaded = {entry["id"].split(":")[0] for entry in json.load(reply)["data"]}
+                assert loaded == expected, (free, model, loaded)
+
+
+def serve_and_check(executable, root, env, status):
+    with router(executable, root, env) as port:
         for _ in range(2):
-            request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/audio/speech",
-                                             json.dumps({"model": "big", "input": "hello"}).encode(),
-                                             {"Content-Type": "application/json"})
             try:
-                urllib.request.urlopen(request, timeout=15)
+                urllib.request.urlopen(speech(port, "big"), timeout=15)
                 raise AssertionError("the request did not fail")
             except urllib.error.HTTPError as error:
                 reply = json.load(error)["error"]
                 assert error.code == status and "big:q8_0 needs about " in reply["hint"], (error.code, reply)
-    finally:
-        server.terminate()
-        server.wait(15)
 
 
 def test(executable, backend="cpu"):
@@ -125,7 +148,7 @@ def test(executable, backend="cpu"):
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
         # Runner configurations as the catalog has them, on a GPU: the out-of-memory hint names --offload auto for the
-        # first five, where it would add offload, and not for the others.
+        # runners where it would add offload, and not for the others.
         offload_runners = {
             "qwen-f32": ("qwen-image-21", {"flash_attention": True}),
             "klein": ("flux2-klein", {}),
@@ -225,15 +248,16 @@ def test(executable, backend="cpu"):
             "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
         ]
-        for model in ("qwen-f32", "klein", "z-image", "ltx", "flux3"):
+        for model in ("qwen-f32", "z-image", "ltx", "flux3"):
             assert hints(model) == offload_hints, (model, hints(model))
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
-        # Metal Klein manages streaming itself, even when the catalog does not set stream_text.
-        assert hints("klein", device="metal") == [
-            "hint: free memory, or choose a smaller precision, size or length",
-            "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
-        ]
+        # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text.
+        for device in ("metal", "cuda:0"):
+            assert hints("klein", device=device) == [
+                "hint: free memory, or choose a smaller precision, size or length",
+                "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
+            ]
         for model in list(offload_runners)[5:]:
             assert not any("--offload" in line for line in hints(model)), (model, hints(model))
         # --offload goes only to a runner that reads it: some model plugins refuse an option they do not know.
@@ -279,6 +303,11 @@ def test(executable, backend="cpu"):
         for model, warned in (("big", True), ("big-image", False)):
             result = cli("memory", model, "hello", "--device", "cuda:0", "--offload", "auto", MM_TEST_FREE_MIB="4096", **card)
             assert (f"warning: {model}:f32 needs about " in result.stderr) == warned, result
+        content = json.loads(big.read_text())
+        for precision in content["precisions"].values():
+            precision["server_config"] = {"backend": "flux2-klein"}
+        (catalog / "big-klein.json").write_text(json.dumps(dict(content, id="big-klein")))
+        serve_and_stream(executable, root, dict(env, MM_TEST_RUNNER_MODE="voice", **card))
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [

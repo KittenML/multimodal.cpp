@@ -253,6 +253,13 @@ typedef struct kt2n_engine_config {
   /* Appended (no ABI bump; read only when struct_size covers it). ggml builds: CPU threads the language model and the
    * decoder share. 0 = half of the logical CPUs. */
   int32_t threads_compute;
+
+  /* Appended. > max_streams: up to this many requests are served at once. Create still takes only the memory of
+   * max_streams; each further request's K/V slot and decoder pages are taken while requests overlap and the GPU has
+   * room (1 GiB stays free). Requests beyond the seats there are start in arrival order. The memory is kept until
+   * destroy or kt2n_engine_share_device. Extra seats need CUDA with virtual memory management, voice cache lru or
+   * none, not the low memory profile, and render_pages 0. Non-CUDA builds ignore it. 0 = off. */
+  int32_t burst_streams;
 } kt2n_engine_config;
 
 /* Where voice conditioning lives on the GPU.
@@ -357,6 +364,11 @@ typedef struct kt2n_low_memory_limits {
                                       tokens, 532 characters) */
 } kt2n_low_memory_limits;
 KT2N_API int32_t kt2n_engine_low_memory_limits(kt2n_engine* engine, kt2n_low_memory_limits* out);
+
+/* shared != 0: another model is on the device, or loads there, or the host limits this one's memory. No elastic seats
+ * (burst_streams) then. Memory they took is given back once the requests already started are done, with no new one
+ * starting until then; the call returns when it is back, or after 60 s. */
+KT2N_API void kt2n_engine_share_device(kt2n_engine* engine, int32_t shared);
 
 KT2N_API uint32_t kt2n_abi_version(void);
 /* Static string: git sha, build time, CUDA version, compiled archs. */
