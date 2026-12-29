@@ -1,20 +1,20 @@
 // The KEEP-2 decoder of ZONOS3's codec, causal and incremental: RVQ lookup and semantic head, five windowed RoPE
 // transformer stages (15 -> 240 frames a second), a ConvNeXt head predicting two STFTs (736 and 2208 points, hop 184),
 // inverse STFT, a 127-tap two-input FIR mixer and the 44160 -> 44100 Hz sinc resampler. The network runs on the
-// backend; the last three steps run on the host in double precision. Mirrors zonos3.codec.istft_head_a_20261002.
+// backend, which also turns the heads' magnitude and phase into real and imaginary parts; the last three steps run on
+// the host in single precision, like the publisher. Mirrors zonos3.codec.istft_head_a_20261002.
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 
+#include "irfft.h"
 #include "model.h"
 
 namespace mm_zonos3 {
 namespace {
 
-using cplx = std::complex<double>;
 constexpr int kStages = 5;
 constexpr int kContext[kStages] = {150, 300, 480, 480, 480};
 constexpr int kHeadCount[kStages] = {20, 12, 12, 12, 12};
@@ -27,26 +27,16 @@ constexpr int kFirTaps = 127, kFirHalf = (kFirTaps - 1) / 2;
 constexpr int kOrig = 736, kNew = 735, kTaps = 770, kWidth = (kTaps - kOrig) / 2;
 constexpr int kChunk = 15;  // code frames a graph at most
 
-// In-place-free mixed radix inverse DFT (no 1/n): twiddle[k] = exp(2 pi i k / total), stride = total / n.
-void inverse_fft(const cplx* in, cplx* out, int n, int stride, const std::vector<cplx>& twiddle) {
-  if (n == 1) {
-    out[0] = in[0];
-    return;
-  }
-  int radix = 2;
-  while (n % radix) ++radix;
-  const int m = n / radix, total = static_cast<int>(twiddle.size());
-  for (int r = 0; r < radix; ++r) inverse_fft(in + r * stride, out + r * m, m, stride * radix, twiddle);
-  cplx part[64];
-  for (int k = 0; k < m; ++k) {
-    for (int r = 0; r < radix; ++r) part[r] = out[r * m + k];
-    for (int q = 0; q < radix; ++q) {
-      const int bin = k + q * m;
-      cplx sum = part[0];
-      for (int r = 1; r < radix; ++r) sum += part[r] * twiddle[static_cast<size_t>(static_cast<int64_t>(bin) * r * stride % total)];
-      out[bin] = sum;
-    }
-  }
+// FIR dot product. The eight partial sums let the compiler vectorise without reassociating floats.
+float dot(const float* w, const float* x, int n) {
+  float part[8] = {};
+  int k = 0;
+  for (; k + 8 <= n; k += 8)
+    for (int i = 0; i < 8; ++i) part[i] += w[k + i] * x[k + i];
+  float sum = 0;
+  for (; k < n; ++k) sum += w[k] * x[k];
+  for (const float v : part) sum += v;
+  return sum;
 }
 
 }  // namespace
@@ -59,10 +49,10 @@ struct CodecStream {
   std::array<std::array<ggml_tensor*, 2>, kStages * kStageLayers> cache{};  // keys, values [dim, context - 1, heads]
   int64_t codes = 0;                                                        // code frames decoded
   // overlap-add per STFT branch, the mixer's input tail and the resampler's
-  std::array<std::vector<double>, 2> ola, envelope, mix_in;
+  std::array<std::vector<float>, 2> ola, envelope, mix_in;
   std::array<int64_t, 2> ola_base{0, 0};
   int64_t mix_base = 0, columns = 0;
-  std::vector<double> buffer;
+  std::vector<float> buffer;
   int64_t buffer_base = 0, samples_in = 0, next_block = 0;
 };
 
@@ -71,10 +61,12 @@ struct Codec::Impl {
   const Pack& pack;
   ggml_backend_t backend;
   Graph graph;
-  std::array<std::vector<double>, 2> window;
-  std::array<std::vector<cplx>, 2> twiddle;
-  std::vector<double> mixer;   // [2][127]
+  std::array<std::vector<float>, 2> window;
+  std::array<InverseRfft, 2> fft;
+  std::vector<float> mixer;     // [2][127]
   std::vector<float> resample;  // [735][770]
+  std::array<std::pair<int, int>, kNew> span;  // each phase's nonzero taps [first, last): at most 33 of the 770
+  std::vector<float> work;
 
   ggml_tensor* at(const std::string& name) const { return pack.at(name); }
   ggml_tensor* linear(ggml_context* c, ggml_tensor* x, const std::string& name) const {
@@ -135,9 +127,9 @@ struct Codec::Impl {
     return ggml_add(c, x, ggml_mul(c, ggml_mul_mat(c, at(name + "ffn2.weight"), h), at(name + "ffn_scale")));
   }
 
-  // Code frames -> the two heads' spectra [n_fft + 2, 16 * frames].
-  void network(CodecStream& s, std::span<const std::array<int32_t, kCodebooks>> frames, std::vector<float>& y0,
-               std::vector<float>& y1) {
+  // Code frames -> the two heads' spectra, real and imaginary parts [n_fft / 2 + 1, 16 * frames] each.
+  void network(CodecStream& s, std::span<const std::array<int32_t, kCodebooks>> frames,
+               std::array<std::vector<float>, 2>& re, std::array<std::vector<float>, 2>& im) {
     const int64_t f = static_cast<int64_t>(frames.size());
     ggml_context* c = graph.begin();
     std::vector<int32_t> ids(static_cast<size_t>(kCodebooks * f));
@@ -195,8 +187,15 @@ struct Codec::Impl {
     }
     for (int i = 0; i < kHeadBlocks; ++i) x = convnext(c, x, "head." + std::to_string(i), s.head_history[static_cast<size_t>(i)]);
     x = norm(c, x, "head.norm", 1e-6f);
-    graph.output(linear(c, x, "head.out.0"), &y0);
-    graph.output(linear(c, x, "head.out.1"), &y1);
+    for (int i = 0; i < 2; ++i) {  // a head's output is [log magnitude, phase] for every bin
+      ggml_tensor* y = linear(c, x, "head.out." + std::to_string(i));
+      const int64_t bins = kFfts[i] / 2 + 1, t = y->ne[1];
+      ggml_tensor* log_magnitude = ggml_cont(c, ggml_view_2d(c, y, bins, t, y->nb[1], 0));
+      ggml_tensor* phase = ggml_cont(c, ggml_view_2d(c, y, bins, t, y->nb[1], static_cast<size_t>(bins) * y->nb[0]));
+      ggml_tensor* magnitude = ggml_exp(c, ggml_clamp(c, log_magnitude, -1e30f, std::log(100.0f)));
+      graph.output(ggml_mul(c, magnitude, ggml_cos(c, phase)), &re[static_cast<size_t>(i)]);
+      graph.output(ggml_mul(c, magnitude, ggml_sin(c, phase)), &im[static_cast<size_t>(i)]);
+    }
     graph.run();
     s.codes += f;
   }
@@ -215,23 +214,13 @@ struct Codec::Impl {
   // The FIR mixer over the two branches, then the resampler.
   void mix(CodecStream& s, std::vector<float>& out, bool last) {
     const int64_t ready = std::min(s.mix_in[0].size(), s.mix_in[1].size());
-    const int64_t count = ready - (kFirTaps - 1);
-    std::vector<double> mixed(static_cast<size_t>(std::max<int64_t>(count, 0)), 0.0);
-    for (int i = 0; i < 2 && count > 0; ++i) {
-      const double* w = mixer.data() + i * kFirTaps;
-      const double* x = s.mix_in[i].data();
-      for (int64_t t = 0; t < count; ++t) {
-        double sum = 0;
-        for (int k = 0; k < kFirTaps; ++k) sum += w[k] * x[t + k];
-        mixed[static_cast<size_t>(t)] += sum;
-      }
-    }
-    if (count > 0) {
-      for (auto& m : s.mix_in) m.erase(m.begin(), m.begin() + static_cast<ptrdiff_t>(count));
-      s.mix_base += count;
-    }
-    for (double v : mixed) s.buffer.push_back(static_cast<float>(v));
-    s.samples_in += static_cast<int64_t>(mixed.size());
+    const int64_t count = std::max<int64_t>(ready - (kFirTaps - 1), 0);
+    for (int64_t t = 0; t < count; ++t)
+      s.buffer.push_back(dot(mixer.data(), s.mix_in[0].data() + t, kFirTaps) +
+                         dot(mixer.data() + kFirTaps, s.mix_in[1].data() + t, kFirTaps));
+    for (auto& m : s.mix_in) m.erase(m.begin(), m.begin() + static_cast<ptrdiff_t>(count));
+    s.mix_base += count;
+    s.samples_in += count;
 
     int64_t end = 0, total = 0;
     if (last) {
@@ -245,11 +234,11 @@ struct Codec::Impl {
       const int64_t first = block * kOrig - kWidth;
       for (int phase = 0; phase < kNew; ++phase) {
         if (last && block * kNew + phase >= total) break;
-        const float* w = resample.data() + static_cast<size_t>(phase) * kTaps;
-        const int64_t a = std::max<int64_t>(0, -first), b = std::min<int64_t>(kTaps, s.samples_in - first);
-        double sum = 0;
-        for (int64_t k = a; k < b; ++k) sum += w[k] * s.buffer[static_cast<size_t>(first + k - s.buffer_base)];
-        out.push_back(static_cast<float>(sum));
+        const auto [low, high] = span[static_cast<size_t>(phase)];
+        const int64_t a = std::max<int64_t>(low, -first), b = std::min<int64_t>(high, s.samples_in - first);
+        out.push_back(a < b ? dot(resample.data() + static_cast<size_t>(phase) * kTaps + a,
+                                  s.buffer.data() + (first + a - s.buffer_base), static_cast<int>(b - a))
+                            : 0.0f);
       }
     }
     s.next_block = std::max(s.next_block, end);
@@ -260,31 +249,30 @@ struct Codec::Impl {
     }
   }
 
-  void synthesize(CodecStream& s, const std::vector<float>& y0, const std::vector<float>& y1, int64_t columns) {
-    const std::vector<float>* heads[2] = {&y0, &y1};
+  // Inverse STFT of `columns` spectra (a multiple of 16, the lanes of one transform) and overlap-add.
+  void synthesize(CodecStream& s, const std::array<std::vector<float>, 2>& re,
+                  const std::array<std::vector<float>, 2>& im, int64_t columns) {
+    constexpr int L = InverseRfft::kLanes;
+    static_assert(kFramesPerCode % L == 0);
     for (int i = 0; i < 2; ++i) {
       const int n = kFfts[i], bins = n / 2 + 1;
       const int64_t offset = s.columns * kHop - s.ola_base[i];
       const size_t need = static_cast<size_t>(offset + (columns - 1) * kHop + n);
       if (s.ola[i].size() < need) {
-        s.ola[i].resize(need, 0.0);
-        s.envelope[i].resize(need, 0.0);
+        s.ola[i].resize(need, 0.0f);
+        s.envelope[i].resize(need, 0.0f);
       }
-      std::vector<cplx> spectrum(static_cast<size_t>(n)), wave(static_cast<size_t>(n));
-      for (int64_t col = 0; col < columns; ++col) {
-        const float* y = heads[i]->data() + col * (n + 2);
-        for (int k = 0; k < bins; ++k) {
-          const double magnitude = std::exp(std::min(static_cast<double>(y[k]), std::log(100.0)));
-          const double phase = y[bins + k];
-          const double imag = k == 0 || k == bins - 1 ? 0.0 : magnitude * std::sin(phase);
-          spectrum[static_cast<size_t>(k)] = {magnitude * std::cos(phase), imag};
-          if (k > 0 && k < bins - 1) spectrum[static_cast<size_t>(n - k)] = std::conj(spectrum[static_cast<size_t>(k)]);
-        }
-        inverse_fft(spectrum.data(), wave.data(), n, 1, twiddle[i]);
-        for (int k = 0; k < n; ++k) {
-          const size_t p = static_cast<size_t>(offset + col * kHop + k);
-          s.ola[i][p] += wave[static_cast<size_t>(k)].real() / n * window[i][static_cast<size_t>(k)];
-          s.envelope[i][p] += window[i][static_cast<size_t>(k)] * window[i][static_cast<size_t>(k)];
+      const float* w = window[i].data();
+      for (int64_t col = 0; col < columns; col += L) {
+        const auto z = fft[i].run(re[i].data() + col * bins, im[i].data() + col * bins, work);
+        for (int lane = 0; lane < L; ++lane) {
+          float* ola = s.ola[i].data() + offset + (col + lane) * kHop;
+          float* envelope = s.envelope[i].data() + offset + (col + lane) * kHop;
+          for (int j = 0; j < n / 2; ++j) {
+            ola[2 * j] += z.even[j * L + lane] * w[2 * j];
+            ola[2 * j + 1] += z.odd[j * L + lane] * w[2 * j + 1];
+          }
+          for (int k = 0; k < n; ++k) envelope[k] += w[k] * w[k];
         }
       }
     }
@@ -298,17 +286,20 @@ Codec::Codec(const Pack& pack, ggml_backend_t backend) : impl_(std::make_unique<
   for (int i = 0; i < 2; ++i) {
     const int n = kFfts[i];
     impl_->window[i].resize(static_cast<size_t>(n));
-    impl_->twiddle[i].resize(static_cast<size_t>(n));
-    for (int k = 0; k < n; ++k) {
-      impl_->window[i][static_cast<size_t>(k)] = 0.5 - 0.5 * std::cos(2 * pi * k / n);
-      impl_->twiddle[i][static_cast<size_t>(k)] = std::polar(1.0, 2 * pi * k / n);
-    }
+    for (int k = 0; k < n; ++k) impl_->window[i][static_cast<size_t>(k)] = static_cast<float>(0.5 - 0.5 * std::cos(2 * pi * k / n));
+    impl_->fft[i].init(n);
   }
-  const auto mixer = pack.f32("mixer");
-  impl_->mixer.assign(mixer.begin(), mixer.end());
+  impl_->mixer = pack.f32("mixer");
   impl_->resample = pack.f32("resample");
   if (impl_->mixer.size() != 2 * kFirTaps || impl_->resample.size() != static_cast<size_t>(kNew) * kTaps)
     throw std::runtime_error("ZONOS3: unexpected codec filter shapes");
+  for (int phase = 0; phase < kNew; ++phase) {
+    const float* w = impl_->resample.data() + static_cast<size_t>(phase) * kTaps;
+    int low = 0, high = kTaps;
+    while (low < high && std::fabs(w[low]) < 1e-12f) ++low;
+    while (high > low && std::fabs(w[high - 1]) < 1e-12f) --high;
+    impl_->span[static_cast<size_t>(phase)] = {low, high};
+  }
 }
 
 Codec::~Codec() = default;
@@ -324,16 +315,16 @@ std::shared_ptr<CodecStream> Codec::open() {
         t = s->state.add(d / kHeadCount[stage], kContext[stage] - 1, kHeadCount[stage]);
   }
   s->state.allocate();
-  for (auto& m : s->mix_in) m.assign(kFirHalf, 0.0);  // the mixer's left zero padding
+  for (auto& m : s->mix_in) m.assign(kFirHalf, 0.0f);  // the mixer's left zero padding
   return s;
 }
 
 void Codec::decode(CodecStream& s, std::span<const std::array<int32_t, kCodebooks>> frames, std::vector<float>& out) {
-  std::vector<float> y0, y1;
+  std::array<std::vector<float>, 2> re, im;
   for (size_t done = 0; done < frames.size(); done += kChunk) {
     const auto chunk = frames.subspan(done, std::min<size_t>(kChunk, frames.size() - done));
-    impl_->network(s, chunk, y0, y1);
-    impl_->synthesize(s, y0, y1, static_cast<int64_t>(chunk.size()) * kFramesPerCode);
+    impl_->network(s, chunk, re, im);
+    impl_->synthesize(s, re, im, static_cast<int64_t>(chunk.size()) * kFramesPerCode);
     impl_->mix(s, out, false);
   }
 }
@@ -344,8 +335,8 @@ void Codec::flush(CodecStream& s, std::vector<float>& out) {
   for (int i = 0; i < 2; ++i) {
     Impl::finalize(s, i, s.ola_base[i] + static_cast<int64_t>(s.ola[i].size()));
     // cut or pad to the signal's length and add the mixer's right padding
-    s.mix_in[i].resize(static_cast<size_t>(kFirHalf + length - s.mix_base), 0.0);
-    s.mix_in[i].resize(s.mix_in[i].size() + kFirHalf, 0.0);
+    s.mix_in[i].resize(static_cast<size_t>(kFirHalf + length - s.mix_base), 0.0f);
+    s.mix_in[i].resize(s.mix_in[i].size() + kFirHalf, 0.0f);
   }
   impl_->mix(s, out, true);
 }

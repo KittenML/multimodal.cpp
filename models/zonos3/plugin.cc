@@ -10,6 +10,7 @@
 // batch, samples each row and decodes its audio as it arrives (chunks of 1, 2, 4, 8, then 15 frames).
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -22,6 +23,7 @@
 #include <unordered_map>
 
 #include "../cohere_asr/cpu_backend.h"
+#include "../nemotron_asr/host.h"
 #include "model.h"
 #include "vc/audio.h"
 #include "../../core/src/registry/json_lite.h"
@@ -105,28 +107,26 @@ struct Stream {
   int generated() const { return static_cast<int>(rows.size()) - kSilenceRows; }
 };
 
-// One codebook of the publisher's sampler (zonos3.tts.sampler): the pad is never drawn, repeated codes are penalised,
-// then temperature, top-k (ties kept), softmax, top-p and min-p.
-int32_t draw(const float* logits, const Job& job, const std::vector<char>& repeated, std::mt19937_64& rng) {
-  std::array<float, kVocab> l;
-  std::copy_n(logits, kVocab, l.begin());
+// One codebook of the publisher's sampler (zonos3.tts.sampler): the pad is never drawn, then temperature, top-k (ties
+// kept), softmax, top-p and min-p. `l` holds kVocab logits, repeated codes already penalised; it is written to.
+int32_t draw(float* l, const Job& job, std::mt19937_64& rng) {
   l[kAudioPad] = -std::numeric_limits<float>::infinity();
-  if (!repeated.empty())
-    for (int i = 0; i < kCodes; ++i)
-      if (repeated[static_cast<size_t>(i)]) {
-        float& v = l[static_cast<size_t>(i)];
-        v = v > 0 ? v / job.repetition : v * job.repetition;
-      }
-  const auto best = static_cast<int32_t>(std::max_element(l.begin(), l.end()) - l.begin());
+  const auto best = static_cast<int32_t>(std::max_element(l, l + kVocab) - l);
   if (job.temperature <= 1e-6f) return best;
-  for (float& v : l) v /= job.temperature;
+  // the k-th largest logit, through a min-heap of the k largest: nearly every other logit costs one comparison
   const int k = job.top_k < 1 ? kCodes : std::min(job.top_k, kVocab - 1);
-  std::array<float, kVocab> sorted = l;
-  std::nth_element(sorted.begin(), sorted.begin() + (k - 1), sorted.end(), std::greater<float>());
-  const float kth = sorted[static_cast<size_t>(k - 1)];
+  std::array<float, kVocab> heap;
+  const auto end = std::copy_n(l, k, heap.begin());
+  std::make_heap(heap.begin(), end, std::greater<float>());
+  for (int i = k; i < kVocab; ++i)
+    if (l[i] > heap[0]) {
+      std::pop_heap(heap.begin(), end, std::greater<float>());
+      end[-1] = l[i];
+      std::push_heap(heap.begin(), end, std::greater<float>());
+    }
   std::vector<std::pair<float, int32_t>> kept;
   for (int i = 0; i < kVocab; ++i)
-    if (l[static_cast<size_t>(i)] >= kth && std::isfinite(l[static_cast<size_t>(i)])) kept.emplace_back(l[static_cast<size_t>(i)], i);
+    if (l[i] >= heap[0] && std::isfinite(l[i])) kept.emplace_back(l[i] / job.temperature, i);
   if (kept.empty()) return best;
   std::stable_sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
   std::vector<double> p(kept.size());
@@ -371,22 +371,23 @@ class Instance final : public vc::ModelInstance {
     return Status::Ok();
   }
 
-  void sample(Stream& s, const float* logits) {
+  void sample(Stream& s, float* logits) {
     const Job& job = *s.job;
     const int total = s.generated(), window = std::min(total, kRepetitionWindow);
     Row row;
     row[kCodebooks] = kTextPad;
-    std::vector<char> repeated;
     for (int cb = 0; cb < kCodebooks; ++cb) {
-      repeated.clear();
-      if (cb < kRepetitionCodebooks && window > 0 && job.repetition > 1) {
-        repeated.assign(kCodes, 0);
+      float* l = logits + cb * kVocab;
+      if (cb < kRepetitionCodebooks && window > 0 && job.repetition > 1) {  // penalise each recent code once
+        std::bitset<kCodes> seen;
         for (size_t r = s.rows.size() - static_cast<size_t>(window); r < s.rows.size(); ++r) {
           const int32_t code = s.rows[r][static_cast<size_t>(cb)];
-          if (code >= 0 && code < kCodes) repeated[static_cast<size_t>(code)] = 1;
+          if (code < 0 || code >= kCodes || seen[static_cast<size_t>(code)]) continue;
+          seen.set(static_cast<size_t>(code));
+          l[code] = l[code] > 0 ? l[code] / job.repetition : l[code] * job.repetition;
         }
       }
-      row[static_cast<size_t>(cb)] = draw(logits + cb * kVocab, job, repeated, s.rng);
+      row[static_cast<size_t>(cb)] = draw(l, job, s.rng);
     }
     s.last = row;
     Codes codes;
@@ -686,7 +687,7 @@ class Plugin final : public vc::ModelPlugin {
     if (!wanted) {
       backend = mm_cohere_asr::init_cpu_backend();
       if (backend) {
-        if (!threads) threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency() / 2));
+        if (!threads) threads = mm_nemotron::default_threads();
         auto* device = ggml_backend_get_device(backend);
         auto* set = reinterpret_cast<ggml_backend_set_n_threads_t>(
             ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
