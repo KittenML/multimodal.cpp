@@ -177,7 +177,8 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
-  # Needs ggml with tools/ggml_cuda_f16_sums.patch and an Ampere or newer NVIDIA card.
+  # Needs ggml with tools/ggml_cuda_f16_sums.patch and ggml_cuda_attention_f32.patch, and an Ampere or newer NVIDIA
+  # card or an AMD one.
   mm_add_test(mm_ggml_cuda_long_attention_test SOURCES ggml_cuda_long_attention_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
   target_include_directories(mm_ggml_cuda_long_attention_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media)
   set_tests_properties(mm_ggml_cuda_long_attention_test PROPERTIES SKIP_RETURN_CODE 77)
