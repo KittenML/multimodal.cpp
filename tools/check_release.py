@@ -893,6 +893,8 @@ class Checker:
             sentences, language = LONG, "en"
         text = " ".join(sentences)
         args = [text]
+        if manifest.get("features", {}).get("voice_design") == "now" and "clone" not in manifest["tasks"]:
+            args += ["--instructions", "A calm, warm female voice."]  # VoiceDesign speaks only from a description
         if cloned:  # a reference of 5 to 30 seconds, as the models ask
             args += ["--in", f"ref_audio={self.fixtures / 'short.wav'}"]
             if "ref_text" in manifest["inputs"]:
