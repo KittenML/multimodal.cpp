@@ -46,7 +46,20 @@ Fewer steps or a smaller size are faster but look worse. The publisher recommend
 
 CPU, CUDA and ROCm default to mixed weights: an F16 transformer and VAE with a Q8_0 text encoder. `bf16`, `f16`, `f32`, `q8_0` and `q4_k` are also available; see `multimodal show wan2.1-t2v-1.3b`.
 
-On NVIDIA cards of the Ampere generation (RTX 30) and newer, BF16, F16 and quantized weights run fused kernels with 16-bit activations. F32 weights, older cards and other GPUs run standard GGML kernels.
+Graphics memory for the default 832x480, 81-frame clip on an RTX 4090:
+
+| Precision | Peak graphics memory |
+| --- | --- |
+| `mixed` (default) | 14.8 GiB |
+| `bf16` | 18.8 GiB |
+| `f16` | 18.9 GiB |
+| `f32` | 17.7 GiB |
+| `q8_0` | 13.6 GiB |
+| `q4_k` | 10.8 GiB |
+
+On an AMD card the default needs 15.4 GiB, so it fits a 16 GB card. A 12 GB card (RTX 3060) runs the default in 7.3 GiB, because each part of the model is then loaded only while it runs.
+
+On NVIDIA cards of the Ampere generation (RTX 30) and newer, BF16, F16 and quantized weights run fused kernels with 16-bit activations. F32 weights, older cards and other GPUs run standard GGML kernels. On NVIDIA cards older than the RTX 30 series, GGML's attention loses accuracy over long clips, so an 81-frame clip differs more from the publisher's.
 
 ## Convert the weights yourself
 

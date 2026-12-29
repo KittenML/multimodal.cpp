@@ -146,6 +146,10 @@
       ],
       "memory_gb": 12,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 14.8486328125, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 15.4384765625, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
         "backend": "wan",
@@ -218,6 +222,9 @@
       ],
       "memory_gb": 18,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 18.8271484375, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
         "backend": "wan",
@@ -290,6 +297,9 @@
       ],
       "memory_gb": 18,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 18.8916015625, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
         "backend": "wan",
@@ -362,6 +372,9 @@
       ],
       "memory_gb": 32,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 17.7158203125, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
         "backend": "wan",
@@ -434,6 +447,9 @@
       ],
       "memory_gb": 11,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 13.5712890625, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
         "backend": "wan",
@@ -506,6 +522,9 @@
       ],
       "memory_gb": 8,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 10.7880859375, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
         "backend": "wan",
