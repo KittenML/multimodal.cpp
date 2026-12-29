@@ -1,0 +1,19 @@
+Read a GGUF's numeric arrays in one call, not one call per element. Files here carry whole sidecar files (tokenizers,
+configs) as byte arrays, so a read per byte costs hundreds of milliseconds each time a file is opened.
+
+diff --git a/src/gguf.cpp b/src/gguf.cpp
+index 61e93553..2715ddd4 100644
+--- a/src/gguf.cpp
++++ b/src/gguf.cpp
+@@ -297,6 +297,11 @@ struct gguf_reader {
+             }
+         }
+         dst.resize(n);
++        if constexpr (!std::is_same<T, bool>::value && !std::is_same<T, std::string>::value) {
++            // plain numbers: one read of the whole array. A GGUF can carry whole files as byte arrays, and a read
++            // per byte is seconds of every model load.
++            return n == 0 || read(static_cast<void *>(dst.data()), n * sizeof(T));
++        }
+         for (size_t i = 0; i < dst.size(); ++i) {
+             if constexpr (std::is_same<T, bool>::value) {
+                 bool tmp;

@@ -133,6 +133,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     # A memory plan is reused only for a graph wired like the one it was made for.
     patches.append(ROOT / "tools" / "ggml_alloc_topology.patch")
+    # A GGUF's numeric arrays are read in one call: embedded sidecar files made each open cost hundreds of milliseconds.
+    patches.append(ROOT / "tools" / "ggml_gguf_bulk_arrays.patch")
     if variables["backend"] == "cuda":
         patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
     if variables["backend"] in ("cuda", "rocm"):
@@ -149,8 +151,18 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
                     ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
     if sys.platform.startswith("linux") and variables["backend"] == "cuda":
+        # Graph slices and CUDA graph/stream procs that audio.cpp calls (models/ggml_tts/shared_ggml).
+        patches.append(ROOT / "tools" / "ggml_graph_slice.patch")
         # NVML only when a matmul asks for the card's brand: loading it at every start delayed first requests.
         patches.append(ROOT / "tools" / "ggml_cuda_lazy_nvml.patch")
+        # audio.cpp rounds to BF16 precision after most operations: one op for it, fused into its producers.
+        patches.append(ROOT / "tools" / "ggml_round_bf16.patch")
+        # audio.cpp takes strided views of one-frame (one element wide) permuted tensors while streaming.
+        patches.append(ROOT / "tools" / "ggml_view_one_wide.patch")
+        # A BF16 codec's convolutions lay their input out in BF16 (Drama encoding a voice to clone).
+        patches.append(ROOT / "tools" / "ggml_cuda_im2col_bf16.patch")
+        # Speech decoders' transposed convolutions find the taps of an output sample once, as audio.cpp's ggml did.
+        patches.append(ROOT / "tools" / "ggml_cuda_conv_transpose_1d_taps.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -271,6 +283,7 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.(?:sh|cmake)", steps)}
         if "build_ggml_tts_sdk.sh" in steps:
             inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+            inputs.update((ROOT / "models" / "ggml_tts" / "shared_ggml").glob("*"))
         for source in sorted(path for path in inputs if path.is_file()):
             fingerprint.update(source.relative_to(ROOT).as_posix().encode())
             fingerprint.update(source.read_bytes())

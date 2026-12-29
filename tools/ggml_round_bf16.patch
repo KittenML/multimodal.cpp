@@ -1,0 +1,472 @@
+BF16-precision rounding (F32 -> BF16 -> F32) as one unary op, run inside the kernel that produces the value where it
+follows an add, a SiLU-gated multiply or an RMS norm times its weight. audio.cpp rounds after most operations; as two
+casts each, those rounds took as long as the matmuls in a warm speech request.
+
+diff --git a/include/ggml.h b/include/ggml.h
+index 63faa692..c83496cb 100644
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -462,6 +462,7 @@ extern "C" {
+         GGML_UNARY_OP_ROUND,
+         GGML_UNARY_OP_TRUNC,
+ 
++        GGML_UNARY_OP_ROUND_BF16,
+         GGML_UNARY_OP_COUNT,
+     };
+ 
+@@ -1086,6 +1087,11 @@ extern "C" {
+             struct ggml_context * ctx,
+             struct ggml_tensor  * a);
+ 
++    // F32 result rounded to BF16's precision (F32, F16 or BF16 in), as a cast to BF16 and back would give it
++    GGML_API struct ggml_tensor * ggml_round_bf16(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * a);
++
+     GGML_API struct ggml_tensor * ggml_round_inplace(
+             struct ggml_context * ctx,
+             struct ggml_tensor  * a);
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index d3267bdc..25ad6678 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -2503,6 +2503,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+                 case GGML_UNARY_OP_CEIL:
+                 case GGML_UNARY_OP_ROUND:
+                 case GGML_UNARY_OP_TRUNC:
++                case GGML_UNARY_OP_ROUND_BF16:
+                     {
+                         n_tasks = 1;
+                     } break;
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index fafe0357..17ea0507 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -10690,6 +10690,21 @@ void ggml_compute_forward_unary(
+             {
+                 ggml_compute_forward_trunc(params, dst);
+             } break;
++        case GGML_UNARY_OP_ROUND_BF16:
++            {
++                const ggml_tensor * src = dst->src[0];
++                GGML_ASSERT(src->type == GGML_TYPE_F32 && src->nb[0] == sizeof(float));
++                if (params->ith == 0) {
++                    for (int64_t r = 0; r < ggml_nrows(src); r++) {
++                        const int64_t i1 = r % src->ne[1], i2 = (r / src->ne[1]) % src->ne[2], i3 = r / (src->ne[1] * src->ne[2]);
++                        const float * x = (const float *) ((const char *) src->data + i1 * src->nb[1] + i2 * src->nb[2] + i3 * src->nb[3]);
++                        float * y = (float *) dst->data + r * src->ne[0];
++                        for (int64_t i = 0; i < src->ne[0]; i++) {
++                            y[i] = ggml_bf16_to_fp32(ggml_fp32_to_bf16(x[i]));
++                        }
++                    }
++                }
++            } break;
+         case GGML_UNARY_OP_XIELU:
+             {
+                 ggml_compute_forward_xielu(params, dst);
+diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
+index 2f070c9c..e8f76e99 100644
+--- a/src/ggml-cuda/fusion.cu
++++ b/src/ggml-cuda/fusion.cu
+@@ -2001,12 +2001,100 @@ static int ggml_cuda_try_fuse_mul_mat_epilogue(ggml_backend_cuda_context * cuda_
+     return n - 1;
+ }
+ 
++// BF16-precision graphs round after most operations, which breaks the usual fusions: run the rounding in the kernel
++// that produces the value. Only graphs that hold GGML_UNARY_OP_ROUND_BF16 nodes reach any of this.
++static bool ggml_cuda_is_round_bf16_of(const ggml_cgraph * cgraph, int i, const ggml_tensor * src) {
++    if (i >= cgraph->n_nodes) {
++        return false;
++    }
++    const ggml_tensor * node = cgraph->nodes[i];
++    return node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_ROUND_BF16 &&
++           (node->flags & GGML_TENSOR_FLAG_COMPUTE) && node->src[0] == src && ggml_is_contiguous(node);
++}
++
++// used only by the next node of the chain, and not asked for as an output
++static bool ggml_cuda_is_elidable(const ggml_cgraph * cgraph, int i) {
++    const ggml_tensor * node = cgraph->nodes[i];
++    return (node->flags & GGML_TENSOR_FLAG_COMPUTE) && !(node->flags & GGML_TENSOR_FLAG_OUTPUT) &&
++           ggml_node_has_n_uses(cgraph, i, 1);
++}
++
++static bool ggml_cuda_data_overlaps(const ggml_tensor * a, const ggml_tensor * b) {
++    const uintptr_t a0 = (uintptr_t) a->data, b0 = (uintptr_t) b->data;
++    return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
++}
++
++static int ggml_cuda_try_fuse_round_bf16(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
++    ggml_tensor * node = cgraph->nodes[i];
++
++    // rms_norm -> mul -> round
++    if (node->op == GGML_OP_RMS_NORM && node->type == GGML_TYPE_F32 && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {}) &&
++            ggml_cuda_is_elidable(cgraph, i + 1) && ggml_cuda_is_round_bf16_of(cgraph, i + 2, cgraph->nodes[i + 1])) {
++        const int outputs[] = { i + 2 };
++        if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, outputs, 1)) {
++            ggml_cuda_op_rms_norm_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2]);
++            return 2;
++        }
++    }
++
++    // add -> round, element by element: writing over an operand in place is fine, a shifted overlap is not
++    if (node->op == GGML_OP_ADD && ggml_cuda_is_elidable(cgraph, i) && ggml_cuda_is_round_bf16_of(cgraph, i + 1, node)) {
++        ggml_tensor * dst = cgraph->nodes[i + 1];
++        bool safe = node->type == GGML_TYPE_F32;
++        for (const ggml_tensor * src : { node->src[0], node->src[1] }) {
++            safe = safe && src->type == GGML_TYPE_F32 && ggml_is_contiguous(src) && ggml_are_same_shape(src, node) &&
++                   (src->data == dst->data || !ggml_cuda_data_overlaps(dst, src));
++        }
++        if (safe) {
++            ggml_cuda_op_add_round_bf16(*cuda_ctx, node, dst);
++            return 1;
++        }
++    }
++
++    // round(gate) -> silu -> round, view(up) -> round, mul -> round
++    if (node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_ROUND_BF16 && i + 6 < cgraph->n_nodes) {
++        const ggml_tensor * silu       = cgraph->nodes[i + 1];
++        const ggml_tensor * round_silu = cgraph->nodes[i + 2];
++        const ggml_tensor * up         = cgraph->nodes[i + 3];
++        const ggml_tensor * round_up   = cgraph->nodes[i + 4];
++        const ggml_tensor * mul        = cgraph->nodes[i + 5];
++        ggml_tensor *       dst        = cgraph->nodes[i + 6];
++        if (silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU || silu->src[0] != node ||
++                !ggml_cuda_is_round_bf16_of(cgraph, i + 2, silu) || up->op != GGML_OP_VIEW ||
++                !ggml_cuda_is_round_bf16_of(cgraph, i + 4, up) || mul->op != GGML_OP_MUL ||
++                !((mul->src[0] == round_silu && mul->src[1] == round_up) || (mul->src[0] == round_up && mul->src[1] == round_silu)) ||
++                !ggml_cuda_is_round_bf16_of(cgraph, i + 6, mul)) {
++            return 0;
++        }
++        for (const int k : { i, i + 1, i + 2, i + 4, i + 5 }) {
++            if (!ggml_cuda_is_elidable(cgraph, k)) {
++                return 0;
++            }
++        }
++        const ggml_tensor * gate = node->src[0];
++        if (gate->type != GGML_TYPE_F32 || up->type != GGML_TYPE_F32 || silu->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 ||
++                gate->nb[0] != sizeof(float) || up->nb[0] != sizeof(float) || !ggml_are_same_shape(gate, up) ||
++                !ggml_are_same_shape(gate, dst) || !ggml_are_same_shape(mul, dst) ||
++                ggml_cuda_data_overlaps(dst, gate) || ggml_cuda_data_overlaps(dst, up)) {
++            return 0;
++        }
++        ggml_cuda_op_swiglu_round_bf16(*cuda_ctx, gate, up, dst);
++        return 6;
++    }
++
++    return 0;
++}
++
+ // try and fuse nodes and return the number of nodes to skip
+ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
+         return n;
+     }
+ 
++    if (int n = ggml_cuda_try_fuse_round_bf16(cuda_ctx, cgraph, i)) {
++        return n;
++    }
++
+     ggml_tensor * node = cgraph->nodes[i];
+ 
+     if (node->op == GGML_OP_GLU || node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_NORM || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_CONV_2D) {
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 298aa52e..7a76dc6c 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -2862,6 +2862,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+                 case GGML_UNARY_OP_ROUND:
+                     ggml_cuda_op_round(ctx, dst);
+                     break;
++                case GGML_UNARY_OP_ROUND_BF16:
++                    ggml_cuda_op_round_bf16(ctx, dst);
++                    break;
+                 case GGML_UNARY_OP_TRUNC:
+                     ggml_cuda_op_trunc(ctx, dst);
+                     break;
+@@ -4526,6 +4529,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+     switch (op->op) {
+         case GGML_OP_UNARY:
+             switch (ggml_get_unary_op(op)) {
++                case GGML_UNARY_OP_ROUND_BF16:
++                    return ggml_is_contiguous_rows(op->src[0]) && (op->src[0]->type == GGML_TYPE_F16 ||
++                            op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_BF16);
+                 case GGML_UNARY_OP_ABS:
+                 case GGML_UNARY_OP_SGN:
+                 case GGML_UNARY_OP_NEG:
+diff --git a/src/ggml-cuda/norm.cu b/src/ggml-cuda/norm.cu
+index f6462713..5080cd9f 100644
+--- a/src/ggml-cuda/norm.cu
++++ b/src/ggml-cuda/norm.cu
+@@ -149,7 +149,8 @@ static __global__ void rms_norm_f32(const T *     x,
+                                     const uint3   add_nrows_packed     = make_uint3(0, 0, 0),
+                                     const uint3   add_nchannels_packed = make_uint3(0, 0, 0),
+                                     const uint3   add_nsamples_packed  = make_uint3(0, 0, 0),
+-                                    const float   scale_out            = 1.0f) {
++                                    const float   scale_out            = 1.0f,
++                                    const bool    round_bf16           = false) {  // after the multiply
+     ggml_cuda_pdl_lc();
+     const int nrows = gridDim.x;
+     const int row   = blockIdx.x;
+@@ -213,6 +214,12 @@ static __global__ void rms_norm_f32(const T *     x,
+                             r.y *= m.y;
+                             r.z *= m.z;
+                             r.w *= m.w;
++                            if (round_bf16) {
++                                r.x = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(r.x));
++                                r.y = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(r.y));
++                                r.z = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(r.z));
++                                r.w = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(r.w));
++                            }
+                         }
+                         if constexpr (do_add) {
+                             const float4 a = rms_norm_load4(addc, i);
+@@ -252,7 +259,8 @@ static __global__ void rms_norm_f32(const T *     x,
+                         dstc[col]         = ggml_cuda_cast<T>(scale * xi * mulc[mul_col] + ggml_cuda_cast<float>(addc[add_col]));
+                     } else if constexpr (do_multiply) {
+                         const int mul_col = fastmodulo(col, mul_ncols_packed);
+-                        dstc[col]         = ggml_cuda_cast<T>(scale * xi * mulc[mul_col]);
++                        const float v     = scale * xi * mulc[mul_col];
++                        dstc[col]         = ggml_cuda_cast<T>(round_bf16 ? ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(v)) : v);
+                     } else if constexpr (do_scale) {
+                         dstc[col] = ggml_cuda_cast<T>(scale_out * (scale * xi));
+                     } else {
+@@ -497,7 +505,7 @@ static void group_norm_f32_cuda(
+             mul, mul_stride_row, mul_stride_channel, mul_stride_sample, \
+             mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed, \
+             add, add_stride_row, add_stride_channel, add_stride_sample, \
+-            add_ncols_packed, add_nrows_packed, add_nchannels_packed, add_nsamples_packed, scale_out); \
++            add_ncols_packed, add_nrows_packed, add_nchannels_packed, add_nsamples_packed, scale_out, round_bf16); \
+     } while (0)
+ 
+ template <bool do_multiply, bool do_add, bool do_scale, typename T_add = float, typename T>
+@@ -509,7 +517,7 @@ static void rms_norm_f32_dispatch(
+         const uint3    mul_ncols_packed, const uint3 mul_nrows_packed, const uint3 mul_nchannels_packed, const uint3 mul_nsamples_packed,
+         const ggml_tensor * add_t, const int64_t add_stride_row, const int64_t add_stride_channel, const int64_t add_stride_sample,
+         const uint3    add_ncols_packed, const uint3 add_nrows_packed, const uint3 add_nchannels_packed, const uint3 add_nsamples_packed,
+-        cudaStream_t   stream, const float scale_out = 1.0f) {
++        cudaStream_t   stream, const float scale_out = 1.0f, const bool round_bf16 = false) {
+     static_assert(!do_add || do_multiply, "fusing add is not supported without multiplying");
+     static_assert(!do_scale || !do_multiply, "fusing scale is not supported with multiplying");
+ 
+@@ -594,7 +602,8 @@ static void rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
+                                   const uint32_t add_nchannels,
+                                   const uint32_t add_nsamples,
+                                   const float    eps,
+-                                  cudaStream_t   stream) {
++                                  cudaStream_t   stream,
++                                  const bool     round_bf16 = false) {
+     const dim3 blocks_num(nrows, MIN(nchannels, UINT16_MAX), MIN(nsamples, UINT16_MAX));
+     if (mul_t == nullptr) {
+         rms_norm_f32_cuda(x_t, dst, ncols, nrows, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps, stream);
+@@ -611,7 +620,7 @@ static void rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
+             blocks_num, x_t, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps,
+             mul_t, mul_stride_row, mul_stride_channel, mul_stride_sample,
+             mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed,
+-            nullptr, 0, 0, 0, zero_packed, zero_packed, zero_packed, zero_packed, stream);
++            nullptr, 0, 0, 0, zero_packed, zero_packed, zero_packed, zero_packed, stream, 1.0f, round_bf16);
+     } else {
+         const uint3 add_ncols_packed     = init_fastdiv_values(add_ncols);
+         const uint3 add_nrows_packed     = init_fastdiv_values(add_nrows);
+@@ -841,7 +850,8 @@ void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_ten
+     rms_norm_f32_cuda<true>(src0, dst_d, ne00, ne01, ne02, ne03, s01, s02, s03, eps, stream, scale);
+ }
+ 
+-void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor) {
++void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor,
++                                 ggml_tensor * round_tensor) {
+     const ggml_tensor * rms_norm_src = (ggml_tensor *) dst->src[0];
+     float eps = 0.0f;
+ 
+@@ -887,7 +897,8 @@ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor *
+     const int mul_nchannels = mul_src->ne[2];
+     const int mul_nsamples  = mul_src->ne[3];
+ 
+-    rms_norm_launch_typed(mul_tensor, [&](auto * dst_d) {
++    // the rounding that follows the multiply writes its F32 result from the same kernel
++    rms_norm_launch_typed(round_tensor ? round_tensor : mul_tensor, [&](auto * dst_d) {
+         rms_norm_mul_f32_cuda(rms_norm_src, mul_src, nullptr, dst_d,
+                               ne00, ne01, ne02, ne03,
+                               /*s00*/ s01, s02, s03,
+@@ -895,7 +906,7 @@ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor *
+                               mul_ncols, mul_nrows, mul_nchannels, mul_nsamples,
+                               /*add_s00*/ 0, 0, 0,
+                               0, 0, 0, 0,
+-                              eps, stream);
++                              eps, stream, round_tensor != nullptr);
+     });
+ }
+ 
+diff --git a/src/ggml-cuda/norm.cuh b/src/ggml-cuda/norm.cuh
+index 786fd1b6..2319f44a 100644
+--- a/src/ggml-cuda/norm.cuh
++++ b/src/ggml-cuda/norm.cuh
+@@ -9,7 +9,8 @@ void ggml_cuda_op_group_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+ 
+ void ggml_cuda_op_rms_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+-void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor);
++void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor,
++                                 ggml_tensor * round_tensor = nullptr);
+ 
+ void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scale_tensor);
+ 
+diff --git a/src/ggml-cuda/unary.cu b/src/ggml-cuda/unary.cu
+index 260b90e0..54aad277 100644
+--- a/src/ggml-cuda/unary.cu
++++ b/src/ggml-cuda/unary.cu
+@@ -114,6 +114,106 @@ static __device__ __forceinline__ float op_trunc(float x) {
+     return trunc(x);
+ }
+ 
++static __device__ __forceinline__ float op_round_bf16(float x) {
++    // the f32 -> bf16 -> f32 copy round trip
++    return ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(x));
++}
++
++// Contiguous source, the usual case: no index arithmetic. The strided kernel below divides 64-bit integers for every
++// element, which made it 1.8 times slower per call on Turing.
++template <typename T>
++static __global__ void round_bf16_kernel(const T * x, float * dst, const int64_t k) {
++    const int64_t i = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
++    if (i >= k) {
++        return;
++    }
++    dst[i] = op_round_bf16(ggml_cuda_cast<float>(x[i]));
++}
++
++// Rounds rows that are contiguous but may have any row stride, to a contiguous F32 dst.
++template <typename T>
++static __global__ void round_bf16_rows_kernel(const char * x, float * dst, const int64_t k,
++                                              const int64_t ne0, const int64_t ne1, const int64_t ne2,
++                                              const size_t nb1, const size_t nb2, const size_t nb3) {
++    const int64_t i = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
++    if (i >= k) {
++        return;
++    }
++    const int64_t r = i / ne0;
++    const T * row = (const T *) (x + (r % ne1)*nb1 + ((r / ne1) % ne2)*nb2 + (r / (ne1*ne2))*nb3);
++    dst[i] = op_round_bf16(ggml_cuda_cast<float>(row[i % ne0]));
++}
++
++static __global__ void add_round_bf16_kernel(const float * a, const float * b, float * dst, const int64_t k) {
++    const int64_t i = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
++    if (i >= k) {
++        return;
++    }
++    dst[i] = op_round_bf16(a[i] + b[i]);
++}
++
++// round(gate) -> silu -> round, round(up), mul -> round, the values the single kernels give one after another.
++// gate and up may be strided row views (the halves of one gate/up projection).
++static __global__ void swiglu_round_bf16_kernel(
++        const char * gate, const char * up, float * dst, const int64_t k,
++        const int64_t ne0, const int64_t ne1, const int64_t ne2,
++        const size_t g_nb1, const size_t g_nb2, const size_t g_nb3,
++        const size_t u_nb1, const size_t u_nb2, const size_t u_nb3) {
++    const int64_t i = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
++    if (i >= k) {
++        return;
++    }
++    const int64_t r = i / ne0, i1 = r % ne1, i2 = (r / ne1) % ne2, i3 = r / (ne1*ne2);
++    const float g = op_round_bf16(((const float *) (gate + i1*g_nb1 + i2*g_nb2 + i3*g_nb3))[i % ne0]);
++    const float u = op_round_bf16(((const float *) (up   + i1*u_nb1 + i2*u_nb2 + i3*u_nb3))[i % ne0]);
++    dst[i] = op_round_bf16(op_round_bf16(g / (1.0f + expf(-g))) * u);
++}
++
++static int round_bf16_blocks(const int64_t k) {
++    const int64_t blocks = (k + CUDA_NEG_BLOCK_SIZE - 1) / CUDA_NEG_BLOCK_SIZE;
++    GGML_ASSERT(blocks < INT_MAX);
++    return (int) blocks;
++}
++
++template <typename T>
++static void round_bf16_launch(ggml_backend_cuda_context & ctx, const ggml_tensor * src, ggml_tensor * dst) {
++    const int64_t k = ggml_nelements(src);
++    const ggml_cuda_kernel_launch_params params((dim3) round_bf16_blocks(k), CUDA_NEG_BLOCK_SIZE, 0, ctx.stream());
++    if (ggml_is_contiguous(src)) {
++        ggml_cuda_kernel_launch(round_bf16_kernel<T>, params, (const T *) src->data, (float *) dst->data, k);
++    } else {
++        ggml_cuda_kernel_launch(round_bf16_rows_kernel<T>, params, (const char *) src->data, (float *) dst->data, k,
++                                src->ne[0], src->ne[1], src->ne[2], src->nb[1], src->nb[2], src->nb[3]);
++    }
++}
++
++void ggml_cuda_op_round_bf16(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * src = dst->src[0];
++    GGML_ASSERT(dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_is_contiguous_rows(src));
++    switch (src->type) {
++        case GGML_TYPE_F32:  round_bf16_launch<float>(ctx, src, dst); break;
++        case GGML_TYPE_F16:  round_bf16_launch<half>(ctx, src, dst); break;
++        case GGML_TYPE_BF16: round_bf16_launch<nv_bfloat16>(ctx, src, dst); break;
++        default: GGML_ABORT("%s: unsupported source type %s", __func__, ggml_type_name(src->type));
++    }
++}
++
++void ggml_cuda_op_add_round_bf16(ggml_backend_cuda_context & ctx, const ggml_tensor * add, ggml_tensor * dst) {
++    const int64_t k = ggml_nelements(dst);
++    const ggml_cuda_kernel_launch_params params((dim3) round_bf16_blocks(k), CUDA_NEG_BLOCK_SIZE, 0, ctx.stream());
++    ggml_cuda_kernel_launch(add_round_bf16_kernel, params,
++        (const float *) add->src[0]->data, (const float *) add->src[1]->data, (float *) dst->data, k);
++}
++
++void ggml_cuda_op_swiglu_round_bf16(ggml_backend_cuda_context & ctx, const ggml_tensor * gate, const ggml_tensor * up,
++                                    ggml_tensor * dst) {
++    const int64_t k = ggml_nelements(dst);
++    const ggml_cuda_kernel_launch_params params((dim3) round_bf16_blocks(k), CUDA_NEG_BLOCK_SIZE, 0, ctx.stream());
++    ggml_cuda_kernel_launch(swiglu_round_bf16_kernel, params,
++        (const char *) gate->data, (const char *) up->data, (float *) dst->data, k,
++        dst->ne[0], dst->ne[1], dst->ne[2], gate->nb[1], gate->nb[2], gate->nb[3], up->nb[1], up->nb[2], up->nb[3]);
++}
++
+ template <float (*op)(float), typename T>
+ static __global__ void unary_op_kernel(const T * x, T * dst, const int k) {
+     ggml_cuda_pdl_lc();
+diff --git a/src/ggml-cuda/unary.cuh b/src/ggml-cuda/unary.cuh
+index c31ebfdb..f8208ed5 100644
+--- a/src/ggml-cuda/unary.cuh
++++ b/src/ggml-cuda/unary.cuh
+@@ -72,6 +72,10 @@ void ggml_cuda_op_floor(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ void ggml_cuda_op_ceil(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+ void ggml_cuda_op_round(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++void ggml_cuda_op_round_bf16(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++void ggml_cuda_op_add_round_bf16(ggml_backend_cuda_context & ctx, const ggml_tensor * add, ggml_tensor * dst);
++void ggml_cuda_op_swiglu_round_bf16(ggml_backend_cuda_context & ctx, const ggml_tensor * gate, const ggml_tensor * up,
++                                    ggml_tensor * dst);
+ 
+ void ggml_cuda_op_trunc(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+diff --git a/src/ggml.c b/src/ggml.c
+index 4b62bc86..54090faa 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -1264,9 +1264,10 @@ static const char * GGML_UNARY_OP_NAME[GGML_UNARY_OP_COUNT] = {
+     "CEIL",
+     "ROUND",
+     "TRUNC",
++    "ROUND_BF16",
+ };
+ 
+-static_assert(GGML_UNARY_OP_COUNT == 22, "GGML_UNARY_OP_COUNT != 22");
++static_assert(GGML_UNARY_OP_COUNT == 23, "GGML_UNARY_OP_COUNT != 23");
+ 
+ static const char * GGML_GLU_OP_NAME[GGML_GLU_OP_COUNT] = {
+     "REGLU",
+@@ -2996,6 +2997,17 @@ struct ggml_tensor * ggml_round(
+     return ggml_unary(ctx, a, GGML_UNARY_OP_ROUND);
+ }
+ 
++struct ggml_tensor * ggml_round_bf16(struct ggml_context * ctx, struct ggml_tensor * a) {
++    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, a->ne);
++
++    ggml_set_op_params_i32(result, 0, (int32_t) GGML_UNARY_OP_ROUND_BF16);
++
++    result->op     = GGML_OP_UNARY;
++    result->src[0] = a;
++
++    return result;
++}
++
+ struct ggml_tensor * ggml_round_inplace(
+         struct ggml_context * ctx,
+         struct ggml_tensor  * a) {

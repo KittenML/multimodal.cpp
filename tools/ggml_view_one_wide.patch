@@ -1,0 +1,19 @@
+Allow a strided view of a tensor that is one element wide: its dim 0 stride is never used. audio.cpp views the
+one-frame chunks of a streaming decoder this way, and the assertion aborted every streaming BreezeTTS request.
+
+diff --git a/src/ggml.c b/src/ggml.c
+index 4b62bc86..c8c9201b 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -3916,8 +3916,9 @@ static struct ggml_tensor * ggml_view_impl(
+         const int64_t       * ne,
+         const size_t        * nb,
+         size_t                offset) {
+-    // a strided view counts its strides from elements that are contiguous along dim 0 of its source
+-    GGML_ASSERT(nb == NULL || a->nb[0] == ggml_type_size(a->type));
++    // a strided view counts its strides from elements that are contiguous along dim 0 of its source; a source one
++    // element wide has no dim 0 stride to speak of (audio.cpp views one-frame chunks of permuted tensors)
++    GGML_ASSERT(nb == NULL || a->ne[0] == 1 || a->nb[0] == ggml_type_size(a->type));
+ 
+     struct ggml_tensor * result = ggml_new_tensor_impl(ctx, a->type, n_dims, ne, nb, a, offset);
+     ggml_format_name(result, "%s (view)", a->name);
