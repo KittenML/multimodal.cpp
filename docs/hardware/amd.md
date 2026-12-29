@@ -86,6 +86,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | VieNeu V3 Turbo | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **278 ms**<br>1.02 s<br>933 ms |
 | Drama3 Small | AMD Radeon RX 7900 XTX | 3-bit | Multimodal.cpp<br>audio.cpp | 7.27 s<br>**5.75 s** |
 | OmniVoice | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 741 ms<br>**662 ms**<br>2.82 s |
+| KittenTTS 2 | AMD Radeon RX 7900 XTX | mixed (ternary) | Multimodal.cpp<br>PyTorch | **1.91 s**<br>12.3 s |
+| KittenTTS 2 | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | 6.32 s<br>**6.01 s** |
+| Mithi V1 Flash | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **387 ms**<br>5.89 s |
 | Whisper large-v3-turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms |
 | Qwen3-ASR 0.6B | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **212 ms**<br>392 ms<br>344 ms |
 | Parakeet TDT 0.6B v3 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 258 ms<br>361 ms<br>**250 ms** |

@@ -74,6 +74,25 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | VieNeu V3 Turbo | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **655 ms**<br>765 ms<br>2.43 s |
 | Drama3 Small | Ryzen 7 7700X CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **18.9 s**<br>19.8 s |
 | OmniVoice | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.7 s<br>17.0 s<br>**5.62 s** |
+| KittenTTS 2 | Ryzen 9 7950X3D CPU | mixed (ternary) | Multimodal.cpp<br>audio.cpp<br>PyTorch | **8.55 s**<br>20.3 s<br>48.8 s |
+| KittenTTS 2 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **29.3 s**<br>30.4 s |
+| KittenTTS 2 Mini | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **678 ms**<br>3.00 s<br>2.13 s |
+| KittenTTS 2 Mini | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **680 ms**<br>2.98 s<br>2.78 s |
+| KittenTTS 2 Mini | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **679 ms**<br>3.03 s |
+| KittenTTS 2 Nano | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **190 ms**<br>612 ms |
+| KittenTTS 2 Nano | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **190 ms**<br>900 ms |
+| KittenTTS 2 Nano | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **189 ms**<br>741 ms |
+| KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **109 ms**<br>374 ms |
+| KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **111 ms**<br>555 ms |
+| KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **110 ms**<br>504 ms |
+| KittenTTS Mini 0.8 | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **822 ms**<br>2.14 s<br>2.22 s |
+| KittenTTS Mini 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **661 ms**<br>2.13 s<br>2.24 s |
+| KittenTTS Micro 0.8 | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **407 ms**<br>1.34 s |
+| KittenTTS Micro 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **391 ms**<br>1.38 s |
+| KittenTTS Nano 0.8 | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **374 ms**<br>1.21 s |
+| KittenTTS Nano 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **375 ms**<br>1.41 s |
+| Kyutai TTS 1.6B | Ryzen 9 7950X3D CPU | 16-bit | Multimodal.cpp<br>PyTorch | **28.2 s**<br>47.1 s |
+| Mithi V1 Flash | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.30 s**<br>4.80 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **2.20 s**<br>3.11 s<br>2.44 s<br>2.57 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.28 s<br>2.41 s<br>**1.18 s** |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 8-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2 | 1.95 s<br>1.91 s<br>**1.65 s** |

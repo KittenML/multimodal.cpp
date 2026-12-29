@@ -2974,6 +2974,8 @@ def page_phone(router):
         searching = "String(!!document.querySelector('#go-to'))"  # what the button under the dimmed page opens
         tap("#side")
         assert until(opened) == "true"
+        # Mobile WebKit does not send a click to the old body pseudo-element.
+        until('document.elementFromPoint(370, 500).matches("button[aria-controls=sidebar]")')
         assert tap("#search") > 270, "the sidebar covers the button"
         assert until(opened) == "false" and until(searching) == "false", "the tap went through the dimmed page"
         tap("#search")  # with the sidebar shut, the same tap does press it

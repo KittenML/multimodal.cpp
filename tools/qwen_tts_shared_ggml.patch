@@ -1,5 +1,5 @@
 Build libqwen against the package's shared ggml (ggml-org 4b326040, backends as modules) instead of the submodule.
-Linux CUDA only, after the other CUDA patches.
+Linux and Windows CUDA, after the other CUDA patches.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index e8b0423..5789ce8 100644
