@@ -22,7 +22,8 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
 # OmniVoice: short sentences without a voice need at least 2.5 s of audio tokens, or they often come out as noise.
 if [[ ";$models;" == *";omnivoice;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-short-text.patch")
-  # One CFG layout per request under flash attention, batched requests, reference encoders loaded on first use (GPU).
+  # One CFG layout per request under flash attention, batched requests, reference encoders loaded on first use (GPU),
+  # and an error, not a crash, for an answer too long to decode or too large to allocate.
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-speed.patch")
 fi
 # Drama 3: about a sentence per generation and a limit on runs of known silent frames, so long text loses fewer
