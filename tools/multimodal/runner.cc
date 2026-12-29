@@ -166,8 +166,12 @@ RunOptions runner_launch_options(const fs::path& binary, const std::string& runn
     // default: their threads meet at every step of a long graph, and sleeping there slows generation.
     [[maybe_unused]] const bool cpu_speech = options.backend == "cpu" && runner != "image" && runner != "video";
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
-    if (cpu_speech && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
-        result.environment.emplace("GOMP_SPINCOUNT", "1000");
+    // Kitten ASR's GPU runner links the shared ggml, whose CPU backends use OpenMP. Decoding runs a small CPU graph per
+    // token, and with the default wait the idle threads spin between them: a server on a 14-core Skylake answered 4 to
+    // 10 % later, and CPU time rose by 60 % or more.
+    const bool kitten_gpu = runner == "kitten-asr" && options.backend != "cpu";
+    if ((cpu_speech || kitten_gpu) && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
+        result.environment.emplace("GOMP_SPINCOUNT", cpu_speech ? "1000" : "30000");
     }
 #elif defined(_WIN32)
     // Only where it was measured to end stalls on a busy CPU without slowing an idle request by much. Others, such
