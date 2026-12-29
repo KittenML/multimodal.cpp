@@ -148,6 +148,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         gpu = "cuda" if variables["backend"] == "cuda" else "hip"
         patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
                     ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
+    if sys.platform.startswith("linux") and variables["backend"] == "cuda":
+        # NVML only when a matmul asks for the card's brand: loading it at every start delayed first requests.
+        patches.append(ROOT / "tools" / "ggml_cuda_lazy_nvml.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -321,6 +324,8 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
          "--component", "MultimodalRunner", *strip], env, log)
+    for library in recipe.get("drop_libraries", []):  # shared ggml backends this runner never runs an op on
+        (stage / "libexec" / "multimodal" / name / library).unlink()
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)

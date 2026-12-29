@@ -339,7 +339,8 @@
           ["bash", "tools/build_parakeet_cuda_sdk.sh", "${sdk}", "${ggml}"]
         ],
         "shared_ggml": true,
-        "sdk_dirs": ["${sdk}", "${ggml}"]
+        "sdk_dirs": ["${sdk}", "${ggml}"],
+        "drop_libraries": ["libggml-blas.so"]
       },
       "image": {
         "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
