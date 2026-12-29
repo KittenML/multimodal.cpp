@@ -326,13 +326,22 @@ async function look(kind, file) { // a small copy for the grid
     return {width, height, seconds: image.duration ?? 0, thumb: await cut(image, width, height, Math.round(width * k), Math.round(height * k)).convertToBlob({type: "image/webp", quality: .8})};
   } catch {} finally { URL.revokeObjectURL(url); } // a browser that cannot open it can still save it
 }
+// On WebKitGTK a seek (including a loop) can read the wrong bytes once a blob: clip exceeds the 2 MiB ring buffer.
+function videoData(file) {
+  if (file.size <= 2 * 1024 * 1024 || !navigator.platform.startsWith("Linux") || !navigator.vendor.startsWith("Apple")) return;
+  return new Promise(done => {
+    const reader = new FileReader();
+    reader.onloadend = () => done(reader.result); // fall back to the blob URL if the read fails
+    reader.readAsDataURL(file);
+  });
+}
 async function lastFrame(file) {
-  const url = URL.createObjectURL(file);
+  const data = await videoData(file), url = data || URL.createObjectURL(file);
   try {
     const film = await picture("video", url);
-    await new Promise(done => { film.onseeked = done; film.currentTime = Math.max(0, film.duration - .01); });
+    await new Promise((done, fail) => { film.onseeked = done; film.onerror = fail; film.currentTime = Math.max(0, film.duration - .01); });
     return await cut(film, film.videoWidth, film.videoHeight, film.videoWidth, film.videoHeight).convertToBlob({type: "image/png"});
-  } finally { URL.revokeObjectURL(url); }
+  } finally { if (!data) URL.revokeObjectURL(url); }
 }
 
 // Results
@@ -412,15 +421,19 @@ export async function drawStage(fresh) {
     el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
   } else {
     const file = await soundOf(take).catch(() => null);
+    const data = file && take.kind === "video" && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
     if (!file) { revealRetry.delete(take); el.innerHTML = "<p>This one is no longer in the browser.</p>"; }
     else {
-      shown = URL.createObjectURL(file);
-      el.innerHTML = take.kind === "video" ? `<video src="${shown}" controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
+      shown = data ? "" : URL.createObjectURL(file);
+      el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
       if (revealRetry.delete(take)) (film ?? $("img", el))?.addEventListener(film ? "loadedmetadata" : "load", () => revealRetryFocus(take), {once: true});
-      if (film) film.onerror = () => { el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
-      if (film && fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
+      if (film) {
+        film.onerror = () => { if (film.isConnected) el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
+        film.src = data || shown;
+        if (fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
+      }
     }
   }
   if (focus) $("#picture-failure,button,video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry

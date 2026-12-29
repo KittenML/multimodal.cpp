@@ -405,3 +405,35 @@ page.usePicture(failedPreview, "again");
 await settle();
 assert.notEqual(S.takes.at(-1), failedPreview);
 assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+
+// Only a large video on WebKitGTK needs a copy for playback. A late read must not replace another result.
+const gtk = {platform: "Linux x86_64", vendor: "Apple Computer, Inc."}, film = {};
+Object.defineProperty(globalThis, "navigator", {value: gtk, configurable: true});
+let selected = {kind: "video", done: true}, read;
+Object.assign(globalThis, {
+  current: () => selected, $: query => query === "#stage" ? stage : query === "video" ? film : null,
+  FileReader: class { readAsDataURL() { read = this; } },
+});
+const limit = 2 * 1024 * 1024;
+for (const [size, vendor, platform, copy] of [
+  [limit, "Apple Computer, Inc.", "Linux x86_64", false],
+  [limit + 1, "Google Inc.", "Linux x86_64", false],
+  [limit + 1, "Apple Computer, Inc.", "MacIntel", false],
+  [limit + 1, "Apple Computer, Inc.", "Linux x86_64", true],
+]) {
+  Object.assign(gtk, {vendor, platform});
+  globalThis.soundOf = async () => new Blob([new Uint8Array(size)], {type: "video/mp4"});
+  const drawing = drawStage();
+  await new Promise(setImmediate);
+  assert.equal(Boolean(read), copy);
+  if (copy) { read.result = "data:video/mp4;base64,AQ=="; read.onloadend(); }
+  await drawing;
+  assert.match(film.src, copy ? /^data:video\/mp4/ : /^blob:/);
+}
+const stale = drawStage();
+await new Promise(setImmediate);
+selected = null;
+read.result = "data:video/mp4;base64,Ag==";
+read.onloadend();
+await stale;
+assert.equal(film.src, "data:video/mp4;base64,AQ==");

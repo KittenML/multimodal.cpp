@@ -240,6 +240,11 @@ fn main() {
     if args.next().is_some_and(|arg| arg == "--watch") {
         engine::watch(args);
     }
+    // On NVIDIA, WebKitGTK's GL video sink shows broken frames from the nvh264dec and openh264dec decoders.
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/proc/driver/nvidia").exists() && std::env::var_os("WEBKIT_GST_DISABLE_GL_SINK").is_none() {
+        std::env::set_var("WEBKIT_GST_DISABLE_GL_SINK", "1");
+    }
     let app = tauri::Builder::default()
         // A second start shows the first window: two apps would share one server, and one quitting would end it.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {

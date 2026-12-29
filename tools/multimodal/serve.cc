@@ -3176,7 +3176,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   const std::string cloud = cloud_url();
   const std::string policy = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" +
                              (cloud.empty() ? "" : " " + cloud) +
-                             "; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
+                             "; img-src 'self' data: blob:; media-src 'self' data: blob:; base-uri 'none'; "
                              "form-action 'none'; frame-ancestors 'none'";
   const auto page = [&](std::string_view bytes, const char* type) {
     return [&, bytes, type](const httplib::Request&, httplib::Response& res) {
