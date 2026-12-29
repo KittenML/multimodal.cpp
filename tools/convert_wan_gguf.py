@@ -59,7 +59,7 @@ def write(destination, metadata, tensors):
                 raise ValueError(f"{name}: wrong size")
             out.write(data)
             out.write(bytes(-len(data) % ALIGNMENT))
-    partial.rename(destination)
+    partial.replace(destination)
     print(destination, len(tensors), destination.stat().st_size)
 
 
