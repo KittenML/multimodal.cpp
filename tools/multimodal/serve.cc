@@ -1768,7 +1768,10 @@ fs::path whisper_weights(const httplib::Request& request, const Model& model, st
             if (utf8(it->path().filename()) != name || !fs::is_regular_file(it->symlink_status(error))) continue;
             std::ifstream file(it->path(), std::ios::binary);
             if (!file) break;
-            declared = local_whisper_precision(file);
+            auto metadata = local_whisper_metadata(file);
+            if (metadata.other_architecture)
+                invalid_proxy_input("the GGUF declares a different model architecture", "choose a Whisper Turbo GGUF");
+            declared = std::move(metadata.precision);
             return it->path();
         }
     }

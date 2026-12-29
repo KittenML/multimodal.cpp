@@ -6,9 +6,14 @@
 
 namespace mm {
 
+struct WhisperMetadata {
+  std::string precision;
+  bool other_architecture = false;
+};
+
 // A local GGUF may have no precision metadata or use another converter's conventions.
 // Only diagnose an explicit conflict. Leave file validation and unknown types to the runner.
-inline std::string local_whisper_precision(std::istream& in) {
+inline WhisperMetadata local_whisper_metadata(std::istream& in) {
   const auto get = [&](auto& x) { return bool(in.read(reinterpret_cast<char*>(&x), sizeof x)); };
   const auto text = [&](std::string& s) {
     uint64_t size;
@@ -34,7 +39,8 @@ inline std::string local_whisper_precision(std::istream& in) {
     if (!text(key) || !get(kind)) return {};
     if (key == "general.architecture") {
       std::string arch;
-      if (whisper || kind != 8 || !text(arch) || arch != "whisper") return {};
+      if (whisper || kind != 8 || !text(arch) || arch.empty()) return {};
+      if (arch != "whisper") return {{}, true};
       whisper = true;
     } else if (key == "whisper.ftype" || key == "general.file_type") {
       const bool local = key == "whisper.ftype";
@@ -61,7 +67,7 @@ inline std::string local_whisper_precision(std::istream& in) {
   }
   if (!whisper || (ftype && file_type && ftype != file_type)) return {};
   const auto* declared = ftype ? ftype : file_type;
-  return declared ? declared->tag : "";
+  return {declared ? declared->tag : ""};
 }
 
 }  // namespace mm

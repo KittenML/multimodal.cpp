@@ -659,7 +659,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (!file.is_open())
       throw CliError(1, "cannot read local Whisper weights '" + *local_weights + "'", "provide a readable regular file");
     if (explicit_precision && model->id == "whisper-turbo") {
-      const auto declared = local_whisper_precision(file);
+      const auto declared = local_whisper_metadata(file).precision;
       if (!declared.empty() && declared != precision.tag)
         throw CliError(1, "local Whisper weights declare " + declared + ", but you selected " + precision.tag,
                        "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
