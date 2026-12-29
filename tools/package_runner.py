@@ -67,8 +67,7 @@ def relocate_macos(destination, names):
 
 # The CPU backends of the shared ggml that Kitten ASR ships: none with AVX-512. Its mel spectrogram runs on the CPU, and
 # AVX-512 adds in another order than the AVX2 ggml it was built with, which changes transcripts.
-KITTEN_ASR_CPU_BACKENDS = {f"libggml-cpu-{name}.so" for name in (
-    "x64", "sse42", "sandybridge", "ivybridge", "piledriver", "haswell", "alderlake")}
+KITTEN_ASR_CPU_BACKENDS = ("x64", "sse42", "sandybridge", "ivybridge", "piledriver", "haswell", "alderlake")
 
 
 def install_sdk(destination, build_bin, sdk_dirs):
@@ -79,8 +78,9 @@ def install_sdk(destination, build_bin, sdk_dirs):
         for subdir in ("lib", "lib64", "bin"):
             for library in sorted((sdk / subdir).glob("*")):
                 # Nor does it use BLAS: the shared ggml's BLAS backend would only add to every start
-                if (destination.name == "kitten-asr" and library.name.startswith(("libggml-blas", "libggml-cpu-"))
-                        and library.name not in KITTEN_ASR_CPU_BACKENDS):
+                backend = library.name.removeprefix("lib").split(".")[0]  # libggml-cpu-x.so, ggml-cpu-x.dll
+                if destination.name == "kitten-asr" and (backend == "ggml-blas" or backend.startswith("ggml-cpu-")
+                                                         and backend[len("ggml-cpu-"):] not in KITTEN_ASR_CPU_BACKENDS):
                     continue
                 if library.is_file() and shared_library(library):
                     copy_library(library, destination)
