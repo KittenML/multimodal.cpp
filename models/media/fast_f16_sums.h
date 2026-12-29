@@ -35,6 +35,17 @@ inline void allow_float16_sums(ggml_tensor* node) {
     throw std::runtime_error("GGML refused F16 sums");
 }
 
+// For an attention over many tokens. GGML's CUDA kernels add the values up in FP16 whatever the op asks for, and lose
+// them as the sum grows: 13% off at 32,760 tokens. The kernel of tools/ggml_cuda_f16_sums.patch adds up in FP32 and takes
+// FP16 keys and values: GeForce cards are asked for it with GGML_PREC_F16, data center cards pick it on their own.
+// shortcut: GPUs before Ampere have no such kernel; fix GGML's (mma_tile_sizes, T_C_VKQ) when one of those must be right.
+inline void sum_attention_in_float32(ggml_backend* backend, ggml_tensor* attention) {
+  if (has_fast_f16_sums(backend))
+    allow_float16_sums(attention);
+  else if (!ggml_prec_set_acc(attention, GGML_PREC_F32))
+    throw std::runtime_error("GGML refused FP32 sums");
+}
+
 // GGML runs the small operations around such products in the same kernels, if nothing else is placed on what a group reads
 // before its last operation is done. Names that input as one more source: for the SwiGLU of two products their input, for
 // attention heads behind a cached prefix the product they come from, or its input when they are not normalized.

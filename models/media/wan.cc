@@ -3,6 +3,7 @@
 
 #include "cpu_gemm.h"
 #include "dit_ops.h"
+#include "fast_f16_sums.h"
 #include "ggml_cpu_backend.h"
 #include "wan_parts.h"
 
@@ -111,10 +112,14 @@ struct Denoise {
   ggml_tensor *patches, *context, *frequency, *cosine, *sine = nullptr, *result;
   ggml_context* c = g.context.get();
   CpuGemm cpu = CpuGemm::none;
+  ggml_backend* device;
+  bool cuda;
   // The fused blocks' activations: F16 for F16 weights, else BF16, as the publisher's pipeline at that precision.
   ggml_type act = GGML_TYPE_BF16;
 
-  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused) : cpu(kernel) {
+  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused, ggml_backend* backend) : cpu(kernel), device(backend) {
+    auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(device));
+    cuda = std::string_view(ggml_backend_reg_name(registry)) == "CUDA";
     if (dit.blocks.front().self.q.weight->type == GGML_TYPE_F16) act = GGML_TYPE_F16;
     patches = wan::input(c, GGML_TYPE_F32, kPatch, tokens);
     context = wan::input(c, GGML_TYPE_F32, kText, kContext);
@@ -166,16 +171,17 @@ struct Denoise {
   }
 
   // query, key, value [head, heads, tokens] -> [width, queries]. exact keeps FP32 keys and values.
+  // CUDA rounds 128-wide keys and values to FP16 whatever it is given, and its FP32-summing kernel takes only those.
   ggml_tensor* attend(ggml_tensor* query, ggml_tensor* key, ggml_tensor* value, bool exact) {
     const int64_t width = query->ne[0] * query->ne[1], queries = query->ne[2];
     if (cpu != CpuGemm::none) return cpu_attention(c, cpu, query, key, value, nullptr, nullptr, nullptr);
     const auto by_head = [&](ggml_tensor* t, ggml_type type) {  // [head, tokens, heads]
       return ggml_cont(c, ggml_permute(c, type == t->type ? t : ggml_cast(c, t, type), 0, 2, 1, 3));
     };
-    const auto kv = exact ? GGML_TYPE_F32 : GGML_TYPE_F16;
+    const auto kv = exact && !cuda ? GGML_TYPE_F32 : GGML_TYPE_F16;
     auto* out = ggml_flash_attn_ext(c, by_head(query, GGML_TYPE_F32), by_head(key, kv), by_head(value, kv), nullptr,
                                     1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
-    ggml_prec_set_acc(out, GGML_PREC_F32);
+    sum_attention_in_float32(device, out);  // 81 frames at 832x480 are 32,760 tokens
     return ggml_reshape_2d(c, out, width, queries);
   }
 
@@ -358,7 +364,7 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   {
     check();
     if (impl.staged) impl.dit.weights.load();
-    Denoise model(impl.dit, tokens, impl.cpu, impl.fused);
+    Denoise model(impl.dit, tokens, impl.cpu, impl.fused, impl.backend);
     model.g.allocate(impl.backend, impl.scratch);
     const auto sigmas = flow_unipc_sigmas(request.steps, request.flow_shift);
     FlowUniPc solver(sigmas);
