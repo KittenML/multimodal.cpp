@@ -1,0 +1,34 @@
+# Wan2.1 T2V 1.3B benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/wan21.md)
+
+![Results of Wan2.1 T2V 1.3B on each device, for every engine](wan2-1-t2v-1-3b.png)
+
+## All results
+
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
+|---|---|---|---|---|---|---|
+| NVIDIA RTX 4090 | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **229 s**<br>254 s | **14.8 GiB**<br>22.4 GiB | 0<br>0 | **232 s**<br>258 s |
+| NVIDIA RTX 4090 | 832x480, 81 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **239 s**<br>259 s<br>261 s | 18.8 GiB<br>22.4 GiB<br>**13.5 GiB** | 0<br>0<br>0 | **242 s**<br>266 s<br>269 s |
+| NVIDIA RTX 4090 | 832x480, 81 frames, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **229 s**<br>253 s<br>273 s | 18.9 GiB<br>22.5 GiB<br>**13.5 GiB** | 0<br>0<br>0 | **231 s**<br>260 s<br>273 s |
+| NVIDIA RTX 4090 | 832x480, 81 frames, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 304 s<br>**303 s**<br>1180 s | **17.7 GiB**<br>23.4 GiB<br>22.0 GiB | 0<br>0<br>0 | **305 s**<br>314 s<br>1182 s |
+| NVIDIA RTX 4090 | 832x480, 81 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** | **13.6 GiB**<br>21.1 GiB | 0<br>0 | 266 s<br>**251 s** |
+| NVIDIA RTX 4090 | 832x480, 81 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** | **10.8 GiB**<br>18.1 GiB | 0<br>0 | 269 s<br>**250 s** |
+| AMD Radeon RX 9070 XT | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | 426 s<br>**378 s** | 15.4 GiB<br>**15.3 GiB** | 0<br>0 | 435 s<br>**391 s** |
+| EPYC 7763 CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>232 s | **9.60 GiB**<br>13.4 GiB | 0<br>0 | **171 s**<br>234 s |
+| EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **181 s**<br>280 s<br>507 s | **13.7 GiB**<br>18.4 GiB<br>32.1 GiB | 0<br>0<br>0 | **181 s**<br>301 s<br>533 s |
+| EPYC 7763 CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **151 s**<br>239 s<br>451 s | **13.6 GiB**<br>18.4 GiB<br>41.1 GiB | 0<br>0<br>0 | **154 s**<br>244 s<br>475 s |
+| EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 179 s<br>314 s<br>**134 s** | **25.1 GiB**<br>29.7 GiB<br>25.8 GiB | 0<br>0<br>0 | 179 s<br>336 s<br>**152 s** |
+| EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **168 s**<br>210 s | **8.40 GiB**<br>12.2 GiB | 0<br>0 | **169 s**<br>212 s |
+| EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **138 s**<br>171 s | **5.60 GiB**<br>9.30 GiB | 0<br>0 | **140 s**<br>181 s |
+| NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>334 s | **7.30 GiB**<br>11.1 GiB | 0<br>0 | **308 s**<br>338 s |
+| NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **302 s**<br>354 s<br>308 s | **9.40 GiB**<br>11.1 GiB<br>11.3 GiB | 0<br>0<br>0 | **303 s**<br>359 s<br>318 s |
+| NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **292 s**<br>335 s<br>402 s | 9.40 GiB<br>11.1 GiB<br>**9.10 GiB** | 0<br>0<br>0 | **294 s**<br>340 s<br>411 s |
+| NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **298 s**<br>331 s | **7.30 GiB**<br>11.0 GiB | 0<br>0 | **300 s**<br>335 s |
+| NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>332 s | **10.5 GiB**<br>11.0 GiB | 0<br>0 | **302 s**<br>335 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s | 15.4 GiB<br>**14.9 GiB** | 0<br>0 | **117 s**<br>343 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **112 s**<br>339 s<br>991 s | 19.5 GiB<br>**14.9 GiB**<br>20.4 GiB | 0<br>0<br>0 | **119 s**<br>346 s<br>1302 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **115 s**<br>338 s<br>1003 s | 19.5 GiB<br>**14.9 GiB**<br>20.3 GiB | 0<br>0<br>0 | **124 s**<br>366 s<br>1040 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **232 s**<br>386 s<br>2154 s | **18.9 GiB**<br>21.7 GiB<br>22.2 GiB | 0<br>0<br>0 | **239 s**<br>471 s<br>2260 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **117 s**<br>340 s | **14.0 GiB**<br>14.5 GiB | 0<br>0 | **122 s**<br>346 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **118 s**<br>346 s | **11.3 GiB**<br>14.6 GiB | 0<br>0 | **121 s**<br>345 s |
