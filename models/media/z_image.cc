@@ -93,12 +93,16 @@ std::vector<uint8_t> adjacent_pairs(const MiniMaxH3Weight& weight, size_t item) 
 // The tensors of one GGUF component on the device.
 class Weights {
  public:
-  Weights(const std::filesystem::path& file, ggml_backend* backend) : file_(file, true), tensors_(context(2048)), backend_(backend) {}  // true: drop the file pages once uploaded
+  // true: drop the file pages once uploaded
+  Weights(const std::filesystem::path& file, ggml_backend* backend)
+      : file_(std::make_shared<MiniMaxH3Weights>(file, true)), tensors_(context(2048)), backend_(backend) {}
+  // A second set of tensors from a file that `other` already mapped: an iPhone app has no address space for two mappings.
+  Weights(const Weights& other, ggml_backend* backend) : file_(other.file_), tensors_(context(2048)), backend_(backend) {}
 
   // Declare every tensor, then load() allocates one buffer and uploads them on several threads.
   // adjacent: put the rows (of a matrix) or values (of a vector) of each head back in adjacent rotary pairs.
   ggml_tensor* at(const std::string& name, bool adjacent = false) {
-    const auto& source = file_.at(name);
+    const auto& source = file_->at(name);
     auto* tensor = source.dimensions == 1 ? ggml_new_tensor_1d(tensors_.get(), source.type, source.shape[0])
                                           : ggml_new_tensor_2d(tensors_.get(), source.type, source.shape[0], source.shape[1]);
     // ggml multiplies element-wise with FP32 only; norm scales and biases are stored as FP32 by the converter.
@@ -111,7 +115,7 @@ class Weights {
 
   // One matrix from two of the same width and type, the rows of `first` before those of `second`.
   ggml_tensor* joined(const std::string& first, const std::string& second) {
-    const auto &a = file_.at(first), &b = file_.at(second);
+    const auto &a = file_->at(first), &b = file_->at(second);
     if (a.type != b.type || a.shape[0] != b.shape[0]) throw std::runtime_error("cannot join " + first + " and " + second);
     auto* tensor = ggml_new_tensor_2d(tensors_.get(), a.type, a.shape[0], a.shape[1] + b.shape[1]);
     ggml_set_name(tensor, first.c_str());
@@ -121,7 +125,7 @@ class Weights {
   }
 
   // A tensor of the file that stays on the host.
-  const MiniMaxH3Weight& source(const std::string& name) const { return file_.at(name); }
+  const MiniMaxH3Weight& source(const std::string& name) const { return file_->at(name); }
 
   // host: keep the declared tensors in host memory of this type instead of on the device.
   void load(ggml_backend_buffer_type_t host = nullptr) {
@@ -140,7 +144,7 @@ class Weights {
       auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging.get())) : nullptr;
       return [this, data, staging = std::move(staging)](size_t i) {
         const auto& [tensor, source, at, item] = pending_[i];
-        file_.read_ahead(*source);
+        file_->read_ahead(*source);
         std::vector<uint8_t> turned;
         if (item) turned = adjacent_pairs(*source, item);
         const uint8_t* bytes = item ? turned.data() : source->data;
@@ -153,7 +157,7 @@ class Weights {
           ggml_backend_tensor_set(tensor, piece, at + offset, count);
           if (!item) MiniMaxH3Weights::discard_piece(source->data + offset, count);
         }
-        file_.release(*source);
+        file_->release(*source);
       };
     });
     pending_.clear();
@@ -197,7 +201,7 @@ class Weights {
   }
 
  private:
-  MiniMaxH3Weights file_;
+  std::shared_ptr<MiniMaxH3Weights> file_;
   Context tensors_;
   Buffer buffer_{nullptr, &ggml_backend_buffer_free};
   std::unique_ptr<RegisteredMemory> registered_;  // in place of buffer_
@@ -506,7 +510,7 @@ struct ZImage::Impl {
   Impl(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
        const std::filesystem::path& tokenizer_path, const std::filesystem::path& vae_path, ggml_backend* device,
        int64_t offload_budget_mib)
-      : backend(device), denoiser(transformer, device), text(text_encoder, device), tail(transformer, device),
+      : backend(device), denoiser(transformer, device), text(text_encoder, device), tail(denoiser, device),
         tokenizer(tokenizer_path),
         scratch(device), trace(std::getenv("MM_ZIMAGE_TRACE") != nullptr) {
     hip = std::string_view(ggml_backend_name(device)).starts_with("ROCm");

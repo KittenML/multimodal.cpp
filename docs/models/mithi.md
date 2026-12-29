@@ -76,3 +76,5 @@ jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
 ## Precision and memory
 
 The pack uses `f32`. Peak memory depends on the backend and text length.
+
+The [benchmarks](../benchmarks.md) use `multimodal serve --device cpu --threads 8` on a CPU. Mithi picks its own cores among those the process may use, so `--threads` does not change its speed there. On an x86-64 CPU, one seed gives the same audio with `--threads 2` and `--threads 8`.
