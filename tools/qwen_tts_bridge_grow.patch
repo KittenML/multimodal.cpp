@@ -1,8 +1,8 @@
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
-index c2e7b8c..9673d54 100644
+index c2e7b8c..d995865 100644
 --- a/src/pipeline-tts.cpp
 +++ b/src/pipeline-tts.cpp
-@@ -137,6 +137,53 @@ static bool pipeline_tts_cp_graphs_ensure(PipelineTTS * pt, int N, enum SamplerT
+@@ -137,6 +137,58 @@ static bool pipeline_tts_cp_graphs_ensure(PipelineTTS * pt, int N, enum SamplerT
                                              pt->use_flash_attn, pt->clamp_fp16, &frame);
  }
  
@@ -32,6 +32,11 @@ index c2e7b8c..9673d54 100644
 +        pt->bridges[i]    = t;
 +    }
 +    if (pt->hidden_bridge && pt->hidden_bridge != pt->bridges[i]) {
++        // A talker graph is kept per decode width, which stays 1 while a joiner has not stepped, so one built before this
++        // switch would write the other buffer. The predictor graphs are kept per N, as the buffers are.
++        for (TalkerDecodeGraph & tg : pt->talker_decode_graphs) {
++            talker_decode_graph_free(&tg);
++        }
 +        // column 0 may hold a prefilled request that has not stepped yet; any other column is written before it is read
 +        std::vector<float> column((size_t) pt->talker.hidden_size);
 +        ggml_backend_tensor_get(pt->hidden_bridge, column.data(), 0, column.size() * sizeof(float));
@@ -56,7 +61,7 @@ index c2e7b8c..9673d54 100644
  bool pipeline_tts_load(PipelineTTS * pt,
                         const char *  talker_gguf_path,
                         const char *  codec_gguf_path,
-@@ -149,9 +196,12 @@ bool pipeline_tts_load(PipelineTTS * pt,
+@@ -149,9 +201,12 @@ bool pipeline_tts_load(PipelineTTS * pt,
      pt->backend             = bp.backend;
      pt->sched               = NULL;
      pt->has_speaker_encoder = false;
@@ -71,7 +76,7 @@ index c2e7b8c..9673d54 100644
      pt->max_batch           = max_batch > 1 ? max_batch : 1;
  
      // Chunk width of the buffered decode. The conversion is a fixed
-@@ -290,38 +340,16 @@ bool pipeline_tts_load(PipelineTTS * pt,
+@@ -290,38 +345,16 @@ bool pipeline_tts_load(PipelineTTS * pt,
          return false;
      }
  
@@ -120,7 +125,7 @@ index c2e7b8c..9673d54 100644
      }
  
      // Talker graph arena plus the batch width 1 predictor graph set:
-@@ -341,10 +369,7 @@ bool pipeline_tts_load(PipelineTTS * pt,
+@@ -341,10 +374,7 @@ bool pipeline_tts_load(PipelineTTS * pt,
          pt->cp_graphs.clear();
          pt->talker_decode_graphs.clear();
          graph_arena_free(&pt->talker_arena);
@@ -132,7 +137,7 @@ index c2e7b8c..9673d54 100644
          pt->hidden_bridge = NULL;
          kv_cache_free(&pt->code_predictor_kv);
          kv_cache_free(&pt->talker_kv);
-@@ -376,14 +401,8 @@ void pipeline_tts_free(PipelineTTS * pt) {
+@@ -376,14 +406,8 @@ void pipeline_tts_free(PipelineTTS * pt) {
      }
      pt->talker_decode_graphs.clear();
      graph_arena_free(&pt->talker_arena);
@@ -149,7 +154,7 @@ index c2e7b8c..9673d54 100644
      pt->hidden_bridge = NULL;
      kv_cache_free(&pt->code_predictor_kv);
      kv_cache_free(&pt->talker_kv);
-@@ -643,6 +662,8 @@ bool tts_engine_trim(TtsEngine * e) {
+@@ -643,6 +667,8 @@ bool tts_engine_trim(TtsEngine * e) {
          kv_cache_free(&kv);
          kv = std::move(one);
      }
@@ -158,7 +163,7 @@ index c2e7b8c..9673d54 100644
      tts_engine_drop_recordings(pt);  // the backend's own share
      return true;
  }
-@@ -1056,7 +1077,8 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+@@ -1056,7 +1082,8 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
      TalkerForwardOutput fw;
      Timer               t_prefill;
      // The predictor graph of this batch width is built now: a later step, at this width or narrower, finds it.
@@ -168,7 +173,7 @@ index c2e7b8c..9673d54 100644
          !talker_forward_prefill(&pt->talker, &pt->talker_kv, slot_idx, pt->sched, &pt->talker_arena, pt->hidden_bridge,
                                  s.prompt.input_embed.data(), s.prompt.T_ctx, pt->use_flash_attn, pt->clamp_fp16,
                                  params->dump_dir, &fw)) {
-@@ -1205,6 +1227,11 @@ static bool tts_engine_talker(TtsEngine * e) {
+@@ -1205,6 +1232,11 @@ static bool tts_engine_talker(TtsEngine * e) {
      const int     num_codebooks = pt->num_code_groups;
      const int     n_acoustic    = pt->code_predictor.num_acoustic_codebooks;
  
@@ -180,7 +185,7 @@ index c2e7b8c..9673d54 100644
      // 1) Batched talker decode over the slots past their prefill. The
      // freshly admitted slots form a contiguous tail (step == 0) and
      // consume their prefill logits instead; every retirement happens at
-@@ -1349,7 +1376,7 @@ static bool tts_engine_resume(TtsEngine * e) {
+@@ -1349,7 +1381,7 @@ static bool tts_engine_resume(TtsEngine * e) {
          tts_engine_codec_fail(e);
          return false;
      }
