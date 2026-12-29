@@ -250,6 +250,9 @@ struct LaneView {
   int inflight = 0;
 };
 std::vector<int> admission_take(const std::vector<LaneView>& lanes, int capacity, size_t* cursor, const Levers& lv);
+// Few seats (elastic ones): requests start in the order of `lanes`. A new one (not `started`) takes a row only while
+// `hold` is false and every new one before it could; clears has_job of the ones that must wait.
+void hold_new_lanes(std::vector<LaneView>* lanes, const std::vector<bool>& started, bool hold);
 // Capacity mode only (the engine has more seats than decode rows; the reference never runs this way): lanes whose
 // request already had a segment admitted (`continuing`) are offered first, with the reference round-robin among them
 // (cursor_cont); new requests share the rest with the reference round-robin and cursor. Indexes as admission_take.

@@ -9,6 +9,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_cpu_backend.h"
 #include "gpu_scratch.h"
+#include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
 #include "qwen_image_21.h"
@@ -38,7 +39,16 @@ constexpr int64_t kHeadWidth = 128, kHeads = 24, kWidth = kHeads * kHeadWidth, k
 constexpr int64_t kLatent = 32, kChannels = 4 * kLatent, kTextChannels = 3 * 2560, kTime = 256;
 constexpr int kDouble = 5, kSingle = 20;
 constexpr float kEpsilon = 1e-6f;
+// Under --offload SIZE, beside the weights and a graph: what CUDA takes for its context and kernels, cuBLAS for its
+// workspace, and what the text encoder needs while it streams.
+constexpr size_t kCudaRoom = size_t(768) << 20, kTextRoom = size_t(1) << 30;
 constexpr double kRopeTheta = 2000.0, kGgmlRopeBase = 10000.0;
+
+size_t bytes_of(const std::filesystem::path& file) {  // 0: not a file, which its loader reports
+  std::error_code error;
+  const auto size = std::filesystem::file_size(file, error);
+  return error ? 0 : size_t(size);
+}
 
 using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
@@ -172,11 +182,28 @@ void upload(const MiniMaxH3Weights& weights, const Slice& slice, std::span<uint8
   }
 }
 
+// lendable: each block's matrices get their own context and share a buffer apart from the other weights, which
+// LentBlocks can divide up and borrow from. When that buffer is over `room`, or the card has no place for it beside
+// `spare` bytes for what loads later, the blocks stay unloaded and lend_source() loads them one by one.
 struct Checkpoint {
-  Checkpoint(const std::filesystem::path& file, ggml_backend* backend) {
-    if (file.extension() != ".gguf") throw std::invalid_argument("FLUX.2 Klein needs the GGUF transformer");
-    const MiniMaxH3Weights weights(file);
+  struct Block {
+    Context tensors = context(16 * ggml_tensor_overhead());
     std::vector<Slice> slices;
+  };
+
+  Checkpoint(const std::filesystem::path& file, ggml_backend* backend, bool lendable = false, size_t room = SIZE_MAX,
+             size_t spare = 0) {
+    if (file.extension() != ".gguf") throw std::invalid_argument("FLUX.2 Klein needs the GGUF transformer");
+    file_ = std::make_unique<MiniMaxH3Weights>(file);
+    const auto& weights = *file_;
+    std::vector<Slice> slices;
+    ggml_context* home = tensors.get();  // of the next matrix
+    auto* into = &slices;                // where its slices go
+    const auto next_block = [&](bool own) {
+      auto* block = own && lendable ? &blocks.emplace_back() : nullptr;
+      home = block ? block->tensors.get() : tensors.get();
+      into = block ? &block->slices : &slices;
+    };
     // The publisher's FP8 and NVFP4 files scale each block matrix. FP8: one scale for the weights and one, calibrated,
     // for the activations they multiply. NVFP4: one for the weights (its block scales are inside the ggml blocks).
     // Without the CUDA kernels (CPU, ROCm) such a matrix is decoded to BF16 as it loads: the same weights, with BF16's
@@ -198,10 +225,10 @@ struct Checkpoint {
         throw std::runtime_error("unexpected FLUX.2 weight shape " + name);
       const bool narrow = rows > 1 && (source.type == GGML_TYPE_F8_E4M3 || source.type == GGML_TYPE_NVFP4);
       auto* tensor = rows == 1 ? ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, columns)
-                               : ggml_new_tensor_2d(tensors.get(), narrow && decode ? GGML_TYPE_BF16 : source.type, columns, rows);
+                               : ggml_new_tensor_2d(home, narrow && decode ? GGML_TYPE_BF16 : source.type, columns, rows);
       ggml_set_name(tensor, name.c_str());
       // ggml's 4-bit code table is twice E2M1 and its block-scale decode returns half, so NVFP4's tensor scale is the file's.
-      slices.push_back({tensor, &source, column, rotary,
+      (rows == 1 ? &slices : into)->push_back({tensor, &source, column, rotary,
                         narrow && decode ? value(name, source.type == GGML_TYPE_NVFP4 ? ".weight_scale_2" : ".weight_scale") : 0.f});
       if (tensor->type == GGML_TYPE_F8_E4M3 || tensor->type == GGML_TYPE_NVFP4) {
         auto* scales = ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, tensor->type == GGML_TYPE_NVFP4 ? 1 : 2);
@@ -220,11 +247,13 @@ struct Checkpoint {
                       load(prefix + side + "_mlp.0.weight", kWidth, 2 * kMlp),
                       load(prefix + side + "_mlp.2.weight", kMlp, kWidth)};
       };
+      next_block(true);
       doubles.push_back({stream("txt"), stream("img")});
     }
     for (int i = 0; i < kSingle; ++i) {
       const auto prefix = "single_blocks." + std::to_string(i) + '.';
       FluxImage3BlockWeights block{};
+      next_block(i + 1 < kSingle);  // the fused kernels read the last one through views, so it is never lent
       // linear1 rows are query, key, value, then both MLP halves: the fused block's layout.
       block.fused_in = load(prefix + "linear1.weight", kWidth, 3 * kWidth + 2 * kMlp, 2 * kWidth);
       block.query_norm = load(prefix + "norm.query_norm.scale", kHeadWidth, 1, kHeadWidth);
@@ -234,6 +263,7 @@ struct Checkpoint {
       block.mlp_out = load(prefix + "linear2.weight", kMlp, kWidth, 0, kWidth, kWidth + kMlp);
       singles.push_back(block);
     }
+    next_block(false);
     image_in = load("img_in.weight", kChannels, kWidth);
     text_in = load("txt_in.weight", kTextChannels, kWidth);
     time_in = load("time_in.in_layer.weight", kTime, kWidth);
@@ -246,25 +276,17 @@ struct Checkpoint {
     buffer.reset(ggml_backend_alloc_ctx_tensors(tensors.get(), backend));
     if (!buffer) throw std::runtime_error("FLUX.2 weights do not fit on the selected backend");
     ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    if (lendable) place_blocks(backend, room, spare);
+    if (blocks_buffer)
+      for (const auto& block : blocks) slices.insert(slices.end(), block.slices.begin(), block.slices.end());
     for (const auto& [scales, name] : scaled) {
       const std::array<float, 2> values = scales->ne[0] == 1
           ? std::array<float, 2>{value(name, ".weight_scale_2"), 0.f}
           : std::array<float, 2>{value(name, ".weight_scale"), value(name, ".input_scale")};
       set(scales, values.data());
     }
-    // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with
-    // page-locked staging: the driver's own staging of pageable memory reaches only a few GB/s.
-    auto* device = ggml_backend_get_device(backend);
-    const bool gpu = is_cuda(device) || is_rocm(device);  // HIP too: 3.6 s less cold start on a Radeon
-    auto* pinned = gpu ? ggml_backend_dev_host_buffer_type(device) : nullptr;
-    parallel_load(slices.size(), gpu || is_cpu_backend(backend) ? 8 : 1, [&] {
-      Buffer locked(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
-      std::vector<uint8_t> plain(locked ? 0 : kStaging);
-      auto* data = locked ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(locked.get())) : plain.data();
-      return [&, data, plain = std::move(plain), locked = std::move(locked)](size_t i) {
-        upload(weights, slices[i], {data, kStaging});
-      };
-    });
+    fill(slices, backend, true);
+    if (!lendable) file_.reset();  // only lend_source() reads it again: unmap it, as before, on CPU, Metal and AMD
     if (!is_cpu_backend(backend)) return;
     // x86 CPUs: BF16 block matrices in the order the kernels of cpu_gemm.h read them, so cpu_packed_mul_mat takes them.
     std::vector<ggml_tensor*> matrices;
@@ -274,8 +296,81 @@ struct Checkpoint {
     parallel_load(matrices.size(), 8, [&] { return [&](size_t i) { cpu_gemm_pack_weight(cpu_gemm_kernel(), matrices[i]); }; });
   }
 
+  // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with
+  // page-locked staging when `lock`: the driver's own staging of pageable memory reaches only a few GB/s.
+  void fill(std::span<const Slice> slices, ggml_backend* backend, bool lock) const {
+    auto* device = ggml_backend_get_device(backend);
+    const bool gpu = is_cuda(device) || is_rocm(device);  // HIP too: 3.6 s less cold start on a Radeon
+    auto* pinned = gpu && lock ? ggml_backend_dev_host_buffer_type(device) : nullptr;
+    parallel_load(slices.size(), gpu || is_cpu_backend(backend) ? 8 : 1, [&] {
+      Buffer locked(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
+      std::vector<uint8_t> plain(locked ? 0 : kStaging);
+      auto* data = locked ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(locked.get())) : plain.data();
+      return [&, data, plain = std::move(plain), locked = std::move(locked)](size_t i) {
+        upload(*file_, slices[i], {data, kStaging});
+      };
+    });
+  }
+
+  // One buffer for all lendable blocks, or none when they do not fit: then each is loaded into its own.
+  void place_blocks(ggml_backend* backend, size_t room, size_t spare) {
+    auto* type = ggml_backend_get_default_buffer_type(backend);
+    size_t bytes = 0;
+    for (const auto& block : blocks) bytes += ggml_backend_alloc_ctx_tensors_from_buft_size(block.tensors.get(), type);
+    if (bytes + ggml_backend_buffer_get_size(buffer.get()) > room) return;
+    const Buffer held_back(spare ? ggml_backend_buft_alloc_buffer(type, spare) : nullptr, &ggml_backend_buffer_free);
+    if (spare && !held_back) return;
+    blocks_buffer.reset(ggml_backend_buft_alloc_buffer(type, bytes));
+    if (!blocks_buffer) return;
+    ggml_backend_buffer_set_usage(blocks_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    auto places = ggml_tallocr_new(blocks_buffer.get());
+    for (const auto& block : blocks)
+      for (auto* t = ggml_get_first_tensor(block.tensors.get()); t; t = ggml_get_next_tensor(block.tensors.get(), t))
+        if (ggml_tallocr_alloc(&places, t) != GGML_STATUS_SUCCESS)
+          throw std::runtime_error("FLUX.2 weights do not fit on the selected backend");
+  }
+
+  // The blocks for LentBlocks, in the order in which to lend them: the single blocks spread over the graph (bit-reversed
+  // order), so that each has time to be copied in, then the double ones. It may not outlive this checkpoint.
+  LentBlocks::Source lend_source(ggml_backend* backend) {
+    LentBlocks::Source result;
+    std::vector<size_t> order;  // into `blocks`: the double ones first there, then all single ones but the last
+    for (const auto [first, count] : {std::pair{size_t(kDouble), size_t(kSingle - 1)}, std::pair{size_t(0), size_t(kDouble)}})
+      for (int reversed = 0; reversed < 32; ++reversed) {
+        size_t i = 0;
+        for (int bit = 0; bit < 5; ++bit) i |= size_t(reversed >> bit & 1) << (4 - bit);
+        if (i < count) order.push_back(first + i);
+      }
+    for (const size_t index : order) {
+      auto& tensors_of = result.tensors.emplace_back();
+      for (const auto& slice : blocks[index].slices)
+        if (std::find(tensors_of.begin(), tensors_of.end(), slice.target) == tensors_of.end()) tensors_of.push_back(slice.target);
+    }
+    const auto forget = [](const Block& block) {  // the tensors leave their buffer, so that they can get another
+      for (auto* t = ggml_get_first_tensor(block.tensors.get()); t; t = ggml_get_next_tensor(block.tensors.get(), t))
+        t->buffer = nullptr, t->data = nullptr;
+    };
+    result.release = [this, forget] {
+      for (const auto& block : blocks) forget(block);
+      blocks_buffer.reset();
+    };
+    result.load = [this, forget, order, backend](size_t i) {
+      const auto& block = blocks[order[i]];
+      forget(block);
+      LentBlocks::Buffer card(ggml_backend_alloc_ctx_tensors(block.tensors.get(), backend), &ggml_backend_buffer_free);
+      if (!card) return card;
+      ggml_backend_buffer_set_usage(card.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      fill(block.slices, backend, false);  // one block at a time: page-locking staging for each would cost more
+      return card;
+    };
+    return result;
+  }
+
   Context tensors = context(512 * ggml_tensor_overhead());
   Buffer buffer{nullptr, &ggml_backend_buffer_free};
+  std::vector<Block> blocks;  // lendable only; their weights are in `blocks_buffer` until LentBlocks takes them
+  Buffer blocks_buffer{nullptr, &ggml_backend_buffer_free};
+  std::unique_ptr<MiniMaxH3Weights> file_;
   std::vector<Double> doubles;
   std::vector<FluxImage3BlockWeights> singles;
   std::unordered_map<const ggml_tensor*, ggml_tensor*> matrix_scales;  // empty unless the file is FP8 or NVFP4
@@ -296,7 +391,10 @@ ggml_tensor* modulate(ggml_context* c, ggml_tensor* hidden, ggml_tensor* shift, 
 }
 
 // One Euler step: returns noise + delta * velocity(noise, references, text).
-ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in, bool bfloat16_conditioning) {
+// `ends`: the outputs of the two streams of each double block. Expanding the graph through them, in order, finishes one
+// block before the next starts, which LentBlocks needs.
+ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in, bool bfloat16_conditioning,
+                          std::vector<ggml_tensor*>& ends) {
   // The publisher's BF16 run rounds the time and modulation vectors; they are one vector each, so it is nearly free.
   const auto rounded = [&](ggml_tensor* value) {
     return bfloat16_conditioning ? ggml_cast(c, ggml_cast(c, value, GGML_TYPE_BF16), GGML_TYPE_F32) : value;
@@ -424,6 +522,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
       };
       txt = finish(block.text, txt, text_tokens, 0, text_six);
       img = finish(block.image, img, image_tokens, text_tokens, image_six);
+      ends.insert(ends.end(), {txt, img});
     }
     auto* hidden = ggml_concat(c, txt, img, 1);
     auto *shift = part(single_mod, 0), *scale = gain(part(single_mod, 1)), *gate = part(single_mod, 2);
@@ -467,6 +566,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
       text = update(block.text, text, ggml_view_2d(c, attended, kWidth, text_tokens, attended->nb[1], 0), text_six);
       image = update(block.image, image,
                      ggml_view_2d(c, attended, kWidth, image_tokens, attended->nb[1], text_tokens * attended->nb[1]), image_six);
+      ends.insert(ends.end(), {text, image});
     }
 
     auto* hidden = ggml_concat(c, text, image, 1);
@@ -499,14 +599,37 @@ void narrow_matmul_inputs(ggml_backend_t backend, ggml_context* c, ggml_tensor* 
   }
 }
 
-// Allocates and runs one graph whose inputs live in `data`.
+// What a graph may do when the card is short: move denoiser blocks to system memory (lent_blocks.h).
+struct Room {
+  LentBlocks* lent = nullptr;  // none: never
+  size_t budget = 0;           // --offload SIZE in bytes: what this model may take on the card; 0: whatever it finds
+  size_t fixed = 0;            // under a budget: the weights that stay on the card, and what CUDA takes for itself
+  bool warned = false;         // the budget is too small for a graph
+
+  // Runs `work`, which takes memory of its own and fails with "allocation failed", lending until it has it.
+  template <class Work>
+  auto with(const Work& work) const {
+    for (;;) {
+      try {
+        return work();
+      } catch (const std::runtime_error& error) {
+        if (!lent || std::string_view(error.what()).find("allocation failed") == std::string_view::npos ||
+            (!lent->free_places() && !lent->lend()))
+          throw;
+      }
+    }
+  }
+};
+
+// Allocates and runs one graph whose inputs live in `data`. blocks: it reads the weights of the denoiser's blocks.
 class Graph {
  public:
   Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GpuScratch& scratch,
-        ggml_cgraph* graph = nullptr, bool float16_sums = false)
-      : backend_(backend), scratch_(scratch), graph_(graph ? graph : ggml_new_graph_custom(operations, 8192, false)),
-        inputs_(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
-        workspace_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free) {
+        Room& room, ggml_cgraph* graph = nullptr, bool float16_sums = false, bool blocks = false)
+      : backend_(backend), scratch_(scratch), room_(room), blocks_(blocks),
+        graph_(graph ? graph : ggml_new_graph_custom(operations, 8192, false)),
+        inputs_(nullptr, &ggml_backend_buffer_free),
+        workspace_(nullptr, &ggml_gallocr_free) {
     ggml_set_output(output);
     ggml_build_forward_expand(graph_, output);
     const bool gpu = !is_cpu_backend(backend);
@@ -532,20 +655,60 @@ class Graph {
       // (48 against 63 TFLOPS on the block matrices, 1024 px 3.66 s against 3.20 s).
       if (float16_sums && node->op == GGML_OP_FLASH_ATTN_EXT) allow_float16_sums(node);
     }
-    if (!inputs_ || !workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
-      throw std::runtime_error("FLUX.2 graph buffer allocation failed (the image or the references are too large for this device)");
-    if (!scratch_.fits(graph_)) throw std::runtime_error("FLUX.2 graph scratch allocation failed");
+    if (room_.lent && room_.budget) hold_budget(data);
+    for (;;) {
+      const char* failed = allocate(data);
+      if (!failed) return;
+      // the places of the lent blocks may be all that a graph without them needs
+      if (!room_.lent || (!(!blocks_ && room_.lent->free_places()) && !room_.lent->lend())) throw std::runtime_error(failed);
+    }
   }
 
   void compute() const {
-    if (ggml_backend_graph_compute(backend_, graph_) != GGML_STATUS_SUCCESS)
-      throw std::runtime_error("FLUX.2 graph execution failed");
+    const bool ok = blocks_ && room_.lent && room_.lent->lent() ? room_.lent->compute(graph_)
+                                                                : ggml_backend_graph_compute(backend_, graph_) == GGML_STATUS_SUCCESS;
+    if (!ok) throw std::runtime_error("FLUX.2 graph execution failed");
     scratch_.ran(graph_);
   }
 
  private:
+  // Moves blocks until this graph fits in the budget beside them.
+  void hold_budget(ggml_context* data) {
+    const std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> sizer(
+        ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), &ggml_gallocr_free);
+    size_t workspace = 0;
+    ggml_gallocr_reserve_n_size(sizer.get(), graph_, nullptr, nullptr, &workspace);
+    const size_t need = room_.fixed + workspace + scratch_.bytes(graph_) +
+                        ggml_backend_alloc_ctx_tensors_from_buft_size(data, ggml_backend_get_default_buffer_type(backend_));
+    room_.lent->hold(room_.budget > need ? room_.budget - need : 0, blocks_);
+    const size_t takes = need + room_.lent->held(room_.lent->on_card(), blocks_ ? room_.lent->lent() : 0);
+    if (takes > room_.budget && !room_.warned) {
+      room_.warned = true;
+      std::fprintf(stderr, "note: --offload %zuMiB is less than this request needs: it takes about %zu MiB of GPU memory\n",
+                   room_.budget >> 20, takes >> 20);
+    }
+  }
+
+  // Null, or the error of what the card has no memory for. A later call goes on from there.
+  const char* allocate(ggml_context* data) {
+    const char* buffers = "FLUX.2 graph buffer allocation failed (the image or the references are too large for this device)";
+    if (blocks_ && room_.lent && !room_.lent->reserve_places()) return buffers;
+    if (!inputs_) inputs_.reset(ggml_backend_alloc_ctx_tensors(data, backend_));
+    if (!inputs_) return buffers;
+    if (!workspace_) {
+      workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
+      if (!workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_)) {
+        workspace_.reset();
+        return buffers;
+      }
+    }
+    return scratch_.fits(graph_) ? nullptr : "FLUX.2 graph scratch allocation failed";
+  }
+
   ggml_backend* backend_;
   GpuScratch& scratch_;
+  Room& room_;
+  bool blocks_;
   ggml_cgraph* graph_;
   Buffer inputs_;
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
@@ -663,7 +826,13 @@ struct Flux2Klein::Model {
   Model(const std::filesystem::path& diffusion, const std::filesystem::path& text_path, const std::filesystem::path& vae_path,
         ggml_backend* device, ggml_backend* text_device, const Flux2KleinOptions& options)
       : backend(device),
-        loading(std::async(std::launch::async, [&] { return Checkpoint(diffusion, device); })),
+        lendable(options.lend_blocks && LentBlocks::supported(device)),
+        loading(std::async(std::launch::async, [&] {
+          const size_t after = bytes_of(vae_path);  // loads once this has its memory
+          const size_t budget = options.budget_bytes, other = after + kCudaRoom;
+          return Checkpoint(diffusion, device, lendable, budget ? budget - std::min(budget, other) : SIZE_MAX,
+                            after + (size_t(256) << 20));
+        })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false,
              text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device))),
@@ -683,6 +852,20 @@ struct Flux2Klein::Model {
     mean = channel_stats(stats, "bn.running_mean");
     deviation = channel_stats(stats, "bn.running_var");
     for (auto& value : deviation) value = std::sqrt(value + 1e-4f);
+    if (!lendable) return;
+    lender = std::make_unique<LentBlocks>(backend, denoiser.lend_source(backend), options.told);
+    room = {lender.get(), options.budget_bytes,
+            ggml_backend_buffer_get_size(denoiser.buffer.get()) + bytes_of(vae_path) + kCudaRoom};
+    if (denoiser.blocks_buffer) return;
+    // The blocks have no memory yet. Load them one by one: those the card or the budget has no room for wait outside.
+    lender->hold(room.budget ? room.budget - std::min(room.budget, room.fixed) : SIZE_MAX, false);
+    if (!lender->lent()) lender->lend();
+  }
+
+  FluxImage3Prompt encode_text(std::string_view prompt, const std::function<void()>& check_cancel, size_t max_tokens) {
+    if (room.lent && room.budget)
+      room.lent->hold(room.budget - std::min(room.budget, room.fixed + kTextRoom), false);
+    return room.with([&] { return text.encode(prompt, check_cancel, max_tokens); });
   }
 
   // The VAE's planar [2w, 2h, channels] latent <-> normalised 128-channel tokens (2x2 patches).
@@ -708,7 +891,7 @@ struct Flux2Klein::Model {
     auto* source = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 3);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* posterior = vae.encode(operations.get(), source, graph);
-    Graph execution(operations.get(), data.get(), posterior, backend, scratch, graph);
+    Graph execution(operations.get(), data.get(), posterior, backend, scratch, room, graph);
     std::vector<float> input(pixels * 3);
     for (size_t i = 0; i < pixels; ++i)
       for (size_t c = 0; c < 3; ++c) input[c * pixels + i] = image.rgba[4 * i + c] / 127.5f - 1.0f;
@@ -724,7 +907,7 @@ struct Flux2Klein::Model {
     const int64_t tokens = int64_t(hidden_states.size()) / kTextChannels;
     auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kTextChannels, tokens);
     auto* output = ggml_mul_mat(operations.get(), denoiser.text_in, input);
-    Graph execution(operations.get(), data.get(), output, backend, scratch);
+    Graph execution(operations.get(), data.get(), output, backend, scratch, room);
     set(input, hidden_states.data());
     execution.compute();
     return read(output, size_t(tokens * kWidth));
@@ -749,9 +932,23 @@ struct Flux2Klein::Model {
     in.positions.axes[0] = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens);
     in.positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, kHeadWidth / 2);
     if (fused_kernels) in.rope = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kHeadWidth, tokens);
-    auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning);
+    std::vector<ggml_tensor*> ends;
+    auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning, ends);
     if (is_metal(backend)) narrow_matmul_inputs(backend, operations.get(), next);
-    Graph execution(operations.get(), data.get(), next, backend, scratch, nullptr, float16_sums);
+    if (lender && !room.budget && lender->lent()) {  // bring back what a graph of this size did not need
+      lender->free_places();
+      auto& before = lent_for[tokens];
+      const size_t card = lender->room();
+      // Another program may have given memory back since: then start again with every block on the card.
+      if (before.card && card >= before.card + lender->block_bytes()) before.blocks = 0;
+      before.card = card;
+      lender->restore(before.blocks);
+    }
+    auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
+    if (lender)
+      for (auto* end : ends) ggml_build_forward_expand(graph, end);
+    Graph execution(operations.get(), data.get(), next, backend, scratch, room, graph, float16_sums, true);
+    if (lender) lent_for[tokens].blocks = lender->lent();
     const auto rounded = [&](float value) { return bfloat16_conditioning ? to_bfloat16(value) : value; };
     const auto picture_at = [&](size_t i, float sigma) { return rounded(sigma * noise[i] + (1.0f - sigma) * picture[i]); };
     std::vector<float> current(noise.begin(), noise.end());
@@ -806,7 +1003,7 @@ struct Flux2Klein::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width / 8, height / 8, kLatent);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* image = vae.decode(operations.get(), input, graph);
-    Graph execution(operations.get(), data.get(), image, backend, scratch, graph);
+    Graph execution(operations.get(), data.get(), image, backend, scratch, room, graph);
     const auto unpacked = layout(tokens, width / 16, height / 16, false);
     set(input, unpacked.data());
     execution.compute();
@@ -820,11 +1017,18 @@ struct Flux2Klein::Model {
   }
 
   ggml_backend* backend;
+  bool lendable;  // the denoiser's blocks may wait in system memory
   std::future<Checkpoint> loading;  // the denoiser loads beside the text encoder: both mostly wait for disk and PCIe
   FluxImage3Text text;
   Checkpoint denoiser;
   FluxImage3Vae vae;
   mutable GpuScratch scratch;  // one request runs at a time
+  std::unique_ptr<LentBlocks> lender;
+  mutable Room room;
+  struct Lent {
+    size_t blocks = 0, card = 0;  // what a denoiser graph of this size borrowed, and LentBlocks::room() then
+  };
+  mutable std::unordered_map<int64_t, Lent> lent_for;  // by the tokens of the graph
   bool float16_sums;
   bool bfloat16_conditioning;
   bool fused_kernels;
@@ -881,7 +1085,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
     positions[2].push_back(x);
     positions[3].push_back(index);
   };
-  const auto prompt = model_->text.encode(request.prompt, check_cancel, size_t(request.max_sequence_length));
+  const auto prompt = model_->encode_text(request.prompt, check_cancel, size_t(request.max_sequence_length));
   for (size_t i = 0; i < prompt.token_ids.size(); ++i) push(0, 0, 0, int(i));
   phases.lap("text");
   for (int y = 0; y < height / 16; ++y)
@@ -918,6 +1122,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
   if (check_cancel) check_cancel();
   auto rgb = model_->decode(latents, width, height);
   phases.lap("vae");
+  if (model_->lender) model_->lender->trim();
   return {width, height, steps - int(first), std::move(latents), std::move(rgb)};
 }
 

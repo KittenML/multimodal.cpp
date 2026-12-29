@@ -162,6 +162,18 @@ int main() {
   while (lent.lend()) lent.free_places();
   check("lent again after the copies were dropped");
 
+  // A budget (hold): the blocks and their places stay within it, or all are lent when it is below the places alone.
+  lent.free_places();
+  lent.restore(0);
+  const size_t one = lent.block_bytes();
+  for (const size_t blocks : {size_t(0), size_t(6), size_t(kBlocks + 1), size_t(5)}) {
+    lent.hold(blocks * one, true);
+    const bool within = blocks ? lent.held(lent.on_card(), lent.lent()) <= blocks * one : lent.lent() == kBlocks;
+    if (!within) std::printf("over a budget of %zu blocks: %zu lent\n", blocks, lent.lent()), ++failures;
+    if (blocks > kBlocks && lent.lent()) std::puts("not every block came back"), ++failures;
+    check("held to " + std::to_string(blocks) + " blocks");
+  }
+
   // A shortage or a load failure while the blocks are divided: the call fails, the next ones work.
   const auto recovers = [&](const char* what, Model& faulty, const std::function<void()>& repair) {
     vc::media::LentBlocks::Source from;

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -48,14 +49,17 @@ Error invalid(std::string field, std::string detail) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_flux2_request", std::move(detail), std::move(field));
 }
 
-// Whether the model's files and 2 GiB of working memory exceed what Metal lets this process use (a 16 GB Mac). Metal
-// shares the host's memory, so everything it keeps is wired and the request fails past that.
-bool over_working_set(const json& assets, const std::string& device) {
+// Whether the text encoder has to stream for the model to run at all. On Metal (a 16 GB Mac): the model's files and 2 GiB
+// of working memory exceed what Metal lets this process use. Metal shares the host's memory, so everything it keeps is
+// wired and the request fails past that. On an NVIDIA GPU: the files alone, with 512 MiB for any request at all, exceed
+// its free memory, so no request could run with every weight on it.
+bool short_of_memory(const json& assets, const std::string& device) {
   ggml_backend_load_all();
   auto* found = ggml_backend_dev_by_name(device.c_str());
   auto* registry = found ? ggml_backend_dev_backend_reg(found) : nullptr;
-  if (!registry || std::string_view(ggml_backend_reg_name(registry)) != "MTL") return false;
-  size_t free = 0, total = 0, needed = size_t(2) << 30;
+  const std::string_view kind = registry ? ggml_backend_reg_name(registry) : "";
+  if (kind != "MTL" && kind != "CUDA") return false;
+  size_t free = 0, total = 0, needed = kind == "MTL" ? size_t(2) << 30 : size_t(512) << 20;
   ggml_backend_dev_memory(found, &free, &total);
   for (const char* part : {"diffusion", "text", "vae"}) {
     std::error_code error;
@@ -66,14 +70,21 @@ bool over_working_set(const json& assets, const std::string& device) {
 }
 
 // "offload": automatic keeps the text encoder in host memory and streams it, "none" keeps every weight on the device.
-// Without it, a Mac whose Metal working set is too small for the whole model streams the text encoder too.
+// Without it, a Mac or an NVIDIA GPU that is too small for the whole model streams the text encoder too. Denoiser blocks
+// follow on an NVIDIA GPU that is still short (lent_blocks.h), except with "none".
 json flux2_options(json options, const json& assets) {
   const auto offload = parse_offload(options);
-  if (offload.streams() ||
-      (offload.mode == Offload::Mode::unset && !options.contains("stream_text") &&
-       over_working_set(assets, options.value("device", "CUDA0"))))
+  if (offload.streams()) {
     options["stream_text"] = true;
-  else if (offload.mode == Offload::Mode::none)
+  } else if (offload.mode == Offload::Mode::unset && !options.contains("stream_text") &&
+             short_of_memory(assets, options.value("device", "CUDA0"))) {
+    options["stream_text"] = true;
+    if (options.value("device", "CUDA0").starts_with("CUDA")) {
+      options.update({{"pin_text_weights", true}, {"told_slower", true}});
+      std::fprintf(stderr, "note: FLUX.2 does not fit in the free GPU memory: part of it waits in system memory and is "
+                           "copied in while it runs, which is slower\n");
+    }
+  } else if (offload.mode == Offload::Mode::none)
     options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
   return options;
 }
@@ -90,6 +101,10 @@ media::Flux2KleinOptions klein_options(const json& options, ggml_backend* image_
   result.float16_sums = options.value("float16_sums", result.float16_sums);
   result.fused_kernels = options.value("fused_kernels", result.fused_kernels);
   result.text_layers = options.value("text_layers", result.text_layers);
+  const auto offload = parse_offload(options);
+  result.lend_blocks = offload.mode != Offload::Mode::none;
+  result.budget_bytes = size_t(offload.budget_mib) << 20;
+  result.told = options.value("told_slower", false);
   return result;
 }
 

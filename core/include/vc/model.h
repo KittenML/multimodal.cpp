@@ -115,6 +115,8 @@ class ModelInstance {
   // Cancellation (idempotent; the model still publishes the terminal DONE / VOICE_BUILT) and release.
   virtual Status cancel(uint64_t id, int32_t reason) = 0;
   virtual void release(uint64_t) {}
+  // mm_model_share_device.
+  virtual void share_device(bool /*shared*/) {}
 
   // Batching hooks
   virtual Status batch_policy_get(mm_batch_policy* out) const;

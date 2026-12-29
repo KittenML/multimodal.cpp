@@ -39,6 +39,7 @@ class L3Lm final : public LmBackend {
   int release_voice(int v) override { return e_->release_voice(v); }
   int submit(const lm::RowRequest& row, std::string* err) override { return e_->submit(row, err); }
   void cancel(uint64_t tag) override { e_->cancel(tag); }
+  bool trim() override { return e_->trim(); }
   int pump(std::vector<lm::TokenEvent>* ev, bool block, std::string* err) override { return e_->pump(ev, block, err); }
   int set_decode_priority(int level) override { return e_->set_decode_priority(level); }
   int live_rows() const override { return e_->live_rows(); }

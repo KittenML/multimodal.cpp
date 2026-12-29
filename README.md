@@ -95,7 +95,7 @@ Open http://127.0.0.1:8000 to download models, make speech, pictures and videos,
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/local-page-dark.png">
-    <img src="docs/local-page-light.png" alt="The local page with a text for several voices, the voices of Kokoro and three finished recordings" width="800">
+    <img src="docs/local-page-light.png" alt="The local page with a text for three voices and three finished recordings" width="800">
   </picture>
 </p>
 

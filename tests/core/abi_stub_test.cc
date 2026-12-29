@@ -153,6 +153,7 @@ TEST(model_registry) {
   bp.run_ahead = 3;
   CHECK(mm_batch_policy_set(e, tts, &bp, &err) == MM_ERR_UNSUPPORTED);  // lab-only field without MM_CFG_LAB
   CHECK(mm_set_step_observer(e, [](void*, const mm_step_info*) {}, nullptr) == MM_ERR_UNSUPPORTED);
+  CHECK(mm_model_share_device(e, tts, 1) == MM_OK && mm_model_share_device(e, 0, 1) == MM_ERR_INVALID_HANDLE);
   CHECK(mm_model_unload(e, tts) == MM_OK);
   CHECK(mm_model_unload(e, tts) == MM_ERR_INVALID_HANDLE);
   mm_engine_destroy(e);

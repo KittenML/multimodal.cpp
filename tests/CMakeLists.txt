@@ -11,6 +11,9 @@ function(mm_add_test name)
 endfunction()
 
 mm_add_test(mm_json_test SOURCES core/json_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_kt2n_elastic_pool_test SOURCES kt2n_elastic_pool_test.cc ../models/kitten_tts/kt2n/src/render/state.cc
+    ../models/kitten_tts/kt2n/src/engine/policy.cc ../models/kitten_tts/kt2n/src/core/sha256.cc LABELS cpu)
+target_include_directories(mm_kt2n_elastic_pool_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src)
 mm_add_test(mm_registry_test SOURCES core/registry_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)

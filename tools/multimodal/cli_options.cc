@@ -1380,6 +1380,7 @@ bool offload_auto_applies(json config, const Device& device) {
   if (!reads_offload(runner)) return false;
   // Each runner's other settings can already do what "auto" would.
   if (runner == "qwen-image-21") return !options.value("stream_denoise_blocks", false);
+  if (runner == "flux2-klein" && device.backend == "cuda") return false;  // it streams by itself when short
   if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
   // No resident layers is its default: every denoising layer streams already.
   if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
@@ -1388,6 +1389,14 @@ bool offload_auto_applies(json config, const Device& device) {
     return options.value("max_vram_gb", 21.0) != 0 && options.value("dit_segment_mb", 0) == 0 &&
            !options.value("stage_weights", false);
   return true;  // z-image
+}
+
+bool streams_on_a_full_card(const Model& model, const Precision& precision, const Device& device) {
+  if (device.backend != "cuda" ||
+      runner_config(model, precision, device.backend, ".").at("models").at(0).at("backend") != "flux2-klein")
+    return false;
+  const auto memory = gpu_memory(device);
+  return memory && memory->free < memory_gb(precision, device.backend) + runner_context_gib;
 }
 
 void set_offload(json& entry, const json& offload, const Device& device) {

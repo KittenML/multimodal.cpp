@@ -8,8 +8,10 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
+#include "kt2n/lazy_range.h"
 #include "kt2n/render/call.h"
 #include "kt2n/render/ops.h"
 #include "kt2n/render/state.h"
@@ -19,6 +21,9 @@ namespace kt2n::render {
 struct ArenaConfig {
   int32_t device = 0;
   int32_t pool_pages = 256;           // 256 x 16.5 MB = 4.2 GB
+  // > 0 and < pool_pages: only this many take GPU memory at create; grow_pool() backs more while memory is free.
+  // Needs CUDA virtual memory management, else all pool_pages are allocated.
+  int32_t mapped_pages = 0;
   int32_t slots = 64;                 // render-state slots (rows admitted at once)
   int32_t noise_cap = 2 * kMaxRowTokens;
   int32_t est_tail_width = 0;         // from the estimator; 0 until set
@@ -35,6 +40,12 @@ class RenderArena {
   RenderArena& operator=(const RenderArena&) = delete;
 
   const PoolView& pool() const { return pool_; }
+  // Pages of the pool that have memory, and backing more of them: false = the GPU has no room (nothing changes).
+  int32_t mapped_pages() const { return mapped_; }
+  bool grow_pool(int32_t pages);
+  // What the pool had at create, and going back to it (no page past it is in use).
+  int32_t first_pages() const { return lazy_ ? cfg_.mapped_pages : cfg_.pool_pages; }
+  void trim_pool();
   const StateView& state() const { return state_; }
   const VoiceView& voices() const { return voices_; }
   size_t device_bytes() const { return bytes_; }
@@ -66,6 +77,9 @@ class RenderArena {
   ArenaConfig cfg_;
   void* base_ = nullptr;
   size_t bytes_ = 0;
+  std::unique_ptr<LazyRange> lazy_;  // the pool arrays, when mapped_pages is used (else they are in base_)
+  size_t o_enc1_ = 0, o_enc2_ = 0, o_est_ = 0;
+  int32_t mapped_ = 0;
   PoolView pool_{};
   StateView state_{};
   VoiceView voices_{};
