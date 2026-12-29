@@ -164,7 +164,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False):
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None):
         self.cli = cli
         self.release = release
         self.state = state
@@ -216,6 +216,7 @@ class Router:
             path = self.catalog / f"{configured}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
+            manifest["params"].update(params or {})
             path.write_text(json.dumps(manifest))
         if video_gb is not None:
             path = self.catalog / "ltx.json"
@@ -429,6 +430,14 @@ def healthy_within(router, port, seconds=10):
 
 def speech(router, prompt="say hello"):
     return expect_ok(router.request(SPEECH, {"model": VOICE, "input": prompt}))
+
+
+def batch_seats(router, seats):
+    """A model loaded for max_batch requests is sent as many; with one seat in the catalog it is loaded for one."""
+    speech(router)
+    entry = json.loads(next((router.home / "runners").glob(f"*{VOICE}*.json")).read_text())["models"][0]
+    assert (entry["max_inflight"], entry["options"]["max_batch"]) == (seats, seats), entry
+    print(f"A speech model set to more requests at once runs {seats}")
 
 
 def voices_disabled(router):
@@ -3311,7 +3320,14 @@ def page_no_gpu(router):
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
+    def batched(seats, asked):
+        setting = {"max_inflight": seats, "options": {"max_batch": seats}}
+        knob = {"max_batch": {"type": "int", "min": 1, "max": 8, "server": "max_batch", "load": True}}
+        return ["--set", f"max_batch={asked}"], {"server_config": setting, "configured": VOICE, "params": knob}
+
     checks = {
+        "batch_seats": (lambda router: batch_seats(router, 2), *batched(4, 2)),
+        "one_batch_seat": (lambda router: batch_seats(router, 1), *batched(1, 8)),
         "routing": (routing, [], {"missing": {"ltx"}, "preview_fixture": True}),
         "idle": (idle, ["--keep-alive", "1s"], {}),
         "lru": (lru, ["--max-memory", "3GB"], {}),
