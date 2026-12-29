@@ -280,6 +280,7 @@ whisper)
     git -C "$S/whisper" apply --reverse "$profile_patch"
   fi
   on_demand_kernels "$S/whisper" ggml
+  tensor_bfloat "$S/whisper" ggml
   report_failures "$S/whisper" ggml
   cmake -S "$S/whisper" -B "$out/b-whisper" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
