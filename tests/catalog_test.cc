@@ -327,20 +327,22 @@ int main(int argc, char** argv) {
         require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       }
     }
-    // KittenTTS on a Linux x86-64 CPU: one thread per usable CPU, at most 4 (the runner alone takes 2).
+    // KittenTTS on a Linux x86-64 CPU: one thread per physical core, at most 4 (the runner alone takes 2).
     for (const auto* id : {"kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico", "kitten-tts-mini-0.8",
                            "kitten-tts-micro-0.8", "kitten-tts-nano-0.8"}) {
       const auto& kitten = find(catalog, id);
       for (const auto& [tag, precision] : kitten.precisions) {
-        const auto config = [&](const char* platform, unsigned cpus, const char* backend) {
-          mm::set_target_platform(platform, cpus);
+        const auto config = [&](const char* platform, unsigned cpus, const char* backend, unsigned cores = 0) {
+          mm::set_target_platform(platform, cpus, 0, cores);
           auto entry = mm::runner_config(kitten, precision, backend, path).at("models").at(0);
           mm::set_target_platform("", 0);
           return entry;
         };
         require(config("linux-x86_64", 20, "cpu").at("options").at("threads") == 4 &&
-                    config("linux-x86_64", 2, "cpu").at("options").at("threads") == 2,
-                "KittenTTS should use one thread per CPU, at most 4");
+                    config("linux-x86_64", 2, "cpu").at("options").at("threads") == 2 &&
+                    config("linux-x86_64", 4, "cpu", 2).at("options").at("threads") == 2 &&
+                    config("linux-x86_64", 6, "cpu", 3).at("options").at("threads") == 3,
+                "KittenTTS should use one thread per physical core, from 2 to 4");
         require(!config("linux-arm64", 20, "cpu").at("options").contains("threads") &&
                     !config("linux-x86_64", 20, "cuda").at("options").contains("threads"),
                 "only the Linux x86-64 CPU should get a KittenTTS thread count");

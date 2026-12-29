@@ -82,10 +82,14 @@ public:
     std::vector<Buffer> w_per_k_packed_;
     std::vector<std::vector<int32_t>> w_per_k_row_sums_;
     std::vector<int32_t> w_full_row_sums_;
-    // x86-64 with OpenMP: quantize once and run every tap per 64-row output block (see forward); no padded input
-    // copy and no per-tap float buffer.
-#if (defined(__x86_64__) || defined(_M_X64)) && defined(_OPENMP)
+    bool tiny_ = false;  // loaded for a Kitten TTS 2 tiny model
+    // x86-64: quantize once and run every tap per 64-row output block (see forward); no padded input copy and no per-tap
+    // float buffer. All int8 convs on Linux with OpenMP. Elsewhere only the tiny models', as before: Windows audio is
+    // untested.
+#if defined(__linux__) && defined(__x86_64__) && defined(_OPENMP)
     static constexpr bool int8_rows_split() { return true; }
+#elif defined(__x86_64__) || defined(_M_X64)
+    bool int8_rows_split() const { return tiny_; }
 #else
     static constexpr bool int8_rows_split() { return false; }
 #endif

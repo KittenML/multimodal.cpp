@@ -736,6 +736,7 @@ void Conv1dInt8::load_weights(const ReadTensorFn& read)
         }
     }
     eff_zeros.assign(C_out, 0LL);
+    tiny_ = g_conv1d_tiny_hint.load();
 }
 
 void Conv1dInt8::upload_weights(Allocator& alloc)
