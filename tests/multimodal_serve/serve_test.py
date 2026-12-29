@@ -37,7 +37,7 @@ WEIGHTS = {
     "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
-PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-distilled")
+PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled")
 PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein")
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),

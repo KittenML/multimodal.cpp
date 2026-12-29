@@ -34,7 +34,7 @@ const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXEL
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
 const canPreview = (m, there) => !there && m.kind === S.kind &&
-  (S.kind === "video" ? ["wan2.2-ti2v-5b", "ltx-2.5-distilled"].includes(m.id) : ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id))
+  (S.kind === "video" ? ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"].includes(m.id) : ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id))
   && !Object.values(S[S.kind].refs).some(list => list.length);
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
   if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture

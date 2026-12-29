@@ -450,10 +450,17 @@ class EdgeVideoBackend final : public Backend {
   }
   json stats() override { return json::object(); }
 
+#ifdef ED_WAN_PREVIEW
+  bool takes_preview() const override {
+    if (!ltx_) return true;
+#ifdef ED_LTX_DEV_PREVIEW
+    if (!distilled_) return true;
+#endif
 #ifdef ED_LTX_PREVIEW
-  bool takes_preview() const override { return !ltx_ || distilled_; }
-#elif defined(ED_WAN_PREVIEW)
-  bool takes_preview() const override { return !ltx_; }
+    if (distilled_) return true;
+#endif
+    return false;
+  }
 #endif
 
   Error start_media(MediaParams&& args, std::shared_ptr<Sink> sink, uint64_t* handle) override {
