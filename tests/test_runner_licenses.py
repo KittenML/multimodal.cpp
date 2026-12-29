@@ -43,10 +43,10 @@ with TemporaryDirectory(prefix="mm-runner-notices-") as tmp:
         kitten = root / "kitten-asr"
         kitten.mkdir()
         (sdk / "bin").mkdir()
-        for backend in ("libggml-blas.so", "libggml-cuda.so"):
-            (sdk / "bin" / backend).touch()
+        for backend in ("blas", "cpu-haswell", "cpu-skylakex", "cuda"):
+            (sdk / "bin" / f"libggml-{backend}.so").touch()
         install_sdk(kitten, root, [sdk])
-        assert [path.name for path in kitten.glob("*.so")] == ["libggml-cuda.so"]
+        assert sorted(path.name for path in kitten.glob("*.so")) == ["libggml-cpu-haswell.so", "libggml-cuda.so"]
         (asr / "licenses/speech.cpp/LICENSE").unlink()
         try:
             install_sdk(asr, root, [])
