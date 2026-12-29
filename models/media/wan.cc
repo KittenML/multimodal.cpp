@@ -178,11 +178,10 @@ struct Denoise {
     const auto kv = exact ? GGML_TYPE_F32 : GGML_TYPE_F16;
     auto* out = ggml_flash_attn_ext(c, by_head(query, GGML_TYPE_F32), by_head(key, kv), by_head(value, kv), nullptr,
                                     1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
-    if (exact) {
-      ggml_flash_attn_ext_set_prec(out, GGML_PREC_F32);  // FP32 keys, values and sums
-    } else {
+    if (!exact)
       sum_attention_in_float32(device, out);  // 81 frames at 832x480 are 32,760 tokens
-    }
+    else if (!ggml_prec_set_acc(out, GGML_PREC_F32))  // FP32 keys, values and sums
+      throw std::runtime_error("GGML refused FP32 attention");
     return ggml_reshape_2d(c, out, width, queries);
   }
 

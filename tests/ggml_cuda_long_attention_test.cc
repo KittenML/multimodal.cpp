@@ -43,7 +43,7 @@ double error_of(ggml_backend* backend, int64_t d, int64_t tokens, bool fp32) {
   auto* value = ggml_new_tensor_3d(c, type, d, tokens, heads);
   auto* out = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(d)), 0.0f, 0.0f);
   if (fp32)
-    ggml_flash_attn_ext_set_prec(out, GGML_PREC_F32);
+    ggml_prec_set_acc(out, GGML_PREC_F32);
   else
     vc::media::sum_attention_in_float32(backend, out);
   auto* graph = ggml_new_graph(c);
