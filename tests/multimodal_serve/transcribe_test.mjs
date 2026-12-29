@@ -169,3 +169,32 @@ assert.equal(closed, true);
 assert.equal(micOpen(), false);
 assert.equal(S.transcription.job, null);
 assert.equal(S.transcription.problem, labels);
+
+// A browser can refuse a live socket before it creates one. Stop still closes the mic and submits the recording.
+reset();
+labels = undefined;
+stopped = closed = false;
+S.transcription.stream = true;
+let port;
+Object.assign(globalThis, {
+  location: {origin: "http://localhost"},
+  WebSocket: class { constructor() { throw Error("Live connection blocked"); } },
+  AudioWorkletNode: class { port = port = {}; },
+  meterOf: () => ({count: 0, heights: []}), measure: (meter, data) => { meter.count += data.length; },
+  path: () => "", squeeze: () => [], wavHeader: () => new ArrayBuffer(44),
+  eventsOf: async function* () { yield {type: "transcript.text.done", text: "recorded"}; },
+});
+element.setAttribute = () => {};
+const recording = record();
+resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
+await new Promise(resolve => setImmediate(resolve));
+port.onmessage({data: new Float32Array(1600)});
+assert.equal(sent.length, 0);
+S.transcription.job.stop.abort();
+await recording;
+assert.equal(micOpen(), false);
+assert.ok(stopped && closed);
+assert.equal(sent.length, 1);
+assert.equal(sent[0].size, 44 + 3200);
+assert.equal(S.takes[0].text, "recorded");
+assert.equal(S.transcription.job, null);
