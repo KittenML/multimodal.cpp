@@ -8,7 +8,9 @@ import unittest
 from pathlib import Path
 
 if not all(importlib.util.find_spec(name) for name in ("gguf", "numpy")):
-    sys.exit(77)
+    if __name__ == "__main__":
+        sys.exit(77)
+    raise unittest.SkipTest("requires gguf and numpy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "models/whisper/ggml/tools"))
 import whisper_gguf as tool  # noqa: E402
 
