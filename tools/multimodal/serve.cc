@@ -3281,12 +3281,12 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
       for (const auto& [tag, listed] : model->precisions) {
         const auto& precision = served(listed);
-        // A request that names a precision this GPU cannot run goes to the CPU, if select_device() finds room for it.
+        // A request that names a precision this GPU cannot run goes to the CPU, if select_device() finds room for it,
+        // and one that the GPU has room for stays on it when the model's default goes to the CPU.
         // Available: pull and run accept it on the device that they take for it.
         const auto named = asked.empty() ? device_for(asked, model, tag, args.text_encoder) : device;
-        const auto& place = named.backend == "cpu" ? named : device;
         json entry = {{"id", tag}, {"available", runs_on(precision, named)}};
-        if (place.name != device.name) entry["device"] = place.name;
+        if (named.name != device.name) entry["device"] = named.name;
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
         else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files
@@ -3297,9 +3297,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
             if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
               entry["partial_bytes"] = left;
         }
-        if (const auto memory = memory_gb(precision, place.backend); memory > 0) {
+        if (const auto memory = memory_gb(precision, named.backend); memory > 0) {
           entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
-          if (const auto least = minimum_memory_gb(precision, place.backend); least < memory)
+          if (const auto least = minimum_memory_gb(precision, named.backend); least < memory)
             entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
         }
         precisions.push_back(std::move(entry));

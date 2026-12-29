@@ -1355,6 +1355,10 @@
           ["git", "-C", "${downloads}/audio.cpp", "fetch", "--depth", "1", "origin", "b913f2e4cfc731eb97712af5545d80f3dbd68cad"],
           ["git", "-C", "${downloads}/audio.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/audio.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-apple-cpu-sgemm.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-apple-cpu-chatterbox.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-metal.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-clone.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-thread-order.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/ggml_cuda_report_failure.patch"],
@@ -1384,7 +1388,7 @@
         ]
       },
       "turbo": {
-        "models": ["chatterbox-turbo"],
+        "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_owner": "ggml-tts"

@@ -233,6 +233,12 @@ Model load_model(const std::filesystem::path& path) {
       if (const auto peak = peaks->find(cpu_platform()); peak != peaks->end())
         precision.memory_by_backend.insert_or_assign("cpu", memory_peak(*peak));
     }
+    if (const auto peaks = entry.find("cuda_memory_by_platform"); peaks != entry.end()) {
+      if (const auto peak = peaks->find(cpu_platform()); peak != peaks->end())
+        precision.memory_by_backend.insert_or_assign("cuda", memory_peak(*peak));
+    }
+    precision.cpu_if_gpu_memory_short =
+        contains(entry.value("cpu_if_gpu_memory_short", std::vector<std::string>{}), cpu_platform());
     precision.server_config = entry.value("server_config", json::object());
     if (!precision.server_config.is_object())
       throw std::runtime_error(tag + " server_config must be an object");
@@ -421,6 +427,12 @@ void resolve_config(json& value, const std::filesystem::path& files_dir) {
 void apply_patch(json& config, const json& patches, std::string_view key) {
   if (const auto patch = patches.find(std::string(key)); patch != patches.end())
     config.merge_patch(*patch);
+}
+
+// The "$backend" patch for the backend, or "<backend>-<platform>" in its place where the runner there takes other settings.
+void apply_backend_patch(json& config, const json& patches, std::string_view backend) {
+  const auto own = std::string(backend) + '-' + cpu_platform();
+  apply_patch(config, patches, patches.contains(own) ? std::string_view(own) : backend);
 }
 
 std::string& cpu_platform_override() {
@@ -831,7 +843,7 @@ std::vector<std::string> config_paths(const Precision& precision, std::string_vi
   const auto cpu_patches = entry.value("$cpu_platform", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
-  apply_patch(entry, patches, backend);
+  apply_backend_patch(entry, patches, backend);
   if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   std::vector<std::string> paths;
   const std::function<void(const json&)> walk = [&](const json& value) {
@@ -903,7 +915,7 @@ json runner_config(const Model& model, const Precision& precision, std::string_v
   entry.erase("$backend");
   entry.erase("$cpu_platform");
   entry.erase("$card");
-  apply_patch(entry, patches, backend);
+  apply_backend_patch(entry, patches, backend);
   apply_patch(entry, cards, card);
   if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   auto engine = entry.value("$engine", json::object());
