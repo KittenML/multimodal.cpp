@@ -50,8 +50,18 @@ int main(int argc, char** argv) {
     require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
     require(!find(catalog, "kokoro").precisions.contains("q8_0"),
             "Kokoro should omit Q8_0 until a revision-stamped pack is ready");
-    require(!find(catalog, "omnivoice").params.contains("duration_sec"),
+    const auto& omni = find(catalog, "omnivoice");
+    require(!omni.params.contains("duration_sec"),
             "OmniVoice does not keep to a length, so it should not offer one");
+    const auto& seed = omni.params.at("seed");
+    require(seed.flag == "--seed" && seed.server == "seed" && seed.def.is_null() &&
+                mm::validate_request(omni, {{"seed", 4294967295LL}}, {{"text", "Hello."}}, "tts").empty() &&
+                mm::validate_request(omni, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts")
+                        .find("0-4294967295") != std::string::npos &&
+                !mm::validate_request(omni, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty(),
+            "OmniVoice accepts an optional unsigned 32-bit seed");
+    require(mm::render_show(omni).find("0 to 4294967295") != std::string::npos,
+            "OmniVoice should display the exact seed range");
     for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone"})
       for (const auto& [name, precision] : find(catalog, id).precisions)
         require(precision.server_config.contains("max_chunk_chars"),
@@ -295,22 +305,23 @@ int main(int argc, char** argv) {
     require(mm::default_precision(qwen_image, "cuda") == "bf16" && mm::default_precision(qwen_image, "rocm") == "bf16",
             "Qwen Image should default to BF16 on CUDA and ROCm");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
-    // Cohere on a Linux x86-64 CPU: one thread per physical core, at most 8. Elsewhere the runner chooses.
-    for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
-      const auto& cohere = find(catalog, id);
-      for (const char* tag : {"bf16", "q8_0", "q4_k"}) {
+    // Only Linux x86-64 CPUs use these thread limits. Elsewhere the runner chooses.
+    for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "omnivoice"}) {
+      const auto& model = find(catalog, id);
+      const int limit = model.id == "omnivoice" ? 20 : 8;
+      for (const auto& [tag, precision] : model.precisions) {
         const auto config = [&](const char* platform, unsigned cpus, const char* backend) {
           mm::set_target_platform(platform, cpus);
-          auto entry = mm::runner_config(cohere, cohere.precisions.at(tag), backend, path).at("models").at(0);
+          auto entry = mm::runner_config(model, precision, backend, path).at("models").at(0);
           mm::set_target_platform("", 0);
           return entry;
         };
         require(config("linux-x86_64", 4, "cpu").at("options").at("threads") == 4 &&
-                    config("linux-x86_64", 20, "cpu").at("options").at("threads") == 8,
-                "Cohere should use one thread per core, at most 8");
+                    config("linux-x86_64", 64, "cpu").at("options").at("threads") == limit,
+                model.id + " should use one thread per core up to its limit");
         require(!config("linux-x86_64", 20, "cuda").contains("options") &&
                     !config("linux-arm64", 20, "cpu").contains("options"),
-                "only the Linux x86-64 CPU should get a Cohere thread count");
+                "only the Linux x86-64 CPU should get a thread count");
         auto entry = config("linux-x86_64", 20, "cpu");
         mm::set_threads(entry, 3);
         require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");

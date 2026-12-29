@@ -40,3 +40,4 @@
 | NVIDIA RTX 4090 | 1024x1024 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.17 s**<br>6.45 s<br>18.0 s | **10.2 GiB**<br>16.7 GiB<br>20.3 GiB | – | **16.3 s**<br>16.8 s<br>54.6 s |
 | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.97 s**<br>6.05 s<br>3.59 s | **14.5 GiB**<br>23.4 GiB<br>20.4 GiB | 10<br>5<br>10 | **9.1 s**<br>14.0 s<br>39.6 s |
 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **9.63 s**<br>21.7 s<br>13.0 s | **15.2 GiB**<br>23.5 GiB<br>19.9 GiB | **3**<br>1<br>2 | **15.7 s**<br>28.4 s<br>48.3 s |
+| Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 681 s<br>**667 s** | **6.52 GiB**<br>7.63 GiB | 0<br>0 | 681 s<br>**667 s** |

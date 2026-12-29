@@ -7,7 +7,7 @@ const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta
 // A picture read from a record lives in that record's file: writing the record again takes the file away, and a
 // picture that was written back as it was read is then lost in the store too.
 const fileOf = blob => ({type: blob.type, gone: false, async arrayBuffer() {
-  if (this.gone || blob.gone) throw Error("NotFoundError");
+  if (this.gone || blob.gone) throw new DOMException("Missing picture", "NotFoundError");
   return blob.arrayBuffer();
 }});
 const pictures = record => [record?.thumb, ...Object.values(record?.refs ?? {}).flat().map(ref => ref.blob)].filter(Boolean);
@@ -56,6 +56,22 @@ assert.deepEqual(notes, []);
 assert.equal(db.get(4).star, true);
 assert.deepEqual(db.get(4).refs, {});
 assert.equal(await bytes(db.get(4).thumb), 5);
+
+// A temporary read failure must not remove a picture from the stored result.
+for (const target of ["thumb", "reference"]) {
+  const row = stored({id: 5, thumb: new Blob(["thumb"]), refs: {image: [{blob: new Blob(["reference"])}]}}, fileOf);
+  db.set(5, row);
+  const file = target === "thumb" ? row.thumb : row.refs.image[0].blob;
+  const read = file.arrayBuffer;
+  file.arrayBuffer = async () => { throw new DOMException("Cannot read picture", "NotReadableError"); };
+  await amend({id: 5}, {star: true});
+  assert.equal(db.get(5), row);
+  assert.deepEqual(notes.splice(0), ["The browser could not keep this change."]);
+  file.arrayBuffer = read;
+  await amend({id: 5}, {star: true});
+  assert.equal(db.get(5).star, true);
+  assert.deepEqual(await Promise.all(pictures(db.get(5)).map(bytes)), [5, 9]);
+}
 
 // A result with no pictures, and one that is gone.
 db.set(2, {id: 2, text: "old"});
