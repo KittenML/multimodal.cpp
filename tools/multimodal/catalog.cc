@@ -1096,6 +1096,8 @@ std::string render_show(const Model& model) {
   if (!model.aliases.empty()) details.push_back({"Aliases", join(model.aliases)});
   if (!model.license_url.empty()) details.push_back({"License URL", model.license_url});
   if (!model.text_encoders.empty()) details.push_back({"Text encoders", join(model.text_encoders) + " (--text-encoder)"});
+  if (model.accepts_local_weights())
+    details.push_back({"Local weights", "--set weights=FILE (run only, GGUF matching the selected precision)"});
   table(out, details);
 
   out << "\nPRECISIONS\n";

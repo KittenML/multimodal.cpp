@@ -572,7 +572,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     // setting is parsed, so no spelling of the key gets past it.
     if (std::getenv("MULTIMODAL_MCP_CALL"))
       throw CliError(1, "an assistant cannot set weights", "the user can use multimodal run --set weights=FILE");
-    if (options.command != "run" || model->id != "whisper-turbo")
+    if (options.command != "run" || !model->accepts_local_weights())
       throw CliError(1, "--set weights is only supported by multimodal run whisper-turbo", "choose Whisper and run a recording");
     if (local_weights) throw CliError(1, "--set weights was given more than once", "give one local weights file");
     local_weights = it->value;

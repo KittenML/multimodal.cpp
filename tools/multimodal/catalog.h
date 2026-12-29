@@ -78,6 +78,8 @@ struct Model {
   std::vector<std::string> text_encoders;  // names a precision's text encoder can be swapped for
   bool gated = false;
   json manifest;
+
+  bool accepts_local_weights() const { return id == "whisper-turbo"; }
 };
 
 struct Catalog {
