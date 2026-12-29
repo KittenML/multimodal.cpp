@@ -377,8 +377,8 @@ class RunnerPool {
         set_offload(entry, offload, device);
         if (const auto set = load_settings_.find(model.id); set != load_settings_.end()) entry["options"].update(set->second);
         if (!load.empty()) entry["options"].update(load);  // after `serve --set`, so the request wins
-        // A model loaded for `max_batch` requests at once is sent as many. One seat in the catalog means its engine was not
-        // built to run more together (NVIDIA under Windows), so a larger setting does not reach it.
+        // A model loaded for `max_batch` requests at once is sent as many. One seat in the catalog means requests were never
+        // run together there (NVIDIA under Windows), so a larger setting does not reach the engine.
         if (model.params.contains("max_batch") && entry.contains("max_inflight")) {
           if (entry.at("max_inflight") == 1) entry["options"]["max_batch"] = 1;
           else slot.seats = entry["max_inflight"] = entry.at("options").value("max_batch", slot.seats);
