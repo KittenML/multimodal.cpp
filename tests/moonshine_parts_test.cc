@@ -299,6 +299,10 @@ int main() {
                  "expect me to.", " To get acquainted", Check::bypass);
   check_boundary(context, {" in that", "", " that", " place", "", " in that case", ""},
                  "in that", " that place");
+  check_boundary(context, {" the ship entered the", "", " The", " bay", "", " the ship entered the bay", ""},
+                 "the ship entered the", " bay");
+  check_boundary(context, {" entered the", "", " The", " bay", "", " entered the port and entered the bay", ""},
+                 "entered the", " The bay");
   for (const bool repeated : {false, true}) {
     check_boundary(context, {" all she could", " to", "", " To", " soothe", " her feelings", "",
                              repeated ? " she could to to soothe her" : " she could to soothe her", ""},

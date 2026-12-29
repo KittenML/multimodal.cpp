@@ -47,7 +47,8 @@ struct Boundary {
     return neighbour(text.substr(0, text.find(' ')));
   }
 
-  // Only accept an independent decode that has the same two neighbours and just one copy.
+  // Require a single match between the same two neighbours. Another occurrence
+  // elsewhere is harmless only if it shares neither neighbour with the match.
   bool confirms(View text, View audio_text) const {
     auto right = next(text);
     if (right.empty()) return false;
@@ -58,9 +59,12 @@ struct Boundary {
       auto part = audio_text.substr(0, end);
       audio_text.remove_prefix(end == View::npos ? audio_text.size() : end + 1);
       if (same(neighbour(part), word)) {
-        if (found || !same(part, word) || !same(last, left) ||
-            !same(neighbour(audio_text.substr(0, audio_text.find(' '))), right)) return false;
-        found = true;
+        auto after = neighbour(audio_text.substr(0, audio_text.find(' ')));
+        if (same(last, word) || same(after, word)) return false;
+        if (same(last, left) || same(after, right)) {
+          if (found || !same(part, word) || !same(last, left) || !same(after, right)) return false;
+          found = true;
+        }
       }
       last = neighbour(part);
     }
