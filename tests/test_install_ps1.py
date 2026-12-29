@@ -128,8 +128,44 @@ try {
 @{events = $script:events.ToArray(); decision = $script:decision} | ConvertTo-Json -Compress -Depth 5
 """
 
+DOWNLOAD_HARNESS = r"""
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:MM_INSTALLER, [ref]$null, [ref]$null)
+Invoke-Expression $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Download-Asset'
+}, $false).Extent.Text
+[Net.WebRequest]::DefaultWebProxy = if ($env:MM_PROXY) { [Net.WebProxy]::new($env:MM_PROXY) }
+    else { [Net.WebProxy]::new() }
+$only = $null; $token = $null; $repo = 'test/repo'; $Version = 'v1'
+$script:used = @()
+function Show-Stage($Name, $Detail) { }
+function Start-Sleep { }
+function Get-Command { [pscustomobject]@{ Source = 'Invoke-CurlStandIn' } }
+function Invoke-CurlStandIn { $script:used += 'curl'; $global:LASTEXITCODE = [int]$env:MM_CURL_EXIT }
+function Invoke-WebRequest { $script:used += 'iwr' }
+Download-Asset 'a.zip' 'never-written'
+"$($script:used -join ' '), exit $LASTEXITCODE"
+"""
+
 
 class InstallPs1Test(unittest.TestCase):
+    @unittest.skipUnless(SHELLS, "needs PowerShell")
+    def test_a_system_proxy_or_a_failing_curl_leaves_the_download_to_powershell(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            harness = Path(temporary) / "download.ps1"
+            harness.write_text(DOWNLOAD_HARNESS, encoding="ascii")
+            for shell in SHELLS:
+                for proxy, curl_exit, used in (("", "0", "curl, exit 0"),
+                                               ("http://127.0.0.1:9", "0", "iwr, exit 0"),
+                                               ("", "35", "curl curl curl curl curl iwr, exit 0")):
+                    with self.subTest(shell=Path(shell).name, proxy=proxy, curl_exit=curl_exit):
+                        result = subprocess.run(
+                            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                            env=dict(os.environ, MM_INSTALLER=str(INSTALLER), MM_PROXY=proxy, MM_CURL_EXIT=curl_exit),
+                            capture_output=True, text=True, timeout=60)
+                        self.assertEqual(result.stdout.strip(), used, result.stderr)
+
     def check(self, caps, package, kitten=False):
         """Runs the installer on stand-in GPUs, checks the package it asks for and returns what it said."""
         said = []

@@ -22,6 +22,7 @@
 #endif
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
+#include <sys/sysctl.h>
 #endif
 
 namespace mm {
@@ -415,6 +416,23 @@ std::string& cpu_platform_override() {
   return platform;
 }
 
+bool& sme2_override() {
+  static bool present = false;
+  return present;
+}
+
+// Apple's matrix unit, in M4 and later chips.
+bool has_sme2() {
+  if (!cpu_platform_override().empty()) return sme2_override();
+#if defined(__APPLE__)
+  int value = 0;
+  std::size_t size = sizeof value;
+  return sysctlbyname("hw.optional.arm.FEAT_SME2", &value, &size, nullptr, 0) == 0 && value != 0;
+#else
+  return false;
+#endif
+}
+
 // The platform of the package this CLI ships in. Phones get their own names, so a runner built for desktop Arm
 // (linux-arm64, darwin-arm64) is not offered on Android or iOS. $cpu_platform patches fall back to "other".
 const char* cpu_platform() {
@@ -444,6 +462,8 @@ void patch_cpu_platform(json& config, const json& patches) {
 #endif
   const auto* platform = cpu_platform();
   apply_patch(config, patches, patches.contains(platform) ? platform : "other");
+  // On top, for a Mac whose chip has SME2: what was measured there and does not hold without it.
+  if (std::string_view(platform) == "darwin-arm64" && has_sme2()) apply_patch(config, patches, "darwin-arm64-sme2");
 }
 
 std::optional<int> dimension(std::string_view text) {
@@ -788,7 +808,10 @@ std::string convert_command(const Precision& precision, std::string_view backend
   return command;
 }
 
-std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
+namespace {
+
+// The "$file:" paths in the config a converted precision runs with on `backend`.
+std::vector<std::string> config_paths(const Precision& precision, std::string_view backend) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
   const auto cpu_patches = entry.value("$cpu_platform", json::object());
@@ -796,7 +819,7 @@ std::vector<std::filesystem::path> conversion_extras(const Precision& precision,
   entry.erase("$cpu_platform");
   apply_patch(entry, patches, backend);
   if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
-  std::vector<std::filesystem::path> extras;
+  std::vector<std::string> paths;
   const std::function<void(const json&)> walk = [&](const json& value) {
     if (value.is_object() || value.is_array()) {
       for (const auto& item : value) walk(item);
@@ -804,24 +827,37 @@ std::vector<std::filesystem::path> conversion_extras(const Precision& precision,
     }
     if (!value.is_string()) return;
     const std::string_view token = value.get_ref<const std::string&>();
-    if (!token.starts_with("$file:../")) return;
+    if (token.starts_with("$file:")) paths.emplace_back(token.substr(6));
+  };
+  walk(entry);
+  return paths;
+}
+
+}  // namespace
+
+std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
+  std::vector<std::filesystem::path> extras;
+  for (const auto& path : config_paths(precision, backend)) {
+    if (!path.starts_with("../")) continue;
     // Keep the leading ".." and two names after them: "../../.setup/mithi-cpu-runtime/bin/python" is the
     // environment "../../.setup/mithi-cpu-runtime", which is what gets copied.
     std::filesystem::path extra;
     int names = 0;
-    for (const auto& part : std::filesystem::path(token.substr(6))) {
+    for (const auto& part : std::filesystem::path(path)) {
       extra /= part;
       if (part != ".." && ++names == 2) break;
     }
     if (std::find(extras.begin(), extras.end(), extra) == extras.end()) extras.push_back(extra);
-  };
-  walk(entry);
+  }
   return extras;
 }
 
 bool converted(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
   std::error_code error;
   if (!std::filesystem::is_directory(dir, error) || std::filesystem::is_empty(dir, error) || error) return false;
+  // What the config names inside the folder must be there: a pack of an earlier layout is not converted.
+  for (const auto& path : config_paths(precision, backend))
+    if (!path.starts_with("..") && !std::filesystem::exists(dir / path, error)) return false;
   for (const auto& extra : conversion_extras(precision, backend))
     if (!std::filesystem::exists(dir / extra, error)) return false;
   return true;
@@ -845,13 +881,16 @@ std::string conversion_hint(const Precision& precision, std::string_view backend
 }
 
 json runner_config(const Model& model, const Precision& precision, std::string_view backend,
-                   const std::filesystem::path& files_dir) {
+                   const std::filesystem::path& files_dir, std::string_view card) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
   const auto cpu_patches = entry.value("$cpu_platform", json::object());
+  const auto cards = entry.value("$card", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
+  entry.erase("$card");
   apply_patch(entry, patches, backend);
+  apply_patch(entry, cards, card);
   if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   auto engine = entry.value("$engine", json::object());
   entry.erase("$engine");
@@ -1168,6 +1207,9 @@ std::string render_show(const Model& model) {
   return out.str();
 }
 
-void override_cpu_platform(std::string platform) { cpu_platform_override() = std::move(platform); }
+void override_cpu_platform(std::string platform, bool sme2) {
+  cpu_platform_override() = std::move(platform);
+  sme2_override() = sme2;
+}
 
 } // namespace mm

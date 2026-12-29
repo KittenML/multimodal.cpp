@@ -1,5 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, said, select, soundOf, tool, useDevice, value, wavHeader} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
@@ -114,6 +115,12 @@ export async function addRefs(files, role) {
       else {
         const {width, height} = await drawn(file);
         if (!pictured(kind)) takeShape(m, width / height);
+        // A picture made here, worked from with the seed that made it, comes out almost unchanged.
+        const seed = S.values[m.id]?.seed; // text when typed, a number when restored
+        if (kind === "image" && seed >= 0 && seed !== "" && (await settingsIn(file).catch(() => null))?.settings?.seed === Number(seed)) {
+          delete S.values[m.id].seed;
+          note("Seed cleared, so that the picture can change.");
+        }
         ref.url = URL.createObjectURL(file);
       }
       const list = at.refs[to] ??= [];
@@ -177,6 +184,7 @@ export async function create() {
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
   if (!text) return $("#text").focus();
   at.problem = null;
+  const there = inCloud(m.id); // before the pictures are prepared: the model may be moved meanwhile
   const requestedPreview = kind === "image" && m.id === "flux-3-image-klein" && !pictured(kind) && previewEnabled;
   const requestedPreviewGeneration = previewGeneration;
   previewEnabled = false;
@@ -189,7 +197,7 @@ export async function create() {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
-    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: {...all, seed: all.seed + i}, values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === previewGeneration});
+    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === previewGeneration});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
@@ -215,7 +223,7 @@ async function work() {
   retrying.delete(take);
   let snapshot = replay, response, terminal, last;
   try {
-    const m = replay ? null : await manifest(take.model);
+    const m = replay && !take.cloud ? null : await manifest(take.model); // Cloud's request is built from the model each time
     const fields = replay ? null
       : {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}};
     const roles = replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
@@ -226,7 +234,10 @@ async function work() {
       const all = await Promise.all(blobs.map(async blob => base64(new Uint8Array(await blob.arrayBuffer()))));
       inputs[role] = multiple ? all : all[0];
     }
-    response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
+    if (take.cloud) {
+      const [path, body] = cloudRequest(m, {prompt: take.text, params: {...take.set, stream: true}, inputs});
+      response = await cloudFetch(path, {body, signal: job.stop.signal, take});
+    } else response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
     for await (const event of eventsOf(response)) {
       if (event.error) {
         if (event.type === "error") terminal = event.error;
@@ -324,7 +335,7 @@ async function lastFrame(file) {
 // Results
 function state(take) {
   if (now?.take !== take) return now && now.take.kind !== take.kind ? `Waiting for the ${now.take.kind === "image" ? "picture" : "video"} to finish` : "Waiting"; // the other screen's job
-  if (!now.step) return `${now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
+  if (!now.step) return `${take.cloud ? cloud.status?.state === "starting" ? "Cloud is starting" : "Waiting for a free GPU" : now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
   if (now.step === now.steps) return `${now.preview ? "Rough preview, " : ""}Finishing`;
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
   return `${now.preview ? "Rough preview, " : ""}Step ${now.step} of ${now.steps}` + (left >= 90 ? `, ${Math.round(left / 60)} min left` : left >= 1 ? `, ${Math.round(left)} s left` : "");
@@ -346,6 +357,12 @@ function tile(take) {
   $("img", el)?.addEventListener("load", event => URL.revokeObjectURL(event.target.src));
   if (take.id === S.on) el.setAttribute("aria-current", "true");
   return el;
+}
+// What runs or waits for Cloud is cancelled, as by each tile's Cancel. Without a kind, pictures and clips alike.
+export function cancelCloud(kind) {
+  const held = take => take.cloud && (!kind || take.kind === kind);
+  for (const take of queue.filter(held).reverse()) usePicture(take, "cancel"); // the waiting ones first, so that none starts
+  if (now && held(now.take)) now.stop.abort();
 }
 export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
 // One press for the whole queue of the screen on show, once there is more than one.
@@ -428,6 +445,7 @@ export function usePicture(take, name) {
       if (focus) $("#text").focus();
       drop(take);
     } else {
+      moveToCloud(take);
       retrying.set(take, failure.snapshot);
       S[take.kind].problem = null;
       queue.push(take);
@@ -442,7 +460,9 @@ export function usePicture(take, name) {
     retrying.delete(take);
     if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
-    if (!S.models.has(take.model) || !has(take.model, take.key.split(":")[1])) note("Download that model again first."); else add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}});
+    if (take.cloud && !cloud.opened) note("Open KittenML Cloud from the model list first.");
+    else if (!S.models.has(take.model) || !take.cloud && !has(take.model, take.key.split(":")[1])) note("Download that model again first.");
+    else { moveToCloud(take); add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}}); }
   } else if (name === "edit") edit(take);
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
   else if (["image", "video", "next", "save"].includes(name)) soundOf(take).then(async file => {
@@ -456,14 +476,17 @@ export function usePicture(take, name) {
 async function edit(take) {
   resetPreview();
   if (!S.models.has(take.model)) return note("That model is not in this version.");
+  if (take.cloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
   const at = S[take.kind];
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
   // A size that came from a picture goes back when the picture does, as it did when the result was made.
   if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
+  await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
-  await useDevice(take.model, take.device);
+  where(take.model, !!take.cloud);
+  if (!take.cloud) await useDevice(take.model, take.device);
   await choose(take.model);
   $("#text").value = take.text;
   grow();

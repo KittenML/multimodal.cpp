@@ -35,8 +35,11 @@
       },
       "mithi": {
         "models": ["mithi"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
+        ]
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
@@ -83,6 +86,7 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_beam_sampling.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_encoder_threads.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_dtw_per_call.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_cpu_encoder_flash.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
@@ -198,8 +202,11 @@
       },
       "mithi": {
         "models": ["mithi"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;mithi"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
+        ]
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
@@ -222,8 +229,10 @@
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;qwen_native", "-DMM_QWEN_NATIVE_SDK=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_qwen_tts_sdk.sh", "${sdk}", "cuda", "${arch}"]
-        ]
+          ["bash", "tools/build_qwen_tts_sdk.sh", "${sdk}", "cuda", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "ggml-tts": {
         "models": ["omnivoice", "breeze", "drama", "kitten-tts-2-gguf"],
@@ -249,6 +258,8 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_encoder_attention_f32.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_mel_lanes.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_dtw_per_call.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_work_buffers.patch"],
+          ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_decoder_flash_no_words.patch"],
           ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
@@ -323,8 +334,10 @@
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_parakeet_cuda_sdk.sh", "${sdk}", "${arch}"]
-        ]
+          ["bash", "tools/build_parakeet_cuda_sdk.sh", "${sdk}", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
         "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
@@ -359,8 +372,11 @@
       },
       "mithi": {
         "models": ["mithi"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
+        ]
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
@@ -501,8 +517,11 @@
       },
       "mithi": {
         "models": ["mithi"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMM_CPU_ISA=NEON"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMM_CPU_ISA=NEON", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
+        ]
       },
       "qwen-tts": {
         "models": ["qwen3-tts-base", "qwen3-tts-base-1.7b", "qwen3-tts-custom", "qwen3-tts-design-1.7b"],
@@ -816,8 +835,11 @@
       },
       "mithi": {
         "models": ["mithi"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
+        ]
       },
       "qwen-tts": {
         "models": ["qwen3-tts-base", "qwen3-tts-base-1.7b", "qwen3-tts-custom", "qwen3-tts-design-1.7b"],
@@ -1007,8 +1029,11 @@
       },
       "mithi": {
         "models": ["mithi"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GPL=ON"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"]
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GPL=ON", "-DMFE_TP=${sdk}/src"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
+        ]
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
@@ -1141,6 +1166,7 @@
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-metal.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-clone.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-drama-long-text.patch"],
           ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "audiocpp"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
@@ -1220,6 +1246,7 @@
           ["git", "-C", "${downloads}/cohere-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
           ["git", "-C", "${downloads}/cohere-ggml", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/cohere-ggml", "apply", "${root}/tools/ggml_amx_buffer_free.patch"],
+          ["git", "-C", "${downloads}/cohere-ggml", "apply", "${root}/tools/ggml_alloc_topology.patch"],
           ["git", "-C", "${downloads}/cohere-ggml", "apply", "${root}/tools/ggml_amx_f16_dispatch.patch"],
           ["git", "-C", "${downloads}/cohere-ggml", "apply", "${root}/tools/ggml_windows_stack_align.patch"],
           ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DGGML_OPENMP_FETCH=ON", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
@@ -1258,6 +1285,8 @@
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_encoder_attention_f32.patch"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_mel_lanes.patch"],
           ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_dtw_per_call.patch"],
+          ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_work_buffers.patch"],
+          ["git", "-C", "${downloads}/whisper.cpp", "apply", "${root}/tools/whisper_decoder_flash_no_words.patch"],
           ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--config", "Release"],
@@ -1324,6 +1353,7 @@
           ["git", "-C", "${downloads}/audio.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/ggml_cuda_report_failure.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-drama-long-text.patch"],
           ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "audiocpp"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
@@ -1437,8 +1467,7 @@
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;mithi", "-DMM_MITHI_NO_CPU=ON", "-DMFE_TP=${sdk}/src", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["cmake", "-E", "env", "TP=${sdk}/src", "bash", "models/mithi/phone/third_party/fetch.sh"],
-          ["bash", "-euo", "pipefail", "-c", "L=\"$1/share/licenses\"; S=\"$1/src\"; mkdir -p \"$L/espeak-ng\" \"$L/utf8proc\" \"$L/pcre2\" \"$L/sentencepiece\"; cp \"$S/espeak-ng-1.52.0/\"COPYING* \"$L/espeak-ng/\"; cp \"$S/utf8proc-2.8.0/LICENSE.md\" \"$L/utf8proc/\"; cp \"$S/pcre2-10.42/LICENCE\" \"$L/pcre2/\"; cp \"$S/sentencepiece-0.2.0/LICENSE\" \"$L/sentencepiece/\"; for part in absl darts_clone esaxx protobuf-lite; do cp \"$S/sentencepiece-0.2.0/third_party/$part/LICENSE\" \"$L/sentencepiece/LICENSE.$part\"; done", "sdk", "${sdk}"]
+          ["cmake", "-DTP=${sdk}/src", "-DLICENSES=${sdk}/share/licenses", "-P", "models/mithi/phone/third_party/fetch.cmake"]
         ]
       },
       "qwen-tts": {

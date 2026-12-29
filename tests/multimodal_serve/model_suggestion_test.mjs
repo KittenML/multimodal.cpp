@@ -46,3 +46,11 @@ assert.equal(suggest("image")?.id, "small"); // missing cache data is treated as
 S.computer.disk_free_gb = .1;
 assert.equal(suggest("image"), undefined); // uncached downloads still obey disk accounting
 console.log("PASS first-run model suggestion boundaries");
+// The model list says how much a download is, and nothing when the server cannot tell: never "0 MB".
+const menu = source.slice(source.indexOf("const MENU = {"), source.indexOf("\n  code() {")) + "\n};\nMENU.model()";
+const unsized = model("unsized", "speech", 1), sized = model("sized", "speech", 1);
+sized.precisions[0].download_bytes = 1236970700;
+delete unsized.precisions[0].download_bytes;
+const listing = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, inCloud: () => false, cloud: {models: new Set(), url: ""}, S: {...S, kind: "speech", models: new Map([["unsized", unsized], ["sized", sized]])}});
+assert.match(listing, /<b>sized<\/b><small>1\.2 GB<\/small>/);
+assert.match(listing, /<b>unsized<\/b><small><\/small>/);

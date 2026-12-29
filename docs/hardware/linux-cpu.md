@@ -69,8 +69,14 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen3-TTS 1.7B VoiceDesign | Ryzen 9 7900X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 9.72 s<br>9.89 s<br>16.0 s |
 | Qwen3-TTS 1.7B VoiceDesign | Ryzen 9 7900X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>6.39 s |
 | BreezeTTS 2 | EPYC 7713 CPU | 32-bit | Multimodal.cpp<br>Breeze.cpp<br>PyTorch | 29.3 s<br>28.9 s<br>48.3 s |
-| Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 3.29 s<br>3.15 s<br>**2.85 s** |
-| Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.30 s<br>2.28 s<br>**1.33 s** |
+| Sano | Ryzen 7 7700X CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | **28.4 ms**<br>345 ms<br>194 ms |
+| VieNeu V3 Turbo | Ryzen 7 7700X CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **666 ms**<br>923 ms<br>3.94 s |
+| VieNeu V3 Turbo | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **655 ms**<br>765 ms<br>2.43 s |
+| Drama3 Small | Ryzen 7 7700X CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **18.9 s**<br>19.8 s |
+| OmniVoice | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.7 s<br>17.0 s<br>**5.62 s** |
+| Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **2.20 s**<br>3.11 s<br>2.44 s<br>2.57 s |
+| Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.28 s<br>2.41 s<br>**1.18 s** |
+| Whisper large-v3-turbo | Ryzen 9 9950X CPU | 8-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2 | 1.95 s<br>1.91 s<br>**1.65 s** |
 | Qwen3-ASR 0.6B | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.59 s**<br>6.99 s<br>9.33 s |
 | Parakeet TDT 0.6B v3 | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.17 s**<br>1.64 s<br>1.64 s |
 | Nemotron 3.5 ASR | Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **306 ms**<br>499 ms<br>681 ms |

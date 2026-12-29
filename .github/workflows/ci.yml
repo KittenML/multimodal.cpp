@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
+      - uses: ./.github/actions/ccache
+        with:
+          name: cpu-release
       - run: cmake --preset cpu
       - run: cmake --build --preset cpu --parallel 4
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
@@ -45,6 +48,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
+      - uses: ./.github/actions/ccache
+        with:
+          name: ${{ matrix.preset }}
       # ThreadSanitizer cannot place its shadow memory with the runner kernel's default address randomisation.
       - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: cmake --preset ${{ matrix.preset }}
@@ -92,6 +98,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev python3-numpy
+      - uses: ./.github/actions/ccache
+        with:
+          name: kitten-cpu
       - name: Build the KittenTTS runner
         run: |
           mkdir -p build
@@ -99,20 +108,20 @@ jobs:
           cmake -S models/kitten_tts/lite -B build/lite-sdk-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DKITTEN_BUILD_C_LIBRARY=ON \
             -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF -DENABLE_X86_AVX2=ON -DENABLE_CUDA=OFF
-          cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 2
-          cmake --build build/lite-sdk-build --target kt_x86_isa_test --parallel 2
+          cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 4
+          cmake --build build/lite-sdk-build --target kt_x86_isa_test --parallel 4
           ctest --test-dir build/lite-sdk-build --output-on-failure
           cmake --install build/lite-sdk-build --component c_library --prefix "$sdk"
           cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \
             -DMM_KITTEN_NATIVE_ROOT="$sdk"
-          cmake --build build/compact --target multimodal-server --parallel 2
+          cmake --build build/compact --target multimodal-server --parallel 4
       - run: python3 -m unittest tests.test_kitten08_to_gguf tests.test_kitten_tiny_to_gguf
       - name: Build the KittenASR runner
         run: |
           tools/build_kitten_asr_sdk.sh "$PWD/build/kitten-asr-sdk" cpu
           cmake --preset cpu -B build/kitten-asr -DMM_MODELS='stub;kitten_asr' -DMM_BUILD_TESTS=OFF \
             -DMM_KITTEN_ASR_ROOT="$PWD/build/kitten-asr-sdk"
-          cmake --build build/kitten-asr --parallel 2 --target multimodal-server
+          cmake --build build/kitten-asr --parallel 4 --target multimodal-server
 
   windows-cpu:
     runs-on: windows-2022
@@ -193,6 +202,10 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install ninja boost nlohmann-json
+      - uses: ./.github/actions/ccache
+        if: runner.os != 'Windows'
+        with:
+          name: cohere-${{ matrix.name }}
       - id: vcpkg-key
         if: runner.os == 'Windows'
         shell: pwsh
@@ -236,10 +249,12 @@ jobs:
           git -C build/ggml-source checkout --detach FETCH_HEAD
           git -C build/ggml-source apply "$PWD/tools/ggml_cpu_repack.patch"
           git -C build/ggml-source apply "$PWD/tools/ggml_cpu_attention_tiles.patch"
+          git -C build/ggml-source apply "$PWD/tools/ggml_cpu_attention_avx512.patch"
           git -C build/ggml-source apply "$PWD/tools/ggml_amx_buffer_free.patch"
           git -C build/ggml-source apply "$PWD/tools/ggml_amx_f16_dispatch.patch"
           git -C build/ggml-source apply "$PWD/tools/ggml_arm_bf16.patch"
           git -C build/ggml-source apply "$PWD/tools/ggml_arm_sve_fa_tile.patch"
+          git -C build/ggml-source apply "$PWD/tools/ggml_alloc_topology.patch"
           if [[ '${{ matrix.name }}' == linux-x64 ]]; then
             git -C build/ggml-source apply "$PWD/tools/ggml_cpu_type_traits.patch"
           fi
@@ -330,14 +345,17 @@ jobs:
       - run: apt-get update && apt-get install -y build-essential cmake ninja-build libboost-dev nlohmann-json3-dev
       - if: matrix.preset == 'rocm'
         run: apt-get install -y --no-install-recommends rocblas-dev=5.2.0.70204-93~24.04
+      - uses: ./.github/actions/ccache
+        with:
+          name: ${{ matrix.preset }}
       - run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=OFF
-      - run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+      - run: cmake --build --preset ${{ matrix.preset }} --parallel 4
       - name: Configure host server fixture
         if: github.event_name == 'pull_request'
         run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=ON
       - name: Build host server fixture
         if: github.event_name == 'pull_request'
-        run: cmake --build --preset ${{ matrix.preset }} --parallel 2 --target mm_util_test
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 4 --target mm_util_test
       - name: Test host server fixture
         if: github.event_name == 'pull_request'
         run: ctest --test-dir build/${{ matrix.preset }} -R '^server_util$' --no-tests=error --output-on-failure
@@ -348,11 +366,14 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: apt-get update && apt-get install -y build-essential cmake ninja-build curl libboost-dev nlohmann-json3-dev
+      - uses: ./.github/actions/ccache
+        with:
+          name: kitten-gpu
       - run: tools/build_kt2n_text_deps.sh "$PWD/build/kt2n-text"
       - run: >-
           cmake --preset cuda-sm86 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts'
           -DMM_KITTEN_TTS_PLUGINS=kitten2 -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text"
-      - run: cmake --build --preset cuda-sm86 --parallel 2 --target multimodal-server
+      - run: cmake --build --preset cuda-sm86 --parallel 4 --target multimodal-server
 
   debian12-gcc12:
     name: Debian 12 ARM64 (GCC 12)
@@ -369,6 +390,9 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates curl git gcc-12 g++-12 ninja-build libboost-dev nlohmann-json3-dev
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: ./.github/actions/ccache
+        with:
+          name: debian12
       - name: Compile the CLI and server
         run: |
           # Debian 12 ships CMake 3.25. Use the same Kitware archive and digest as install.sh.

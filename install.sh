@@ -39,6 +39,41 @@ pci_gpu() {
     return 1
 }
 
+# The driver is loaded and nvidia-smi is there, but it fails or lists no GPU: the GPU may well work.
+smi_fails() {
+    pci_gpu 0x10de && [ -e "$system_root/proc/driver/nvidia/version" ] && command -v nvidia-smi >/dev/null &&
+        ! nvidia-smi -L </dev/null 2>/dev/null | grep -q '^GPU [0-9]'
+}
+
+# What to do about an NVIDIA (cuda) or AMD (rocm) GPU that is in the computer without a working driver. Nothing when it
+# has one, or when there is none.
+driver_fix() {
+    if [ "$1" = cuda ]; then
+        { pci_gpu 0x10de && [ ! -e "$system_root/proc/driver/nvidia/version" ]; } || return 0
+        ! nvidia-smi -L </dev/null 2>/dev/null | grep -q '^GPU [0-9]' || return 0
+        in_container='install the NVIDIA driver on the host, then start the container with --gpus all'
+        gpu_command='sudo apt-get update && sudo ubuntu-drivers install && sudo reboot'
+    else
+        pci_gpu 0x1002 || return 0
+        if [ -e "$system_root/dev/kfd" ]; then
+            [ -r "$system_root/dev/kfd" ] && [ -w "$system_root/dev/kfd" ] ||
+                echo 'run: sudo usermod -aG render,video $USER, then log in again'
+            return 0
+        fi
+        in_container='start the container with --device /dev/kfd --device /dev/dri'
+        gpu_command='sudo apt-get install -y linux-modules-extra-$(uname -r) && sudo modprobe amdgpu'
+    fi
+    if [ -e "$system_root/.dockerenv" ] || [ -e "$system_root/run/.containerenv" ]; then
+        echo "$in_container"
+    elif grep -qs '^ID=ubuntu$' "$system_root/etc/os-release"; then
+        echo "run: $gpu_command"
+    elif [ "$1" = cuda ]; then
+        echo 'install the NVIDIA driver for your distribution'
+    else
+        echo 'install the AMD driver (https://rocm.docs.amd.com)'
+    fi
+}
+
 # The compute capability of each NVIDIA GPU the driver lists: 8.6 is written 86.
 nvidia_caps() {
     nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null </dev/null | tr -d '. \r' |
@@ -142,6 +177,27 @@ case "$system:$arch" in
             else
                 backend=cpu
             fi
+        fi
+        # A GPU that cannot be used is said aloud, with the command, rather than left unused or to fail later.
+        if [ -z "$only" ]; then
+            case "$requested:$backend" in
+                cpu:*) gpus= ;;
+                :cpu) gpus='cuda rocm' ;;
+                *) gpus=$backend ;;
+            esac
+            for gpu in $gpus; do
+                if [ "$gpu" = cuda ] && smi_fails; then
+                    say note 'nvidia-smi fails or does not answer, so the NVIDIA GPU here may not work: run nvidia-smi to see why.'
+                    continue
+                fi
+                fix=$(driver_fix "$gpu")
+                [ -n "$fix" ] || continue
+                case "$gpu" in cuda) vendor=NVIDIA ;; *) vendor=AMD ;; esac
+                # The CUDA package does not install without the driver; the ROCm one does, and runs once it is there.
+                [ "$requested" != cuda ] ||
+                    die 'the NVIDIA GPU here has no working driver' "$fix, then run this installer again" 2
+                say note "the $vendor GPU here has no working driver. To use it, $fix, then run this installer again."
+            done
         fi
         ;;
     Android:aarch64|Android:arm64)
@@ -304,7 +360,8 @@ if [ -z "$only" ]; then
     page=1
     candidates=
     while :; do
-        releases=$(github_get --silent -H 'Accept: application/vnd.github+json' "$api?per_page=100&page=$page") || {
+        releases=$(github_get --silent --speed-limit 1 --speed-time 30 -H 'Accept: application/vnd.github+json' \
+            "$api?per_page=100&page=$page") || {
             printf 'Could not list GitHub releases for %s; check the connection and set GH_TOKEN for private access.\n' "$repo" >&2
             exit 3
         }
@@ -340,54 +397,145 @@ else
     tmp=$(mktemp -d "$build_dir/install.XXXXXX") ||
         die "could not write to $build_dir" 'set MULTIMODAL_BUILD_DIR to a writable directory' 3
 fi
-installed=
-trap 'rm -rf "$tmp"; if [ -n "$installed" ]; then rm -rf "$installed"; fi' 0
+installed= unpacking=
+# $tmp/stop ends an unpack that still waits for its download, and emptying the downloads ends one that has them all.
+# Nothing is removed while it may be writing, and a second Ctrl-C does not cut that short. The wait names the job:
+# bash can loop for ever on a bare wait after a signal, and macOS's bash rejects ${!-} under set -u.
+trap 'trap "" HUP INT TERM; : >"$tmp/stop"
+    for file in "$tmp"/*.tar.*; do [ ! -f "$file" ] || : >"$file"; done
+    [ -z "$unpacking" ] || wait "$unpacking" 2>/dev/null || :
+    rm -rf "$tmp"; if [ -n "$installed" ]; then rm -rf "$installed"; fi' 0
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# One connection to GitHub can crawl or stop while the next runs at full speed. A try that stays under 100 kB/s for
+# 30 s goes on over a new connection, from the bytes that are here. The last two give up only when nothing arrives,
+# so that a slow line still finishes.
 download_asset() {
     asset=$1 id=$2
-    if [ -t 2 ]; then set -- --progress-bar; else set -- --silent; fi
-    if [ -n "$token" ]; then
-        github_get --retry 2 "$@" -H 'Accept: application/octet-stream' -o "$tmp/$asset" "$api/assets/$id" ||
-            die "could not download $asset" 'check the release tag and GH_TOKEN access' 3
-    else
-        curl -q --fail --location --retry 2 "$@" -o "$tmp/$asset" "https://github.com/$repo/releases/download/$tag/$asset" ||
-            die "could not download $asset" 'check the release tag or set GH_TOKEN for private access' 3
-    fi
+    for slowest in 100000 100000 100000 1 1; do
+        if [ -t 2 ]; then set -- --progress-bar; else set -- --silent; fi
+        set -- "$@" --continue-at - --speed-limit "$slowest" --speed-time 30 -o "$tmp/$asset"
+        if [ -n "$token" ]; then
+            github_get "$@" -H 'Accept: application/octet-stream' "$api/assets/$id" && return 0
+        else
+            curl -q --fail --location "$@" "https://github.com/$repo/releases/download/$tag/$asset" && return 0
+        fi
+        # The server cannot go on from there: start again, in the same file, which the unpack has open.
+        [ "$?" -ne 33 ] || : >"$tmp/$asset"
+        say retrying "$asset"
+        sleep 2
+    done
+    if [ -n "$token" ]; then die "could not download $asset" 'check the release tag and GH_TOKEN access' 3; fi
+    die "could not download $asset" 'check the release tag or set GH_TOKEN for private access' 3
 }
 
-download_archive() (
-    archive=$1; shift
-    [ "$#" -gt 0 ] || die "the release is missing $archive" 'check the release assets and tag' 3
-    stage downloading "$archive"
-    if [ "$1" != 0 ]; then
-        download_asset "$archive" "$1"
-    else
+# Waits a moment for more of a download, or ends the unpack when there will be none.
+pause() {
+    [ ! -e "$tmp/stop" ] && kill -0 $$ 2>/dev/null || exit 1
+    sleep 0.2 2>/dev/null || sleep 1
+}
+
+# Writes $tmp/$1 to stdout while it is downloaded, until $tmp/$1.done says it is whole, and then removes it.
+follow() {
+    arriving=$tmp/$1
+    while [ ! -e "$arriving" ] && [ ! -e "$arriving.done" ]; do pause; done
+    exec 4<"$arriving"
+    # Each cat goes on from where the one before it stopped.
+    while [ ! -e "$arriving.done" ]; do cat <&4; pause; done
+    cat <&4
+    rm -f "$arriving"
+}
+
+# xz takes 36 and 58 s for the two CUDA archives on one thread and can use every core, each holding a block of up to
+# 192 MiB. It does not see a container's limit, so it gets 3/4 of the memory this process may use, and takes as many
+# threads as fit. Where that cannot be read, its own default stays.
+xz_options() {
+    group=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+    set -- /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes
+    while [ -n "${group%/}" ]; do set -- "$@" "/sys/fs/cgroup$group/memory.max"; group=${group%/*}; done
+    grep . /proc/meminfo "$@" 2>/dev/null | awk -F: '
+        /meminfo:MemAvailable:/ { free = $NF / 1024 }
+        /memory[.](max|limit_in_bytes):[0-9]/ { if (!limit || $NF / 1048576 < limit) limit = $NF / 1048576 }
+        END {
+            if (!free) exit
+            if (limit && limit < free) free = limit
+            free *= 3 / 4
+            # One thread needs 65 MiB, so never less than that. Without the brackets, > would write a file.
+            printf "-T0 --memlimit=%dMiB", (free > 128 ? free : 128)
+        }'
+}
+
+# Unpacks $2, a file or - for stdin, into the staged install; $1 is the archive's name. The decompressor is our own
+# pipe: GNU tar's -z on stdin passes it 10 KiB at a time, which took 5 and 7 s longer for the two CUDA archives.
+untar() {
+    case "$1" in
+        *.tar.gz) set -- gzip "$2" ;;
+        *.tar.xz)
+            # macOS's tar reads xz by itself where there is no xz program.
+            command -v xz >/dev/null || { tar -xJf "$2" -C "$installed"; return; }
+            set -- xz "$2" ;;
+    esac
+    rm -f "$tmp/broken"
+    # A pipe tells only tar's status, so a failed decompressor leaves a mark. What tar leaves unread is read here.
+    # gzip ignores XZ_DEFAULTS. The person's own XZ_DEFAULTS and XZ_OPT still count.
+    { XZ_DEFAULTS="$(xz_options) ${XZ_DEFAULTS-}" "$1" -dc "$2" || : >"$tmp/broken"; } |
+        { unpacked=0; tar -xf - -C "$installed" || unpacked=$?; cat >/dev/null; exit "$unpacked"; } &&
+        [ ! -e "$tmp/broken" ]
+}
+
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
+
+# The same bytes go to tar and to the hash. $1 is the archive, the rest the files it arrives in. When tar stops
+# early, the rest is still read, so that the hash is of the whole download. This runs in the background: like Ctrl-C,
+# a hang-up or TERM does not reach it, and the installer ends it.
+unpack_stream() {
+    whole=$1; shift
+    trap '' HUP TERM
+    { failed=0; untar "$whole" - 2>"$tmp/unpack.log" || failed=1; cat >/dev/null; exit "$failed"; } <"$tmp/$whole.pipe" &
+    for file do follow "${file%:*}"; done | tee "$tmp/$whole.pipe" | sha256 >"$tmp/$whole.sha256"
+    wait "$!"
+}
+
+# Downloads $1 (its asset id, or 0 and the ids of its parts) and unpacks it into $installed as it arrives. Nothing
+# unpacked is run or installed unless the checksum matches.
+download_archive() {
+    wanted=$1; shift
+    [ "$#" -gt 0 ] || die "the release is missing $wanted" 'check the release assets and tag' 3
+    pieces=$wanted:$1
+    if [ "$1" = 0 ]; then
         shift
-        number=1
+        pieces= part_number=1
         for part_id do
-            part=$(printf '%s.part%03d' "$archive" "$number")
+            part=$(printf '%s.part%03d' "$wanted" "$part_number")
             [ "$part_id" != 0 ] || die "the release is missing $part" 'check the release assets and tag' 3
-            download_asset "$part" "$part_id"
-            cat "$tmp/$part" >> "$tmp/$archive" ||
-                die "could not append $part to $archive" 'check available disk space' 3
-            rm -f "$tmp/$part"
-            number=$((number + 1))
+            pieces="$pieces $part:$part_id"
+            part_number=$((part_number + 1))
         done
     fi
-    stage verifying "$archive"
-    expected=$(awk -v file="$archive" '{ sub(/\r$/, ""); if ($2 == file || $2 == "*" file) print $1 }' "$tmp/SHA256SUMS")
-    if command -v sha256sum >/dev/null; then
-        actual=$(sha256sum < "$tmp/$archive")
-    elif command -v shasum >/dev/null; then
-        actual=$(shasum -a 256 < "$tmp/$archive")
-    else
+    command -v sha256sum >/dev/null || command -v shasum >/dev/null ||
         die 'no SHA256 utility found' 'install sha256sum or shasum' 3
-    fi
+    mkfifo "$tmp/$wanted.pipe" || die 'could not create a pipe' 'set TMPDIR to a folder on a local disk' 3
+    stage downloading "$wanted"
+    # The names have no spaces: release_page took only tags made of A-Za-z0-9._+-.
+    # shellcheck disable=SC2086
+    unpack_stream "$wanted" $pieces &
+    unpacking=$!
+    for piece in $pieces; do
+        download_asset "${piece%:*}" "${piece#*:}"
+        : >"$tmp/${piece%:*}.done"
+    done
+    stage verifying "$wanted"
+    failed=0
+    wait "$unpacking" || failed=1
+    cat "$tmp/unpack.log" >&2
+    expected=$(awk -v file="$wanted" '{ sub(/\r$/, ""); if ($2 == file || $2 == "*" file) print $1 }' "$tmp/SHA256SUMS")
+    actual=$(cat "$tmp/$wanted.sha256")
     [ "${#expected}" = 64 ] && [ "$(printf '%s' "$expected" | tr A-F a-f)" = "${actual%% *}" ] ||
-        die "checksum verification failed for $archive" 'check SHA256SUMS on the release and retry' 3
-)
+        die "checksum verification failed for $wanted" 'check SHA256SUMS on the release and retry' 3
+    [ "$failed" = 0 ] || die "could not extract $wanted" 'check the archive and available disk space' 3
+}
 
 # --only: build a package with just these engines from source. It is then installed like a downloaded one.
 # MULTIMODAL_REPOSITORY is where the sources come from, MULTIMODAL_BUILD_DIR where they and the build files stay.
@@ -731,14 +879,10 @@ if [ -n "$only" ]; then
     build_release
 else
     download_asset SHA256SUMS "$sums_id"
-    download_archive "$archive" ${archives%%|*}
 fi
 
-extract_archive() {
-    case "$1" in
-        *.tar.gz) tar -xzf "$tmp/$1" -C "$installed" ;;
-        *.tar.xz) tar -xJf "$tmp/$1" -C "$installed" ;;
-    esac || die "could not extract $1" 'check the archive and available disk space' 3
+extract_archive() {  # one that --only built here
+    untar "$1" "$tmp/$1" || die "could not extract $1" 'check the archive and available disk space' 3
 }
 
 bin="$prefix/bin"
@@ -746,10 +890,10 @@ releases="$prefix/lib/multimodal/releases"
 mkdir -p "$bin" "$releases" || die "could not create directories under $prefix" 'check write permissions for the install prefix'
 [ ! -d "$bin/multimodal" ] || die "$bin/multimodal is a directory" 'move the existing directory and rerun the installer'
 stage_label=${source_label:-$tag}
-installed=$(mktemp -d "$releases/$stage_label-$package.XXXXXX") ||
+# A hidden folder until every check has passed; only then does it get a release's name.
+installed=$(mktemp -d "$releases/.$stage_label-$package.XXXXXX") ||
     die 'could not stage the installation' 'check the permissions and free space in the install prefix'
-stage installing "$prefix"
-extract_archive "$archive"
+if [ -n "$only" ]; then extract_archive "$archive"; else download_archive "$archive" ${archives%%|*}; fi
 [ -x "$installed/bin/multimodal" ] && [ -d "$installed/libexec/multimodal" ] ||
     die "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
 
@@ -779,8 +923,7 @@ cuda_runners_ready() {
 if [ "$backend" = cuda ] && [ -f "$cuda_manifest" ]; then
     if ! "$installed/bin/multimodal" --check-cuda-runtime || ! cuda_runners_ready; then
         companion="${archive%."$format"}-runtime.$format"
-        [ -n "$only" ] || download_archive "$companion" ${archives#*|}
-        extract_archive "$companion"
+        if [ -n "$only" ]; then extract_archive "$companion"; else download_archive "$companion" ${archives#*|}; fi
         cuda_runners_ready || die 'bundled CUDA libraries did not load' 'check the CUDA package and driver' 3
     fi
 fi
@@ -801,11 +944,16 @@ if [ -n "$only" ] && [ -L "$bin/multimodal" ]; then
 fi
 
 # The CLI resolves its executable path to find the runners in the same release.
-trap '' INT TERM
+trap '' HUP INT TERM
+stage installing "$prefix"
+release=$releases/${installed##*/.}
+mv "$installed" "$release" ||
+    die "could not install into $releases" 'check write permissions for the install prefix'
+installed=$release
 ln -s "$installed/bin/multimodal" "$installed/entry" && mv -f "$installed/entry" "$bin/multimodal" ||
     die "could not install $bin/multimodal" 'check write permissions in the bin directory'
-release=$installed
 installed=
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 

@@ -426,6 +426,8 @@ class Instance final : public vc::ModelInstance {
                                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
       request_options_.insert(name);
     }
+    // Added by sdk-drama-long-text.patch, so the option list embedded in a pack does not name it.
+    if (runtime == "fish_drama3") request_options_.insert("max_pause_frames");
     std::unique_ptr<audiocpp_options, decltype(&audiocpp_options_free)> session_options(nullptr, audiocpp_options_free);
     const auto set_session_option = [&](const char* key, const char* value) {
       if (!session_options) {
@@ -597,6 +599,16 @@ class Instance final : public vc::ModelInstance {
     if (params.marking == MM_MARKING_WATERMARK && !watermark_) return unsupported("watermark without the Perth tensors");
     if (speed && !(params.speed >= 0.5 && params.speed <= 2.0))
       return Status::Error(MM_ERR_INVALID_REQUEST, "speed must be between 0.5 and 2", "speed");
+    // BreezeTTS sizes its KV cache by max_tokens before it generates (about 0.1 MiB of GPU and 0.2 MiB of host memory
+    // each, twice that with cfg_scale). 16384 frames are twice the 600 s of audio a request may return.
+    const int64_t token_limit = breeze_ ? 16384 : 100000;
+    const auto token_error = [token_limit] {
+      return Status::Error(MM_ERR_INVALID_REQUEST, "max_tokens must be a whole number from 1 to " + std::to_string(token_limit),
+                           "max_tokens");
+    };
+    if ((params.sampler.present & MM_SAMPLER_HAS_MAX_NEW_TOKENS) &&
+        !(params.sampler.max_new_tokens > 0 && params.sampler.max_new_tokens <= token_limit))
+      return token_error();
     // BreezeTTS maps the OpenAI-style sampler fields itself (cfg_scale is the publisher's name for guidance_scale).
     constexpr uint32_t breeze_sampler = MM_SAMPLER_HAS_TEMPERATURE | MM_SAMPLER_HAS_TOP_P | MM_SAMPLER_HAS_TOP_K |
                                         MM_SAMPLER_HAS_MAX_NEW_TOKENS | MM_SAMPLER_HAS_CFG_SCALE;
@@ -620,8 +632,6 @@ class Instance final : public vc::ModelInstance {
         return Status::Error(MM_ERR_INVALID_REQUEST, "invalid top_k", "top_k");
       if ((sp.present & MM_SAMPLER_HAS_REPETITION_PENALTY) && !(sp.repetition_penalty > 0 && sp.repetition_penalty <= 5))
         return Status::Error(MM_ERR_INVALID_REQUEST, "invalid repetition_penalty", "repetition_penalty");
-      if ((sp.present & MM_SAMPLER_HAS_MAX_NEW_TOKENS) && !(sp.max_new_tokens > 0 && sp.max_new_tokens <= 100000))
-        return Status::Error(MM_ERR_INVALID_REQUEST, "invalid max_new_tokens", "max_new_tokens");
       if (!want(MM_SAMPLER_HAS_TEMPERATURE, "temperature", real(sp.temperature)) ||
           !want(MM_SAMPLER_HAS_TOP_P, "top_p", real(sp.top_p)) ||
           !want(MM_SAMPLER_HAS_TOP_K, "top_k", std::to_string(sp.top_k)) ||
@@ -816,9 +826,17 @@ class Instance final : public vc::ModelInstance {
           } else if (omni && field.first == "duration_sec" && field.second.is_number() &&
                      field.second.num > 0 && field.second.num <= 600) {
             value = std::to_string(field.second.num);
-          } else if (field.first == "max_tokens" && field.second.is_number() && field.second.num > 0 &&
+          } else if (field.first == "max_tokens") {  // never through to the Breeze branches below, which take any value
+            if (!field.second.is_number() || !(field.second.num > 0 && field.second.num <= token_limit) ||
+                field.second.num != std::floor(field.second.num))
+              return token_error();
+            value = std::to_string(static_cast<int>(field.second.num));
+          } else if (field.first == "max_pause_frames" && field.second.is_number() && field.second.num >= 0 &&
                      field.second.num <= 100000 && field.second.num == std::floor(field.second.num)) {
             value = std::to_string(static_cast<int>(field.second.num));
+          } else if (field.first == "text_chunk_mode" && std::string_view(family_.runtime_id) == "fish_drama3" &&
+                     field.second.is_string() && (field.second.str == "sentence" || field.second.str == "tag_aware")) {
+            value = field.second.str;
           } else if (breeze_ && field.second.is_string()) {  // instruct, text_chunk_mode, stream_chunk_policy
             value = field.second.str;
           } else if (breeze_ && field.second.is_bool()) {

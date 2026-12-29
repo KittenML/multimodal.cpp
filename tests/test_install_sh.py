@@ -4,22 +4,28 @@
 Runs offline: curl, uname, getconf, nvidia-smi and gh are stand-ins; for --only also the build tools and the sources.
 """
 
+import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
 STUBS = {
     "gh": "exit 1",
     "uname": 'case "$1" in -m) echo "${ARCH:-aarch64}" ;; -o) echo GNU/Linux ;; *) echo "${SYSTEM:-Linux}" ;; esac',
     "getconf": 'echo "glibc ${GLIBC:-2.39}"',
-    "nvidia-smi": 'case "$*" in *compute_cap*) echo "${CAPS:-8.6}" ;; *) echo "GPU 0: stand-in" ;; esac',
+    "nvidia-smi": '[ -z "${NO_DRIVER:-}" ] || exit 9; case "$*" in *compute_cap*) echo "${CAPS:-8.6}" ;; *) echo "GPU 0: stand-in" ;; esac',
     "curl": """
 for arg; do
     if [ "${previous:-}" = -o ]; then out=$arg; fi
@@ -71,7 +77,9 @@ esac""",
 
 @unittest.skipIf(os.name == "nt", "install.sh is for Unix shells")
 class InstallTest(unittest.TestCase):
-    def install(self, root, tag, program, package="linux-arm64-cpu", *options, system=None):
+    def install(self, root, tag, program, package="linux-arm64-cpu", *options, system=None, files={}, runtime=None,
+                parts=False, tamper=None, form="gz", run=subprocess.run):
+        """Publish a release of one program (and of runtime's files beside it) and run install.sh on it."""
         (root / "stubs").mkdir(exist_ok=True)
         for name, body in STUBS.items():
             stub = root / "stubs" / name
@@ -79,23 +87,38 @@ class InstallTest(unittest.TestCase):
             stub.chmod(0o755)
         releases = root / tag
         releases.mkdir()
-        archive = releases / f"multimodal-{tag}-{package}.tar.gz"
-        with tarfile.open(archive, "w:gz") as tar:
-            directory = tarfile.TarInfo("libexec/multimodal")
-            directory.type, directory.mode = tarfile.DIRTYPE, 0o755
-            tar.addfile(directory)
-            script = tarfile.TarInfo("bin/multimodal")
-            data = f"#!/bin/sh\n{program}\n".encode()
-            script.size, script.mode = len(data), 0o755
-            tar.addfile(script, io.BytesIO(data))
-        (releases / "SHA256SUMS").write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        name = f"multimodal-{tag}-{package}"
+        archives = {f"{name}.tar.{form}": {"bin/multimodal": f"#!/bin/sh\n{program}\n".encode(), **files}}
+        if runtime:
+            archives[f"{name}-runtime.tar.{form}"] = runtime
+        sums, names = "", []
+        for archive, members in archives.items():
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode=f"w:{form}") as tar:
+                directory = tarfile.TarInfo("libexec/multimodal")
+                directory.type, directory.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(directory)
+                for path, data in members.items():
+                    member = tarfile.TarInfo(path)
+                    member.size, member.mode = len(data), 0o755
+                    tar.addfile(member, io.BytesIO(data))
+            data = buffer.getvalue()
+            sums += f"{hashlib.sha256(data).hexdigest()}  {archive}\n"
+            data = tamper(data) if tamper else data
+            half = len(data) // 2
+            pieces = {f"{archive}.part001": data[:half], f"{archive}.part002": data[half:]} if parts else {archive: data}
+            for piece, content in pieces.items():
+                (releases / piece).write_bytes(content)
+                names.append(piece)
+        (releases / "SHA256SUMS").write_text(sums)
         assets = [{"id": number, "name": name, "state": "uploaded"}
-                  for number, name in enumerate((archive.name, "SHA256SUMS"), 1)]
+                  for number, name in enumerate((*names, "SHA256SUMS"), 1)]
         (releases / "releases.json").write_text(json.dumps(
             [{"tag_name": tag, "draft": False, "published_at": "2026-01-01T00:00:00Z", "assets": assets}]))
         env = {"HOME": str(root), "MULTIMODAL_PREFIX": str(root / "prefix"), "RELEASES": str(releases),
-               "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root), **(system or {})}
-        return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
+               "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root),
+               "MULTIMODAL_SYSTEM_ROOT": str(root / "system"), **(system or {})}
+        return run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
 
     def test_prebuilt_stage_ignores_inherited_source_label(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -104,6 +127,231 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             target = os.readlink(root / "prefix/bin/multimodal")
             self.assertIn("/releases/v1-linux-arm64-cpu.", target)
+
+    def test_a_stalled_download_goes_on_from_the_bytes_that_are_here(self):
+        # Every file stops half-way (curl exit 28) on its first try.
+        curl = """
+for arg; do
+    if [ "${previous:-}" = -o ]; then out=$arg; fi
+    previous=$arg
+done
+case "$arg" in *'/releases?'*) cat "$RELEASES/releases.json"; exit ;; esac
+from=$RELEASES/${arg##*/}
+if [ ! -e "$out" ]; then head -c 20 "$from" >"$out"; exit 28; fi
+case " $* " in *' --continue-at - --speed-limit '*) tail -c +21 "$from" >>"$out" ;; *) exit 1 ;; esac"""
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, {"curl": curl, "sleep": ":"}):
+            result = self.install(Path(temporary), "v1", "echo v1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("retrying", result.stderr)
+
+    def test_the_archive_is_unpacked_while_it_downloads(self):
+        # The archive stops after its first 600,000 bytes (gzip holds back up to 256 KiB) until the program in them
+        # is on disk.
+        curl = """
+for arg; do
+    if [ "${previous:-}" = -o ]; then out=$arg; fi
+    previous=$arg
+done
+case "$arg" in
+    *'/releases?'*) cat "$RELEASES/releases.json" ;;
+    *.tar.gz)
+        head -c 600000 "$RELEASES/${arg##*/}" >"$out"
+        for wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            [ -z "$(find "$MULTIMODAL_PREFIX" -name multimodal -type f 2>/dev/null)" ] || break
+            sleep 0.1
+        done
+        [ -z "$(find "$MULTIMODAL_PREFIX" -name multimodal -type f 2>/dev/null)" ] || : >"$RELEASES/overlapped"
+        tail -c +600001 "$RELEASES/${arg##*/}" >>"$out" ;;
+    *) cp "$RELEASES/${arg##*/}" "$out" ;;
+esac"""
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, {"curl": curl}):
+            root = Path(temporary)
+            result = self.install(root, "v1", "echo v1", files={"filler": os.urandom(2 << 20)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "v1/overlapped").exists(), "nothing was unpacked before the download ended")
+
+    @unittest.skipUnless(shutil.which("xz"), "needs xz")
+    def test_xz_uses_every_core_that_the_memory_holds(self):
+        # xz drops threads until they fit --memlimit: 3/4 of what is free, or of a control group's limit. The person's
+        # own XZ_DEFAULTS and XZ_OPT still count.
+        stubs = {
+            "xz": f'echo "${{XZ_DEFAULTS:-}}" >"$RELEASES/xz.options"; exec {shutil.which("xz")} "$@"',
+            "sed": 'case "$*" in *" /proc/self/cgroup") echo /a/b ;; *) command -p sed "$@" ;; esac',
+            "grep": '[ "${2:-}" != /proc/meminfo ] || { echo "$*" >"$RELEASES/read"; echo "$MEMORY"; exit; }\n'
+                    'command -p grep "$@"',
+        }
+        free = "/proc/meminfo:MemTotal:       16000000 kB\n/proc/meminfo:MemAvailable:    9000000 kB"
+        group, older = "\n/sys/fs/cgroup/a/memory.max:", "\n/sys/fs/cgroup/memory/memory.limit_in_bytes:"
+        for memory, limit in (
+                (free, 6591),
+                (free + group + "402653184", 288),
+                (free + group + "max", 6591),
+                (free + group + "8589934592\n/sys/fs/cgroup/a/b/memory.max:2147483648", 1536),
+                (free + older + "402653184", 288),
+                (free + older + "9223372036854771712", 6591),
+                (free + group + "134217728", 128),
+                ("", None)):
+            with self.subTest(memory=memory), tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, stubs):
+                root = Path(temporary)
+                result = self.install(root, "v1", "echo v1", form="xz",
+                                      system={"MEMORY": memory, "XZ_DEFAULTS": "--memlimit-compress=1GiB"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ours = f"-T0 --memlimit={limit}MiB" if limit else ""  # Unknown memory: xz's own default stays.
+                self.assertEqual((root / "v1/xz.options").read_text(), f"{ours} --memlimit-compress=1GiB\n")
+                # A limit on the group above this one counts too.
+                self.assertIn(" /sys/fs/cgroup/a/b/memory.max /sys/fs/cgroup/a/memory.max",
+                              (root / "v1/read").read_text())
+
+    def signalled(self, signals):
+        """A run for install(): sends the signals to the installer's process group once it is unpacking."""
+        def run(command, env, **_):
+            def heed():  # The tests may run where signals are ignored, and sh cannot trap those.
+                for each in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                    signal.signal(each, signal.SIG_DFL)
+            process = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       start_new_session=True, preexec_fn=heed)
+            marker = Path(env["RELEASES"]) / "unpacking"
+            deadline = time.monotonic() + 20
+            while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(marker.exists(), "nothing was unpacked")
+            started = time.monotonic()
+            for each in signals:
+                os.killpg(process.pid, each)
+                time.sleep(0.3)
+            process.wait(timeout=30)
+            process.took = time.monotonic() - started
+            return process
+        return run
+
+    def test_a_signal_while_unpacking_leaves_nothing(self):
+        # A second Ctrl-C must not cut the cleanup short. The signals reach the unpack too, which the installer ends
+        # itself: bash (macOS's sh) can wait for ever for a background job that a signal killed.
+        tar = 'case "$*" in *-x*) : >"$RELEASES/unpacking"; sleep 2; : >"$RELEASES/survived" ;; esac; command -p tar "$@"'
+        for signals, status in (((signal.SIGINT, signal.SIGINT), 130), ((signal.SIGHUP,), 129),
+                                ((signal.SIGTERM,), 143)):
+            with self.subTest(signals=signals), tempfile.TemporaryDirectory() as temporary, \
+                    patch.dict(STUBS, {"tar": tar}):
+                root = Path(temporary)
+                result = self.install(root, "v1", "echo v1", run=self.signalled(signals))
+                self.assertEqual(result.returncode, status)
+                self.assertTrue((root / "v1/survived").exists(), "the signal killed the unpack")
+                self.assertEqual(list((root / "prefix").rglob("*v1-*")), [])
+                self.assertEqual(list(root.glob("tmp.*")), [])
+
+    def test_ctrl_c_does_not_wait_for_the_rest_of_the_unpack(self):
+        # A decompressor that takes 6 s for this archive, all of it already downloaded.
+        slow = ("import sys, time\n"
+                "while chunk := sys.stdin.buffer.read(65536):\n"
+                "    sys.stdout.buffer.write(chunk); sys.stdout.buffer.flush()\n"
+                "    open(sys.argv[1], 'w'); time.sleep(0.05)")
+        gzip_stub = f'"{sys.executable}" -c "{slow}" "$RELEASES/unpacking" | command -p gzip "$@"'
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, {"gzip": gzip_stub}):
+            root = Path(temporary)
+            result = self.install(root, "v1", "echo v1", files={"filler": os.urandom(8 << 20)},
+                                  run=self.signalled((signal.SIGINT,)))
+            self.assertEqual(result.returncode, 130)
+            self.assertLess(result.took, 3)
+            self.assertEqual(list((root / "prefix").rglob("*v1-*")), [])
+            self.assertEqual(list(root.glob("tmp.*")), [])
+
+    def test_a_bad_archive_is_never_run_or_installed(self):
+        # A valid archive that is not the one of SHA256SUMS, and one cut short.
+        for tamper in (lambda data: gzip.compress(gzip.decompress(data).replace(b"echo v2", b"echo v3")),
+                       lambda data: data[:-100]):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.assertEqual(self.install(root, "v1", "echo v1").returncode, 0)
+                working = os.readlink(root / "prefix/bin/multimodal")
+                result = self.install(root, "v2", f': >"{root}/ran"; echo v2', tamper=tamper)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("checksum verification failed", result.stderr)
+                self.assertFalse((root / "ran").exists())
+                self.assertEqual(os.readlink(root / "prefix/bin/multimodal"), working)
+                self.assertEqual(len(list((root / "prefix/lib/multimodal/releases").iterdir())), 1)
+
+    def test_a_good_download_that_does_not_unpack_is_not_called_corrupt(self):
+        # tar fails, and then the decompressor fails after giving tar all of it.
+        for stubs, said in (({"tar": 'echo "tar: No space left on device" >&2; exit 2'}, "No space left on device"),
+                            ({"gzip": 'command -p gzip "$@"; echo "gzip: out of memory" >&2; exit 1'},
+                             "out of memory")):
+            with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, stubs):
+                root = Path(temporary)
+                result = self.install(root, "v1", "echo v1", files={"filler": os.urandom(1 << 20)})
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(said, result.stderr)
+                self.assertIn("error: could not extract", result.stderr)
+                self.assertNotIn("checksum", result.stderr)
+                self.assertFalse((root / "prefix/bin/multimodal").exists())
+
+    def test_a_server_that_cannot_resume_sends_the_file_again(self):
+        # Half a file, then curl's exit 33 for a server without ranges, then the whole file.
+        curl = """
+for arg; do
+    if [ "${previous:-}" = -o ]; then out=$arg; fi
+    previous=$arg
+done
+case "$arg" in *'/releases?'*) cat "$RELEASES/releases.json"; exit ;; esac
+from=$RELEASES/${arg##*/}
+tries=$(cat "$from.tries" 2>/dev/null || echo 0)
+echo $((tries + 1)) >"$from.tries"
+case $tries in
+    0) head -c 100000 "$from" >"$out"; exit 28 ;;
+    1) exit 33 ;;
+    *) [ ! -s "$out" ] || exit 1; cat "$from" >"$out" ;;
+esac"""
+        stubs = {"curl": curl, "sleep": '[ "$1" != 2 ] || set -- 0.5; exec /bin/sleep "$@"'}
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, stubs):
+            root = Path(temporary)
+            result = self.install(root, "v1", "echo v1", files={"filler": os.urandom(1 << 20)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_download_that_fails_leaves_nothing(self):
+        curl = """
+for arg; do
+    if [ "${previous:-}" = -o ]; then out=$arg; fi
+    previous=$arg
+done
+case "$arg" in
+    *'/releases?'*) cat "$RELEASES/releases.json" ;;
+    *.tar.gz) head -c 100000 "$RELEASES/${arg##*/}" >"$out"; exit 28 ;;
+    *) cp "$RELEASES/${arg##*/}" "$out" ;;
+esac"""
+        stubs = {"curl": curl, "sleep": '[ "$1" != 2 ] || exit 0; exec /bin/sleep "$@"'}
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, stubs):
+            root = Path(temporary)
+            # run() also waits for anything left running in the background: it holds the output open.
+            result = self.install(root, "v1", "echo v1", files={"filler": os.urandom(1 << 20)})
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("error: could not download", result.stderr)
+            self.assertNotIn("tar:", result.stderr)
+            self.assertEqual(list((root / "prefix").rglob("*multimodal*v1*")), [])
+            self.assertEqual(list(root.glob("tmp.*")), [])
+
+    def test_a_release_in_parts_installs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            filler = os.urandom(1 << 20)
+            result = self.install(root, "v1", "echo v1", files={"filler": filler}, parts=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            release = Path(os.readlink(root / "prefix/bin/multimodal")).parents[1]
+            self.assertEqual((release / "filler").read_bytes(), filler)
+            self.assertFalse(release.name.startswith("."))
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_the_cuda_libraries_are_downloaded_and_unpacked_beside_the_program(self):
+        runtime = "libexec/multimodal/runtime"
+        files = {f"{runtime}/cuda-libraries.txt": b"", f"{runtime}/cuda-runners.txt": b"kokoro\n",
+                 "libexec/multimodal/kokoro/multimodal-server":
+                     b'#!/bin/sh\n[ -e "${0%/*}/../runtime/libfake" ] || exit 1\necho "usage: multimodal-server "\n'}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.install(root, "v1", '[ "$1" != --check-cuda-runtime ]', "linux-x64-cuda",
+                                  system={"ARCH": "x86_64"}, files=files, runtime={f"{runtime}/libfake": b"x"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            release = Path(os.readlink(root / "prefix/bin/multimodal")).parents[1]
+            self.assertTrue((release / runtime / "libfake").exists())
 
     def build(self, root, *options, system=None, stubs={}, build=BUILD, script=INSTALLER):
         """Run install.sh --only with stand-ins for the sources, the build tools and the build."""
@@ -553,6 +801,48 @@ esac"""}
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("error: the cuda package needs glibc 2.38", result.stderr)
             self.assertNotIn("installed", result.stdout)
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_gpu_without_a_working_driver_is_named_with_the_command(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            device = root / "system/sys/bus/pci/devices/0000:01:00.0"
+            device.mkdir(parents=True)
+            (device / "vendor").write_text("0x10de\n")
+            (device / "class").write_text("0x030000\n")
+            (root / "system/etc").mkdir()
+            (root / "system/etc/os-release").write_text("ID=ubuntu\n")
+            broken = {"ARCH": "x86_64", "NO_DRIVER": "1"}
+            result = self.install(root, "v1", "echo v1", "linux-x64-cpu", system=broken)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("the NVIDIA GPU here has no working driver. To use it, run: sudo apt-get update && "
+                          "sudo ubuntu-drivers install && sudo reboot", result.stderr)
+
+            result = self.install(root, "v2", "echo v2", "linux-x64-cuda", "--backend", "cuda", system=broken)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("error: the NVIDIA GPU here has no working driver", result.stderr)
+            self.assertIn("ubuntu-drivers install", result.stderr)
+            self.assertNotIn("installed", result.stdout)
+
+            # The driver is loaded and only nvidia-smi fails: nothing is refused and no reboot is advised.
+            loaded = root / "system/proc/driver/nvidia/version"
+            loaded.parent.mkdir(parents=True)
+            loaded.write_text("NVRM\n")
+            for tag, package, options in (("v5", "linux-x64-cpu", ()), ("v6", "linux-x64-cuda", ("--backend", "cuda"))):
+                result = self.install(root, tag, "echo ok", package, *options, system=broken)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("nvidia-smi fails or does not answer", result.stderr)
+                self.assertNotIn("reboot", result.stderr)
+                self.assertNotIn("error:", result.stderr)
+            loaded.unlink()
+
+            # A working driver, and --backend cpu: nothing to say.
+            for tag, system, options in (("v3", {"ARCH": "x86_64"}, ()), ("v4", broken, ("--backend", "cpu"))):
+                package = "linux-x64-cpu" if options else "linux-x64-cuda"
+                result = self.install(root, tag, "echo ok", package, *options, system=system)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("working driver", result.stderr)
 
 
 if __name__ == "__main__":

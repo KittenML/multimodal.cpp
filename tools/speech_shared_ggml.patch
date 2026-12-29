@@ -1,0 +1,106 @@
+Build speech.cpp against the package's shared ggml (ggml-org 4b326040, backends as modules) instead of the submodule.
+Applies after the other CUDA patches, with -DSPEECH_INSTALLED_GGML=ON.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4b947ba..089609b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -62,6 +62,7 @@ add_library(speechcommon STATIC
+     src/common/storage.cpp
+     src/common/quantize.cpp
+     src/common/backend.cpp
++    src/common/ggml-cpu-procs.cpp
+     src/common/wav.cpp
+     src/common/args.cpp
+     src/common/language.cpp
+@@ -114,6 +115,8 @@ if (EMSCRIPTEN)
+ else()
+     set(SPEECH_FAMILIES ${SPEECH_ALL_FAMILIES})
+ endif()
++# semamba needs the ggml fork's MAMBA1 op, and no shipped model uses it.
++list(REMOVE_ITEM SPEECH_FAMILIES semamba)
+ # A family's code is the library of its folder's name without dashes, made only where the build takes the family. Code
+ # names the family in its includes ("qwen3-tts/codec.h"), since several families have a codec.h.
+ function(speech_family family)
+diff --git a/src/common/backend.cpp b/src/common/backend.cpp
+index bf2370b..c8e1257 100644
+--- a/src/common/backend.cpp
++++ b/src/common/backend.cpp
+@@ -74,7 +74,7 @@ std::optional<std::string> read_line(const std::string & path) {
+ void start_ggml() {
+     route_ggml_log();
+     static std::once_flag once;
+-    std::call_once(once, [] { ggml_backend_dev_count(); });
++    std::call_once(once, [] { ggml_backend_load_all(); });
+ }
+ 
+ const std::vector<ggml_backend_dev_t> & devices() {
+diff --git a/src/common/ggml-cpu-procs.cpp b/src/common/ggml-cpu-procs.cpp
+new file mode 100644
+index 0000000..9830c7b
+--- /dev/null
++++ b/src/common/ggml-cpu-procs.cpp
+@@ -0,0 +1,38 @@
++// The shared ggml loads its CPU backend as a module, so its functions are not link symbols: define the ones speech.cpp
++// calls and forward each to the loaded module.
++#include "ggml-backend.h"
++#include "ggml-cpu.h"
++
++namespace {
++
++void * cpu_proc(const char * name) {
++    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++    GGML_ASSERT(cpu != nullptr);
++    void * proc = ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(cpu), name);
++    GGML_ASSERT(proc != nullptr);
++    return proc;
++}
++
++}  // namespace
++
++#define CPU_PROC(symbol, name) reinterpret_cast<decltype(&symbol)>(cpu_proc(name))
++
++bool ggml_backend_is_cpu(ggml_backend_t backend) {
++    return ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
++}
++
++void ggml_backend_cpu_set_n_threads(ggml_backend_t backend, int n_threads) {
++    CPU_PROC(ggml_backend_cpu_set_n_threads, "ggml_backend_set_n_threads")(backend, n_threads);
++}
++
++ggml_threadpool * ggml_threadpool_new(ggml_threadpool_params * params) {
++    return CPU_PROC(ggml_threadpool_new, "ggml_threadpool_new")(params);
++}
++
++void ggml_threadpool_free(ggml_threadpool * threadpool) {
++    CPU_PROC(ggml_threadpool_free, "ggml_threadpool_free")(threadpool);
++}
++
++void ggml_backend_cpu_set_threadpool(ggml_backend_t backend, ggml_threadpool_t threadpool) {
++    CPU_PROC(ggml_backend_cpu_set_threadpool, "ggml_backend_cpu_set_threadpool")(backend, threadpool);
++}
+diff --git a/src/common/graph.h b/src/common/graph.h
+index 37da6a9..17db177 100644
+--- a/src/common/graph.h
++++ b/src/common/graph.h
+@@ -37,16 +37,14 @@ inline ggml_tensor * mul_mat_id(ggml_context * ctx, ggml_tensor * experts, ggml_
+  * RE-USE's Mamba blocks, whose inputs reach 7.07e4.
+  */
+ inline ggml_tensor * mul_mat_f32_activations(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b) {
+-    ggml_tensor * t = mul_mat(ctx, a, b);
+-    ggml_prec_set_src(t, GGML_PREC_F32, 1);
+-    return t;
++    // No F32 request: ggml-org's CUDA backend asserts on it for quantized weights, the fork's ignores it, and both
++    // CPU backends keep these activations in F32 without it.
++    return mul_mat(ctx, a, b);
+ }
+ 
+ /** mul_mat_id() of activations that keep float32's range on every device, as mul_mat_f32_activations() keeps them. */
+ inline ggml_tensor * mul_mat_id_f32_activations(ggml_context * ctx, ggml_tensor * experts, ggml_tensor * b, ggml_tensor * ids) {
+-    ggml_tensor * t = mul_mat_id(ctx, experts, b, ids);
+-    ggml_prec_set_src(t, GGML_PREC_F32, 1);
+-    return t;
++    return mul_mat_id(ctx, experts, b, ids);
+ }
+ 
+ /**

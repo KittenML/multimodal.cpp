@@ -11,6 +11,9 @@ function(mm_add_test name)
 endfunction()
 
 mm_add_test(mm_json_test SOURCES core/json_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_kt2n_elastic_pool_test SOURCES kt2n_elastic_pool_test.cc ../models/kitten_tts/kt2n/src/render/state.cc
+    ../models/kitten_tts/kt2n/src/engine/policy.cc ../models/kitten_tts/kt2n/src/core/sha256.cc LABELS cpu)
+target_include_directories(mm_kt2n_elastic_pool_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src)
 mm_add_test(mm_registry_test SOURCES core/registry_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)
@@ -113,6 +116,8 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   mm_add_test(mm_ggml_cpu_attention_test
     SOURCES ggml_cpu_attention_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
     LIBS ggml::ggml mm_platform LABELS cpu)
+  # tools/ggml_alloc_topology.patch; on a ggml without it the test fails.
+  mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
 endif()
 
 if(TARGET mm_model_cohere_asr)
@@ -376,4 +381,20 @@ if(NOT MSVC AND NOT WIN32 AND NOT ANDROID AND NOT IOS)
       set_tests_properties(${_test} PROPERTIES LABELS cpu SKIP_RETURN_CODE 77 TIMEOUT 300)
     endforeach()
   endforeach()
+endif()
+
+# Mithi's native text front end. Its word tables are written from the publisher's packages, so the comparison with the
+# reference's output runs only with a prepared pack: -DMM_MITHI_FE_DATA=<pack>/mithi_fe_data
+if(TARGET mithi_fe_cli)
+  set(MM_MITHI_FE_DATA "" CACHE PATH "mithi_fe_data/ of a prepared Mithi pack, for mm_mithi_norm_test")
+  set(_cases "${PROJECT_SOURCE_DIR}/models/mithi/phone/tests/norm_cases.jsonl")
+  if(MM_MITHI_FE_DATA)
+    add_test(NAME mm_mithi_norm_test COMMAND mithi_fe_cli norm --data "${MM_MITHI_FE_DATA}" --inp "${_cases}")
+    set_tests_properties(mm_mithi_norm_test PROPERTIES LABELS cpu)
+  endif()
+  # Tables of an earlier version must fail with the way out.
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mithi_old_pack/maya_tables_common.json" "{}")
+  add_test(NAME mm_mithi_old_pack_test
+    COMMAND mithi_fe_cli norm --data "${CMAKE_CURRENT_BINARY_DIR}/mithi_old_pack" --inp "${_cases}")
+  set_tests_properties(mm_mithi_old_pack_test PROPERTIES LABELS cpu PASS_REGULAR_EXPRESSION "multimodal rm mithi")
 endif()

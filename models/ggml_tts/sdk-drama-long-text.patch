@@ -1,0 +1,458 @@
+diff --git a/include/engine/community_models/fish_drama3/generator.h b/include/engine/community_models/fish_drama3/generator.h
+index 7c457da..01c8176 100644
+--- a/include/engine/community_models/fish_drama3/generator.h
++++ b/include/engine/community_models/fish_drama3/generator.h
+@@ -15,6 +15,7 @@ struct Drama3Sampling {
+     int top_k = 4097;
+     int64_t max_frames = 1024;
+     uint32_t seed = 0;
++    int64_t max_pause_frames = 10;  // silence codes in a row before the next frame cannot be one; 0 = no limit
+ };
+ 
+ struct Drama3Generation {
+diff --git a/include/engine/framework/text/chunking.h b/include/engine/framework/text/chunking.h
+index f55d173..96443d5 100644
+--- a/include/engine/framework/text/chunking.h
++++ b/include/engine/framework/text/chunking.h
+@@ -14,6 +14,7 @@ enum class TextChunkMode {
+     TagAware,
+     Japanese,
+     Endline,
++    Sentence,  // TagAware, but a chunk ends at the first sentence end once it is long enough
+ };
+ 
+ std::string_view text_chunk_mode_name(TextChunkMode mode);
+diff --git a/src/community_models/fish_drama3/generator.cpp b/src/community_models/fish_drama3/generator.cpp
+index cba4b15..8840080 100644
+--- a/src/community_models/fish_drama3/generator.cpp
++++ b/src/community_models/fish_drama3/generator.cpp
+@@ -16,6 +16,7 @@
+ #include <deque>
+ #include <cstdlib>
+ #include <iostream>
++#include <limits>
+ #include <map>
+ #include <numeric>
+ #include <mutex>
+@@ -31,6 +32,29 @@ namespace {
+ constexpr size_t kDiskPrefillEntries = 4;
+ constexpr uint64_t kDiskPrefillBytes = 1024ULL * 1024 * 1024;
+ 
++// First-codebook codes whose frames are quiet (RMS under 0.003) in 90% or more of at least 10 uses in IQ3_XXS takes.
++// 22 are among the 143 in silence_codes.json of pentacoxian-dev/drama3-small-GGUF@4a3078e; the other 121 of those are
++// audible too often here to ban. Drama 3 can fall silent and keep drawing such codes until max_tokens.
++constexpr std::array<int32_t, 126> kSilenceCodes{
++    23, 40, 99, 106, 116, 133, 156, 239, 245, 246, 258, 293, 294, 348, 365, 376, 393, 444, 467, 507, 513, 538, 583,
++    598, 656, 659, 730, 744, 766, 792, 795, 887, 903, 933, 992, 1125, 1174, 1190, 1194, 1231, 1237, 1255, 1279,
++    1284, 1359, 1379, 1548, 1564, 1623, 1625, 1636, 1640, 1646, 1688, 1774, 1918, 1925, 1939, 1940, 2039, 2041,
++    2048, 2135, 2158, 2161, 2162, 2259, 2263, 2289, 2302, 2331, 2370, 2377, 2433, 2435, 2480, 2499, 2506, 2550,
++    2570, 2601, 2609, 2617, 2629, 2691, 2715, 2795, 2816, 2891, 2917, 2921, 2998, 3005, 3015, 3069, 3077, 3078,
++    3079, 3089, 3121, 3137, 3153, 3161, 3167, 3174, 3267, 3308, 3367, 3402, 3520, 3558, 3620, 3633, 3646, 3743,
++    3749, 3775, 3802, 3811, 3850, 3983, 3993, 4017, 4031, 4078, 4079};
++
++// logits holds end of speech, then the semantic codes. After `limit` silence codes in a row the next frame cannot be
++// another one; 0 means no limit.
++void limit_pause(std::vector<float> & logits, int64_t silent_frames, int64_t limit) {
++    if (limit <= 0 || silent_frames < limit) return;
++    for (const auto code : kSilenceCodes) logits.at(code + 1) = -std::numeric_limits<float>::infinity();
++}
++
++int64_t silent_run(int64_t silent_frames, int32_t code) {
++    return std::binary_search(kSilenceCodes.begin(), kSilenceCodes.end(), code) ? silent_frames + 1 : 0;
++}
++
+ struct PerfPreset {
+     std::string_view name;
+     bool fused_moe;
+@@ -406,7 +430,8 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
+     const std::vector<Drama3Take> & generated_history, bool allow_empty) {
+     if (!std::isfinite(sampling.temperature) || sampling.temperature < 0 ||
+         !std::isfinite(sampling.top_p) || sampling.top_p <= 0 || sampling.top_p > 1 ||
+-        sampling.top_k <= 0 || sampling.max_frames <= 0) throw runtime::InvalidRequestError("invalid Drama 3 sampling parameters");
++        sampling.top_k <= 0 || sampling.max_frames <= 0 ||
++        sampling.max_pause_frames < 0) throw runtime::InvalidRequestError("invalid Drama 3 sampling parameters");
+     using ProfileClock = std::chrono::steady_clock;
+     std::array<double, 9> component_ms{};
+     auto component_started = ProfileClock::now();
+@@ -496,6 +521,7 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
+     std::deque<int32_t> recent;
+     std::vector<Drama3Frame> output_frames;
+     Drama3Generation result;
++    int64_t silent_frames = 0;
+     std::mutex codec_mutex;
+     std::condition_variable codec_ready;
+     std::deque<Drama3Frame> codec_queue;
+@@ -579,6 +605,7 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
+         // Both drama3 (lm_head_token_ids) and drama3-small (lm_head_rows) return
+         // compact [EOS, semantic 0..N-1] logits from the backbone.
+         auto candidates = std::move(logits);
++        limit_pause(candidates, silent_frames, sampling.max_pause_frames);
+         const int32_t first = sample(candidates, sampling.temperature, sampling.top_k, sampling.top_p, random, sampler_scratch);
+         const int32_t second = sample(candidates, 1.0F, 30, 0.95F, random, sampler_scratch);
+         const int32_t first_token = first == 0 ? assets_->eos : assets_->tower.semantic_begin + first - 1;
+@@ -618,6 +645,7 @@ Drama3Generation Drama3Generator::generate(const std::string & text, const std::
+         }
+         component_ms[6] += debug::elapsed_ms(tower_started) - (component_ms[5] - sampling_before_tower);
+         output_frames.push_back(next);
++        silent_frames = silent_run(silent_frames, next[1]);
+         if (step == 0) mark_phase("tower_first_frame_ms");
+         recent.push_back(next[0]);
+         if (recent.size() > 16) recent.pop_front();
+diff --git a/src/community_models/fish_drama3/session.cpp b/src/community_models/fish_drama3/session.cpp
+index 5a5c17f..a1f665e 100644
+--- a/src/community_models/fish_drama3/session.cpp
++++ b/src/community_models/fish_drama3/session.cpp
+@@ -144,6 +144,8 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
+         sampling.top_k = runtime::parse_int_option(effective.options, {"top_k"}).value_or(4097);
+         sampling.max_frames = runtime::parse_positive_i64_option(effective.options, {"max_tokens", "max_new_tokens"}, 1024);
+         seed = runtime::parse_u32_option(effective.options, {"seed"});
++        sampling.max_pause_frames = runtime::parse_i64_option(effective.options, {"max_pause_frames"})
++                                        .value_or(sampling.max_pause_frames);
+     } catch (const std::runtime_error & error) {
+         throw runtime::InvalidRequestError(error.what());
+     } catch (const std::logic_error & error) {
+@@ -210,7 +212,11 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
+     const auto skip_empty = runtime::find_option(effective.options, {"skip_empty_chunks"});
+     const bool skip_empty_chunks = skip_empty && runtime::parse_bool_option(*skip_empty, "skip_empty_chunks");
+     const int64_t chunk_size = runtime::parse_positive_i64_option(effective.options, {"text_chunk_size"}, 128);
+-    const auto mode = engine::text::parse_text_chunk_mode_override(effective.options).value_or(engine::text::TextChunkMode::TagAware);
++    // Drama 3 goes silent or stops at a sentence end inside one generation, so each sentence gets its own. A cloned
++    // voice keeps sentences packed: every generation reads the reference again, so fewer of them cost less.
++    const auto mode = engine::text::parse_text_chunk_mode_override(effective.options)
++                          .value_or(references.empty() ? engine::text::TextChunkMode::Sentence
++                                                       : engine::text::TextChunkMode::TagAware);
+     const auto chunks = runtime::chunk_text_request(effective, chunk_size, mode);
+     runtime::TaskResult result;
+     runtime::AudioBuffer merged;
+diff --git a/src/framework/text/chunking.cpp b/src/framework/text/chunking.cpp
+index 5b85fb4..62ada50 100644
+--- a/src/framework/text/chunking.cpp
++++ b/src/framework/text/chunking.cpp
+@@ -354,11 +354,70 @@ void append_piece_chunks(
+     }
+ }
+ 
++// Sentence mode puts a shorter sentence with a neighbour, so "Yes." is rarely a take of its own.
++constexpr int64_t kMinSentenceChunk = 32;
++
++// Lead byte of a two-byte UTF-8 letter: accented Latin, Greek, Cyrillic.
++bool is_two_byte_letter_lead(char byte) {
++    const auto value = static_cast<unsigned char>(byte);
++    return value >= 0xC3 && value <= 0xD3;
++}
++
++// True when the stop ending at text[end - 1] does not end the sentence: a lowercase word follows, or the stop is the
++// dot of a title ("Mr.", "им."), a dotted form ("e.g."), an initial, "No. 5", or a one or two digit number, which is
++// an ordinal in German and others ("am 3. Oktober").
++bool stop_inside_sentence(const std::string & text, size_t end) {
++    const size_t next = text.find_first_not_of(" \t\r\n", end);
++    const auto follows = static_cast<unsigned char>(next == std::string::npos ? '\0' : text[next]);
++    if (std::islower(follows) != 0) {
++        return true;
++    }
++    if (text[end - 1] != '.') {
++        return false;
++    }
++    // The whole word before the dot, so "John's.", "1990s." and "No\u00ebl." are not read as their last letter.
++    size_t start = end - 1;
++    while (start > 0) {
++        const auto byte = static_cast<unsigned char>(text[start - 1]);
++        if (std::isalnum(byte) != 0 || byte == '.' || byte == '\'') {
++            --start;
++        } else if (start >= 2 && is_utf8_continuation(byte) && is_two_byte_letter_lead(text[start - 2])) {
++            start -= 2;
++        } else if (start >= 3 && text.compare(start - 3, 3, "\xE2\x80\x99") == 0) {
++            start -= 3;
++        } else {
++            break;
++        }
++    }
++    std::string word = text.substr(start, end - 1 - start);
++    word.erase(0, word.find_first_not_of('\''));
++    if (word.empty() || word.back() == '.') {
++        return false;
++    }
++    const auto is_digit = [](unsigned char c) { return std::isdigit(c) != 0; };
++    if (std::any_of(word.begin(), word.end(), is_digit)) {
++        return word.size() <= 2 && std::all_of(word.begin(), word.end(), is_digit);
++    }
++    const bool initial = word.size() == 1 || (word.size() == 2 && is_two_byte_letter_lead(word[0]));
++    if (initial || word.find('.') != std::string::npos) {
++        return true;
++    }
++    std::transform(word.begin(), word.end(), word.begin(), [](unsigned char c) { return std::tolower(c); });
++    if (std::isdigit(follows) != 0 && (word == "no" || word == "nr")) {
++        return true;
++    }
++    static constexpr std::string_view kTitles[] = {"approx", "capt", "col", "dr", "etc", "fr", "gen", "gov", "hon", "jr",
++        "lt", "mr", "mrs", "ms", "mt", "mx", "prof", "rep", "rev", "sen", "sgt", "sr", "sra", "st", "vs",
++        "\u0438\u043c", "\u043f\u043b", "\u043f\u0440", "\u0441\u0432", "\u0441\u043c", "\u0443\u043b"};
++    return std::find(std::begin(kTitles), std::end(kTitles), word) != std::end(kTitles);
++}
++
+ std::vector<std::string> split_tag_aware_body(
+     const std::string & text,
+-    int64_t codepoint_budget) {
++    int64_t codepoint_budget,
++    bool sentence_mode) {
+     const auto spans = split_utf8_spans(text, "tag-aware text chunk");
+-    if (static_cast<int64_t>(spans.size()) <= codepoint_budget) {
++    if (!sentence_mode && static_cast<int64_t>(spans.size()) <= codepoint_budget) {
+         return {text};
+     }
+     const auto units = split_tag_aware_units(spans);
+@@ -366,16 +425,47 @@ std::vector<std::string> split_tag_aware_body(
+         return {};
+     }
+ 
++    // A stop with a space or a tag after it, so not the one in "3.14"; CJK stops need neither.
++    const auto spaced_stop = [&](size_t i) {
++        return units[i].sentence_break &&
++            (i + 1 == units.size() || units[i + 1].tag || units[i + 1].byte_start > units[i].byte_end ||
++             static_cast<unsigned char>(text[units[i].byte_end - 1]) >= 0x80);
++    };
++
+     std::vector<std::pair<size_t, size_t>> sentences;
+     size_t sentence_start = 0;
++    // A sentence over the budget may hold real sentence ends that were passed over ("at 10. The next"), so it is cut
++    // at all its stops rather than in the middle of a sentence.
++    const auto end_sentence = [&](size_t end) {
++        if (sentence_mode && unit_range_codepoints(units, sentence_start, end) > codepoint_budget) {
++            for (size_t i = sentence_start; i + 1 < end; ++i) {
++                if (spaced_stop(i)) {
++                    sentences.emplace_back(sentence_start, i + 1);
++                    sentence_start = i + 1;
++                }
++            }
++        }
++        sentences.emplace_back(sentence_start, end);
++        sentence_start = end;
++    };
+     for (size_t i = 0; i < units.size(); ++i) {
+-        if (units[i].sentence_break) {
+-            sentences.emplace_back(sentence_start, i + 1);
+-            sentence_start = i + 1;
++        // Sentence mode cuts here even within the budget, so it passes over stops that do not look like an end.
++        if (sentence_mode ? spaced_stop(i) && !stop_inside_sentence(text, units[i].byte_end) : units[i].sentence_break) {
++            end_sentence(i + 1);
+         }
+     }
+     if (sentence_start < units.size()) {
+-        sentences.emplace_back(sentence_start, units.size());
++        end_sentence(units.size());
++    }
++
++    // A last take of only a tag can end before any audio, which fails the request, so the tag joins the take before,
++    // over the budget if need be. In sentence mode a short last sentence does too.
++    const auto weak_tail = [&](size_t start) {
++        return std::all_of(units.begin() + start, units.end(), [](const TextUnit & unit) { return unit.tag; }) ||
++            (sentence_mode && unit_range_codepoints(units, start, units.size()) < kMinSentenceChunk);
++    };
++    while (sentences.size() > 1 && weak_tail(sentences.back().first)) {
++        sentences.pop_back();
+     }
+ 
+     std::vector<std::string> chunks;
+@@ -396,6 +486,10 @@ std::vector<std::string> split_tag_aware_body(
+                 break;
+             }
+             ++chunk_sentence_end;
++            if (sentence_mode &&
++                unit_range_codepoints(units, chunk_start_unit, candidate_end_unit) >= kMinSentenceChunk) {
++                break;
++            }
+         }
+         if (chunk_sentence_end == sentence_index) {
+             chunk_sentence_end = sentence_index + 1;
+@@ -410,6 +504,9 @@ std::vector<std::string> split_tag_aware_body(
+         }
+         sentence_index = chunk_sentence_end;
+     }
++    if (const size_t packed = sentences.back().second; packed < units.size()) {
++        chunks.back() += text.substr(units[packed - 1].byte_end, units.back().byte_end - units[packed - 1].byte_end);
++    }
+     return chunks;
+ }
+ 
+@@ -498,7 +595,8 @@ std::vector<std::string> split_text_chunks_default(
+ 
+ std::vector<std::string> split_text_chunks_tag_aware(
+     std::string_view text,
+-    int64_t codepoint_budget) {
++    int64_t codepoint_budget,
++    bool sentence_mode = false) {
+     if (codepoint_budget <= 0) {
+         throw std::runtime_error("text chunk budget must be positive");
+     }
+@@ -508,13 +606,13 @@ std::vector<std::string> split_text_chunks_tag_aware(
+     }
+     const auto parenthetical = split_leading_parenthetical_control(trimmed);
+     if (!parenthetical.has_value()) {
+-        return split_tag_aware_body(trimmed, codepoint_budget);
++        return split_tag_aware_body(trimmed, codepoint_budget, sentence_mode);
+     }
+ 
+     const auto prefix_codepoints = static_cast<int64_t>(
+         utf8_codepoint_count(parenthetical->first, "tag-aware leading text chunk tag"));
+     const int64_t body_budget = std::max<int64_t>(1, codepoint_budget - prefix_codepoints - 1);
+-    auto chunks = split_tag_aware_body(parenthetical->second, body_budget);
++    auto chunks = split_tag_aware_body(parenthetical->second, body_budget, sentence_mode);
+     for (auto & chunk : chunks) {
+         chunk = parenthetical->first + " " + chunk;
+     }
+@@ -650,6 +748,8 @@ std::string_view text_chunk_mode_name(TextChunkMode mode) {
+         return "japanese";
+     case TextChunkMode::Endline:
+         return "endline";
++    case TextChunkMode::Sentence:
++        return "sentence";
+     }
+     return "unknown";
+ }
+@@ -670,6 +770,9 @@ std::vector<std::string> split_text_chunks(
+     if (mode == TextChunkMode::Japanese) {
+         return split_text_chunks_japanese(text, codepoint_budget);
+     }
++    if (mode == TextChunkMode::Sentence) {
++        return split_text_chunks_tag_aware(text, codepoint_budget, true);
++    }
+     if (mode == TextChunkMode::Endline) {
+         return split_text_chunks_endline(text, codepoint_budget);
+     }
+@@ -712,9 +815,12 @@ std::optional<TextChunkMode> parse_text_chunk_mode_override(
+     if (value == "endline") {
+         return TextChunkMode::Endline;
+     }
++    if (value == "sentence") {
++        return TextChunkMode::Sentence;
++    }
+     throw std::runtime_error(
+         std::string(match->key) +
+-        " must be one of default (or alias: word_budget), tag_aware, japanese, endline");
++        " must be one of default (or alias: word_budget), tag_aware, japanese, endline, sentence");
+ }
+ 
+ }  // namespace engine::text
+diff --git a/tests/fish_drama3/sampler_test.cpp b/tests/fish_drama3/sampler_test.cpp
+index 223afaf..1dd15d0 100644
+--- a/tests/fish_drama3/sampler_test.cpp
++++ b/tests/fish_drama3/sampler_test.cpp
+@@ -101,6 +101,30 @@ void test_device_top_p_boundary(engine::core::BackendType backend_type) {
+     }
+     engine::core::release_backend_graph_resources(execution.backend(), graph, true);
+ }
++
++// Greedy draws that favour a silence code: max_pause_frames ends each run of them, and 0 leaves it alone.
++void test_pause_limit() {
++    using namespace engine::models::fish_drama3;
++    if (!std::is_sorted(kSilenceCodes.begin(), kSilenceCodes.end()))
++        throw std::runtime_error("silence codes must stay sorted for the search");
++    std::vector<float> logits(4097, 0.0F);  // end of speech, then semantic codes 0 to 4095
++    logits[kSilenceCodes.front() + 1] = 2.0F;
++    logits[2] = 1.0F;  // code 1 is audible
++    for (const auto & [limit, expected] : {std::pair<int64_t, int64_t>{10, 10}, {3, 3}, {0, 25}}) {
++        std::mt19937 random(1);
++        SamplerScratch scratch;
++        int64_t run = 0, longest = 0;
++        for (int step = 0; step < 25; ++step) {
++            auto candidates = logits;
++            limit_pause(candidates, run, limit);
++            run = silent_run(run, sample(candidates, 0.0F, 1, 1.0F, random, scratch) - 1);
++            longest = std::max(longest, run);
++        }
++        if (longest != expected)
++            throw std::runtime_error("pause limit " + std::to_string(limit) + " gave a run of " + std::to_string(longest));
++    }
++    std::cout << "pause_limit=true\n";
++}
+ }
+ 
+ int main(int argc, char ** argv) {
+@@ -115,6 +139,7 @@ int main(int argc, char ** argv) {
+         test_device_top_p_boundary(backend == "cuda" ? engine::core::BackendType::Cuda
+             : backend == "vulkan" ? engine::core::BackendType::Vulkan : engine::core::BackendType::Cpu);
+         std::cout << "device_top_p_boundary_matches=true backend=" << backend << '\n';
++        test_pause_limit();
+         std::mt19937 source(1729);
+         std::normal_distribution<float> normal(0, 3);
+         size_t draws = 0;
+diff --git a/tests/unittests/test_text_chunking.cpp b/tests/unittests/test_text_chunking.cpp
+index 3f19e22..4d608df 100644
+--- a/tests/unittests/test_text_chunking.cpp
++++ b/tests/unittests/test_text_chunking.cpp
+@@ -158,6 +158,75 @@ int main() {
+            {"\u300e\u4e00\u4e8c\u4e09\u3002\u300f", "\u56db\u4e94\u3002"});
+     expect("\uff08\u4e00\u4e8c\u4e09\u3002\uff09\u56db\u4e94\u3002", 6,
+            {"\uff08\u4e00\u4e8c\u4e09\u3002\uff09", "\u56db\u4e94\u3002"});
++    // Sentence mode ends a chunk at a sentence end inside the budget, joins short sentences ("Yes.")
++    // to a neighbour, and does not cut inside a sentence.
++    using engine::text::TextChunkMode;
++    using Chunks = std::vector<std::string>;
++    const auto sentences = [](const std::string & text) {
++        return engine::text::split_text_chunks(text, 128, engine::text::TextChunkMode::Sentence);
++    };
++    require(sentences("Dr. Smith measured the whole table at 3.14 metres and left. Yes. It was fine, and we went home early.") ==
++                Chunks{"Dr. Smith measured the whole table at 3.14 metres and left.", "Yes. It was fine, and we went home early."},
++            "sentence mode: English");
++    // Each of these ends a sentence, although the word before the stop ends in one letter or in digits.
++    for (const std::string first : {"I borrowed the old bicycle with the red frame that was John's.",
++                                    "He keeps saying that it matters to him when it really doesn't.",
++                                    "Most of these houses were put up during the late 1990s.",
++                                    "The whole length of the old table came to exactly 3.5.",
++                                    "I waited at the garden gate for a very long time...",
++                                    "The choir learned every verse of the old song called No\u00ebl."}) {
++        const std::string second = "The newer ones are further down the road.";
++        require(sentences(first + " " + second) == Chunks{first, second}, "sentence mode: split after " + first);
++    }
++    // None of these stops ends a sentence.
++    for (const std::string text : {"We will meet at the office next week with Mr. Jones and Mrs. Smith.",
++                                   "The new clinic on the corner is run by Dr. Green and her two sons.",
++                                   "Bring some fruit for the trip, e.g. apples or pears, and water.",
++                                   "The book on the second shelf was written by J. K. Rowling.",
++                                   "Wir treffen uns wie in jedem Jahr am 3. Oktober vor dem alten Rathaus der Stadt.",
++                                   "\u0412\u0447\u0435\u0440\u0430 \u0432\u0435\u0447\u0435\u0440\u043e\u043c \u043c\u044b \u0434\u043e\u043b\u0433\u043e \u0433\u0443\u043b\u044f\u043b\u0438 \u043f\u043e \u043f\u0430\u0440\u043a\u0443 \u0438\u043c. \u041b\u0435\u043d\u0438\u043d\u0430 \u0438 \u043a\u043e\u0440\u043c\u0438\u043b\u0438 \u0442\u0430\u043c \u0443\u0442\u043e\u043a \u0443 \u043f\u0440\u0443\u0434\u0430.",
++                                   "Please leave the signed forms at the desk in room No. 5 on the second floor of the library.",
++                                   "The little shop on the corner is open daily, incl. holidays and weekends in summer.",
++                                   "\"Where are you going at this hour of the night?\" she asked from the top of the stairs."}) {
++        require(sentences(text) == Chunks{text}, "sentence mode: one sentence: " + text);
++    }
++    require(sentences("We walked all the way down to the old harbour. It was closed for the whole winter.") ==
++                Chunks{"We walked all the way down to the old harbour.", "It was closed for the whole winter."},
++            "sentence mode: an ordinary stop still ends the sentence");
++    require(sentences("I climbed all the way up that mountain.[laughs] Then I came back down the other side.") ==
++                Chunks{"I climbed all the way up that mountain.", "[laughs] Then I came back down the other side."},
++            "sentence mode: a tag glued to a stop");
++    // A short sentence or a tag at the end joins the take before it: a take of just a tag can end before any audio.
++    for (const std::string text : {"I climbed all the way up that mountain. [laughs]",
++                                   "We walked all the way down to the old harbour. It was closed."}) {
++        require(sentences(text) == Chunks{text}, "sentence mode: tail of " + text);
++    }
++    for (const auto mode : {TextChunkMode::Sentence, TextChunkMode::TagAware}) {
++        require(engine::text::split_text_chunks("One two three four. [laughs]", 20, mode) ==
++                    Chunks{"One two three four. [laughs]"},
++                "a tag-only tail over the budget");
++        require(engine::text::split_text_chunks("alpha beta gamma delta epsilon. [laughs]", 12, mode) ==
++                    Chunks{"alpha beta", "gamma delta", "epsilon. [laughs]"},
++                "a tag-only tail after a sentence over the budget");
++    }
++    // A stop that looks like part of a sentence may still end one. Over the budget, such a run is cut at its stops,
++    // not in the middle of a sentence.
++    require(sentences("The first train to the coast leaves at 10. The second one follows at 11. "
++                      "The third one is not due until 12. The last one of the day leaves at 23.") ==
++                Chunks{"The first train to the coast leaves at 10.",
++                       "The second one follows at 11. The third one is not due until 12.",
++                       "The last one of the day leaves at 23."},
++            "sentence mode: sentences that end in a small number");
++    require(sentences("the weather is nice today, so we will walk along the river. please bring the chairs and a small "
++                      "table into the garden. my brother keeps his old bicycle in the shed.") ==
++                Chunks{"the weather is nice today, so we will walk along the river.",
++                       "please bring the chairs and a small table into the garden.",
++                       "my brother keeps his old bicycle in the shed."},
++            "sentence mode: lowercase text");
++    const std::string first = "\u4eca\u5929\u5929\u6c14\u5f88\u597d\uff0c\u6211\u4eec\u4e00\u8d77\u53bb\u6cb3\u8fb9\u8d70\u4e00\u8d70\u5427\uff0c\u987a\u4fbf\u5e26\u4e0a\u51e0\u628a\u6905\u5b50\u548c\u4e00\u5f20\u5c0f\u684c\u5b50\u3002";
++    const std::string second = "\u8bf7\u4f60\u628a\u5b83\u4eec\u642c\u5230\u82b1\u56ed\u91cc\u53bb\u3002\u8bf7\u4f60\u628a\u5b83\u4eec\u642c\u5230\u82b1\u56ed\u91cc\u53bb\u3002\u8bf7\u4f60\u628a\u5b83\u4eec\u642c\u5230\u82b1\u56ed\u91cc\u53bb\u3002";
++    require(sentences(first + second) == Chunks{first, second}, "sentence mode: CJK without spaces");
++
+     // `"`, `'` and `\u2019` that open the next word stay with it.
+     expect("Wait.'Tis true.", 6, {"Wait.", "'Tis", "true."});
+     expect("Wait.\u2019Tis true.", 6, {"Wait.", "\u2019Tis", "true."});

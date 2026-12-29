@@ -32,7 +32,7 @@ struct CliOptions {
   int threads = 0;
   int count = 1;  // run -n: how many images
   bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, play = false, no_ui = false,
-       list_mics = false;
+       list_mics = false, yes = false;  // yes: download without asking
   std::vector<Assignment> params, inputs;
   std::vector<std::string> more;  // recordings after the first one
   std::string listed_path;  // the file that a list named, when the upload is a copy of it
@@ -49,6 +49,8 @@ struct Device {
   std::string visible{};
   // Why the CPU was chosen on a computer whose GPU cannot run the model, or "".
   std::string cpu_reason{};
+  // --offload streams weights from system memory, and removal is not about this card: both take the published default.
+  bool keep_default = false;
 };
 
 // A GPU or the processor of this computer, which a request or the page can choose.
@@ -69,6 +71,8 @@ Device select_device(const std::string& requested, const Model* model = nullptr,
 std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().
 Device chosen_device(const std::string& requested);
+// The GPU's compute capability ("8.9") or gfx target ("gfx1100"); "" for the processor or a GPU that does not answer.
+std::string gpu_kind(const Device& device);
 // Whether `pull` and `run` accept the precision on the device.
 bool runs_on(const Precision& precision, const Device& device);
 // Whether they accept it on any device of this computer, or of the iPhone named as --device iphone[:UDID].
@@ -80,19 +84,34 @@ double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
 // --text-encoder and the text_encoder request field: the precision with that text encoder, or an error naming them.
 const Precision& select_text_encoder(const Model& model, const Precision& precision, const std::string& name);
+// Without a precision, the model's default, or a smaller verified one when the default does not fit the GPU: `why`
+// then says which figures decided it.
 const Precision& select_precision(const Model& model, std::string_view precision, const Device& device,
-                                  std::string_view display_id = {});
+                                  std::string_view display_id = {}, std::string* why = nullptr);
+// Reads the card's free memory now, for select_precision() to use for the rest of this process.
+void note_free_memory(const Device& device);
+// What to do about an NVIDIA ("cuda") or AMD ("rocm") GPU that is in this computer and has no working driver. "" when the
+// driver works, when there is no such GPU, and off Linux.
+std::string driver_fix(const std::string& backend);
+// A line about this computer's GPU: the CPU package does not use it (and what to run), or nvidia-smi fails or does not
+// answer with the driver loaded. "" when there is nothing to say.
+std::string gpu_note();
+bool in_a_container();  // Docker or Podman, on Linux
 // --device iphone: a CPU-only precision of a model that has Metal precisions has no runner in the iPhone app.
 void check_phone_precision(const Model& model, const Precision& precision, const Device& device,
                            std::string_view display_id);
 void check_architecture(const Model& model, const Precision& precision, const Device& device,
-                        std::string_view display_id);
+                        std::string_view display_id,
+                        bool running = true);  // false: only downloading, which needs no driver
 // A runner on the iPhone that ran out of memory (std::bad_alloc, a failed allocation or mapping, or iOS stopping the
 // app at its memory limit) becomes one clear error: what the model needs, what the app may use, and smaller precisions.
 std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Model& model, const Precision& precision,
                                               const std::filesystem::path& files_dir, std::string_view display_id);
 // Puts --offload into a runner's model entry, and the placement that Wan needs on a small Radeon card.
 void set_offload(json& entry, const json& offload, const Device& device);
+// Whether a load would stream beside what the card already holds instead of failing: FLUX.2 on NVIDIA with less free
+// memory than it needs.
+bool streams_on_a_full_card(const Model&, const Precision&, const Device&);
 // Whether --offload auto would add offload to this configuration: its runner reads the option on this device and does
 // not offload already.
 bool offload_auto_applies(json config, const Device& device);

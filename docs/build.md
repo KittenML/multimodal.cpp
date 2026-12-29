@@ -232,7 +232,7 @@ Models that prepare weights locally print setup instructions from `multimodal pu
 
 | Model | Extra step | Command |
 |---|---|---|
-| [Mithi](models/mithi.md) | Prepare the desktop text frontend and model pack | `python3 tools/get_model.py mithi --backend cpu` (`cuda` on NVIDIA, `rocm` on AMD) |
+| [Mithi](models/mithi.md) | Prepare the model pack, with the data of its native text front end | `python3 tools/get_model.py mithi --backend cpu` (`cuda` on NVIDIA, `rocm` on AMD) |
 | [MiniMax-H3-Image](models/minimax-h3.md) | Convert the publisher weights | `python3 tools/get_model.py minimax-h3 --backend cpu` |
 
 ### Qwen3-TTS 1.7B

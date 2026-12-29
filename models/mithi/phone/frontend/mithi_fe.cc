@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 
@@ -209,11 +209,7 @@ int MithiFrontEnd::kokoro_id(char32_t c) const {
   return it == k_vocab_.end() ? -1 : it->second;
 }
 
-static double fe_now() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return t.tv_sec + t.tv_nsec * 1e-9;
-}
+static double fe_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 bool MithiFrontEnd::init(const FrontEndConfig& cfg, std::string* err) {
   cfg_ = cfg;

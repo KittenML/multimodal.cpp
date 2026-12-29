@@ -15,6 +15,7 @@ git -C "$source_dir" checkout -q --detach FETCH_HEAD
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$ggml_revision"
 git -C "$source_dir" apply --check "$tools/flux_cuda_sdk.patch"
 git -C "$source_dir" apply "$tools/flux_cuda_sdk.patch"
+git -C "$source_dir" apply "$tools/ggml_alloc_topology.patch"
 # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
 git -C "$source_dir" apply "$tools"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
 

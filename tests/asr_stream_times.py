@@ -131,6 +131,11 @@ def check_live(port):
     assert behind[-1]["text"] == " ".join(parts(160000, 240000, 240000, 89600)), behind
     shown = live(port, silence, 1600, model="stub-long", prompt="early")
     assert shown[-1]["text"] == " ".join(parts(400000, 323200)), shown
+    # Moonshine cuts a live stream itself: it gets all of it once, and what it has finished is committed text.
+    own = live(port, silence, 1600, model="moonshine-stub")
+    assert own[-1]["text"] == parts(720000)[0], own
+    assert [(e["text"], e["audio_end_ms"]) for e in own if e["type"] == "transcript.text.snapshot"] == [
+        (parts(720000)[0], 45000)], own
 
 
 def voice(seconds, wander=0):
@@ -395,10 +400,16 @@ def main(server):
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}, "second": {"device_kind": "cpu"}},
+        lanes = Path(folder) / "lanes.json"
+        lanes.write_text(json.dumps({"schema": "multimodal.lanes.v1", "entries": [
+            {"model": "moonshine-stub", "lane": "*", "backend": "cpu-stub", "tier": "X", "status": "active"}]}))
+        engines = {"default": {"device_kind": "cpu"}, "second": {"device_kind": "cpu"},
+                   "own": {"device_kind": "cpu", "lanes_json": str(lanes)}}
+        config.write_text(json.dumps({"engines": engines,
                                       "models": [{"name": "stub-asr", "backend": "multimodal", "max_inflight": 1},
                                                  {"name": "stub-long", "plugin": "stub-asr", "backend": "multimodal",
-                                                  "engine": "second", "options": {"max_audio_s": 40}}]}))
+                                                  "engine": "second", "options": {"max_audio_s": 40}},
+                                                 {"name": "moonshine-stub", "backend": "multimodal", "engine": "own"}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
         try:
             for _ in range(100):

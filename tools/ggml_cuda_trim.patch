@@ -1,0 +1,65 @@
+CUDA: two opt-in registry functions for qwen-tts. ggml_backend_cuda_trim frees an idle backend's captured graphs and
+scratch pool; ggml_backend_cuda_record_graphs(false) stops this thread recording new captures. Nothing changes for a
+program that asks for neither. qwen_tts_ggml_cuda_trim.patch rebased on ggml 4b326040 and the CUDA patches before it.
+
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index a1c9a99..641d70f 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -3092,6 +3092,19 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
+     delete backend;
+ }
+ 
++// Gives back the captured CUDA graphs and the scratch pool of an idle backend; both come back with the next graph.
++static void ggml_backend_cuda_trim(ggml_backend_t backend) {
++    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
++
++    ggml_backend_synchronize(backend);
++#ifdef USE_CUDA_GRAPH
++    cuda_ctx->cuda_graphs.clear();  // before the pool: they use its buffers
++#endif
++    for (auto & pool : cuda_ctx->pools[cuda_ctx->device]) {
++        pool.reset();
++    }
++}
++
+ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+@@ -3643,6 +3656,14 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
+ }
+ #endif // USE_CUDA_GRAPH
+ 
++// Whether graphs are recorded and replayed as CUDA graphs. The driver keeps the memory of a recording after it is
++// destroyed, so a program whose batch changes all the time turns this off meanwhile. One setting per computing thread.
++static thread_local bool ggml_cuda_record_graphs = true;
++
++static void ggml_backend_cuda_record_graphs(bool record) {
++    ggml_cuda_record_graphs = record;
++}
++
+ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+ 
+@@ -3658,7 +3679,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+ 
+     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
+-    if (graph->is_enabled()) {
++    if (ggml_cuda_record_graphs && graph->is_enabled()) {
+         // graph->uid is set only for a compatible graph (see ggml_cuda_graph_update_required), so a reused graph needs no new check
+         const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
+         const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);
+@@ -5086,6 +5107,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+         return (void *)ggml_cuda_flash_attn_ext_f32;
+     }
+ #endif
++    if (strcmp(name, "ggml_backend_cuda_trim") == 0) {
++        return (void *)ggml_backend_cuda_trim;
++    }
++    if (strcmp(name, "ggml_backend_cuda_record_graphs") == 0) {
++        return (void *)ggml_backend_cuda_record_graphs;
++    }
+     return nullptr;
+ }
+ 

@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -180,9 +181,29 @@ int main() {
   const int uploaded = sink.done;
   expect(model->asr_submit({5, 0}, whole).ok(), "submit");
   expect(sink.wait(sink.done, uploaded + 1), "the upload did not end");
+  const auto longest = [] {
+    const std::lock_guard lock(encoded_mutex);
+    return *std::max_element(encoded.begin(), encoded.end());
+  };
+  expect(longest() <= 30 * 16000, "a part longer than 30 seconds");
+
+  // The server gives a live stream over whole, however long: each sample goes to the model once, 30 s at most at a time.
   {
     const std::lock_guard lock(encoded_mutex);
-    expect(*std::max_element(encoded.begin(), encoded.end()) <= 30 * 16000, "a part longer than 30 seconds");
+    encoded.clear();
+  }
+  const int live = sink.done;
+  expect(model->asr_stream_open({6, 0}, params()).ok(), "open");
+  expect(model->asr_stream_feed(6, speech.data(), speech.size() * sizeof(float)).ok(), "feed");
+  expect(model->asr_stream_finalize(6).ok(), "finalize");
+  expect(sink.wait(sink.done, live + 1), "the long stream did not end");
+  expect(longest() <= 30 * 16000, "a live part longer than 30 seconds");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    expect(std::accumulate(encoded.begin(), encoded.end(), int64_t{0}) == 100 * 16000, "live audio lost or repeated");
+  }
+  {
+    const std::lock_guard lock(encoded_mutex);
     encoders.clear();
   }
 

@@ -121,6 +121,10 @@ int main(int argc, char** argv) {
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");
+    // No default: only an unset flash_attention may pick flash attention per request, so false must reach the runner.
+    require(mm::load_options(whisper, {{"flash_attention", false}}).dump() == R"({"flash_attention":false})" &&
+                whisper.params.at("flash_attention").def.is_null(),
+            "Whisper lost an explicit flash_attention=false, or gave it a default");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},
                                  {{"audio", {{"filename", "audio.WAV"}}}}, "transcribe").empty(),
             "Whisper rejected the documented word timestamps request");
@@ -310,6 +314,19 @@ int main(int argc, char** argv) {
         auto entry = config("linux-x86_64", 20, "cpu");
         mm::set_threads(entry, 3);
         require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
+      }
+    }
+    // Nemotron F16 and BF16 take 32 requests at once only on the cards where a batch gave each the words it gets alone.
+    const auto& nemotron = find(catalog, "nemotron-3.5-asr-streaming");
+    for (const char* tag : {"f16", "bf16"}) {
+      for (const auto& [backend, card, batched] : {std::tuple{"cuda", "8.9", true}, {"cuda", "8.6", false},
+                                                   {"cuda", "7.5", false}, {"cuda", "", false}, {"rocm", "gfx1100", true},
+                                                   {"rocm", "gfx1201", false}, {"rocm", "gfx1030", false}}) {
+        const auto entry =
+            mm::runner_config(nemotron, nemotron.precisions.at(tag), backend, path, card).at("models").at(0);
+        require(!entry.contains("$card") && entry.value("max_inflight", 1) == (batched ? 32 : 1) &&
+                    entry.value("options", json::object()).value("exact_batches", false) == batched,
+                "Nemotron 16-bit should batch on measured cards only");
       }
     }
 #if defined(__linux__)
@@ -505,6 +522,19 @@ int main(int argc, char** argv) {
             "KittenTTS 2 should stream only on kt2n");
     require(mm::render_show(kitten2).find("ggml-tts, kitten2") != std::string::npos,
             "KittenTTS 2 show should list both runners");
+
+    // Diarization takes 8 requests at once on a Mac's processor only where the chip has SME2: without it 4 live streams
+    // at once fall behind.
+    for (const auto& [platform, sme2, seats] :
+         {std::tuple{"darwin-arm64", true, 8}, std::tuple{"darwin-arm64", false, 0}, std::tuple{"ios-arm64", true, 0},
+          std::tuple{"linux-x86_64", false, 8}}) {
+      mm::override_cpu_platform(platform, sme2);
+      const auto& diar = find(catalog, "nemotron-3-diarization");
+      for (const auto& [tag, precision] : diar.precisions)
+        require(mm::runner_config(diar, precision, "cpu", ".").at("models").at(0).value("cpu_max_inflight", 0) == seats,
+                "Wrong diarization CPU seats for " + tag + " on " + platform + (sme2 ? " with SME2" : " without SME2"));
+      mm::override_cpu_platform("");
+    }
 
     // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
     // download: the iPhone app has neither.
@@ -814,7 +844,7 @@ int main(int argc, char** argv) {
     for (const auto* id : {"kitten-tts-nano-0.8", "kitten-tts-micro-0.8", "kitten-tts-mini-0.8"})
       require(find(catalog, id).precisions.contains("int8") && mm::default_precision(find(catalog, id), "cpu") == "f32",
               std::string(id) + " should offer int8 and default to f32");
-    // Each backend's Mithi runner reads its own pack and Python environment, so the printed command must build that one.
+    // Each backend's Mithi runner reads its own pack, so the printed command must build that one.
     {
       const auto& mithi = find(catalog, "mithi").precisions.at("f32");
 #ifdef _WIN32
@@ -823,24 +853,36 @@ int main(int argc, char** argv) {
       for (const std::string backend : {"cpu", "cuda", "rocm"}) {
         const auto hint = mm::conversion_hint(mithi, backend, "converted");
         require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&
-                    hint.find(backend == "cpu" ? "mithi-cpu-runtime" : "mithi-" + backend) != std::string::npos,
+                    hint.find(".setup") == std::string::npos,  // nothing but the pack: it runs without Python
                 "Mithi's setup command does not match " + backend);
       }
       require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
               "Mithi show printed a placeholder");
     }
-    // Android's Mithi reads its own pack: the printed command builds that one, with no Python environment to copy.
+    // Android's Mithi reads its own pack: the printed command builds that one.
     {
       mm::override_cpu_platform("android-arm64");
       const auto there = mm::Catalog::load(argv[1]);
       const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
       mm::override_cpu_platform("");
-      require(hint.find("get_model.py mithi --backend android;") != std::string::npos &&
-                  hint.find("mithi-cpu-runtime") == std::string::npos,
+      require(hint.find("get_model.py mithi --backend android;") != std::string::npos,
               "Mithi's setup command does not match Android");
     }
-    // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
-    // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.
+    // A pack from before the native text front end (a Python helper under frontend/) is not converted: pull prints the
+    // preparation command and the folder the CLI reads.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_pack";
+      std::filesystem::remove_all(root);
+      std::filesystem::create_directories(root / "frontend" / "assets");
+      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
+      require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
+      std::filesystem::create_directories(root / "fe_assets");
+      require(mm::converted(mithi, "cpu", root), "a Mithi pack with its front-end data should count as converted");
+      std::filesystem::remove_all(root);
+    }
+    // An entry may start a program from "$file:../../.setup/NAME/bin/python" (no shipped one does since Mithi's
+    // front end is native). A Windows environment keeps the interpreter at Scripts/python.exe, so the config must point
+    // there when bin/python is missing.
     {
       const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_python";
       const auto pack = root / "models" / "mithi";
@@ -848,8 +890,11 @@ int main(int argc, char** argv) {
       std::filesystem::remove_all(root);
       std::filesystem::create_directories(pack);
       const auto& mithi = find(catalog, "mithi");
+      auto with_environment = mithi.precisions.at("f32");
+      with_environment.server_config["options"] = {
+          {"helper_python", "$file:../../.setup/mithi-cpu-runtime/bin/python"}};
       const auto helper = [&] {
-        return std::filesystem::path(mm::runner_config(mithi, mithi.precisions.at("f32"), "cpu", pack)
+        return std::filesystem::path(mm::runner_config(mithi, with_environment, "cpu", pack)
                                          .at("models").at(0).at("options").at("helper_python").get<std::string>());
       };
       require(helper() == (environment / "bin" / "python").lexically_normal(), "Mithi without an environment");

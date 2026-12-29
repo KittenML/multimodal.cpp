@@ -21,7 +21,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone allowed_origin saved_voices memory memory_load interrupt run run_refused)
+foreach(case routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across allowed_origin saved_voices memory memory_load interrupt run run_refused)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -29,7 +29,7 @@ foreach(case routing generic_text_encoder server_text_encoder idle lru budget de
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
 set_tests_properties(mm_serve_queue PROPERTIES TIMEOUT 90)  # its held-stream failsafe is 60 seconds
-set_tests_properties(mm_serve_page mm_serve_page_phone PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
+set_tests_properties(mm_serve_page mm_serve_page_phone mm_serve_page_quiet mm_serve_page_quiet_cloud mm_serve_page_cloud_stop mm_serve_page_destination mm_serve_page_rename_voice mm_serve_page_find_across PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
 if(MM_SANITIZE STREQUAL "thread")
   # Leave the instrumented large multipart request its existing time budget.
   set_tests_properties(mm_serve_image_form PROPERTIES RUN_SERIAL TRUE COST 250)
@@ -79,8 +79,14 @@ if(MM_NODE)
   set_tests_properties(mm_serve_page_pictures PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_model_suggestion COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/model_suggestion_test.mjs")
   set_tests_properties(mm_serve_page_model_suggestion PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_voices COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/voices_test.mjs")
+  set_tests_properties(mm_serve_page_voices PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_microphone COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/microphone_test.mjs")
   set_tests_properties(mm_serve_page_microphone PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_transcribe COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/transcribe_test.mjs")
   set_tests_properties(mm_serve_page_transcribe PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_keep COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/keep_test.mjs")
+  set_tests_properties(mm_serve_page_keep PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_cloud COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/cloud_test.mjs")
+  set_tests_properties(mm_serve_page_cloud PROPERTIES LABELS "cpu;serve")
 endif()

@@ -25,11 +25,18 @@ The app sends anonymous statistics to PostHog, under a random number made at fir
 - the app installed the engine: which version, and how long it took;
 - a model you download in the app;
 - for each request you make in the app: the route, the model, the status and how long it took;
-- the system, the processor or graphics card, and the memory.
+- the size of the request: characters of text, seconds of audio in and out, width, height and number of pictures sent with it, video frames and steps;
+- the feature it used: a saved or cloned voice; transcription of a file, a recording or live; changing a picture;
+- the system, the processor or graphics card, and the memory;
+- the two-letter country code of your computer's region setting, when it has one. It is not worked out from your address.
 
 Requests from the command line or other programs, to the same server or another, are not reported.
 
-It never sends prompts, audio, images, text, file names, paths or user names, and asks PostHog not to record your address. A notice says this on first start, and nothing is sent before you answer it. Turn it off at any time: **Privacy → Send anonymous usage statistics**.
+The statistics never include prompts, audio, images, text, file names, paths, voice names or user names, and PostHog is asked not to record your address. A notice says this on first start, and nothing is sent before you answer it. Turn it off at any time: **Help menu → Send anonymous usage statistics**.
+
+## Report a problem
+
+**Help menu → Report a problem…** opens a window where you say what went wrong. It shows everything that will be sent to PostHog: your words, the app and engine versions, the system, the graphics card and memory when the engine is running, your country code, the last error (of a request only its HTTP status and error code; of a failed install or start its text, with paths and user names removed), and the same random number as the statistics. Nothing is sent until you press **Send**. It works with statistics turned off.
 
 ## Build
 
@@ -41,4 +48,4 @@ npx @tauri-apps/cli@2 icon ../ui/icon.svg
 npx @tauri-apps/cli@2 build
 ```
 
-The statistics go to the PostHog project of `POSTHOG_PROJECT_TOKEN` at build time (`POSTHOG_HOST` for another region). A build without it sends nothing and shows no notice.
+The statistics and problem reports go to the PostHog project of `POSTHOG_PROJECT_TOKEN` at build time (`POSTHOG_HOST` for another region). A build without it sends nothing, shows no notice and has no Report a problem.

@@ -115,8 +115,9 @@ double minimum_memory_gb(const Precision&, std::string_view backend);
 // (`cards_gib`) counts.
 double default_max_memory_gib(std::uint64_t ram, double cards_gib);
 std::string format_memory_gb(double gib);
+// card: the GPU's compute capability ("8.9") or gfx target ("gfx1100"), for the settings under "$card"; "": none.
 json runner_config(const Model&, const Precision&, std::string_view backend,
-                   const std::filesystem::path& files_dir);
+                   const std::filesystem::path& files_dir, std::string_view card = {});
 // Models with `source: convert` are converted on a computer (tools/get_model.py prints the folder it writes); copying
 // that folder's contents to converted_dir lets the CLI run them there, including on phones, which have no Python.
 bool needs_conversion(const Model&, const Precision&);
@@ -126,6 +127,7 @@ std::string convert_command(const Precision&, std::string_view backend);
 // Folders a converted pack uses outside itself ("$file:../..." in the config for `backend`, e.g. a frontend runtime
 // the converter prepares beside the pack), relative to the pack: they are copied too, to the same place beside dir.
 std::vector<std::filesystem::path> conversion_extras(const Precision&, std::string_view backend);
+// Whether dir holds a converted pack: not empty, with every "$file:" path of the config for `backend`.
 bool converted(const Precision&, std::string_view backend, const std::filesystem::path& dir);
 // Installed for listing: converted for at least one of the precision's backends.
 bool converted_any(const Precision&, const std::filesystem::path& dir);
@@ -158,7 +160,7 @@ std::string render_show(const Model&);
 // The "data" array of GET /v1/models/loaded, for `multimodal ps`.
 std::string render_loaded(const json& models);
 // Tests only: parse catalogs as the package for another platform would (cpu_platforms names such as
-// "android-arm64"). An empty name restores this build's platform.
-void override_cpu_platform(std::string platform);
+// "android-arm64"), on a chip with SME2 or without. An empty name restores this build's platform.
+void override_cpu_platform(std::string platform, bool sme2 = false);
 
 } // namespace mm

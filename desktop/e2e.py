@@ -6,20 +6,24 @@
                                 stops the server, the second start is timed, and ending the app by force stops the
                                 server too
   python3 e2e.py hooked APP     a build with the e2e feature, a test token and POSTHOG_HOST=http://127.0.0.1:8765:
-                                what is sent and that other programs' requests are not, the off switch, the
-                                microphone, saving a file, reusing a running server, a server that stops
+                                what is sent and that other programs' requests are not, the off switch, Report a
+                                problem, the microphone, saving a file and saying so, reusing a running server, a server
+                                that stops
 """
 import atexit
+import ctypes
 import getpass
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -142,8 +146,10 @@ class App:
 
     def quit(self):
         """As the user closes it, so that the app gets to stop what it started."""
-        if WINDOWS:
-            subprocess.run(["taskkill", "/PID", str(self.process.pid)], check=True)
+        if WINDOWS:  # the main window, as its close button does: taskkill may close the report window instead
+            window = ctypes.windll.user32.FindWindowW(None, "Multimodal.cpp")
+            assert window, "no main window to close"
+            ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0)  # WM_CLOSE
         elif MAC:
             swift = f"import AppKit; NSRunningApplication(processIdentifier: {self.process.pid})!.terminate()"
             subprocess.run(["swift", "-e", swift], check=True)
@@ -186,6 +192,9 @@ def installed(path):
         home = os.path.normcase(os.path.join(os.environ["LOCALAPPDATA"], "multimodal")) + os.sep
         assert not os.path.normcase(path).startswith(home), f"the app is installed in the engine's folder: {path}"
     fresh()
+    # The installers carry the project's real token: the notice counts as answered, with statistics off.
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / "settings.json").write_text(json.dumps({"notice_seen": True, "telemetry": False}))
     app = App(path, "first-run")
 
     def pictures():  # beside the wait, so that they do not count in its time
@@ -214,12 +223,13 @@ def installed(path):
 
 
 def mock_posthog():
-    events = []
+    events, arrived = [], {}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
             assert self.path == "/i/v0/e/", self.path
+            arrived[raw] = time.time()
             events.append(raw)
             self.send_response(200)
             self.end_headers()
@@ -230,7 +240,7 @@ def mock_posthog():
 
     server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return events
+    return events, arrived
 
 
 def another_program():
@@ -258,15 +268,37 @@ def check_events(events):
     for body in bodies:
         assert body["api_key"] == "phc_e2e" and len(body["distinct_id"]) == 36
         assert body["properties"]["$ip"] == "0.0.0.0" and body["properties"]["$process_person_profile"] is False
+        country = body["properties"].get("country")
+        if WINDOWS or MAC:
+            assert re.fullmatch("[A-Z]{2}", country or ""), f"no country from the region setting: {body}"
+        else:
+            assert country == "OM", f"not the country of LC_ADDRESS: {body}"
     by_name = {}
     for body in bodies:
-        by_name.setdefault(body["event"], []).append({k: v for k, v in body["properties"].items() if not k.startswith("$")})
+        if body["event"] != "problem_report":  # checked by itself
+            by_name.setdefault(body["event"], []).append({k: v for k, v in body["properties"].items() if not k.startswith("$")})
     assert set(by_name) == {"app_opened", "engine_installed", "model_downloaded", "request"}, by_name
     requests = by_name["request"]
     assert all(r["route"] != "/v1/audio/translations" for r in requests), f"another program's request was counted: {requests}"
     downloads = [d["model"] for d in by_name["model_downloaded"]]
     assert downloads == ["kitten-tts-nano-0.8:f32"], f"another program's download was counted: {downloads}"
-    assert all(set(r) == {"route", "model", "status", "duration_ms", "app_version", "os", "arch"} for r in requests)
+    always = {"route", "model", "status", "duration_ms", "app_version", "os", "arch", "country"}
+    sizes = {"characters", "audio_in_s", "audio_out_s", "width", "height", "images", "video_frames", "steps", "feature"}
+    assert all(always <= set(r) <= always | sizes for r in requests), requests
+
+    def made(**wanted):
+        assert any(all(r.get(key) == value for key, value in wanted.items()) for r in requests), (wanted, requests)
+
+    spoken = [r for r in requests if r["model"] == "kitten-tts-nano-0.8:f32" and r["status"] < 400 and "feature" not in r]
+    assert len(spoken) == 2 and all(r.get("audio_out_s", 0) > 0 for r in spoken), spoken
+    made(route="/v1/audio/speech", characters=len("Hello, xyzzyplugh."))
+    made(route="/v1/generate", characters=10, feature="cloned_voice", audio_in_s=1)
+    made(route="/v1/generate", characters=10, feature="saved_voice")
+    made(model="flux-2-klein-4b", feature="image_edit", width=512, height=256, steps=4, images=1, audio_in_s=None)
+    made(model="wan2.2-ti2v-5b", width=512, height=256, video_frames=9, steps=4, feature=None)
+    made(route="/v1/audio/transcriptions", feature="recording", audio_in_s=1)
+    made(route="/v1/audio/transcriptions", feature="file", audio_in_s=1)
+    made(route="/v1/audio/transcriptions/stream", feature="live", audio_in_s=1)
     assert {(r["route"], r["model"], r["status"] < 400) for r in requests} >= {
         ("/v1/audio/speech", "kitten-tts-nano-0.8:f32", True), ("/v1/audio/speech", "other", False),
         ("/v1/audio/transcriptions/stream", "other", True)}, requests
@@ -274,9 +306,42 @@ def check_events(events):
     return by_name
 
 
+def report(app, events, arrived, start, name):
+    """Help → Report a problem…: what the window shows is what is sent, and only once Send is pressed. `start` is how
+    many events there were before the app started."""
+    if not WINDOWS and not MAC:  # the real menu: F10 opens Help, the only menu, and Report a problem comes first
+        subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Multimodal.cpp$", "windowactivate", "--sync"], check=True)
+        time.sleep(1)
+        subprocess.run(["xdotool", "key", "--delay", "500", "F10", "Down"], check=True)
+        screenshot(f"{name}-menu")
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+    shown = wait("the report window", 60, lambda: app.said("TITLE E2E preview "))
+    shown = urllib.parse.unquote(shown.removeprefix("TITLE E2E preview "))
+    time.sleep(2)
+    screenshot(name)
+    assert wait("the report sent", 30, lambda: app.said("TITLE E2E report ")) == "TITLE E2E report Sent. Thank you."
+    raws = [raw for raw in events[start:] if json.loads(raw)["event"] == "problem_report"]
+    assert len(raws) == 1, raws
+    waited = arrived[raws[0]] - app.heard("TITLE E2E preview ")
+    assert waited > 4, f"sent {waited:.1f} s after it was shown: Send is pressed after 5 s"
+    sent = [json.loads(raws[0])]
+    properties = sent[0]["properties"]
+    for key, value in [*sent[0].items(), *properties.items()]:
+        if key != "properties":
+            assert f"{key}: {value if isinstance(value, str) else json.dumps(value)}" in shown, (key, value, shown)
+    assert properties["description"] == "E2E: it stopped", properties
+    assert properties["engine_version"] and properties["ram_gb"] > 0 and properties["device"], properties
+    assert properties["last_error"] == "HTTP 409 voice_exists", properties
+    for private in ("xyzzyplugh", "secret", str(HOME), "/home/", "/Users/"):
+        assert private not in json.dumps(sent), f"{private!r} is in the report: {sent}"
+    return properties
+
+
 def hooked(path):
-    events = mock_posthog()
+    events, arrived = mock_posthog()
     env = {"E2E_SCRIPT": str(HERE / "e2e.js")}
+    if not WINDOWS and not MAC:
+        env["LC_ADDRESS"] = "en_OM.UTF-8"  # the region setting, which the country comes from
     downloads = HOME / "Downloads"
     downloads.mkdir(exist_ok=True)
     if not WINDOWS and not MAC:  # a desktop session has this; a build machine may not
@@ -291,14 +356,21 @@ def hooked(path):
     time.sleep(2)
     screenshot("notice")
     assert not events, f"sent before the notice was answered: {events}"
+    menu = [line.removeprefix("MENU Help: ") for line in app.lines if line.startswith("MENU Help: ")]
+    assert menu[-2:] == ["Report a problem…", "Send anonymous usage statistics"], menu
     probe = wait("the microphone check", 900, lambda: app.said("TITLE E2E probe "))
+    tried = wait("the app's commands tried from the server's page", 60, lambda: app.said("TITLE E2E commands "))
+    refused = {command: f"Command {command} not allowed by ACL" for command in ("report_draft", "report_send")}
+    assert json.loads(tried.removeprefix("TITLE E2E commands ")) == refused, tried
     done = wait("the requests", 600, lambda: app.said("TITLE E2E done") or app.said("TITLE E2E error"))
     assert done == "TITLE E2E done", done
+    assert app.said("TITLE E2E note Saved to Downloads"), "the page was not told that the file was saved"
     wait("the events", 30, lambda: len(events) >= 5)
     another_program()
     time.sleep(8)
     screenshot("after-requests")
     sent = check_events(events)
+    sent["problem_report"] = report(app, events, arrived, 0, "report")
     heard = json.loads(probe.removeprefix("TITLE E2E probe "))
     assert heard["secure"] and heard["media"] and heard["worklet"], f"the page cannot record: {heard}"
     if not WINDOWS and not MAC:  # the only build machine with a microphone, a pretend one
@@ -313,7 +385,10 @@ def hooked(path):
     app = App(path, "switched-off", env)
     wait("the requests", 600, lambda: app.said("TITLE E2E done"))
     time.sleep(8)
-    assert len(events) == count, f"sent while switched off: {events[count:]}"
+    if not WINDOWS and not MAC:
+        assert len(events) == count, f"sent while switched off: {events[count:]}"
+    report(app, events, arrived, count, "report-switched-off")
+    assert len(events) == count + 1, f"sent while switched off: {events[count:]}"
     app.quit()
     wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
 

@@ -213,9 +213,7 @@ class Instance final : public vc::ModelInstance {
     if (job->closed) return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already finalized", "audio");
     std::vector<float> pcm;
     if (Status s = append(job->format, audio, len, &pcm); !s.ok()) return s;
-    if (static_cast<size_t>(job->base) + job->pcm.size() + pcm.size() > kMaxSamples) {
-      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "audio is longer than four hours", "audio");
-    }
+    // A live stream has no total length limit; only the audio waiting to be read is bounded.
     if (job->pcm.size() + pcm.size() > kMaxBacklog) {
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "more than 30 minutes of audio is waiting; send it more slowly", "audio");
     }

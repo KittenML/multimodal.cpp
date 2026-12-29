@@ -439,3 +439,13 @@ header{padding:0 10px;gap:8px}
 @media(max-width:480px){#c-voice .glyph{display:none}#bar{gap:6px}#bar>.chip,#bar .get{padding-inline:10px}#bar .get kbd{display:none}}
 @media(max-width:360px){#bar{flex-wrap:wrap}}
 @media(min-width:861px) and (max-width:1050px){#bar{flex-wrap:wrap}}
+/* KittenML Cloud: where a model runs, and what Cloud needs first */
+.tag{display:inline-block;padding:0 6px;border:1px solid var(--edge);border-radius:6px;color:var(--dim);font-style:normal;font-size:11px;font-weight:600;line-height:18px;white-space:nowrap;vertical-align:1px}
+#cloud:not([hidden]){display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:14px 18px;border-color:var(--ink)}
+#cloud form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:100%;font-weight:600}
+#cloud input{flex:1 1 200px;width:auto;max-width:380px;min-height:40px}
+#cloud .get{flex-wrap:wrap;column-gap:10px;padding-block:8px;text-align:left}
+#cloud .get small{font-weight:400;opacity:.8}
+#cloud .chip{min-height:36px}
+#cloud .chips:empty{display:none}
+@media(max-width:860px){#cloud:not([hidden]){padding:12px 14px}#cloud input,#cloud .chip{min-height:44px}#cloud input{flex-basis:100%;max-width:none}}

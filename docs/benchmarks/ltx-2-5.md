@@ -8,7 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
 |---|---|---|---|---|---|---|
-| NVIDIA RTX 4090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **20.6 s**<br>28.0 s<br>– | 20.7 GiB<br>22.5 GiB<br>**9.02 GiB** | 0<br>0<br>0 | **34.0 s**<br>42.7 s<br>– |
+| NVIDIA RTX 4090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **15.3 s**<br>26.9 s<br>– | 14.3 GiB<br>21.4 GiB<br>**9.02 GiB** | 0<br>0<br>0 | **27.5 s**<br>41.9 s<br>– |
 | NVIDIA RTX 5090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.5 s**<br>22.7 s | **20.9 GiB**<br>22.6 GiB | 0<br>0 | 38.1 s<br>**34.4 s** |
 | NVIDIA RTX 3060 | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **87.3 s**<br>129 s | **4.77 GiB**<br>11.1 GiB | 0<br>0 | 101 s<br>– |
 | NVIDIA RTX PRO 6000 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **9.69 s**<br>11.4 s | **63.5 GiB**<br>68.8 GiB | 0<br>0 | **28.7 s**<br>38.2 s |

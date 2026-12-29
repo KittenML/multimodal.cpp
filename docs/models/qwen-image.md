@@ -2,7 +2,7 @@
 
 ## Run it
 
-The weights are for non-commercial research and evaluation. On AMD GPUs, when the transformer does not fit on the card, the server keeps as many of its blocks there as the free memory allows and streams the others from system memory. On NVIDIA GPUs, use `--offload auto` for the same when BF16 generation exceeds device memory. Q8_0 and Q4_K do this without the option. The server looks at the free GPU memory when it places the model, and on Linux ROCm does not count what the desktop, a browser or a game uses. If images get slow or the desktop stutters, for example after you start a game, start the server with `--offload 8GB`. On GeForce RTX 30, 40 and 50 cards, streamed BF16 blocks round slightly differently from blocks on the card, so the same seed can give a slightly different picture with `--offload`.
+The weights are for non-commercial research and evaluation. On AMD GPUs, when the transformer does not fit on the card, the server keeps as many of its blocks there as the free memory allows and streams the others from system memory. On NVIDIA GPUs, BF16 generation needs about 18 GB of free memory: with less, a model named without a precision takes Q8_0, unless BF16 is already downloaded. To keep BF16, `multimodal run qwen-image-2.1:bf16 --offload auto`. Q8_0 and Q4_K stream without the option. The server looks at the free GPU memory when it places the model, and on Linux ROCm does not count what the desktop, a browser or a game uses. If images get slow or the desktop stutters, for example after you start a game, start the server with `--offload 8GB`. On GeForce RTX 30, 40 and 50 cards, streamed BF16 blocks round slightly differently from blocks on the card, so the same seed can give a slightly different picture with `--offload`.
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
@@ -143,6 +143,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 BF16 is the default on x86-64 Linux, Windows (CPU or NVIDIA) and Mac Metal. Turbo uses the text encoder, VAE and tokenizer of Qwen Image 2.1, so beside an installed Qwen Image 2.1 it adds only its transformer: about 14 GB in BF16 or F16, 28 GB in F32, 8 GB in Q8_0 and 4 GB in Q4_K. The other precisions are `qwen-image-2.1-turbo:f32`, `:f16`, `:q8_0` and `:q4_k`. All five run on x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux (CPU) and Windows (CPU or NVIDIA). A Mac runs `bf16`, `f16`, `q8_0` and `q4_k` with Metal and `q8_0` and `q4_k` on its CPU. `multimodal serve --device cpu` runs them on the processor. On a Windows CPU a 512x512 picture peaked at about 29 GiB of resident memory with BF16, F16 and F32, 23 GiB with `q8_0` and 20 GiB with `q4_k` (the server's peak working set, measured on a 64 GB machine).
 
 On an ARM64 Linux CPU the default is `q8_0`, so that text to image fits a 16 GB machine: a 1024x1024 picture takes about 12 GiB of memory and 32 minutes on 8 Neoverse V3 cores.
+
+On a 12 GB Galaxy S25, `q4_k` made a 512x512 picture in 11 to 15 minutes with `qwen-image-2.1-turbo` and about 16 minutes with `qwen-image-2.1`, each in 6.5 GiB.
 
 An edit there needs more. At the default `output_resolution` of 1024, which sizes the reference, a 512x512 or 1024x1024 edit does not fit in 16 GB with `q8_0`, and `q4_k` does not fit the 1024x1024 one either. Set `output_resolution` to 768; a 768x768 edit then takes about 13 GiB and 23 minutes:
 

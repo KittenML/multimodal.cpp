@@ -103,6 +103,22 @@ time_t upload_pause_limit() {
   return 60;
 }
 
+// The address of KittenML Cloud from MULTIMODAL_CLOUD_URL, or "" for none, which is the default until Cloud is live.
+// The page sends the user's API key there, so plain http is taken for this computer only.
+std::string cloud_url() {
+  const char* set = std::getenv("MULTIMODAL_CLOUD_URL");
+  const std::string url = set ? set : "";
+  for (const std::string_view start : {"https://", "http://127.0.0.1:", "http://localhost:"}) {
+    if (url.rfind(start, 0) == 0 && url.size() > start.size() &&
+        url.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:",
+                              url.find("//") + 2) == std::string::npos) {
+      return url;
+    }
+  }
+  if (!url.empty()) std::fputs("warning: MULTIMODAL_CLOUD_URL is not used: give https://HOST without a path\n", stderr);
+  return "";
+}
+
 // How long a request waits for memory that other models use.
 std::chrono::seconds memory_wait_limit() {
 #ifdef MM_TEST_QUEUE_LIMIT
@@ -192,6 +208,7 @@ class RunnerPool {
     bool phone = false;
     std::string shared_on;  // the device whose memory it shares; empty for a phone, which holds one runner
     bool shared = false;  // whether the runner was told to keep to its estimate
+    int telling = 0;      // /v1/device calls to the runner that it has not answered
   };
 
  public:
@@ -324,14 +341,26 @@ class RunnerPool {
       slot.shared_on = device.phone.empty() ? device.name : "";
       slot.shared = false;
       tell_shared(lock);
+      // Another load may have told a runner on this device just before: it gives memory back until it answers.
+      changed_.wait(lock, [&] {
+        return std::none_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
+          return entry.second.telling && entry.second.shared_on == slot.shared_on;
+        });
+      });
       lock.unlock();
       try {
+        // No failed load unloads idle models for such a runner, so they make room before it starts.
+        if (streams_on_a_full_card(model, precision, device)) {
+          lock.lock();
+          unload_idle(lock, [&](const Slot& other) { return other.device == slot.device; });
+          lock.unlock();
+        }
         const auto dir = options_.home / "runners";
         fs::create_directories(dir);
         const auto te = precision.text_encoder.empty() ? "" : "-te-" + precision.text_encoder;
         const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + te + "-" + device.backend +
                                  std::to_string(device.index) + (device.visible.empty() ? "" : "-only") + ".json");
-        auto config = runner_config(model, precision, device.backend, files);
+        auto config = runner_config(model, precision, device.backend, files, gpu_kind(device));
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
@@ -524,15 +553,18 @@ class RunnerPool {
             return &entry.second != &slot && entry.second.shared_on == slot.shared_on && entry.second.memory_gb > 0;
           }));
       if (closing_ || !slot.runner || slot.shared == shared) continue;
-      // shortcut: the runner counts as told before it answers, and is not told again when it does not. A model that loads at
-      // that moment may find the memory still taken, and then its load is tried once more. Wait here if that is not enough.
+      // shortcut: a runner that does not answer counts as told and is not told again. A model then loads beside what it
+      // still holds, and that load is tried once more.
       slot.shared = shared;
       httplib::Client runner("127.0.0.1", slot.runner->port);
       runner.set_connection_timeout(1s);
-      runner.set_read_timeout(10s);
+      runner.set_read_timeout(65s);  // a busy speech runner first finishes the requests it has started
+      ++slot.telling;
       lock.unlock();
       runner.Post("/v1/device", json({{"shared", shared}}).dump(), "application/json");
       lock.lock();
+      --slot.telling;
+      wake();
     }
   }
 
@@ -2989,7 +3021,12 @@ std::string_view embedded(const unsigned char (&bytes)[N]) {
 }
 
 int serve_main(const CliOptions& args, const Catalog& catalog) {
-  if (!args.device.empty()) select_device(args.device);
+  // The default precision follows the memory that is free now, before this server's own models take some.
+  note_free_memory(select_device(args.device));
+  if (args.device.empty()) {
+    for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
+    if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
+  }
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
   const double max_memory = args.max_memory.empty() ? default_max_memory(args.device) :
@@ -3133,14 +3170,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 
   // The page has no more rights than any other client: it uses the routes below. Without a loopback address there is
   // no page, because the router has no authentication.
+  const std::string cloud = cloud_url();
+  const std::string policy = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" +
+                             (cloud.empty() ? "" : " " + cloud) +
+                             "; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
+                             "form-action 'none'; frame-ancestors 'none'";
   const auto page = [&](std::string_view bytes, const char* type) {
     return [&, bytes, type](const httplib::Request&, httplib::Response& res) {
       if (!local_only) {
         res.status = 404;
         return;
       }
-      res.set_header("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
-                                                "form-action 'none'; frame-ancestors 'none'");
+      res.set_header("Content-Security-Policy", policy);
       res.set_header("X-Content-Type-Options", "nosniff");
       res.set_header("Cross-Origin-Resource-Policy", "same-origin");
       res.set_header("Cache-Control", "no-cache");
@@ -3157,6 +3198,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/library.js", page(embedded(mm_ui_library), "text/javascript; charset=utf-8"));
     server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
     server.Get("/ui/stream.js", page(embedded(mm_ui_stream), "text/javascript; charset=utf-8"));
+    server.Get("/ui/cloud.js", page(embedded(mm_ui_cloud), "text/javascript; charset=utf-8"));
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/microphone.js", page(embedded(mm_ui_microphone), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
@@ -3181,16 +3223,20 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   };
   // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
   // limit, and naming the device that is used anyway means the same copy of the model.
+  const bool offloading = !args.offload.empty() && args.offload != "none";
   const auto device_for = [&](const std::string& asked, const Model* model, std::string_view tag = {},
                               std::string_view encoder = {}) {
     auto usual = select_device(args.device, model, tag, encoder);
+    usual.keep_default = offloading;
     if (asked.empty()) return usual;
     try {
       // select_device() must not see an iPhone that a request names: it sets the target platform of the process.
       if (asked == args.device || (!iphone::requested(asked) && select_device(asked).name == usual.name)) return usual;
       if (!args.device.empty())
         throw CliError(2, "this server was started with --device " + args.device, "leave out device");
-      return chosen_device(asked);
+      auto other = chosen_device(asked);
+      other.keep_default = offloading;
+      return other;
     } catch (const CliError& error) {
       throw ServeError{400, error.what(), error.hint, "invalid_request"};
     }
@@ -3352,7 +3398,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const auto& precision = select_text_encoder(*model, select_precision(*model, tag, device), encoder);
     check_phone_precision(*model, precision, device, model->id);
     // A runner this CPU cannot run is refused with that reason, not as a model to pull.
-    if (!asked.empty() || !cpu_can_run(precision.runner, device.backend))
+    if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
     auto forward = map_request(req, *model, precision, !device.phone.empty());
@@ -3581,7 +3627,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const auto [model, tag] = named(selector);
     auto encoder = download ? encoder_field(*download) : std::string();
     if (download && encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
-    const auto device = device_for(asked, model, tag, encoder);
+    auto device = device_for(asked, model, tag, encoder);
+    device.keep_default |= !download;  // DELETE only: it names the published default. Cancel names what pull started
     if (!device.phone.empty()) {
       throw ServeError{400, "models on the iPhone cannot be managed over HTTP",
                        "run multimodal pull or multimodal rm with --device iphone", "management_disabled"};
@@ -3591,7 +3638,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const auto& precision = select_text_encoder(*model, listed, encoder);
     request_log.model = model->id + ":" + precision.tag;
     if (pull) {
-      check_architecture(*model, precision, device, model->id);
+      check_architecture(*model, precision, device, model->id, false);
       if (needs_conversion(*model, precision)) {
         throw ServeError{400, request_log.model + " needs conversion",
                          conversion_hint(precision, device.backend, converted_dir(home, *model, precision)),
@@ -3608,6 +3655,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         std::erase_if(info["devices"].get_ref<json::array_t&>(),
                       [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
     });
   });
@@ -3684,6 +3732,21 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         throw ServeError{500, ex.what(), "check the folder and free disk space", "save_failed"};
       }
       json_response(res, 200, {{"id", name}, {"object", "audio.voice"}, {"name", name}, {"created_at", std::time(nullptr)}});
+    });
+  });
+  // The words of one voice, which the list leaves out, so that a client can copy the whole voice.
+  server.Get(R"(/v1/audio/voices/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, "voices cannot be managed", "change the files in the server's voices folder");
+      const auto name = req.matches[1].str();
+      const auto voice = saved_voice(name);
+      if (!voice) throw ServeError{404, "no saved voice '" + name + "'", "see GET /v1/audio/voices", "voice_not_found"};
+      try {
+        (void)json(voice->words).dump();  // a copy with replaced characters would not be the same voice
+      } catch (const json::type_error&) {
+        throw ServeError{500, "the words of '" + name + "' are not UTF-8 text", "save its .txt file as UTF-8", "invalid_voice"};
+      }
+      json_response(res, 200, {{"id", name}, {"object", "audio.voice"}, {"name", name}, {"text", voice->words}});
     });
   });
   server.Get(R"(/v1/audio/voices/([^/]+)/audio)", [&](const httplib::Request& req, httplib::Response& res) {

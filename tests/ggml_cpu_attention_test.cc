@@ -1,6 +1,7 @@
-// Attention of the shared ggml's CPU backend with tools/ggml_cpu_attention_tiles.patch, against the same sums written out:
-// numbers of queries below, at and above a tile of 64, several heads and batches, with and without a mask; F32 and F16 keys
-// and values; fewer threads than tiles, and more.
+// Attention of the shared ggml's CPU backend with tools/ggml_cpu_attention_tiles.patch and
+// ggml_cpu_attention_avx512.patch, against the same sums written out: numbers of queries below, at and above a tile of 64,
+// several heads and batches, with and without a mask; F32 and F16 keys and values; head widths that are and are not whole
+// numbers of 16; fewer threads than tiles, and more.
 #include <ggml-backend.h>
 #include <ggml.h>
 
@@ -15,8 +16,7 @@
 using namespace kt2n::gg;
 
 int main() {
-  constexpr int64_t kWidth = 32, kHeads = 3, kBatches = 2;
-  const float scale = 1.0f / std::sqrt(float(kWidth));
+  constexpr int64_t kHeads = 3, kBatches = 2;
   const Device few("cpu", 5), many("cpu", 16);
   const struct { const Device& device; const char* threads; ggml_type stored; } setups[] = {
       {few, "5 threads", GGML_TYPE_F32}, {few, "5 threads", GGML_TYPE_F16}, {many, "16 threads", GGML_TYPE_F16}};
@@ -24,9 +24,11 @@ int main() {
   std::normal_distribution<float> normal(0.0f, 1.0f);
   int failures = 0;
   for (const auto& setup : setups)
+  for (const int64_t kWidth : {32, 40})
     for (const int64_t queries : {1, 16, 63, 64, 65, 130, 200})
       for (const int64_t keys : {40, 150})
         for (const bool masked : {false, true}) {
+          const float scale = 1.0f / std::sqrt(float(kWidth));
           GraphRunner runner(setup.device, 16);
           ggml_context* c = runner.begin();
           ggml_tensor* q = ggml_new_tensor_4d(c, GGML_TYPE_F32, kWidth, queries, kHeads, kBatches);
@@ -84,8 +86,8 @@ int main() {
               }
           const bool ok = error < 2e-3;
           if (!ok) ++failures;
-          std::printf("%s %s, %s, %lld queries, %lld keys%s: largest difference %.2e\n", ok ? "ok  " : "FAIL", setup.threads,
-                      ggml_type_name(setup.stored), (long long)queries, (long long)keys, masked ? ", masked" : "", error);
+          std::printf("%s %s, %s, width %lld, %lld queries, %lld keys%s: largest difference %.2e\n", ok ? "ok  " : "FAIL", setup.threads,
+                      ggml_type_name(setup.stored), (long long)kWidth, (long long)queries, (long long)keys, masked ? ", masked" : "", error);
         }
   return failures != 0;
 }

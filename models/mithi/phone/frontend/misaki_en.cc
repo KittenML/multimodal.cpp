@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <ctime>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <set>
@@ -490,11 +490,10 @@ static bool load_lex(const std::string& path, std::unordered_map<U32, MisakiEn::
 bool MisakiEn::init(const std::string& dir, EnFallback fallback, std::string* err) {
   fallback_ = std::move(fallback);
   const bool tl = std::getenv("MITHI_FE_INIT_LOG") != nullptr;
-  timespec a, b;
-  clock_gettime(CLOCK_MONOTONIC, &a);
+  const auto t0 = std::chrono::steady_clock::now();
   if (!load_lex(dir + "/us_gold.json", &golds_, err) || !load_lex(dir + "/us_silver.json", &silvers_, err)) return false;
-  clock_gettime(CLOCK_MONOTONIC, &b);
-  if (tl) std::fprintf(stderr, "[mithi_fe init]   lexicons %.3f s\n", (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) * 1e-9);
+  if (tl) std::fprintf(stderr, "[mithi_fe init]   lexicons %.3f s\n",
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
   spacy_ = std::make_unique<SpacyEn>();
   if (!spacy_->init(dir, err)) return false;
   subtok_ = std::make_unique<Regex32>(

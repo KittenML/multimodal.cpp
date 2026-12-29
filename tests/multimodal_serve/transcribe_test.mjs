@@ -13,7 +13,7 @@ const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:t
 let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: String, icon: () => "", clock: String, listed: () => [], note() {},
-  letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded,
+  letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   speakerProblem: () => labels,
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
   drawBox: () => drawDrop(), drawDock() {}, manifest: async () => S.manifests.asr, tagOf: () => "f32", textInPieces: (_, __, on) => on, transcriptOptions: on => on ? {stream: "true"} : {},
@@ -31,6 +31,14 @@ assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
 assert.deepEqual(transcriptMatches(["🚀 ÉLAN again"], "élan AGAIN"), [{line: 0, start: 3, end: 13}]);
 assert.deepEqual(transcriptMatches(["text"], " "), []);
 assert.deepEqual(transcriptMatches(["text"], "missing"), []);
+// A phrase that a line break cuts in two, or in three, is still found. Chinese and Japanese join without a space.
+assert.deepEqual(transcriptMatches(["the quick brown", "fox", "jumps, brown fox"], "Brown fox jumps"), [{line: 0, start: 10, end: 5, endLine: 2}]);
+assert.deepEqual(transcriptMatches(["the quick brown", "fox brown"], "brown"), [{line: 0, start: 10, end: 15}, {line: 1, start: 4, end: 9}]);
+assert.deepEqual(transcriptMatches(["今日は良い", "天気です"], "良い天気"), [{line: 0, start: 3, end: 2, endLine: 1}]);
+assert.deepEqual(transcriptMatches(["コーヒー", "を飲む"], "コーヒーを"), [{line: 0, start: 0, end: 1, endLine: 1}]);
+// The join is chosen at each break, and an empty line does not break a phrase.
+assert.deepEqual(transcriptMatches(["OK 今日は良い", "天気です"], "良い天気"), [{line: 0, start: 6, end: 2, endLine: 1}]);
+assert.deepEqual(transcriptMatches(["fox", "", "jumps"], "fox jumps"), [{line: 0, start: 0, end: 5, endLine: 2}]);
 const files = ["one.wav", "two.wav", "three.wav"].map(name => new File(["sound"], name));
 const reset = () => { S.takes = []; sent = []; };
 
@@ -75,7 +83,8 @@ assert.doesNotMatch(element.innerHTML, /more wait/);
 reset();
 downloaded = false;
 await useFiles(files);
-assert.deepEqual(S.files, files);
+assert.deepEqual([...S.files], files);
+assert.equal(S.files.cloud, false); // dropped for this computer: they stay here wherever the model goes meanwhile
 assert.match(element.innerHTML, /3 files start when the model is here/);
 
 // Stop pressed while a finished transcript is being saved ends the files that wait.

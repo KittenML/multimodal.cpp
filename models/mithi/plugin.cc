@@ -8,18 +8,19 @@
 // The plugin is a thin adapter over the native engine in models/mithi/engine (mithi::Engine): every model stage runs
 // in C++ in this process (IndicBERT, writer encoder, KV-cached writer with torch's CPU sampler replayed exactly,
 // decode(), Kokoro text encoder, SineGen/STFT, iSTFTNet decoder on the tts08 CPU interpreter). The text front end
-// (Maya normaliser, misaki/espeak-ng G2P, SentencePiece) runs in out-of-process helpers (GPL espeak-ng never loads
-// here; MITHI-15 bring-up form until the native front end MITHI-33..36 lands).
+// (Maya normaliser, misaki/espeak-ng G2P, SentencePiece) runs in out-of-process helpers: the native mithi_fe_native
+// (phone/frontend.cmake), which starts the GPL espeak-ng helper as a further process (never loaded here).
 //
 // Load: desc->pack = the pack directory (tools/export_mithi_pack.py); options_json:
-//   {"assets": "/path/to/mithi", "helper_python": ".../python", "helper_script": ".../mithi_fe_helper.py",
-//    "helpers": 2, "cpus": "0-4,6-10", "helper_cpus": "", "slots": 0, "rule": "v7", "timing_log": false,
+//   {"assets": "/path/to/fe_assets", "helpers": 2, "cpus": "0-4,6-10", "helper_cpus": "", "slots": 0, "rule": "v7", "timing_log": false,
 //    "default_voice": "charvi", "default_language": "en"}
+// "helper_python" + "helper_script" (.../mithi_fe_helper.py) run the Python reference front end instead.
 // Requests: language (BCP 47 primary tag: en, hi, bn, ...), voice (charvi, satvik), seed (MM_REQ_SEED; default 0 as
 // the reference), control_json {"writer_temp": f, "top_p": f}. Output: buffered (InstanceNorm runs over the whole
 // utterance), one AUDIO event with the complete PCM s16le (or f32) then DONE.
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -30,6 +31,16 @@
 #include "mithi/engine.h"
 #include "vc/model.h"
 #include "vc/registry.h"
+#if !defined(MM_MITHI_PHONE_ENGINE)
+#if defined(_WIN32)
+#include "vc/windows_process.h"
+#else
+#include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#endif
+#endif
 
 namespace mithi {
 #if defined(MM_MITHI_HAS_CUDA)
@@ -47,6 +58,37 @@ namespace {
 using json = nlohmann::json;
 using vc::EventRecord;
 using vc::Status;
+
+#if !defined(MM_MITHI_PHONE_ENGINE)
+// mithi_fe_native is installed beside the server. A program that embeds libmultimodal finds it beside the library
+// or in ../bin (not on Windows: there it must be beside the program).
+std::string native_front_end() {
+#if defined(_WIN32)
+    const auto file = (vc::win::executable_path().parent_path() / L"mithi_fe_native.exe").u8string();
+    return std::string(file.begin(), file.end());
+#else
+    std::error_code ec;
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string exe(size, '\0');
+    if (_NSGetExecutablePath(exe.data(), &size) != 0) exe.clear();
+    const std::filesystem::path self = exe.c_str();
+#else
+    const std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+    const auto beside = self.parent_path() / "mithi_fe_native";
+    static const int anchor = 0;
+    Dl_info module{};
+    if (!std::filesystem::exists(beside, ec) && dladdr(&anchor, &module) != 0 && module.dli_fname) {
+        const auto lib = std::filesystem::path(module.dli_fname).parent_path();
+        for (const auto& found : {lib / "mithi_fe_native", lib.parent_path() / "bin" / "mithi_fe_native"})
+            if (std::filesystem::exists(found, ec)) return found.string();
+    }
+    return beside.string();
+#endif
+}
+#endif
 
 std::vector<int> parse_cpus(const std::string& s) {
     std::vector<int> out;
@@ -233,6 +275,18 @@ class MithiPlugin final : public vc::ModelPlugin {
         c.assets_dir = o.value("assets", c.pack_dir + "/assets");
         c.helper_python = o.value("helper_python", std::string("python3"));
         c.helper_script = o.value("helper_script", c.pack_dir + "/frontend/mithi_fe_helper.py");
+#if !defined(MM_MITHI_PHONE_ENGINE)
+        if (!o.contains("helper_python") && !o.contains("helper_script")) {
+            c.helper_python = native_front_end();
+            c.assets_dir = o.value("assets", c.pack_dir + "/fe_assets");
+            std::error_code ec;
+            if (!std::filesystem::exists(std::filesystem::path(c.assets_dir) / "vocab.json", ec))
+                return Status::Error(MM_ERR_INVALID_ARGUMENT,
+                                     "mithi: no text front-end data in " + c.assets_dir +
+                                         " (prepare the model pack again: run `multimodal rm mithi`, then `multimodal pull "
+                                         "mithi`, and follow its instructions)");
+        }
+#endif
         c.helpers = o.value("helpers", 2);
         c.cpus = parse_cpus(o.value("cpus", std::string()));
         c.helper_cpus = parse_cpus(o.value("helper_cpus", std::string()));

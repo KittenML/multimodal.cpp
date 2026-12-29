@@ -508,7 +508,8 @@ class StubTtsPlugin final : public vc::ModelPlugin {
 
 class StubAsrPlugin final : public vc::ModelPlugin {
  public:
-  const char* name() const override { return "stub-asr"; }
+  explicit StubAsrPlugin(const char* name) : name_(name) {}
+  const char* name() const override { return name_; }
   int32_t task() const override { return MM_TASK_ASR; }
   uint32_t caps() const override { return MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN; }
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
@@ -518,13 +519,18 @@ class StubAsrPlugin final : public vc::ModelPlugin {
     *out = std::make_unique<StubAsr>(ctx.sink, int32_t(opt.number_or("max_audio_s", 20)));
     return Status::Ok();
   }
+
+ private:
+  const char* name_;
 };
 
 }  // namespace
 
 MM_DECLARE_PLUGINS(stub) {
   static StubTtsPlugin tts;
-  static StubAsrPlugin asr;
+  static StubAsrPlugin asr{"stub-asr"};
+  static StubAsrPlugin splits{"moonshine-stub"};  // the server leaves a live stream of a Moonshine model uncut
   registry.add(&tts);
   registry.add(&asr);
+  registry.add(&splits);
 }

@@ -10,6 +10,7 @@
 #include "android.h"
 #include "../../server/src/util.h"
 #include "vc/words.h"
+#include "vc/data_archive.h"
 
 #ifdef MM_HAVE_SERVE
 #include "serve.h"
@@ -19,6 +20,7 @@
 #include <io.h>
 #include <process.h>
 #include <windows.h>
+#include <sddl.h>
 #else
 #include <dlfcn.h>
 #include <poll.h>
@@ -111,7 +113,8 @@ constexpr std::string_view help =
     "  --text-encoder NAME                    (also pull and serve; names in: multimodal show <model>)\n"
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
-    "  --stream            --play             -o FILE|-          -n IMAGES\n\n"
+    "  --stream            --play             -o FILE|-          -n IMAGES\n"
+    "  -y, --yes                              (also pull: download without asking)\n\n"
     "Listen options (also --set, --language, --device):\n"
     "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
@@ -122,11 +125,46 @@ constexpr std::string_view help =
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 
+constexpr std::string_view getting_started =
+    "multimodal makes speech, transcripts, images and video on this computer. Start with one of these:\n\n"
+    "  multimodal run kokoro \"Hello\" -o hello.wav       text to speech\n"
+    "  multimodal run whisper-turbo hello.wav           speech to text\n"
+    "  multimodal run flux \"A red kite\" -o kite.png     an image\n"
+    "  multimodal serve                                 an HTTP API and a web page\n"
+    "  multimodal list --all                            every model\n"
+    "  multimodal --help                                every command\n\n"
+    "A model downloads the first time you use it.\n";
+
+// A download of this size or more waits for the yes of a person at a shell.
+constexpr std::uintmax_t ask_above = 20'000'000'000;
+
+// A yes from the person at the terminal. Ctrl-C ends the program here: the handler that lets a run finish would leave
+// the read waiting.
+bool confirmed(std::string_view question) {
+  std::cerr << question << " [y/N] " << std::flush;
+  const auto previous = std::signal(SIGINT, SIG_DFL);
+  std::cin.clear();
+  std::string answer;
+  std::getline(std::cin, answer);
+  std::signal(SIGINT, previous);
+  return answer == "y" || answer == "Y" || answer == "yes";
+}
+
 bool terminal(FILE* file) {
 #ifdef _WIN32
   return _isatty(_fileno(file)) != 0;
 #else
   return isatty(fileno(file)) != 0;
+#endif
+}
+
+// A person typed this command: it leads its terminal's foreground job. Not so in a script, under timeout or make, or
+// with &. A container may have a terminal that nobody types into (docker run -t without -i), and Windows cannot tell.
+bool typed_at_a_shell() {
+#ifdef _WIN32
+  return false;
+#else
+  return getpid() != 1 && getpgrp() == getpid() && tcgetpgrp(STDIN_FILENO) == getpid() && !in_a_container();
 #endif
 }
 
@@ -264,6 +302,49 @@ fs::path write_config(const fs::path& home, const std::string& key, const json& 
   file.close();
   if (!file) throw CliError(4, "could not write runner config " + path.string(), "check space and permissions in MULTIMODAL_HOME");
   return path;
+}
+
+// A runner config can contain a user-selected local path. Keep it private until its runner exits.
+struct PrivateConfigDir {
+  fs::path path;
+  ~PrivateConfigDir() { if (!path.empty()) { std::error_code ignored; fs::remove_all(path, ignored); } }
+};
+
+fs::path private_config_dir() {
+  const auto base = fs::absolute(fs::temp_directory_path() / "multimodal-whisper");
+#ifdef _WIN32
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    throw CliError(4, "could not identify the current user", "check temporary directory permissions");
+  DWORD bytes = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &bytes);
+  std::vector<unsigned char> user(bytes);
+  if (!bytes || !GetTokenInformation(token, TokenUser, user.data(), bytes, &bytes)) {
+    CloseHandle(token);
+    throw CliError(4, "could not identify the current user", "check temporary directory permissions");
+  }
+  CloseHandle(token);
+  LPWSTR sid = nullptr;
+  if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, &sid))
+    throw CliError(4, "could not identify the current user", "check temporary directory permissions");
+  const std::wstring acl = std::wstring(L"D:P(A;OICI;FA;;;") + sid + L")";
+  LocalFree(sid);
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+    throw CliError(4, "could not create a private runner directory", "check temporary directory permissions");
+  SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
+  std::random_device random;
+  fs::path result;
+  for (int attempt = 0; attempt != 16; ++attempt) {
+    const auto candidate = base.wstring() + L".tmp-" + std::to_wstring(random()) + L"-" + std::to_wstring(random());
+    if (CreateDirectoryW(candidate.c_str(), &attributes)) { result = candidate; break; }
+    if (GetLastError() != ERROR_ALREADY_EXISTS) break;
+  }
+  LocalFree(descriptor);
+  return result;
+#else
+  return vc::data_archive_detail::make_staging_dir(base);
+#endif
 }
 
 json run_report(const Model& model, const Precision& precision, const Device& device,
@@ -483,6 +564,20 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
   if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
+  CliOptions request_options = options;
+  std::optional<std::string> local_weights;
+  for (auto it = request_options.params.begin(); it != request_options.params.end();) {
+    if (it->name != "weights") { ++it; continue; }
+    // An assistant may choose how a model works, not which file on this computer it loads. Checked here, after the
+    // setting is parsed, so no spelling of the key gets past it.
+    if (std::getenv("MULTIMODAL_MCP_CALL"))
+      throw CliError(1, "an assistant cannot set weights", "the user can use multimodal run --set weights=FILE");
+    if (options.command != "run" || model->id != "whisper-turbo")
+      throw CliError(1, "--set weights is only supported by multimodal run whisper-turbo", "choose Whisper and run a recording");
+    if (local_weights) throw CliError(1, "--set weights was given more than once", "give one local weights file");
+    local_weights = it->value;
+    it = request_options.params.erase(it);
+  }
   const bool listening = options.command == "listen";
   if (const auto live = model->features.value("live_microphone", ""); listening && live != "now" && live != "partial")
     throw CliError(1, model->id + " cannot write down a microphone", "use a model such as whisper-turbo");
@@ -491,11 +586,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     else std::cout << render_show(*model);
     return 0;
   }
-  const auto device = select_device(options.device, model, tag, options.text_encoder);
+  auto device = select_device(options.device, model, tag, options.text_encoder);
+  // rm names what was published as the default, not what this card would be given. A given file has its own precision.
+  device.keep_default = options.command == "rm" || local_weights || (!options.offload.empty() && options.offload != "none");
   // rm with an explicit precision removes it whichever device it was pulled for.
   const auto cached = options.command == "rm" && !tag.empty() ? model->precisions.find(std::string(tag))
                                                               : model->precisions.end();
-  const auto& listed = cached != model->precisions.end() ? cached->second : select_precision(*model, tag, device, id);
+  std::string picked;  // why it is not the model's default precision
+  const auto& listed = cached != model->precisions.end() ? cached->second
+                                                         : select_precision(*model, tag, device, id, &picked);
   const auto& precision = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
   const auto label = model->id + ":" + precision.tag;
   const auto key = model->id + "--" + precision.tag;
@@ -527,14 +626,28 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     return 0;
   }
 
-  check_architecture(*model, precision, device, id);
+  check_architecture(*model, precision, device, id, options.command != "pull");
+  if (options.command == "pull" && device.phone.empty()) {
+    if (const auto fix = driver_fix(device.backend); !fix.empty())
+      std::cerr << "warning: the " << (device.backend == "cuda" ? "NVIDIA" : "AMD")
+                << " GPU here has no working driver. To run the model, " << fix << '\n';
+  }
+  fs::path weights_path;
+  if (local_weights) {
+    if (!device.phone.empty()) throw CliError(1, "local Whisper weights cannot be used on a phone", "choose a local device");
+    std::error_code error;
+    weights_path = fs::absolute(utf8_path(*local_weights), error);
+    if (local_weights->empty() || error || !fs::is_regular_file(weights_path, error) || error ||
+        !std::ifstream(weights_path, std::ios::binary))
+      throw CliError(1, "cannot read local Whisper weights '" + *local_weights + "'", "provide a readable regular file");
+  }
   if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
   std::optional<int> server;
 #ifdef MM_HAVE_SERVE
-  if (options.command == "run" && !started_before && !options.verbose && device.phone.empty()) {
+  if (options.command == "run" && !local_weights && !started_before && !options.verbose && device.phone.empty()) {
     std::string why;
     server = local_server(options, home, *model, precision.tag, device, why);
     if (!server && !why.empty() && show_stages)
@@ -549,7 +662,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::string prompt, task, output = options.output;
   bool live = false;  // --play of piped text
   if (options.command == "run") {
-    const auto voiced = with_saved_voice(*model, options);
+    const auto voiced = with_saved_voice(*model, request_options);
     params = parse_params(*model, voiced.params);
     prompt = prepare_inputs(*model, voiced, inputs, &live);
     task = resolve_task(*model, options, inputs);
@@ -714,6 +827,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     offload = offload_value(options.offload);
   }
 
+  if (show_stages && !picked.empty()) std::cerr << "note     picked " << label << ": " << picked << '\n';
+  if (show_stages && (device.backend == "cuda" || (options.device.empty() && device.backend == "cpu"))) {
+    if (const auto note = gpu_note(); !note.empty())
+      std::cerr << "note     " << note << (device.backend == "cpu" ? " (--device cpu hides this)" : "") << '\n';
+  }
   // Before anything large is downloaded. A server's model takes a card's memory, so a card is not judged then; main
   // memory is this computer's either way.
   const bool card = device.backend == "cuda" || device.backend == "rocm";
@@ -749,9 +867,20 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   download.reuse_verification = options.command == "run" || listening;
   download.interrupted = interrupted;
   download.offline = std::getenv("MULTIMODAL_MCP_CALL");
+  // The size before anything starts, on a terminal. Only a person at a shell is asked; others go ahead.
+  if (progress && !local_weights && !download.offline && !needs_conversion(*model, precision)) {
+    auto missing = precision.files;
+    std::erase_if(missing, [&](const auto& file) { return files_cached(model_files, {file}); });
+    if (const auto size = download_size(missing)) {
+      std::cerr << "download " << label << "  " << format_size(size) << '\n';
+      if (size >= ask_above && !options.yes && typed_at_a_shell() && !confirmed("Download it?"))
+        throw CliError(1, "nothing was downloaded",
+                       "answer y to download, or look for a smaller precision with: multimodal show " + model->id);
+    }
+  }
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
   // needed and would need the network.
-  const auto pull = needs_conversion(*model, precision) ? PullResult{}
+  const auto pull = (local_weights || needs_conversion(*model, precision)) ? PullResult{}
                                                         : pull_files(model_files, precision.files, download);
   const double pull_seconds = elapsed(pulling);
   timings["pull"] = pull_seconds;
@@ -789,7 +918,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   RunnerHandle own;
   RunnerHandle& runner = kept ? *kept : own;
-  if (show_stages && !started_before) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
+  if (show_stages && !started_before && !local_weights) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
   const auto device_detail = label + " on " + device.label;
   // The runner has stopped by the time a hint is written, so what it held is free again.
@@ -806,14 +935,26 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   };
   RunOptions run;
   fs::path path;
+  std::shared_ptr<PrivateConfigDir> temporary_config;
   const auto load = [&] {
-    json config = runner_config(*model, precision, device.backend, model_files);
+    json config = runner_config(*model, precision, device.backend, model_files, gpu_kind(device));
     select_gpu(config, device.backend, device.index);
     auto& model_config = config["models"].at(0);
+    if (local_weights) {  // the catalog's revision and precision describe its own file, not this one
+      model_config["pack"] = utf8(weights_path);
+      for (const char* key : {"revision", "dtype", "quant"}) model_config.erase(key);
+    }
     if (options.threads != 0) set_threads(model_config, options.threads);
     set_offload(model_config, offload, device);
     if (const auto chosen = load_options(*model, params); !chosen.empty()) model_config["options"].update(chosen);
-    if (!started_before) path = write_config(home, key, config);
+    if (!started_before) {
+      if (local_weights) {
+        temporary_config = std::make_shared<PrivateConfigDir>();
+        temporary_config->path = private_config_dir();
+        if (temporary_config->path.empty()) throw CliError(4, "could not create a private runner directory", "check temporary directory permissions");
+        path = write_config(temporary_config->path, key, config);
+      } else path = write_config(home, key, config);
+    }
     run.home = home;
     run.threads = options.threads;
     run.verbose = options.verbose;
@@ -836,7 +977,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (!loading_line.empty()) std::cerr << '\r' << std::string(loading_line.size(), ' ') << '\r';
     };
     try {
-      if (!started_before) runner = start_runner(precision.runner, path, run);
+      if (!started_before) {
+        runner = start_runner(precision.runner, path, run);
+        runner.config_lifetime = temporary_config;
+      }
     } catch (const RunnerError& error) {
       clear_loading();
       if (!device.phone.empty())
@@ -1106,7 +1250,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (options.json) {
     auto json_result = run_report(*model, precision, device, timings,
                                   result.output_path.empty() ? json(nullptr) : json(result.output_path));
-    json_result["cache_hit"] = !pull.downloaded;
+    if (local_weights) json_result["precision"] = json_result["cache_hit"] = nullptr;  // neither is known for a given file
+    else json_result["cache_hit"] = !pull.downloaded;
     if (server) json_result["server"] = address;
     if (result.sample_rate > 0) json_result["sample_rate"] = result.sample_rate;
     if (result.random_seed) json_result["seed"] = *result.random_seed;
@@ -1364,6 +1509,10 @@ int main(int argc, char** argv) {
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--check-cuda-runtime")
       return check_cuda_runtime() ? 0 : 1;
+    if (argc < 2) {
+      std::cerr << getting_started;
+      return 1;
+    }
     const auto options = parse_cli(argc, argv);
     if (options.help) {
       std::cout << help;

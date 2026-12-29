@@ -29,6 +29,8 @@ The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/b
 | Linux ARM64 | CPU with NEON. |
 | Apple silicon | Metal and CPU in one download. |
 
+When an NVIDIA or AMD GPU is there without a working driver, the installer and `multimodal` say so and print the command that fixes it. `--backend cuda` then stops before downloading, and `multimodal run` refuses a GPU model; `multimodal pull` still downloads it. After installing a driver, run the installer again to get the GPU package. When the NVIDIA driver is loaded and only `nvidia-smi` fails or does not answer, they say that and go on.
+
 Linux packages need a 64-bit system. The CPU downloads need glibc 2.36 or newer, such as Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04. The CUDA and ROCm downloads need glibc 2.38 or newer, such as Debian 13 or Ubuntu 24.04, so on Debian 12 with a GPU the installer says so and takes the CPU download. Releases up to v0.1.4 need 2.38 for every download. On older systems [build from source](build.md). macOS packages need macOS 15 or later.
 
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.

@@ -26,6 +26,11 @@ struct Flux2KleinOptions {
   bool float16_sums = true;  // denoiser attention with short F16 tensor-core sums where faster (fast_f16_sums.h)
   bool fused_kernels = true;  // CUDA: the kernels of tools/ggml_cuda_dit_ops.patch, if ggml has them; not FP32 weights
   std::vector<int> text_layers{9, 18, 27};  // the publisher's text_encoder_out_layers
+  // Denoiser blocks may wait in system memory when the card is short, and are copied in while it runs (lent_blocks.h;
+  // NVIDIA). A run that fits is the same. Off for --offload none.
+  bool lend_blocks = true;
+  size_t budget_bytes = 0;  // --offload SIZE: what the model may take on the card; 0: what it finds free
+  bool told = false;        // the note that this run is slower has been printed
 };
 
 struct Flux2KleinRequest {

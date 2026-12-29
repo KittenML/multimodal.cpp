@@ -21,7 +21,7 @@
     "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
     "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
     "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
-    "max_tokens": {"type": "int", "min": 1, "max": 100000, "server": "max_tokens"},
+    "max_tokens": {"type": "int", "min": 1, "max": 16384, "server": "max_tokens"},
     "cfg_scale": {"type": "float", "server": "cfg_scale"}
   },
   "outputs": {

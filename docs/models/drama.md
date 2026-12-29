@@ -9,6 +9,8 @@ multimodal pull drama
 multimodal serve
 ```
 
+On a CPU the model computes on 2 threads unless `--threads` says otherwise. The CPU [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+
 ### Text to speech
 
 Drama3 reads a prompt and returns a 44.1 kHz WAV.
@@ -36,6 +38,24 @@ multimodal run drama '[small laugh] Hello there.' -o speech.wav
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
   -d '{"model":"drama","input":"[small laugh] Hello there.","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Long text
+
+Drama3 can fall silent or stop at the end of a sentence or at a tag, and skip what follows. It therefore generates long text about a sentence at a time, except with a cloned voice. A sentence shorter than 32 characters usually shares a generation with another, and a tag at the end joins the sentence before it, so a sentence can still be skipped. Long pauses can still happen.
+
+- `text_chunk_mode`: `sentence` (default) ends each generation at the first sentence end past 32 characters. It passes over stops that may be inside a sentence, such as "Mr.", "at 10." or one before a lowercase word, unless the text would then pass 128 characters; that stretch is cut at every stop. `tag_aware` packs sentences up to 128 characters. It is the default with a cloned voice, where it takes less time; with the default voice it skips more sentences in long text.
+- `max_pause_frames`: after this many known silent frames in a row (default `10`, about half a second), the next frame cannot be another one. `0` removes the limit.
+
+```sh
+multimodal run drama 'A long story.' --set max_pause_frames=20 --set text_chunk_mode=tag_aware -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"drama","input":"A long story.","response_format":"wav","control":{"max_pause_frames":20}}' \
   -o speech.wav
 ```
 

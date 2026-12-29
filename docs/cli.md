@@ -15,7 +15,7 @@ multimodal mcp
 multimodal --version
 ```
 
-Leave off `:precision` to use the selected device's default for the model. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
+Leave off `:precision` to use the selected device's default for the model. When that default does not fit the GPU's free memory, some models take a smaller precision with checked quality instead, and `pull` and `run` say which and why. A precision that you name, a default that is already downloaded, or the default with `--offload`, is never changed, and `rm` without a precision removes the published default. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
 
 For speech, image and video models, `-` or `/dev/stdin` reads the text from standard input. Speech models also read piped input when no text is given.
 
@@ -45,6 +45,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 | `-n N` | For images, make 1 to 10 at once, each with the next seed. `-o kite.png` writes `kite.png`, `kite-2.png`, `kite-3.png` and so on. |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
+| `-y`, `--yes` | For `run` and `pull`: download without asking. |
 | `--stream` | Receive output as it is generated, where supported. |
 | `--play` | Play the speech when it is ready. The `.wav` file stays. |
 | `--mic NAME`, `--list-mics` | For `listen`: choose a microphone, or list them. |
@@ -246,7 +247,7 @@ multimodal pull kokoro:f32
 multimodal list
 ```
 
-`list` shows cached models. `list --all` shows the full catalog. `show` lists precisions, supported devices, input roles, output formats and parameters. `run` downloads any missing model files. Use `pull` to download ahead of time. `run` of a downloaded model does not wait for other downloads. Downloads are resumable and checked with SHA-256. If a model needs local preparation, `pull` prints the preparation command. Set `HF_ENDPOINT` to use a Hugging Face mirror.
+`list` shows cached models. `list --all` shows the full catalog. `show` lists precisions, supported devices, input roles, output formats and parameters. `run` downloads any missing model files. Use `pull` to download ahead of time. On a terminal, both say the download size first. A command typed at a shell also asks before a download of 20 GB or more; `--yes` skips the question. Scripts, background jobs, containers and Windows are never asked: the download goes ahead. `run` of a downloaded model does not wait for other downloads. Downloads are resumable and checked with SHA-256. If a model needs local preparation, `pull` prints the preparation command. Set `HF_ENDPOINT` to use a Hugging Face mirror.
 
 Remove a cached precision with `rm`. Files shared with other pulled models or precisions stay in the cache, and so do files that a stopped download of another one has.
 

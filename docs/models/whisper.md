@@ -29,6 +29,14 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+### Local weights
+
+Pass the path to a compatible Whisper Turbo GGUF and select its precision. The CLI starts a local runner for the request.
+
+```sh
+multimodal run whisper-turbo:f16 speech.wav --set "weights=Local Models/turbo-f16.gguf"
+```
+
 ### Languages
 
 Set a language hint, such as `en` for English.
@@ -155,6 +163,12 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 On a [standalone server](../build.md#development-builds), the load option `"word_timestamps": false` refuses word timestamps.
+
+## Flash attention
+
+While `flash_attention` is not set, NVIDIA GPUs use flash attention in the decoder for requests without word timestamps, and answer sooner. With `flash_attention=false`, every request uses explicit attention. `flash_attention=true` uses flash attention in the encoder and the decoder.
+
+The setting is read when the model loads. Start the server with `multimodal serve --set flash_attention=false`, or send it with every request, over HTTP as `flash_attention` or with `multimodal run ... --set flash_attention=false`.
 
 ## Faster on a many-core CPU
 

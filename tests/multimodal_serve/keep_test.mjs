@@ -1,0 +1,82 @@
+// Changing a stored result (amend in tools/multimodal/ui/app.js), against a store that does with pictures what WebKit's does.
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+
+const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
+
+// A picture read from a record lives in that record's file: writing the record again takes the file away, and a
+// picture that was written back as it was read is then lost in the store too.
+const fileOf = blob => ({type: blob.type, gone: false, async arrayBuffer() {
+  if (this.gone || blob.gone) throw new DOMException("Missing picture", "NotFoundError");
+  return blob.arrayBuffer();
+}});
+const pictures = record => [record?.thumb, ...Object.values(record?.refs ?? {}).flat().map(ref => ref.blob)].filter(Boolean);
+const stored = (record, change) => ({...record, ...record.thumb && {thumb: change(record.thumb)},
+  ...record.refs && {refs: Object.fromEntries(Object.entries(record.refs).map(([role, list]) => [role, list.map(ref => ({...ref, blob: change(ref.blob)}))]))}});
+const db = new Map(), notes = [];
+const takes = {
+  get(id) {
+    const request = {};
+    queueMicrotask(() => { request.result = db.has(id) ? stored(db.get(id), blob => blob) : undefined; request.onsuccess?.({target: request}); });
+    return request;
+  },
+  put(record) {
+    if (pictures(record).some(blob => blob.gone)) throw Error("UnknownError"); // refused, as WebKit refuses it
+    const next = stored(record, fileOf);
+    for (const file of pictures(db.get(record.id))) file.gone = true;
+    db.set(record.id, next);
+  },
+};
+const records = async (mode, work) => { const request = work(takes); await new Promise(setImmediate); return request?.result; };
+const source = app.slice(app.indexOf("async function erase("), app.indexOf("async function keep("));
+const {amend, loadPictures} = new Function("records", "note", source + "return {amend, loadPictures}")(records, text => notes.push(text));
+
+const bytes = async blob => (await blob.arrayBuffer()).byteLength;
+db.set(1, stored({id: 1, star: false, thumb: new Blob(["thumb"], {type: "image/webp"}), refs: {image: [{name: "a.png", blob: new Blob(["reference"])}]}}, fileOf));
+const take = stored(db.get(1), blob => blob), other = stored(db.get(1), blob => blob); // what two tabs hold after a visit
+const again = {refs: take.refs}; // "Again" makes a result that shares them
+
+// "Change the prompt" puts the pictures into the form; then favourite, and not, before the first is written.
+await loadPictures(take);
+const form = take.refs.image.map(ref => ({...ref}));
+amend(take, {star: true});
+await amend(take, {star: false});
+await amend(other, {star: true}); // the other tab's handles are gone by now
+assert.deepEqual(notes, []);
+assert.equal(db.get(1).star, true);
+for (const record of [take, other, db.get(1)]) assert.deepEqual(await Promise.all(pictures(record).map(bytes)), [5, 9]);
+for (const held of [form[0], again.refs.image[0]]) assert.equal(await bytes(held.blob), 9);
+assert.equal(take.thumb.type, "image/webp");
+
+// A picture that is already lost does not stop the change, or the other pictures from being kept.
+db.set(4, stored({id: 4, thumb: new Blob(["thumb"]), refs: {image: [{name: "a.png", blob: new Blob(["reference"])}]}}, fileOf));
+db.get(4).refs.image[0].blob.gone = true;
+await amend({id: 4}, {star: true});
+assert.deepEqual(notes, []);
+assert.equal(db.get(4).star, true);
+assert.deepEqual(db.get(4).refs, {});
+assert.equal(await bytes(db.get(4).thumb), 5);
+
+// A temporary read failure must not remove a picture from the stored result.
+for (const target of ["thumb", "reference"]) {
+  const row = stored({id: 5, thumb: new Blob(["thumb"]), refs: {image: [{blob: new Blob(["reference"])}]}}, fileOf);
+  db.set(5, row);
+  const file = target === "thumb" ? row.thumb : row.refs.image[0].blob;
+  const read = file.arrayBuffer;
+  file.arrayBuffer = async () => { throw new DOMException("Cannot read picture", "NotReadableError"); };
+  await amend({id: 5}, {star: true});
+  assert.equal(db.get(5), row);
+  assert.deepEqual(notes.splice(0), ["The browser could not keep this change."]);
+  file.arrayBuffer = read;
+  await amend({id: 5}, {star: true});
+  assert.equal(db.get(5).star, true);
+  assert.deepEqual(await Promise.all(pictures(db.get(5)).map(bytes)), [5, 9]);
+}
+
+// A result with no pictures, and one that is gone.
+db.set(2, {id: 2, text: "old"});
+await amend({id: 2}, {text: "new"});
+assert.deepEqual(db.get(2), {id: 2, text: "new"});
+await amend({id: 3}, {star: true});
+assert.deepEqual(notes, ["This result is no longer stored in the browser."]);
+console.log("PASS a changed result keeps its pictures, in the store and on screen");

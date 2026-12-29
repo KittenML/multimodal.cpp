@@ -854,13 +854,12 @@ NATIVE_X64_CPU_WEIGHTS = {"mithi": ("Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf
 
 def download_native_x64_cpu(model, destination):
     filename, name, revision, dtype, quant = NATIVE_X64_CPU_PACKS[model]
-    options = None
     voice = "0a67" if model == "kyutai" else None
     if model == "mithi":
+        # Python only prepares the pack: the native front end's data is written from the publisher's packages.
         # The spaCy frontend imports curated-transformers, which still requires torch.jit.script.
         python = env_python(destination.parents[1] / ".setup", "mithi-cpu-runtime",
                             "torch==2.8.0", *MITHI_FRONTEND_REQUIREMENTS, torch_backend="cpu")  # misaki pulls torch
-        options = {"assets": str(destination / "frontend/assets"), "helper_python": str(python)}
         voice = "charvi"
     with tempfile.TemporaryDirectory(prefix=f".{model}-", dir=destination.parent) as staging:
         staging = Path(staging)
@@ -881,14 +880,17 @@ def download_native_x64_cpu(model, destination):
                 source.extractall(pack)
         if (weights := NATIVE_X64_CPU_WEIGHTS.get(model)) and not fetch_ready_pack({weights[0]: pack / weights[1]}):
             raise ValueError(f"the pinned {model} CPU weights are missing")
+        if model == "mithi":  # the published pack still carries the Python helper: swap it for the native data
+            prepare_mithi_native(python, pack / "frontend/assets", pack)
+            shutil.rmtree(pack / "frontend")
         write_config(pack, destination, "cpu", name=name, revision=revision, dtype=dtype, quant=quant,
-                     default_voice=voice, options=options)
+                     default_voice=voice)
         pack.rename(destination)
 
 
 def mithi(backend, destination):
     state = destination.parents[1] / ".setup"
-    # The catalog starts the CPU front end from mithi-cpu-runtime, the environment the x64 pack above also uses.
+    # These environments only prepare the pack; running it needs no Python. The CPU one is shared with the x64 pack above.
     python = env_python(
         state, "mithi-cpu-runtime" if backend == "cpu" else f"mithi-{backend}", "torch==2.8.0", "transformers==5.4.0", "safetensors==0.7.0",
         "soundfile==0.13.1", *MITHI_FRONTEND_REQUIREMENTS,
@@ -902,26 +904,14 @@ def mithi(backend, destination):
         pack.mkdir()
         converter = ROOT / "models/mithi" / paths[backend]
         run(python, converter, "--assets", assets, "--out", pack / "mithi.vcmp" if backend == "cuda" else pack)
-        if backend == "android":
-            prepare_mithi_android(python, assets, pack)
-            pack.rename(destination)
-            return
-        frontend = pack / "frontend"
-        frontend.mkdir()
-        shutil.copyfile(ROOT / "models/mithi/frontend/mithi_fe_helper.py", frontend / "mithi_fe_helper.py")
-        frontend_assets = frontend / "assets"
-        shutil.copytree(assets / "mithi_tts", frontend_assets / "mithi_tts",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.safetensors", "*.pt"))
-        (frontend_assets / "indic_encoder").mkdir()
-        for name in ("kokoro_config.json", "indic_encoder/spiece.model", "indic_encoder/old2new.npy", "LICENSE"):
-            shutil.copyfile(assets / name, frontend_assets / name)
+        prepare_mithi_native(python, assets, pack)
         write_config(pack, destination, backend, name="mithi", revision=MITHI_REVISION, dtype="fp32",
-                     default_voice="charvi", options={"assets": str(destination / "frontend/assets"),
-                                                        "helper_python": str(python)})
+                     default_voice="charvi")
         pack.rename(destination)
 
 
-def prepare_mithi_android(python, assets, pack):
+def prepare_mithi_native(python, assets, pack):
+    """What the native text front end reads (models/mithi/phone): fe_assets/, mithi_fe_data/, espeak-ng-data/."""
     frontend = pack / "fe_assets"
     (frontend / "indic_encoder").mkdir(parents=True)
     shutil.copy2(assets / "mithi_tts/vocab.json", frontend / "vocab.json")

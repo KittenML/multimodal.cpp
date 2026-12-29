@@ -90,7 +90,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
         "ggml_cpu_repack.patch", "ggml_arm_tiled_float.patch", "ggml_cpu_f16_activations.patch",
         "ggml_cpu_attention_tiles.patch", "ggml_amx_buffer_free.patch", "ggml_arm_sve_fa_tile.patch",
-        "ggml_failed_buffer_growth.patch")]
+        "ggml_cpu_attention_avx512.patch", "ggml_failed_buffer_growth.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
@@ -103,6 +103,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
             # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
+            # The graph trim qwen-tts had in its own ggml copy. Windows keeps that copy, so Linux only.
+            patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
@@ -124,11 +126,16 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
+    # A memory plan is reused only for a graph wired like the one it was made for.
+    patches.append(ROOT / "tools" / "ggml_alloc_topology.patch")
     if variables["backend"] == "cuda":
         patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
     if variables["backend"] in ("cuda", "rocm"):
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches += [ROOT / "tools" / f"ggml_cuda_report_failure{part}.patch" for part in ("", "_chunks", "_cublas")]
+    else:
+        # A refused compute buffer leaves no layout behind. ggml_cuda_report_failure.patch does this for CUDA and ROCm.
+        patches.append(ROOT / "tools" / "ggml_failed_buffer_layout.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -241,7 +248,7 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
                 fingerprint.update(dependency.read_bytes())
         # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
         steps = json.dumps(sdk_recipe)
-        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.sh", steps)}
+        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.(?:sh|cmake)", steps)}
         if "build_ggml_tts_sdk.sh" in steps:
             inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
         for source in sorted(path for path in inputs if path.is_file()):
@@ -1112,8 +1119,8 @@ def package(args):
                 f"Corresponding source: https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n",
                 encoding="utf-8",
             )
-        if android and any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
-            # The phone's native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
+        if any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
+            # The native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
             mithi = stage / "share" / "licenses" / "mithi"
             mithi.mkdir(parents=True)
             shutil.copy2(ROOT / "models" / "kitten_tts" / "lite" / "licenses" / "spaCy.txt", mithi)
@@ -1121,7 +1128,7 @@ def package(args):
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             (mithi / "source.txt").write_text(
                 "multimodal-gpl-g2p is GPL-3.0-or-later. Corresponding source, with its build scripts "
-                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.sh):\n"
+                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.cmake):\n"
                 f"https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n"
                 "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz\n",
                 encoding="utf-8",

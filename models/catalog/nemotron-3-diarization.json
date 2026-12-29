@@ -51,7 +51,7 @@
         "dtype": "f32",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 512}, "rocm": {"max_inflight": 512}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "darwin-arm64-sme2": {"cpu_max_inflight": 8}}
       }
     },
     "bf16": {
@@ -72,7 +72,7 @@
         "dtype": "bf16",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 512, "options": {"attention": "exact"}}, "rocm": {"max_inflight": 512}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "darwin-arm64-sme2": {"cpu_max_inflight": 8}}
       }
     },
     "f16": {
@@ -93,7 +93,7 @@
         "dtype": "f16",
         "quant": "none",
         "$backend": {"cuda": {"max_inflight": 512}, "rocm": {"max_inflight": 512}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "darwin-arm64-sme2": {"cpu_max_inflight": 8}}
       }
     },
     "q8_0": {
@@ -114,7 +114,7 @@
         "dtype": "q8_0",
         "quant": "q8_0",
         "$backend": {"cuda": {"max_inflight": 512}, "rocm": {"max_inflight": 512}},
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "darwin-arm64-sme2": {"cpu_max_inflight": 8}}
       }
     }
   },

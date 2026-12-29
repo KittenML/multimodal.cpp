@@ -1,0 +1,435 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index e4393f9..005724c 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -128,6 +128,8 @@ static void whisper_log_callback_default(ggml_log_level level, const char * text
+ static constexpr float WHISPER_HISTORY_CONDITIONING_TEMP_CUTOFF = 0.5f;
+ 
+ #define WHISPER_MAX_NODES 4096
++#define MM_HEAD_GROUP 4  // heads whose attention scores are held at once, in explicit attention on CUDA
++#define MM_ALL_HEADS_TOKENS 256  // decoder tokens up to which all heads are still one product; a prompt is under 232
+ 
+ static std::string format(const char * fmt, ...) {
+     va_list ap;
+@@ -539,7 +541,9 @@ static bool whisper_sched_graph_init(struct whisper_sched & allocr, std::vector<
+     auto & sched = allocr.sched;
+     auto & meta  = allocr.meta;
+ 
+-    sched = ggml_backend_sched_new(backends.data(), nullptr, backends.size(), WHISPER_MAX_NODES, false, true);
++    if (!sched) {  // the decoder is given the encoder's
++        sched = ggml_backend_sched_new(backends.data(), nullptr, backends.size(), WHISPER_MAX_NODES, false, true);
++    }
+ 
+     meta.resize(ggml_tensor_overhead()*WHISPER_MAX_NODES + ggml_graph_overhead());
+ 
+@@ -809,6 +813,12 @@ struct whisper_decoder {
+     mutable std::mt19937 rng; // used for sampling at t > 0.0
+ };
+ 
++// a graph that several builders append to
++struct whisper_graph {
++    struct ggml_context * ctx;
++    struct ggml_cgraph  * gf;
++};
++
+ // [EXPERIMENTAL] Token-level timestamps with DTW
+ struct whisper_aheads_masks {
+     std::vector<struct ggml_tensor *> m;    // One mask per text layer.
+@@ -2032,7 +2042,8 @@ static bool whisper_cross_external(const whisper_state & wstate) {
+ 
+ static struct ggml_cgraph * whisper_build_graph_conv(
+         whisper_context & wctx,
+-          whisper_state & wstate) {
++          whisper_state & wstate,
++      const whisper_graph * shared = nullptr) {
+     const auto & model   = wctx.model;
+     const auto & hparams = model.hparams;
+ 
+@@ -2047,9 +2058,9 @@ static struct ggml_cgraph * whisper_build_graph_conv(
+         /*.no_alloc   =*/ true,
+     };
+ 
+-    struct ggml_context * ctx0 = ggml_init(params);
++    struct ggml_context * ctx0 = shared ? shared->ctx : ggml_init(params);
+ 
+-    ggml_cgraph * gf = ggml_new_graph(ctx0);
++    ggml_cgraph * gf = shared ? shared->gf : ggml_new_graph(ctx0);
+ 
+     struct ggml_tensor * mel = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 2*n_ctx, n_mels);
+     ggml_set_name(mel, "mel");
+@@ -2083,18 +2094,23 @@ static struct ggml_cgraph * whisper_build_graph_conv(
+         wstate.embd_enc = cur;
+     }
+ 
+-    ggml_set_output(cur);
++    if (!shared) {  // an output keeps its memory to the end of the graph; in a shared graph only the encoder reads it
++        ggml_set_output(cur);
++    }
+ 
+     ggml_build_forward_expand(gf, cur);
+ 
+-    ggml_free(ctx0);
++    if (!shared) {
++        ggml_free(ctx0);
++    }
+ 
+     return gf;
+ }
+ 
+ static struct ggml_cgraph * whisper_build_graph_encoder(
+         whisper_context & wctx,
+-          whisper_state & wstate) {
++          whisper_state & wstate,
++      const whisper_graph * shared = nullptr) {
+     const auto & model   = wctx.model;
+     const auto & hparams = model.hparams;
+ 
+@@ -2107,7 +2123,7 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ 
+     auto & kv_pad = wstate.kv_pad;
+ 
+-    WHISPER_ASSERT(!!kv_pad.buffer);
++    WHISPER_ASSERT(!wctx.params.flash_attn || !!kv_pad.buffer);
+ 
+     struct ggml_init_params params = {
+         /*.mem_size   =*/ wstate.sched_encode.meta.size(),
+@@ -2115,11 +2131,13 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+         /*.no_alloc   =*/ true,
+     };
+ 
+-    struct ggml_context * ctx0 = ggml_init(params);
++    struct ggml_context * ctx0 = shared ? shared->ctx : ggml_init(params);
+ 
+-    ggml_cgraph * gf = ggml_new_graph_custom(ctx0, WHISPER_MAX_NODES, false);
++    ggml_cgraph * gf = shared ? shared->gf : ggml_new_graph_custom(ctx0, WHISPER_MAX_NODES, false);
+ 
+-    struct ggml_tensor * cur = ggml_view_tensor(ctx0, wstate.embd_conv);
++    // In a shared graph, take the part before's tensor itself: the allocator does not count a ggml_view_tensor of a
++    // tensor of the same graph, and would hand its memory out while the transpose below still has to read it.
++    struct ggml_tensor * cur = shared ? wstate.embd_conv : ggml_view_tensor(ctx0, wstate.embd_conv);
+ 
+     const float KQscale = 1.0f/sqrtf(float(n_state_head));
+ 
+@@ -2235,11 +2253,6 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+                                 wctx.itype),
+                             0, 2, 1, 3);
+ 
+-                // K * Q
+-                struct ggml_tensor * KQ = ggml_mul_mat(ctx0, K, Q);
+-
+-                struct ggml_tensor * KQ_soft_max = ggml_soft_max_ext(ctx0, KQ, nullptr, KQscale, 0.0f);
+-
+                 struct ggml_tensor * V =
+                     ggml_cast(ctx0,
+                             ggml_permute(ctx0,
+@@ -2249,7 +2262,26 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+                                 1, 2, 0, 3),
+                             wctx.itype);
+ 
+-                struct ggml_tensor * KQV = ggml_mul_mat(ctx0, V, KQ_soft_max);
++                // The n_ctx x n_ctx scores of all 20 heads are 180 MB. On CUDA take a few heads at a time: the same
++                // products head by head, and the next few reuse the scores' memory.
++                const int group = wstate.fp32_attention ? MM_HEAD_GROUP : n_head;
++                struct ggml_tensor * KQV = nullptr;
++                for (int h = 0; h < n_head; h += group) {
++                    const int n = std::min(group, n_head - h);
++                    struct ggml_tensor * Kh = ggml_view_3d(ctx0, K, K->ne[0], K->ne[1], n, K->nb[1], K->nb[2], h*K->nb[2]);
++                    struct ggml_tensor * Qh = ggml_view_3d(ctx0, Q, Q->ne[0], Q->ne[1], n, Q->nb[1], Q->nb[2], h*Q->nb[2]);
++                    struct ggml_tensor * Vh = ggml_view_3d(ctx0, V, V->ne[0], V->ne[1], n, V->nb[1], V->nb[2], h*V->nb[2]);
++
++                    // K * Q
++                    struct ggml_tensor * KQ = ggml_mul_mat(ctx0, Kh, Qh);
++                    struct ggml_tensor * KQ_soft_max = ggml_soft_max_ext(ctx0, KQ, nullptr, KQscale, 0.0f);
++                    struct ggml_tensor * part = ggml_mul_mat(ctx0, Vh, KQ_soft_max);
++                    // computed here, before the next group's scores, so the graph never holds two groups
++                    if (group < n_head) {
++                        ggml_build_forward_expand(gf, part);
++                    }
++                    KQV = KQV ? ggml_concat(ctx0, KQV, part, 2) : part;
++                }
+ 
+                 struct ggml_tensor * KQV_merged = ggml_permute(ctx0, KQV, 0, 2, 1, 3);
+ 
+@@ -2331,7 +2363,9 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+     //        wstate.get_buf_max_mem(2)/1e6,
+     //        wstate.get_buf_max_mem(3)/1e6);
+ 
+-    ggml_free(ctx0);
++    if (!shared) {
++        ggml_free(ctx0);
++    }
+ 
+     return gf;
+ }
+@@ -2339,7 +2373,8 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ // pre-compute cross-attention memory
+ static struct ggml_cgraph * whisper_build_graph_cross(
+         whisper_context & wctx,
+-          whisper_state & wstate) {
++          whisper_state & wstate,
++      const whisper_graph * shared = nullptr) {
+     const auto & model   = wctx.model;
+     const auto & hparams = model.hparams;
+ 
+@@ -2357,11 +2392,11 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+         /*.no_alloc   =*/ true,
+     };
+ 
+-    struct ggml_context * ctx0 = ggml_init(params);
++    struct ggml_context * ctx0 = shared ? shared->ctx : ggml_init(params);
+ 
+-    ggml_cgraph * gf = ggml_new_graph(ctx0);
++    ggml_cgraph * gf = shared ? shared->gf : ggml_new_graph(ctx0);
+ 
+-    struct ggml_tensor * cur = ggml_view_tensor(ctx0, wstate.embd_enc);
++    struct ggml_tensor * cur = shared ? wstate.embd_enc : ggml_view_tensor(ctx0, wstate.embd_enc);  // as in the encoder
+ 
+     const float  Kscale = pow(float(n_state_head), -0.25);
+ 
+@@ -2410,11 +2445,41 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+ 
+     //ggml_graph_print(gf);
+ 
+-    ggml_free(ctx0);
++    if (!shared) {
++        ggml_free(ctx0);
++    }
+ 
+     return gf;
+ }
+ 
++// Conv, encoder and cross-attention keys as one graph, so that each part's temporaries reuse the memory of the part
++// before, and the decoder can use the same buffer: everything they leave behind is in kv_cross.
++static bool whisper_one_buffer(const whisper_state & wstate) {
++    // CUDA with the release's ggml; other backends keep a graph and a buffer for each part
++    return wstate.fp32_attention && !whisper_encode_external(wstate) && !whisper_cross_external(wstate);
++}
++
++static struct ggml_cgraph * whisper_build_graph_encode(
++        whisper_context & wctx,
++          whisper_state & wstate) {
++    struct ggml_init_params params = {
++        /*.mem_size   =*/ wstate.sched_encode.meta.size(),
++        /*.mem_buffer =*/ wstate.sched_encode.meta.data(),
++        /*.no_alloc   =*/ true,
++    };
++
++    struct ggml_context * ctx0 = ggml_init(params);
++    const whisper_graph shared = { ctx0, ggml_new_graph_custom(ctx0, WHISPER_MAX_NODES, false) };
++
++    whisper_build_graph_conv(wctx, wstate, &shared);
++    whisper_build_graph_encoder(wctx, wstate, &shared);
++    whisper_build_graph_cross(wctx, wstate, &shared);
++
++    ggml_free(ctx0);
++
++    return shared.gf;
++}
++
+ // evaluate the encoder with the given state
+ //
+ // given audio recording (more specifically, its log mel spectrogram), runs forward pass of the encoder
+@@ -2434,11 +2499,13 @@ static bool whisper_encode_internal(
+                    void * abort_callback_data) {
+     const int64_t t_start_us = ggml_time_us();
+ 
+-    // conv
++    const bool one_buffer = whisper_one_buffer(wstate);
++
++    // conv (with the encoder and cross-attention keys when they share one buffer)
+     {
+-        auto & sched = wstate.sched_conv.sched;
++        auto & sched = one_buffer ? wstate.sched_encode.sched : wstate.sched_conv.sched;
+ 
+-        ggml_cgraph * gf = whisper_build_graph_conv(wctx, wstate);
++        ggml_cgraph * gf = one_buffer ? whisper_build_graph_encode(wctx, wstate) : whisper_build_graph_conv(wctx, wstate);
+ 
+         if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+             // should never happen as we pre-allocate the memory
+@@ -2507,7 +2574,7 @@ static bool whisper_encode_internal(
+     }
+ 
+     // encoder
+-    if (!whisper_encode_external(wstate)) {
++    if (!one_buffer && !whisper_encode_external(wstate)) {
+         auto & sched = wstate.sched_encode.sched;
+ 
+         ggml_cgraph * gf = whisper_build_graph_encoder(wctx, wstate);
+@@ -2523,7 +2590,7 @@ static bool whisper_encode_internal(
+     }
+ 
+     // cross
+-    if (!whisper_cross_external(wstate)) {
++    if (!one_buffer && !whisper_cross_external(wstate)) {
+         auto & sched = wstate.sched_cross.sched;
+ 
+         ggml_cgraph * gf = whisper_build_graph_cross(wctx, wstate);
+@@ -2801,30 +2868,52 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+ 
+                 // ------
+ 
+-                // K * Q
+-                struct ggml_tensor * KQ = ggml_mul_mat(ctx0, Kcross, Q);
+-
+-                struct ggml_tensor * KQ_soft_max = ggml_soft_max_ext(ctx0, KQ, nullptr, KQscale, 0.0f);
++                // As in the encoder, a long pass takes a few heads at a time. Decoding steps and prompts keep one
++                // product for all heads, so their text is computed exactly as before.
++                const int group = wstate.fp32_attention && n_tokens > MM_ALL_HEADS_TOKENS ? MM_HEAD_GROUP : n_head;
+ 
+                 // [EXPERIMENTAL] Token-level timestamps with DTW
+-                if (wctx.params.dtw_token_timestamps) {
+-                    if (wstate.aheads_masks.m[il] != nullptr) {
+-                        struct ggml_tensor * aheads_KQs = ggml_reshape_2d(ctx0, KQ_soft_max, KQ_soft_max->ne[0] * KQ_soft_max->ne[1], KQ_soft_max->ne[2]);
+-                        aheads_KQs = ggml_transpose(ctx0, aheads_KQs);
+-                        aheads_KQs = ggml_cont(ctx0, aheads_KQs);
+-                        aheads_KQs = ggml_mul_mat(ctx0, wstate.aheads_masks.m[il], aheads_KQs);
+-                        aheads_KQs = ggml_transpose(ctx0, aheads_KQs);
+-                        aheads_KQs = ggml_cont(ctx0, aheads_KQs);
+-                        aheads_KQs = ggml_reshape_3d(ctx0, aheads_KQs, KQ_soft_max->ne[0], KQ_soft_max->ne[1], wstate.aheads_masks.m[il]->ne[1]);
+-                        if (aheads_cross_QKs == NULL) {
+-                            aheads_cross_QKs = aheads_KQs;
+-                        } else {
+-                            aheads_cross_QKs = ggml_concat(ctx0, aheads_cross_QKs, aheads_KQs, 2);
++                // The alignment heads' scores, copied head by head, in the preset's order. A one-hot product picks the
++                // same values but first writes a transposed copy of all heads' scores (54 MB for 448 tokens).
++                std::vector<uint32_t> aheads;
++                if (wctx.params.dtw_token_timestamps && wstate.aheads_masks.m[il] != nullptr) {
++                    aheads = get_alignment_heads_by_layer(wctx.params, il, n_layer, n_head);
++                }
++                std::vector<struct ggml_tensor *> scores(aheads.size());
++
++                struct ggml_tensor * KQV = nullptr;
++                for (int h = 0; h < n_head; h += group) {
++                    const int n = std::min(group, n_head - h);
++                    struct ggml_tensor * Kh = ggml_view_3d(ctx0, Kcross, Kcross->ne[0], Kcross->ne[1], n, Kcross->nb[1], Kcross->nb[2], h*Kcross->nb[2]);
++                    struct ggml_tensor * Qh = ggml_view_3d(ctx0, Q, Q->ne[0], Q->ne[1], n, Q->nb[1], Q->nb[2], h*Q->nb[2]);
++                    struct ggml_tensor * Vh = ggml_view_3d(ctx0, Vcross, Vcross->ne[0], Vcross->ne[1], n, Vcross->nb[1], Vcross->nb[2], h*Vcross->nb[2]);
++
++                    // K * Q
++                    struct ggml_tensor * KQ = ggml_mul_mat(ctx0, Kh, Qh);
++                    struct ggml_tensor * KQ_soft_max = ggml_soft_max_ext(ctx0, KQ, nullptr, KQscale, 0.0f);
++
++                    for (size_t i = 0; i < aheads.size(); ++i) {
++                        if ((int) aheads[i] >= h && (int) aheads[i] < h + n) {
++                            scores[i] = ggml_cont(ctx0, ggml_view_3d(ctx0, KQ_soft_max, KQ_soft_max->ne[0], KQ_soft_max->ne[1], 1,
++                                    KQ_soft_max->nb[1], KQ_soft_max->nb[2], (aheads[i] - h)*KQ_soft_max->nb[2]));
+                         }
+                     }
+-                }
+ 
+-                struct ggml_tensor * KQV = ggml_mul_mat(ctx0, Vcross, KQ_soft_max);
++                    struct ggml_tensor * part = ggml_mul_mat(ctx0, Vh, KQ_soft_max);
++                    // computed here, before the next group's scores, so the graph never holds two groups
++                    if (group < n_head) {
++                        ggml_build_forward_expand(gf, part);
++                        for (size_t i = 0; save_alignment_heads_QKs && i < aheads.size(); ++i) {
++                            if ((int) aheads[i] >= h && (int) aheads[i] < h + n) {
++                                ggml_build_forward_expand(gf, scores[i]);
++                            }
++                        }
++                    }
++                    KQV = KQV ? ggml_concat(ctx0, KQV, part, 2) : part;
++                }
++                for (struct ggml_tensor * head : scores) {
++                    aheads_cross_QKs = aheads_cross_QKs ? ggml_concat(ctx0, aheads_cross_QKs, head, 2) : head;
++                }
+ 
+                 struct ggml_tensor * KQV_merged = ggml_permute(ctx0, KQV, 0, 2, 1, 3);
+ 
+@@ -3570,7 +3659,8 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+         WHISPER_LOG_INFO("%s: kv cross size = %7.2f MB\n", __func__, memory_size / 1e6);
+     }
+ 
+-    if (!whisper_kv_cache_init(state->kv_pad, state->backends[0], ctx->itype,
++    // only the flash_attn path copies the keys and values there
++    if (ctx->params.flash_attn && !whisper_kv_cache_init(state->kv_pad, state->backends[0], ctx->itype,
+                 ctx->model.hparams.n_audio_state,
+                 1,
+                 GGML_PAD(ctx->model.hparams.n_audio_ctx, 256))) {
+@@ -3579,7 +3669,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+         return nullptr;
+     }
+ 
+-    {
++    if (ctx->params.flash_attn) {
+         const size_t memory_size = ggml_nbytes(state->kv_pad.k) + ggml_nbytes(state->kv_pad.v);
+         WHISPER_LOG_INFO("%s: kv pad  size  = %7.2f MB\n", __func__, memory_size / 1e6);
+     }
+@@ -3654,8 +3744,10 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+ 
+     state->decoders[0].rng = std::mt19937(0);
+ 
++    const bool one_buffer = whisper_one_buffer(*state);
++
+     // conv allocator
+-    {
++    if (!one_buffer) {
+         bool ok = whisper_sched_graph_init(state->sched_conv, state->backends,
+                 [&]() {
+                     return whisper_build_graph_conv(*ctx, *state);
+@@ -3674,7 +3766,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+     if (!whisper_encode_external(*state)) {
+         bool ok = whisper_sched_graph_init(state->sched_encode, state->backends,
+                 [&]() {
+-                    return whisper_build_graph_encoder(*ctx, *state);
++                    return one_buffer ? whisper_build_graph_encode(*ctx, *state) : whisper_build_graph_encoder(*ctx, *state);
+                 });
+ 
+         if (!ok) {
+@@ -3687,7 +3779,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+     }
+ 
+     // cross allocator
+-    if (!whisper_cross_external(*state)) {
++    if (!one_buffer && !whisper_cross_external(*state)) {
+         bool ok = whisper_sched_graph_init(state->sched_cross, state->backends,
+                 [&]() {
+                     return whisper_build_graph_cross(*ctx, *state);
+@@ -3704,18 +3796,24 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+ 
+     // decoder allocator
+     {
+-        bool ok = whisper_sched_graph_init(state->sched_decode, state->backends,
+-                [&]() {
+-                    const auto & hparams = ctx->model.hparams;
++        // The encoder and the decoder never run at the same time: one compute buffer, as large as the larger of the
++        // two, serves both. Allocated here at its full size, so no request has to grow it.
++        if (one_buffer) {
++            state->sched_decode.sched = state->sched_encode.sched;
++        }
+ 
+-                    // TODO: make sure this is the worst-case scenario
+-                    const int n_tokens = hparams.n_text_ctx;
+-                    const int n_past   = 0;
++        // The longest pass, and the longest one that takes all heads at once, so that neither grows the buffer later.
++        bool ok = true;
++        for (const int n_tokens : { std::min(ctx->model.hparams.n_text_ctx, MM_ALL_HEADS_TOKENS), ctx->model.hparams.n_text_ctx }) {
++            ok = ok && whisper_sched_graph_init(state->sched_decode, state->backends,
++                    [&]() {
++                        const int n_past = 0;
+ 
+-                    whisper_batch_prep_legacy(state->batch, nullptr, n_tokens, n_past, 0);
++                        whisper_batch_prep_legacy(state->batch, nullptr, n_tokens, n_past, 0);
+ 
+-                    return whisper_build_graph_decoder(*ctx, *state, state->batch, ctx->params.dtw_token_timestamps, true);
+-                });
++                        return whisper_build_graph_decoder(*ctx, *state, state->batch, ctx->params.dtw_token_timestamps, true);
++                    });
++        }
+ 
+         if (!ok) {
+             WHISPER_LOG_ERROR("%s: failed to init decoder allocator\n", __func__);
+@@ -4036,10 +4134,12 @@ void whisper_free_state(struct whisper_state * state) {
+ 
+         whisper_batch_free(state->batch);
+ 
++        if (state->sched_decode.sched != state->sched_encode.sched) {
++            ggml_backend_sched_free(state->sched_decode.sched);
++        }
+         ggml_backend_sched_free(state->sched_conv.sched);
+         ggml_backend_sched_free(state->sched_encode.sched);
+         ggml_backend_sched_free(state->sched_cross.sched);
+-        ggml_backend_sched_free(state->sched_decode.sched);
+ 
+         for (auto & backend : state->backends) {
+             ggml_backend_free(backend);

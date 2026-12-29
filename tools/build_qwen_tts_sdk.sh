@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-destination=${1:?usage: build_qwen_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH]}
+destination=${1:?usage: build_qwen_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH, or for cuda GGML_PREFIX]}
 backend=${2:?select a backend}
 arch=${3:-}
 tool_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,8 +11,9 @@ flags=(-DQWEN_SHARED=ON -DGGML_NATIVE=OFF -DGGML_BLAS=ON -DBUILD_SHARED_LIBS=OFF
 case "$backend" in
   cpu) ;;
   cuda)
-    flags+=(-DGGML_CUDA=ON)
-    if [[ -n "$arch" ]]; then flags+=("-DCMAKE_CUDA_ARCHITECTURES=$arch"); fi
+    # Linux CUDA links the package's shared ggml, where the GPU kernels are.
+    ggml=$(cd "${3:?cuda needs the shared ggml prefix}" && pwd)
+    flags+=("-DCMAKE_PREFIX_PATH=$ggml")
     ;;
   rocm)
     rocm=${ROCM_PATH:-/opt/rocm}
@@ -42,8 +43,10 @@ trap 'rm -rf -- "$source"' EXIT
 git -C "$source" init -q
 git -C "$source" fetch --depth=1 https://github.com/ServeurpersoCom/qwentts.cpp.git "$revision"
 git -C "$source" checkout -q --detach FETCH_HEAD
-git -C "$source" submodule update --init --recursive --depth=1
-test "$(git -C "$source/ggml" rev-parse HEAD)" = "$ggml_revision"
+if [[ $backend != cuda ]]; then
+  git -C "$source" submodule update --init --recursive --depth=1
+  test "$(git -C "$source/ggml" rev-parse HEAD)" = "$ggml_revision"
+fi
 git -C "$source" apply "$tool_dir/qwen_tts_min_new_tokens.patch"
 git -C "$source" apply "$tool_dir/qwen_tts_greedy_repetition.patch"
 git -C "$source" apply "$tool_dir/qwen_tts_reference_codec_tail.patch"
@@ -116,19 +119,20 @@ if [[ $backend == cuda || $backend == rocm || $backend == metal ]]; then
     # request without room on the card waits, and 5 s after the last one the extra memory goes back.
     git -C "$source" apply "$tool_dir/qwen_tts_kv_sets.patch"
     # CUDA graphs are recorded only while one request runs (the driver never gives their memory back); HIP records none.
-    git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_trim.patch"
+    # The shared ggml of Linux CUDA has the same two functions (ggml_cuda_trim.patch).
+    if [[ $backend == rocm ]]; then git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_trim.patch"; fi
   fi
 fi
 if [[ $backend == cuda ]]; then
   # Opt-in, off by default: MM_QWEN_TTS_CODEC_F32=1 keeps the F32 pack's codec conv kernels F32 (F32 direct conv_2d,
   # F32 depthwise im2col) instead of loading them as F16, for FP32-matched comparisons against F32 peers.
   git -C "$source" apply "$tool_dir/qwen_tts_codec_f32.patch"
-  # F32 conv_2d kernels take a tiled F32 implicit GEMM (F32 FMA, no tensor cores) instead of ggml's per-output direct
-  # kernel; only reached with F32 conv weights, i.e. with MM_QWEN_TTS_CODEC_F32=1. GGML_CUDA_CONV2D_F32_DIRECT=1 restores it.
-  git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_conv2d_f32.patch"
+  # Those F32 kernels take the shared ggml's F32 implicit GEMM (F32 FMA, no tensor cores).
+  git -C "$source" apply "$tool_dir/qwen_tts_shared_ggml.patch"
 fi
-if [[ $backend == cuda || $backend == rocm ]]; then
-  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+if [[ $backend == rocm ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs. (The shared ggml of
+  # Linux CUDA has these patches already.)
   git -C "$source/ggml" apply "$tool_dir"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
 fi
 if [[ $backend == rocm ]]; then
@@ -205,7 +209,11 @@ licenses="$prefix/share/licenses/qwen-native"
 mkdir -p "$prefix/include" "$prefix/lib" "$licenses"
 cp "$source/src/qwen.h" "$prefix/include/"
 cp "$source/LICENSE" "$licenses/LICENSE.qwentts"
-cp "$source/ggml/LICENSE" "$licenses/LICENSE.ggml"
 find "$source/build" \( -name libqwen.so -o -name libqwen.dylib \) -exec cp -P {} "$prefix/lib/" \;
 [[ -f "$prefix/lib/libqwen.so" || -f "$prefix/lib/libqwen.dylib" ]]
-printf 'qwentts.cpp %s\nggml %s\n' "$revision" "$ggml_revision" >"$licenses/revisions.txt"
+printf 'qwentts.cpp %s\n' "$revision" >"$licenses/revisions.txt"
+# The shared ggml of Linux CUDA brings its own license and is not at the submodule's revision.
+if [[ $backend != cuda ]]; then
+  cp "$source/ggml/LICENSE" "$licenses/LICENSE.ggml"
+  printf 'ggml %s\n' "$ggml_revision" >>"$licenses/revisions.txt"
+fi

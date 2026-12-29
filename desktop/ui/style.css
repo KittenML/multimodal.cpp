@@ -9,3 +9,7 @@ section { margin-top: 24px; padding: 16px; text-align: left; font-size: 13px; bo
 button { min-height: 36px; padding: 6px 18px; border: 1px solid light-dark(#dcdcd8, #3a3a3e); border-radius: 10px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 button.primary { background: light-dark(#171718, #f2f2f0); color: light-dark(#fff, #161617); }
 [hidden] { display: none !important; }
+.report { width: min(560px, calc(100vw - 48px)); text-align: left; }
+.report textarea { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 10px; border: 1px solid light-dark(#dcdcd8, #3a3a3e); border-radius: 10px; background: transparent; color: inherit; font: inherit; resize: vertical; }
+.report pre { max-height: 300px; background: light-dark(#f4f4f2, #242426); }
+button:disabled { opacity: .5; cursor: default; }

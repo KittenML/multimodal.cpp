@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 `multimodal serve` transcribes up to 16 requests at the same time on a GPU and 8 on a CPU on Linux x86-64, and lets further ones wait. Other CPUs take one at a time. Send them in parallel; there is nothing to set. On a GPU, requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
 
-On a CPU the model computes on one thread per physical core, up to 8, unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+On a CPU the model computes on one thread per physical core, up to 8 (on a Mac, one for every two cores), unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`, and `multimodal serve --device cpu` for the Mac CPU.
 
 ### Many requests on a many-core server
 
@@ -84,7 +84,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
   -F stream=true
 ```
 
-For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
+For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded. A stream with more than 30 minutes of audio waiting is stopped.
 
 ```json
 {"type":"session.config","session":{"model":"moonshine-streaming-tiny"}}

@@ -41,8 +41,13 @@ class LentBlocks {
     return std::string_view(ggml_backend_name(backend)).starts_with("CUDA") && part_of(backend) != nullptr;
   }
 
-  LentBlocks(ggml_backend* backend, Source source) : backend_(backend), part_(part_of(backend)), source_(std::move(source)) {
-    for (auto& tensors : source_.tensors) blocks_.push_back(State{std::move(tensors)});
+  // told: the caller has already said that this run is slower, so lend() keeps quiet.
+  LentBlocks(ggml_backend* backend, Source source, bool told = false)
+      : backend_(backend), part_(part_of(backend)), source_(std::move(source)), told_(told) {
+    for (auto& tensors : source_.tensors) {
+      blocks_.push_back(State{std::move(tensors)});
+      for (const auto* tensor : blocks_.back().tensors) blocks_.back().bytes += ggml_nbytes(tensor);
+    }
   }
 
   ~LentBlocks() { drain(); }
@@ -70,13 +75,35 @@ class LentBlocks {
     return lent_ != before;
   }
 
-  // Brings lent blocks back, the last lent first, until `keep` are left or the card has no room.
+  // For a caller with a memory budget: from now on the blocks on the card, with the places when the next graph reads the
+  // blocks, stay within `bytes` or as near as lending gets. Lends what is over and brings back what fits again.
+  void hold(size_t bytes, bool reads) {
+    drain();
+    limit_ = bytes;
+    if (!reads) free_places();
+    while (held(on_card(), reads ? lent_ : 0) > limit_ && lend()) {}
+    if (!reads) return;
+    restore(0);
+    if (lent_ < places_.size()) free_places();  // fewer lent than places: held() counts one place for each
+  }
+
+  // The card memory of `cards` bytes of blocks and of the places that `lent` blocks take turns in.
+  size_t held(size_t cards, size_t lent) const { return cards + std::min<size_t>(2, lent) * place_bytes_; }
+  size_t on_card() const {
+    size_t bytes = 0;
+    for (const auto& block : blocks_)
+      if (!divided_ || block.card) bytes += block.bytes;
+    return bytes;
+  }
+
+  // Brings lent blocks back, the last lent first, until `keep` are left, the card has no room or the hold() is reached.
   void restore(size_t keep) {
     drain();
     place_all();
     for (size_t i = blocks_.size(); i-- > 0 && lent_ > keep;) {
       auto& block = blocks_[i];
       if (block.card) continue;
+      if (held(on_card() + block.bytes, lent_ - 1) > limit_) break;
       Buffer card(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), block.bytes),
                   &ggml_backend_buffer_free);
       if (!card) break;
@@ -294,6 +321,12 @@ class LentBlocks {
     for (size_t b = 0; b < blocks_.size(); ++b) {
       auto& block = blocks_[b];
       if (block.card || block.host) continue;
+      // under a hold(), make the room before the block takes it
+      while (held(on_card() + block.bytes, lent_) > limit_) {
+        const auto before = lent_;
+        move_out(1);
+        if (lent_ == before) break;
+      }
       while (!(block.card = source_.load(b))) {
         const auto before = lent_;
         move_out(1);
@@ -337,7 +370,9 @@ class LentBlocks {
   std::vector<Place> places_;
   std::unique_ptr<ggml_backend, Free> copies_;
   size_t place_bytes_ = 0, lent_ = 0, turn_ = 0;
-  bool told_ = false, divided_ = false;
+  size_t limit_ = SIZE_MAX;  // hold()
+  bool told_;              // lend() keeps quiet
+  bool divided_ = false;
   bool shortage_ = false;  // lend() was called since the last trim()
 };
 

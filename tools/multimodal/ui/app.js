@@ -1,9 +1,10 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, transcriptLine, useFiles} from "./transcribe.js";
-import {PICTURES, cancelAll, create, drawRefs, drawShapes, drawStage, drawTiles, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, resetPreview, setPreview, takeFiles, unref, usePicture} from "./pictures.js";
+import {PICTURES, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, resetPreview, setPreview, takeFiles, unref, usePicture} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, plain, wavHeader} from "./cast.js";
 import {speechOptions, switchShown, watching} from "./stream.js";
+import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -32,7 +33,7 @@ const S = {
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
 const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b"};
-for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), stream: store.get(kind + "-stream") !== "off", job: null, on: null, problem: null, refs: {}};
+for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), stream: store.get(kind + "-stream") !== "off", cloud: false, job: null, on: null, problem: null, refs: {}};
 for (const name of ["model", "job", "on", "problem"]) Object.defineProperty(S, name, {get: () => S[S.kind][name], set: value => { S[S.kind][name] = value; }});
 const KEEP = 500; // results kept in this browser, and every favourite
 
@@ -61,6 +62,12 @@ async function* eventsOf(response) {
   }
 }
 
+// The model of a screen runs in KittenML Cloud. Each visit starts on this computer: the user opens Cloud again.
+export const inCloud = id => { const at = S[S.models.get(id)?.kind]; return cloud.opened && !!at?.cloud && at.model === id; };
+export const where = (id, remote) => {
+  S[S.models.get(id).kind].cloud = remote;
+};
+
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
 const has = (id, tag) => S.models.get(id).pulled_precisions?.includes(tag) ?? false;
@@ -84,10 +91,11 @@ function deviceName(id) {
   const name = d?.name.replace(/^(NVIDIA|AMD)( GeForce| Radeon)? /, ""); // a short list cuts off the rest
   return !d ? id : same.length > 1 ? `${name} (${same.indexOf(d) + 1})` : name;
 }
-const ready = id => has(id, tagOf(id));
+const ready = (id, there = inCloud(id)) => there ? cloudReady() : has(id, tagOf(id));
 const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => S.models.get(id).precisions.find(p => p.id === tagOf(id));
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
+const listedSize = p => p.download_bytes ? size(p.download_bytes) : ""; // the server leaves it out when it cannot tell
 // Where the server runs this precision by itself: a precision that only the processor can run has its own device.
 const placeOf = (m, p) => p.device ?? m.device;
 // Why this precision may not work here, or "". The memory figures are estimates, so a near miss passes.
@@ -153,7 +161,7 @@ const refresh = () => refreshing ??= (async () => {
     }
     await findVoices(S.manifests[S.speech.model]);
     $("#offline").hidden = true;
-    api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); }, () => {});
+    api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); if (found.cloud) { cloud.url = found.cloud; if (S.menu === "model") openMenu("model", true); } }, () => {});
   } catch { $("#offline").hidden = false; }
   refreshing = null;
 })();
@@ -168,10 +176,11 @@ async function useDevice(id, device) {
   return said;
 }
 async function choose(id) {
-  // A model picked that only another device runs goes to that one, and the page says so.
-  const elsewhere = otherDevice(S.models.get(id));
-  if (elsewhere) await useDevice(id, elsewhere);
   const {kind} = S.models.get(id), at = S[kind];
+  at.cloud &&= !cloud.models.size || cloud.models.has(id); // a model that Cloud does not list runs here
+  // A model picked that only another device runs goes to that one, and the page says so.
+  const elsewhere = !at.cloud && otherDevice(S.models.get(id));
+  if (elsewhere) await useDevice(id, elsewhere);
   at.problem = null;
   try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
   if (kind === "image" && at.model !== id) resetPreview();
@@ -216,7 +225,9 @@ function follow() {
     if (event.state !== "done" || !asked && S.after !== event.model) return;
     if (S.after === event.model) S.after = null;
     if (S.job || keyOf(S.model) !== event.model) return;
-    if (S.kind === "speech") speak(); else if (S.kind in PICTURES) create(); else if (S.files.length) useFiles(S.files);
+    // What was asked for with the download was asked of this computer: it never starts in Cloud.
+    if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
+    else if (!S[S.kind].cloud) { if (S.kind === "speech") speak(); else if (S.kind in PICTURES) create(); }
   };
 }
 const active = pull => pull && ["queued", "downloading", "cancelling"].includes(pull.state);
@@ -274,6 +285,44 @@ function tidy(m) {
 // Settings saved under a name, with their model. They are read anew each time, because another tab may have saved some.
 const presets = () => { try { return JSON.parse(store.get("presets")) ?? []; } catch { return []; } };
 const presetsHere = () => presets().filter(p => p.kind === S.kind);
+// The chosen voice of every model, the saved settings and the results made with a voice follow it to its new name.
+// The server refuses a saved voice with the name of a built-in one, so a result with this name used the saved voice.
+async function renameVoice(from, to) {
+  const saved = presets(), named = name => name === from ? to : name;
+  for (const set of [...Object.values(S.values), ...saved.map(p => p.values)]) set.voice &&= named(set.voice);
+  store.set("presets", JSON.stringify(saved));
+  const rename = take => {
+    const uses = take.kind === "speech" ? [take.values, take.set, take.lineEdit?.params, ...take.cast ?? []].filter(x => x?.voice === from) : [];
+    if (!uses.length) return false;
+    for (const use of uses) use.voice = to;
+    take.voice = take.voice.split(", ").map(named).join(", "); // a play lists its readers
+    if (take.lineEdit) take.lineEdit.defaultVoice = named(take.lineEdit.defaultVoice);
+    // The names at the start of a play's lines, which may follow a pause.
+    if (take.cast) take.text = take.text.replace(/^((?:\s*\[pause:[^\]\n]*\])*\s*)([^:：\n]+?)(\s*[:：])/gim, (line, before, name, colon) => plain(name) === plain(from) ? before + to + colon : line);
+    return true;
+  };
+  // The stored copy is renamed, not replaced by this tab's: another tab may have redone a line of it since.
+  let stored = new Map();
+  try {
+    await records("readwrite", takes => {
+      takes.getAll().onsuccess = ({target: {result}}) => {
+        for (const take of result) {
+          const changed = rename(take);
+          stored.set(take.id, changed && take);
+          if (!changed) continue;
+          if (take.lineEdit) take.lineEdit.revision++; // a tab that still has the old name must not write over this
+          takes.put(take);
+        }
+      };
+    });
+  } catch { stored = new Map(); note("The browser could not keep this change."); }
+  for (const take of S.takes) {
+    if (stored.get(take.id)) Object.assign(take, stored.get(take.id));
+    else if (stored.has(take.id) || !rename(take)) continue; // else: still being made, or the browser could not keep it
+    drawTake(take);
+    if (S.on === take.id) select(take);
+  }
+}
 function keepPreset(remove) {
   const field = $("#preset"), name = field.value.trim(), kind = S.kind;
   if (!name) return field.focus();
@@ -394,11 +443,21 @@ const quote = text => /^(?!-)[\w.:/+-]+$/.test(text) ? text
 const said = (text, options) => text.startsWith("-") ? [...options, "--", quote(text)] : [quote(text), ...options];
 // A copied curl command that posts JSON. On Windows no "\" may stand before a quote, so JSON's escapes are spelled out,
 // and curl is curl.exe: in Windows PowerShell "curl" is something else.
-function curlJson(path, body) {
+function curlJson(path, body, origin = location.origin, extra = "") {
   const windows = navigator.userAgent.includes("Windows"), json = JSON.stringify(body);
-  return `${windows ? "curl.exe" : "curl"} ${location.origin}${path} -H "Content-Type: application/json" -d ${quote(windows ? json.replace(/\\(["\\])/g, (_, c) => c === '"' ? "\\u0022" : "\\u005c") : json)}`;
+  return `${windows ? "curl.exe" : "curl"} ${origin}${path}${extra} -H "Content-Type: application/json" -d ${quote(windows ? json.replace(/\\(["\\])/g, (_, c) => c === '"' ? "\\u0022" : "\\u005c") : json)}`;
+}
+// Cloud has no command line: the curl command of its request, without the user's key.
+function cloudCommand(take, m) {
+  const auth = ' -H "Authorization: Bearer YOUR_KITTENML_KEY"';
+  if (take.kind === "transcription") return [`curl ${cloud.url}/v1/audio/transcriptions${auth}`, `-F model=${take.model}`, `-F file=@${quote(take.voice)}`,
+    ...Object.entries(take.set).map(([name, v]) => `-F ${quote(`${m.params[name]?.server || name}=${v}`)}`)].join(" ");
+  const inputs = Object.fromEntries(take.ref ? [[refRole(m), "..."]] : Object.keys(take.refs ?? {}).map(role => [role, "..."]));
+  const speech = take.kind === "speech", [path, body] = cloudRequest(m, {prompt: take.text, params: take.set, inputs});
+  return curlJson(path, {...body, ...speech && {response_format: take.format}, ...take.kind === "video" && {stream: true}}, cloud.url, auth) + (speech ? ` -o speech.${take.format}` : "");
 }
 function command(take, m) {
+  if (take.cloud && !take.cast) return cloudCommand(take, m);
   if (take.kind === "transcription") return transcriptCommand(take, m, S.view);
   if (take.kind in PICTURES) return pictureCommand(take, m, S.view);
   if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m).replace(/speech(\.\w+)$/, `speech-${i + 1}$1`)).join("\n");
@@ -454,10 +513,43 @@ async function erase(gone, more) {
   S.takes = [...S.takes, ...stay].sort((a, b) => a.id - b.id);
   drawList();
 }
+// WebKit (Safari, the desktop app) loses a stored picture whose record is written back as it was read, and with it the
+// handles this tab holds to it. So a result's pictures are copied into memory before its record is written again.
+const copy = async blob => new Blob([await blob.arrayBuffer()], {type: blob.type});
+// Read from the store afresh, as another tab may have written them again. A lost one is left out: written back, it
+// would refuse the whole change.
+async function pictures(take) {
+  const stored = await records("readonly", takes => takes.get(take.id)), kept = {};
+  const read = blob => copy(blob).catch(error => {
+    if (error.name === "NotFoundError") return null;
+    throw error; // A failed read need not mean the picture is gone.
+  });
+  if (stored?.thumb) kept.thumb = await read(stored.thumb);
+  if (stored?.refs) kept.refs = {};
+  for (const [role, list] of Object.entries(stored?.refs ?? {})) {
+    const held = [];
+    for (const [i, ref] of list.entries()) {
+      const blob = await read(ref.blob);
+      if (!blob) continue;
+      held.push({...ref, blob});
+      if (take.refs?.[role]?.[i]) take.refs[role][i].blob = blob; // a result being made again shares these
+    }
+    if (held.length) kept.refs[role] = held;
+  }
+  Object.assign(take, kept);
+  return kept;
+}
+// One at a time, in the order asked for.
+let turn = Promise.resolve();
+const inTurn = (work, failed) => turn = turn.then(work).catch(failed);
+const loadPictures = take => inTurn(() => pictures(take), () => {});
 // Another tab may have changed the result since, or deleted it, so only these fields are written.
-const amend = (take, fields) => records("readwrite", takes => {
-  takes.get(take.id).onsuccess = ({target: {result}}) => { if (result) takes.put({...result, ...fields}); else note("This result is no longer stored in the browser."); };
-}).catch(() => note("The browser could not keep this change."));
+const amend = (take, fields) => inTurn(async () => {
+  const kept = await pictures(take);
+  await records("readwrite", takes => {
+    takes.get(take.id).onsuccess = ({target: {result}}) => { if (result) takes.put({...result, ...kept, ...fields}); else note("This result is no longer stored in the browser."); };
+  });
+}, () => note("The browser could not keep this change."));
 async function keep(take, sound) {
   const old = S.takes.filter(t => t.done && !t.star).slice(0, -KEEP);
   S.takes = S.takes.filter(t => !old.includes(t));
@@ -598,12 +690,17 @@ function speechTake(m, key, text, lines, format) {
   const tone = (voices(m).includes(first) ? voices(m).indexOf(first) : letters(lines[0]?.voice || copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
   return {
     kind: "speech", tone,
-    text, key, ...deviceField(m.id), model: m.id, name: m.name, voice, set: params(m),
+    text, key, model: m.id, ...placed(m, params(m)), voice,
     values: {...S.values[m.id], ...role && !voices(m).includes(S.values[m.id]?.voice) && {voice: copied(m) || undefined}},
     ref: role && S.ref ? S.ref.name : "", format, rate: m.outputs.sample_rate,
     seconds: 0, bars: [], done: false, ...lines.length && {cast: lines},
   };
 }
+// What a result remembers of where it was made: the hardware here, or Cloud and only the settings it takes.
+// Where a job goes is settled when the user starts it: a caller that waits for something first says it in `there`.
+export const placed = (m, set, there = inCloud(m.id)) => there
+  ? {cloud: true, name: m.name + " (Cloud)", set: cloudSet(m, set)}
+  : {name: m.name, set, ...deviceField(m.id)};
 async function speechInputs(m, reference, words) {
   const role = refRole(m);
   if (!reference || !role) return undefined;
@@ -612,10 +709,12 @@ async function speechInputs(m, reference, words) {
   if (words && textRole && !Object.values(m.params).some(isRefText)) inputs[textRole] = base64(new TextEncoder().encode(words));
   return inputs;
 }
-function requestSpeech(m, body, line, signal) {
+function requestSpeech(m, body, line, signal, take) {
   signal.throwIfAborted();
-  const prompt = line.text;
-  return api("/v1/generate", {body: line.voice ? {...body, prompt, params: lineSet(m, body.params, line.voice), inputs: undefined} : {...body, prompt}, signal});
+  const prompt = line.text, sent = line.voice ? {...body, prompt, params: lineSet(m, body.params, line.voice), inputs: undefined} : {...body, prompt};
+  if (!body.cloud) return api("/v1/generate", {body: sent, signal});
+  const [path, there] = cloudRequest(m, sent);
+  return cloudFetch(path, {body: there, signal, take});
 }
 const speechQueue = [];
 let speechQueueId = 0;
@@ -636,7 +735,7 @@ function speak(text = box.value.trim()) {
     take.set = withoutReference(m, take.set);
     take.values = withoutReference(m, take.values);
   }
-  const body = {model: key, ...deviceField(m.id), params: {...params(m, true), ...options}};
+  const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...deviceField(m.id), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const selected = lines.length ? lines.map(line => line.voice || body.params.voice) : [body.params.voice];
   const saved = role ? [...new Set(selected.filter(voice => voice && !m.params.voice?.values?.includes(voice)))] : [];
@@ -697,7 +796,7 @@ async function runSpeech(item, foreground = false) {
     if (reference) body.inputs = await speechInputs(m, reference, referenceText);
     const request = line => {
       if (!foreground) checkVoiceTokens(item.voiceTokens);
-      return requestSpeech(m, body, line, stop.signal);
+      return requestSpeech(m, body, line, stop.signal, take);
     };
     let sound;
     const mix = lines.length ? joined(rate, add) : {line() {}, hear: add, end() {}};
@@ -782,7 +881,7 @@ async function lineTakeFields(result, rate) {
 
 async function speakEditable(text = box.value.trim(), previous = null) {
   const at = S.speech, m = S.manifests[at.model];
-  if (at.job || !m || !ready(m.id)) return;
+  if (at.job || !m || inCloud(m.id) || !ready(m.id)) return;
   if (micOpen()) return note("Stop the recording first.");
   const {lines, tail} = previous ?? editableLines(text, names(m)), reference = S.ref, referenceText = S.refText;
   if (lines.length < (previous ? 1 : 2)) return note("Write at least two spoken lines.");
@@ -828,7 +927,7 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   }
 }
 
-const isCold = job => api("/v1/models/loaded").then(r => r.json()).then(({data}) => {
+const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.json()).then(({data}) => {
   const {key, model, device} = job.take, m = S.models.get(model);
   if (!m) return;
   const place = device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
@@ -1061,6 +1160,7 @@ function drawEmpty() {
   $("#empty").hidden = S.takes.some(t => t.kind === S.kind);
   showTools();
   $("#empty h2").textContent = PICTURES[S.kind] ?? (S.kind === "speech" ? "Type something and hear it" : "Drop a recording and read it");
+  $("#empty p").textContent = inCloud(S.model) ? "It runs in KittenML Cloud." : "Everything runs on this computer.";
 }
 function giveBack(kind, text) { // the words of something that failed or was cancelled, if nothing new was typed
   if (S.typing !== kind) S[kind].text ||= text;
@@ -1155,12 +1255,37 @@ function drawSpeechQueue() {
   }
 }
 
+// "Run on this computer" and "Remove key": what waits or runs for Cloud is cancelled. Without a kind, on every screen.
+function stopCloud(kind) {
+  if (!kind || kind === "speech") {
+    const held = [S.speech.job, ...speechQueue].filter(item => item?.take.cloud);
+    if (held.length) giveBack("speech", held.map(item => item.take.text).join("\n\n"));
+    speechQueue.splice(0, speechQueue.length, ...speechQueue.filter(item => !item.take.cloud)); // before the abort, which starts the next
+    if (S.speech.job?.take.cloud) S.speech.job.stop.abort();
+    drawSpeechQueue();
+  }
+  if (!kind || kind === "transcription") {
+    const {job} = S.transcription;
+    if (S.files.cloud) S.files = [];
+    if (job?.take.cloud && job.doing !== "Listening") job.stop.abort(); // a recording goes on: it is kept, and not sent
+  }
+  cancelCloud(kind);
+}
+
+// A Cloud result is run again from a screen that says so: nothing goes to Cloud from one that says "Runs here".
+export function moveToCloud(take) {
+  if (!take.cloud || S[take.kind].cloud) return;
+  where(take.model, true);
+  choose(take.model).then(drawBox);
+}
+
 function useSpeechQueue(id, action) {
   const index = speechQueue.findIndex(item => item.id === id);
   if (index === -1) return;
   const [item] = speechQueue.splice(index, 1);
   if (action === "retry") {
     delete item.error;
+    moveToCloud(item.take);
     speechQueue.push(item);
     if (drainSpeechQueue()) return;
   }
@@ -1172,14 +1297,16 @@ function drawDock() {
   drawLineMode(m);
   if (!m) { $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
   const key = keyOf(m.id), p = precisionOf(m.id), job = S.pulls[key], bar = $("#bar"), focus = document.activeElement;
+  const remote = inCloud(m.id);
   const inside = bar.contains(focus);
-  const queue = S.kind === "speech" && S.job && ready(m.id), verb = S.kind === "speech" ? "Generate" : "Run";
+  const queue = S.kind === "speech" && S.job && ready(m.id), verb = (S.kind === "speech" ? "Generate" : "Run") + (remote ? " in cloud" : "");
   const voice = S.kind === "speech" && (voices(m).length || refRole(m))
     ? `<button type="button" class="chip" id="c-voice" popovertarget="voice-sheet" data-tone="${voices(m).indexOf(value(m, "voice")) % TONES}" aria-label="Voice: ${esc(voiceLabel(m))}">${glyph(voiceLabel(m))}<span>${esc(voiceLabel(m))}</span>${icon("down")}</button>` : "";
-  swap(bar, chip("model", `<span>${esc(m.name)}</span>${icon("down")}`) + voice
+  swap(bar, chip("model", `<span>${esc(m.name)}</span>${cloud.opened ? `<em class="tag">${remote ? "Cloud" : "Runs here"}</em>` : ""}${icon("down")}`) + voice
     + (queue ? '<button type="button" class="chip" id="queue-speech" data-act="speak">Queue speech</button>' : "")
     + (S.job ? `<button type="button" class="get end" id="go" data-act="stop">${icon("stop")}Stop</button>`
-      : active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">Cancel</button></div>`
+      : remote && !cloudReady() ? `<button type="button" class="get end" id="go" disabled>${S.kind === "transcription" ? "Record" : verb}</button>`
+      : !remote && active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">Cancel</button></div>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ' <kbd aria-hidden="true">Enter</kbd>' : ""}</button>` : `<button type="button" class="get end" id="go" data-act="record">${icon("record")}Record</button>`
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}${load(p)}</button>` : ""));
   if (inside && document.activeElement === document.body) {
@@ -1188,10 +1315,55 @@ function drawDock() {
     if (focus.id === "queue-speech") target?.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   const elsewhere = otherDevice(S.models.get(m.id)), hint = elsewhere ? `Choose ${deviceName(elsewhere)} under Run on, in Settings.` : `See: multimodal show ${m.id}`;
-  const failed = S.problem ?? (job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint} : null), warn = !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
-  const suggestion = !failed && !active(job) && modelSuggestion(S.kind);
+  const failed = S.problem ?? (remote ? null : job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint} : null), warn = !remote && !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
+  const suggestion = !remote && !failed && !active(job) && modelSuggestion(S.kind);
   const alert = $("#alert"), html = failed ? problem(failed) : suggestion ? `<div class="suggestion"><p class="warn">${esc(short(S.models.get(m.id), p))}</p><button type="button" class="chip" id="suggest-try" data-suggest="${esc(suggestion.id)}">Try ${esc(suggestion.name)}</button><button type="button" class="chip" id="suggest-dismiss" data-act="suggest-dismiss" aria-label="Dismiss suggestion">Dismiss</button></div>` : warn ? `<p class="warn">${esc(warn)}</p>` : "";
   if (alert.innerHTML !== html) swap(alert, html);
+  drawCloud();
+}
+// Above a model that runs in Cloud: that the input leaves this computer, and what Cloud needs before it can run.
+let cloudShown = "", asking = false;
+function drawCloud() {
+  const el = $("#cloud"), m = S.manifests[S.model], remote = !!m && inCloud(m.id), {key, status, problem: wrong} = cloud;
+  el.hidden = !(remote || cloud.url && asking);
+  if (el.hidden) return;
+  const button = (act, text) => `<button type="button" class="chip" id="${act}" data-act="${act}">${text}</button>`;
+  const starting = status?.state === "starting", here = remote && usable(S.models.get(m.id)).length > 0;
+  const body = !key ? `<form id="cloud-form"><label for="cloud-key">Your KittenML API key</label><input type="password" id="cloud-key" autocomplete="off" required placeholder="Paste your key"><button type="submit" class="get">Save key</button></form><p class="dim">No key yet? Get one at platform.kittenml.com. It is kept in this browser.</p>`
+    : !status ? (wrong ? "" : `<p role="status">Checking your key…</p>`)
+    : !status.deployed ? `<button type="button" class="get" id="cloud-deploy" data-act="cloud-deploy">Deploy<small>First week free, then billed to your KittenML account per second of GPU time</small></button>`
+    : starting ? `<p><span role="status">Cloud is starting. This can take a few minutes.</span> <span id="cloud-waited"></span></p>`
+    : status.state === "unavailable" ? `<p>Cloud cannot run anything right now. Try again later.</p>`
+    : `<p class="dim">${Date.parse(status.free_until) > Date.now() ? `Free until ${new Date(status.free_until).toLocaleDateString("en", {day: "numeric", month: "long"})}, then billed` : "Billed"} to your KittenML account per second of GPU time.</p>`;
+  const actions = !remote ? button("cloud-later", "Not now") : (!key || starting) && here ? button("cloud-here", "Run on this computer") : "";
+  const html = `<h2>${remote ? "Runs in KittenML Cloud: your input leaves this computer" : "KittenML Cloud"}</h2>${body}${wrong ? problem(wrong) : ""}<div class="chips">${actions}${key ? button("cloud-forget", "Remove key") : ""}</div>`;
+  if (html !== cloudShown) swap(el, cloudShown = html);
+  waited();
+}
+function waited() {
+  const el = $("#cloud-waited");
+  if (el && cloud.since) el.textContent = clock((Date.now() - cloud.since) / 1000);
+}
+setInterval(waited, 1000);
+cloud.allows = take => !!take?.cloud && S[take.kind].cloud;
+cloud.changed = () => {
+  // A model that Cloud does not list runs here.
+  for (const kind in FIRST_MODEL) if (S[kind].cloud && cloud.models.size && !cloud.models.has(S[kind].model)) S[kind].cloud = false;
+  if (S.page === "models") drawRows();
+  else if (S.manifests[S.model]) { drawDock(); drawSettings(); drawEmpty(); }
+  if (S.menu === "model") openMenu("model", true);
+  if (S.kind === "transcription" && S.files.cloud && S.files.length && !S.job && inCloud(S.model) && cloudReady()) useFiles(S.files);
+};
+// The key is saved: the model on screen moves to Cloud, or else the first one of its kind that Cloud has.
+async function useKey(key) {
+  await saveKey(key);
+  const id = cloud.models.has(S.model) ? S.model : list(S.kind).find(m => cloud.models.has(m.id))?.id;
+  if (!cloud.key || !id) return;
+  asking = false;
+  where(id, true);
+  await pickModel(id);
+  drawBox();
+  drawEmpty();
 }
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
@@ -1200,7 +1372,7 @@ function drawVoices() {
   swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>No voice matches.</p>` : ""));
   drawCast();
 }
-const voiceLabel = m => S.ref ? "Your recording" : copied(m) || (value(m, "voice") ? voiceName(value(m, "voice"))[0] : refRequired(m) ? "Choose a voice" : "Voice");
+const voiceLabel = m => S.ref && refRole(m) ? "Your recording" : copied(m) || (value(m, "voice") ? voiceName(value(m, "voice"))[0] : refRequired(m) ? "Choose a voice" : "Voice");
 function drawCast() { // who will read the text
   const el = $("#cast"), m = S.manifests[S.model];
   drawLineMode(m);
@@ -1211,7 +1383,7 @@ function drawCast() { // who will read the text
 }
 function drawLineMode(m) {
   const button = $("#line-mode");
-  button.hidden = S.kind !== "speech" || !m || !ready(m.id) || !box.value.trim().includes("\n");
+  button.hidden = S.kind !== "speech" || !m || inCloud(m.id) || !ready(m.id) || !box.value.trim().includes("\n");
   button.disabled = !!S.speech.job;
 }
 const drawBox = () => { drawDock(); drawVoices(); drawSettings(); };
@@ -1224,9 +1396,11 @@ function drawSettings() {
 const menu = $("#menu");
 const MENU = {
   model() {
-    const all = list(S.kind).filter(m => m.pulled || usable(m).length || otherDevice(m)), item = m => `<button type="button" data-pick="${esc(m.id)}" aria-pressed="${m.id === S.model}"><b>${esc(m.name)}</b><small>${m.pulled ? "" : otherDevice(m) ? esc(deviceName(otherDevice(m))) : size(precisionOf(m.id).download_bytes ?? 0)}</small></button>`;
+    const all = list(S.kind).filter(m => m.pulled || usable(m).length || otherDevice(m)), item = m => `<button type="button" data-pick="${esc(m.id)}" aria-pressed="${m.id === S.model && !inCloud(m.id)}"><b>${esc(m.name)}</b><small>${m.pulled ? cloud.opened ? "Runs here" : "" : otherDevice(m) ? esc(deviceName(otherDevice(m))) : listedSize(precisionOf(m.id))}</small></button>`;
     const part = (name, models) => models.length ? `<h2>${name}</h2>${models.map(item).join("")}` : "";
-    return part("On this computer", all.filter(m => m.pulled)) + part("Download first", all.filter(m => !m.pulled));
+    const there = list(S.kind).filter(m => cloud.models.has(m.id)).map(m => `<button type="button" data-pick="${esc(m.id)}" data-cloud="on" aria-pressed="${inCloud(m.id)}"><b>${esc(m.name)}</b><small>Cloud</small></button>`).join("");
+    const remote = !cloud.url ? "" : there ? `<h2>Runs in KittenML Cloud</h2>${there}` : `<h2>KittenML Cloud</h2><button type="button" data-act="cloud-open">Use KittenML Cloud</button>`;
+    return part("On this computer", all.filter(m => m.pulled)) + remote + part("Download first", all.filter(m => !m.pulled)); // above the long list
   },
   code() {
     const take = current(), m = S.manifests[take.model];
@@ -1248,13 +1422,13 @@ const MENU = {
   go: () => `<input type="text" role="combobox" id="go-to" autocomplete="off" aria-expanded="true" aria-controls="places" placeholder="Go to a screen, model, voice" aria-label="Go to a screen, model, voice or saved settings"><div id="places" role="listbox" aria-label="Results">${drawPlaces("")}</div>`,
 };
 function settingsHTML(m) {
-  const entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames");
+  const entry = S.models.get(m.id), remote = inCloud(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames" && (!remote || cloudTakes(m, name)));
   const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice");
-  return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${translates(m) ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${runOn(entry) && `<label>Run on${runOn(entry)}</label><p class="dim">The next request loads the model there. A copy loaded on other hardware stays in memory until it unloads.</p>`}${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? "Play while it is made" : "Show words as they come"}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
+  return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${translates(m) && !remote ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}${remote ? "" : `<label>Precision${precisions(entry)}</label>`}${remote ? "" : runOn(entry) && `<label>Run on${runOn(entry)}</label><p class="dim">The next request loads the model there. A copy loaded on other hardware stays in memory until it unloads.</p>`}${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? "Play while it is made" : "Show words as they come"}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
 }
 // Ctrl+K: every screen, model, voice and saved set of settings by its name.
 const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === kind);
-const use = async id => { await pickModel(id); location.hash = pageOf(S.models.get(id).kind); };
+const use = async (id, remote = false) => { where(id, remote); await pickModel(id); location.hash = pageOf(S.models.get(id).kind); };
 let places = [];
 function drawPlaces(text) {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean), models = [...S.models.values()].filter(m => m.kind in FIRST_MODEL), speech = S.manifests[S.speech.model];
@@ -1323,8 +1497,9 @@ function modelRow(m) {
     : `<span>${otherDevice(m) ? `Choose ${esc(deviceName(otherDevice(m)))} under Run on` : !p.available || usable(m).length || !p.needs_conversion ? "Not for this device" : `In a terminal: <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
   const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
-  const loaded = placesOf(m);
-  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, "Run on: ")}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
+  const loaded = placesOf(m), there = cloud.models.has(m.id), tags = !cloud.opened ? "" : (has(m.id, tag) ? ' <em class="tag">Runs here</em>' : "") + (there ? ' <em class="tag">Cloud</em>' : "");
+  const remote = there && m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}" data-cloud="on">Use in cloud</button>` : "";
+  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${tags}</b><span>${esc(about + elsewhere)}</span>${part ? `<span>Downloaded in part: ${size(part)}</span>` : ""}${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, "Run on: ")}</div><div class="acts">${acts}${remote}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }
 function rows() {
   const find = S.find.toLowerCase(), shown = [...S.models.values()].filter(m => (S.filter === "all" || m.kind === S.filter) && [m.name, m.id, m.license, KIND[m.kind]].join(" ").toLowerCase().includes(find));
@@ -1449,13 +1624,15 @@ const only = (query, button) => { for (const el of $$(query)) el.setAttribute("a
 async function restore(take, edit) { // the model and settings a result was made with
   const {voice} = take.values;
   if (!S.models.has(take.model)) return note("That model is not in this version.");
+  if (take.cloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
   if (micOpen()) return note("Stop the recording first.");
   if (!edit && take.ref && !sameSound(take)) return note(lostSound(take));
   if (S.ref && S.saved.includes(voice)) return note("Save the new recording first, or remove it.");
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values};
   if (take.kind === "speech" && !take.cast) S.format = take.format; // a play is always WAV
-  const moved = await useDevice(take.model, take.device);
+  where(take.model, !!take.cloud);
+  const moved = !take.cloud && await useDevice(take.model, take.device);
   await choose(take.model);
   if (S.manifests[take.model]) tidy(S.manifests[take.model]);
   const lost = S.manifests[take.model] && [voice, ...(take.cast ?? []).map(line => line.voice)].find(name => gone(S.manifests[take.model], name));
@@ -1479,7 +1656,7 @@ async function useTool(take, tool) {
   else if (take.kind === "transcription" && tool === "edit") { S.editing = S.editing ? null : take.id; drawPaper(); drawPlayer(); if (S.editing) $("#paper [data-line]").focus({preventScroll: true}); }
   else if (tool === "copy") navigator.clipboard.writeText(take.lines.map(transcriptLine).join("\n")).then(() => note("Copied."), () => note("The browser did not allow copying."));
   else if (take.kind === "transcription" && tool === "save") { if (S.menu === "save") closeMenu("save"); else openMenu("save"); }
-  else if (tool === "again" && !S.job && await restore(take)) {
+  else if (tool === "again" && !S.job && await restore(take) && inCloud(take.model) === !!take.cloud) { // unless moved meanwhile
     if (!has(S.model, tagOf(S.model))) { box.value = take.text; grow(); $("#go")?.focus(); }
     else if (take.lineEdit) speakEditable(take.text, {lines: take.cast, tail: take.lineEdit.tail});
     else speak(take.text);
@@ -1530,16 +1707,25 @@ document.addEventListener("click", async event => {
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
   else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); sheet.togglePopover(false); drawDock(); $("#c-voice")?.focus(); }
-  else if (d.pick) { await pickModel(d.pick); closeMenu(); drawBox(); $("#c-model").focus(); }
+  else if (d.pick) { where(d.pick, !!d.cloud); await pickModel(d.pick); closeMenu(); drawBox(); drawEmpty(); $("#c-model").focus(); }
   else if (d.suggest) { if (modelSuggestion(S.kind)?.id === d.suggest) await pickModel(d.suggest); drawBox(); $("#c-model")?.focus(); }
   else if (d.act === "suggest-dismiss") { S[S.kind].suggestionDismissed = true; drawDock(); $("#c-model")?.focus(); }
-  else if (d.open) use(d.open);
+  else if (d.open) use(d.open, !!d.cloud);
   else if (d.filter) { S.filter = d.filter; only("[data-filter]", button); drawRows(); }
   else if (d.pull) pull(d.pull);
   else if (d.cancel) { S.after = null; pull(d.cancel, true); }
   else if (d.ask) { S.asking = d.ask; drawRows(); document.getElementById("b-" + d.ask).focus(); }
   else if (d.delete) { button.disabled = true; remove(d.delete); }
   else if (d.act === "keep") { const key = S.asking; S.asking = null; drawRows(); (document.getElementById("x-" + key) ?? document.getElementById("b-" + key))?.focus(); }
+  else if (d.act === "cloud-open") {
+    await openCloud();
+    if (!cloud.key || cloud.problem) { asking = true; closeMenu(); drawCloud(); $("#cloud-key")?.focus(); }
+    else $("#menu [data-cloud]")?.focus(); // the menu was drawn again, with Cloud's models
+  }
+  else if (d.act === "cloud-deploy") deploy(); // safe to ask twice
+  else if (d.act === "cloud-forget") { asking = false; forgetKey(); stopCloud(); for (const kind in FIRST_MODEL) S[kind].cloud = false; cloud.changed(); }
+  else if (d.act === "cloud-later") { asking = false; drawCloud(); $("#c-model")?.focus(); }
+  else if (d.act === "cloud-here") { asking = false; stopCloud(S.kind); S[S.kind].cloud = false; cloud.changed(); }
   else if (d.act === "speak") speak();
   else if (d.act === "speak-lines") speakEditable();
   else if (d.act === "create") create();
@@ -1627,7 +1813,10 @@ lineEditor.addEventListener("close", () => {
   lineDraft = null;
   lineText.value = "";
 });
-document.addEventListener("submit", event => event.preventDefault());
+document.addEventListener("submit", event => {
+  event.preventDefault();
+  if (event.target.id === "cloud-form") useKey($("#cloud-key").value);
+});
 document.addEventListener("toggle", ({target}) => { if (target.id === "requests") drawRequests(); }, true);
 document.addEventListener("pointerdown", event => {
   if (S.menu && !menu.contains(event.target) && !event.target.closest("[data-menu]")) closeMenu();
@@ -1648,6 +1837,8 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape" && S.menu) closeMenu(S.menu);
   else if (event.key === "Escape" && narrow.matches && document.body.classList.contains("side")) { side(false); $("#side").focus(); }
   else if (event.target.id === "voice-name" && event.key === "Enter") { event.preventDefault(); $("#voice-save").click(); }
+  else if (event.target.id === "voice-new-name" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("#voice-rename").click(); }
+  else if (event.target.id === "voice-new-name" && event.key === "Escape") { event.preventDefault(); $("[data-voices=keep]").click(); } // the sheet stays open
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
   // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
   // Enter only sends: a download can be tens of GB, so it takes the button itself.
@@ -1694,4 +1885,4 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};

@@ -114,7 +114,8 @@
         "cpu": {"memory_gb": 16.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.0},
         "cuda": {
           "memory_gb": 21.2,
-          "memory_gb_source": "measured"
+          "memory_gb_source": "measured",
+          "generation_gb": 16.9
         },
         "rocm": {
           "memory_gb": 21.1,
@@ -243,6 +244,7 @@
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["metal"],
+      "fallback_on": ["cuda"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
         "Qwen-Image-2.1-GGUF/q8_0/transformer.gguf",

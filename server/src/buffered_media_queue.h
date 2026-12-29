@@ -78,6 +78,12 @@ class BufferedMediaQueue {
     return reply;
   }
 
+  // For run(): whether its request has been cancelled.
+  bool cancelled() {
+    std::lock_guard lock(mu_);
+    return current_ && current_->cancelled != MM_OK;
+  }
+
   void interrupt_if_cancelled() {
     std::lock_guard lock(mu_);
     if (current_ && current_->cancelled != MM_OK) interrupt_();

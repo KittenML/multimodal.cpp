@@ -1,18 +1,31 @@
 #!/usr/bin/env python3
-"""Export the Maya normaliser's language tables for the native port (frontend/maya_norm.cc), from the reference
-code itself with rules=True installed (mithi_tts.text_norm.rules / lexicon patches applied):
+"""Export the Maya normaliser's data for the native port (frontend/maya_norm.cc) from the reference code itself, with
+rules=True installed (mithi_tts.text_norm.rules / lexicon patches applied). Runs where the model pack is prepared.
 
-  card[n] = L.cardinal(n) for n < 10,000 and year[y] = L.year(y) for 1000 <= y < 2200 (exact function values: the
-  language-specific sandhi / combining forms of every module are captured, not re-derived), plus the words the
-  composition beyond 10,000 needs (Indo-Aryan LangBase rule), digit words, SYM, letters, unit abbreviations,
-  templates and keyword sets. Build host only. -> <out>/maya_tables.json
+Per language (maya_tables_<code>.json): every data attribute of its table, the vocabulary its Normalizer builds, and
+the number words the port does not compose itself: card[n] = cardinal(n) for n < 10,000 (so each language's sandhi is
+the reference's), year(y) where it differs from cardinal(y), and decade(). maya_tables_common.json holds the shared
+word lists and the patterns of rules.py.
 """
 import argparse
+import importlib
 import json
 import os
+import re
 import sys
 import types
-import importlib
+
+LANGS = ["en", "hi", "bn", "gu", "kn", "ml", "mr", "or", "pa", "ta", "te"]
+
+
+def plain(value):
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return sorted(plain(v) for v in value)
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    return value
 
 
 def main():
@@ -28,40 +41,43 @@ def main():
     N = importlib.import_module("mithi_tts.text_norm.tn.normalize")
     R.install(True)
     LX.install(True)
-    out = {"langs": {}, "street_words": sorted(N._STREET_WORDS), "id_keywords_en": sorted(N._ID_KEYWORDS_EN),
-           "otp_words": sorted(N._OTP_INPUT_WORDS), "label_words_en": sorted(N._LABEL_WORDS_EN), "emoji_re": N._EMOJI_RE.pattern,
-           "zw_strip": sorted(N._ZW_STRIP.keys())}
-    for code in ["en", "hi", "bn", "gu", "kn", "ml", "mr", "or", "pa", "ta", "te"]:
-        rc = N.resolve_language(code)
-        L = N.language_table(rc)
-        cls = type(L)
-        overrides = [k for k in ("cardinal", "under_thousand", "hundreds", "two_digit", "year", "decimal",
-                                 "attach_postposition", "digit") if k in cls.__dict__ or k in vars(L)]
-        d = {
-            "resolved": rc, "code": L.code, "class": cls.__name__, "overrides": overrides,
-            "card": [L.cardinal(n) for n in range(10000)],
-            "year": {str(y): L.year(y) for y in range(1000, 2200)},
-            "ones": list(L.ONES), "hundred": L.HUNDRED, "thousand": L.THOUSAND, "lakh": L.LAKH, "crore": L.CRORE,
-            "sym": dict(L.SYM), "letters": dict(L.LETTERS), "abbrev_units": dict(L.ABBREV_UNITS),
-            "number_word": L.NUMBER_WORD, "year_words": list(L.YEAR_WORDS), "range": L.RANGE,
-            "id_keywords": list(L.ID_KEYWORDS), "label_words": list(L.LABEL_WORDS),
-            "decimal_probe": {f"{i}.{f}": L.decimal(i, f) for i in (0, 1, 7, 12, 99, 250, 2024) for f in ("5", "05", "25", "75")},
-            "card_big_probe": {str(n): L.cardinal(n) for n in (10000, 12345, 99999, 100000, 250000, 800000, 1234567,
-                                                                10000000, 12345678, 123456789)},
-        }
-        out["langs"][code] = d
     os.makedirs(a.out, exist_ok=True)
-    p = os.path.join(a.out, "maya_tables.json")
-    json.dump(out, open(p, "w", encoding="utf-8"), ensure_ascii=False)
-    # per-language files: the native normaliser loads a language's tables on first use (memory: one language's
-    # strings instead of eleven, and no 8 MB JSON DOM at init)
-    common = {k: v for k, v in out.items() if k != "langs"}
-    json.dump(common, open(os.path.join(a.out, "maya_tables_common.json"), "w", encoding="utf-8"), ensure_ascii=False)
-    for code, d in out["langs"].items():
-        json.dump(d, open(os.path.join(a.out, f"maya_tables_{code}.json"), "w", encoding="utf-8"), ensure_ascii=False)
-    print(json.dumps({"out": p, "bytes": os.path.getsize(p),
-                      "overrides": {k: v["overrides"] for k, v in out["langs"].items()},
-                      "resolved": {k: v["resolved"] for k, v in out["langs"].items()}}, ensure_ascii=False))
+
+    def write(name, data):
+        with open(os.path.join(a.out, name), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+
+    pattern = lambda p: [p.pattern, bool(p.flags & re.IGNORECASE)]
+    write("maya_tables_common.json", {
+        "street_words": plain(N._STREET_WORDS), "acronyms": plain(N._ACRONYM_WHITELIST),
+        "unit_initialisms": plain(N._UNIT_INITIALISMS), "en_scales": plain(N._EN_SCALES),
+        "paisa_words": plain(N._PAISA_INPUT_WORDS), "tamil_months": N._TAMIL_MONTHS,
+        "tamil_ordinals": N._TAMIL_ORDINALS, "currency_codes": N.Normalizer._CURRENCY_CODE_KEYS,
+        "elements": plain(N.Normalizer._ELEMENTS), "chemicals": plain(N.Normalizer._CHEM_WHITELIST),
+        "emoji_re": N._EMOJI_RE.pattern, "uri_re": pattern(R._URI_RE), "expiry_re": pattern(R._EXPIRY_RE),
+        "date_re": pattern(R._DATE_RE), "pin_re": pattern(R._PIN_RE), "amount_after_re": pattern(R._AMOUNT_AFTER),
+        "currency_before_re": pattern(R._CURRENCY_BEFORE), "number_word_before_re": pattern(R._NUMBER_WORD_BEFORE),
+        "rules_tamil_months": R._TA_MONTHS, "uri_acronyms": plain(R._URI_ACRONYMS),
+        "uri_prefixes": list(R._URI_ACR_PREFIX), "uri_suffixes": list(R._URI_ACR_SUFFIX),
+        "spell_units": plain(R._SPELL_UNITS), "dash": R.DASH,
+    })
+    for code in LANGS:
+        L = N.language_table(code)
+        vocab = {k: plain(getattr(L, k)) for k in dir(L)
+                 if (k.isupper() or k[:1] == "_" and k[1:].isupper()) and not callable(getattr(L, k))}
+        z = N.Normalizer(L)
+        write(f"maya_tables_{code}.json", {
+            "code": L.code, "vocab": vocab,
+            "patterns": {k: getattr(z, "_" + k) for k in
+                         ("period_re", "marker_re", "month_re", "scale_re", "ord_suffix_re", "currency_re",
+                          "minute_re")},
+            "month_lookup": z._month_lookup, "id_keywords": plain(z._id_keywords),
+            "label_words": plain(z._label_words), "ratio_keywords": plain(z._ratio_kws),
+            "card": [L.cardinal(n) for n in range(10000)],
+            "year": {str(y): L.year(y) for y in range(10000) if L.year(y) != L.cardinal(y)},
+            "decade": [[L.decade(t, False), L.decade(t, True)] for t in range(0, 100, 10)],
+        })
+    print(json.dumps({"out": a.out, "languages": LANGS}))
 
 
 if __name__ == "__main__":

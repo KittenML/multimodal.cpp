@@ -52,6 +52,13 @@ class GpuScratch {
     return enough;
   }
 
+  // An upper bound of what the pool holds once `graph` has run, for a caller with a memory budget.
+  size_t bytes(ggml_cgraph* graph) {
+    notice_releases();
+    const auto need = needed({&graph, 1});
+    return std::max({need.convolution, need.other, need.rest, had_.convolution, had_.other, had_.rest});
+  }
+
   // The same for kernels that are launched without a graph, before their first launch.
   bool fits_kernels() const { return !pooled_ || room(kKernels); }
 

@@ -10,11 +10,11 @@ const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.i
 const choose = async id => { S.video.model = id; };
 Object.assign(globalThis, {S, choose, drawBox() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
-const listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
+const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), letters: () => 0, keyOf: id => id,
+  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
 const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, setPreview, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
@@ -202,6 +202,24 @@ await addRefs([new File(["x"], "wide.png", {type: "image/png"})]);
 assert.deepEqual(S.values[edits.id] ?? {}, {});
 unref("image", "image", 0);
 
+// A picture made here, added to be worked from while its own seed is still set: that seed would give the picture back.
+const madeWith = seed => {
+  const data = Buffer.concat([Buffer.from("multimodal\0\0\0\0\0"), Buffer.from(JSON.stringify({model: klein.id, prompt: "a kite", settings: {seed}}))]), head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length);
+  head.write("iTXt", 4);
+  return new File([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), head, data, Buffer.alloc(4)], "made.png", {type: "image/png"});
+};
+// A typed seed is text, a restored one a number; the page says when it clears one.
+for (const [kind, seed, left] of [["image", 7, undefined], ["image", "7", undefined], ["image", 8, 8], ["image", "", ""], ["video", 7, 7]]) {
+  const m = kind === "image" ? klein : wan;
+  Object.assign(S, {kind, values: {[m.id]: {seed}}, before: {}, [kind]: {model: m.id, refs: {}}});
+  notes.length = 0;
+  await addRefs([madeWith(seed === "" ? 0 : 7)], "image");
+  assert.equal(S.values[m.id].seed, left, `${kind} with seed ${seed}`);
+  assert.equal(notes.length, left === undefined ? 1 : 0, `${kind} with seed ${seed}`);
+  unref(kind, "image", 0);
+}
+
 // A page with work to do asks before it is left.
 assert.ok(!reload());
 Object.assign(S, {kind: "video", takes: [], runOn: {}});
@@ -242,7 +260,7 @@ S.models.set(klein.id, klein);
 S.takes = [];
 await attach();
 Object.assign(S, {picked: {}, runOn: {}});
-Object.assign(globalThis, {params: () => ({width: S.values[klein.id].width, height: S.values[klein.id].height}), useDevice: async () => {}, has: () => true, note() {}});
+Object.assign(globalThis, {params: () => ({width: S.values[klein.id].width, height: S.values[klein.id].height}), useDevice: async () => {}, has: () => true, loadPictures: async () => {}});
 element.value = "a tall tree";
 await create();
 const made = S.takes.at(-1);

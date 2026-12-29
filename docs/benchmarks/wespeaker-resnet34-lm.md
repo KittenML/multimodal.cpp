@@ -16,8 +16,8 @@
 | NVIDIA RTX 4090 | 30 s clip, 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **23.1 ms**<br>107 ms<br>45.4 ms<br>28.6 ms | – | – | – |
 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>PyTorch | **12.3 ms**<br>21.8 ms | **553 MiB**<br>1.15 GiB | **3187**<br>245 | **0.5 s**<br>8.8 s |
 | NVIDIA RTX 4090 | 30 s clip, 16-bit | Multimodal.cpp<br>PyTorch | **22.1 ms**<br>57.9 ms | – | – | – |
-| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 9.7 ms<br>63.7 ms<br>**9.0 ms** | **405 MiB**<br>640 MiB<br>475 MiB | **2012**<br>375<br>23 | **0.5 s**<br>0.5 s<br>6.0 s |
-| AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>PyTorch | **10.1 ms**<br>10.8 ms | **392 MiB**<br>473 MiB | – | **0.5 s**<br>6.0 s |
+| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 9.7 ms<br>63.7 ms<br>**9.0 ms** | **405 MiB**<br>640 MiB<br>475 MiB | **2012**<br>375<br>27 | **0.5 s**<br>0.5 s<br>6.0 s |
+| AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>PyTorch | **10.1 ms**<br>10.8 ms | **392 MiB**<br>473 MiB | **1951**<br>27 | **0.5 s**<br>6.0 s |
 | AMD Radeon RX 7900 XTX | 30 s clip, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 19.2 ms<br>105 ms<br>**14.4 ms** | – | – | – |
 | AMD Radeon RX 7900 XTX | 30 s clip, 16-bit | Multimodal.cpp<br>PyTorch | **18.9 ms**<br>20.5 ms | – | – | – |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **206 ms**<br>1.04 s | **157 MiB**<br>329 MiB | **60**<br>9 | **0.6 s**<br>0.8 s |

@@ -33,7 +33,8 @@
     "beam_size": {"type": "int", "min": 0, "max": 8, "default": 0, "server": "beam_size"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
     "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"},
-    "condition_on_previous_text": {"type": "bool", "default": false, "server": "control.condition_on_previous_text"}
+    "condition_on_previous_text": {"type": "bool", "default": false, "server": "control.condition_on_previous_text"},
+    "flash_attention": {"type": "bool", "server": "flash_attention", "load": true}
   },
   "outputs": {
     "formats": ["txt", "json", "srt", "vtt", "verbose_json"],

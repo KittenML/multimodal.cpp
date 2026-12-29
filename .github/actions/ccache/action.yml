@@ -1,0 +1,43 @@
+name: Compile cache
+description: >-
+  ccache for the CMake builds that follow in the job. Only main saves it, at most once a week, because the release builds
+  share the repository's cache space.
+
+inputs:
+  name:
+    description: Which job's cache this is
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The caller has already run apt-get update.
+    - id: setup
+      shell: bash
+      run: |
+        if [[ $RUNNER_OS == macOS ]]; then
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
+        else
+          $(command -v sudo) apt-get install -y --no-install-recommends ccache
+        fi
+        {
+          for language in C CXX CUDA HIP; do echo "CMAKE_${language}_COMPILER_LAUNCHER=ccache"; done
+          echo "CCACHE_DIR=$HOME/.ccache-ci"
+          echo CCACHE_MAXSIZE=200M
+          echo CCACHE_COMPILERCHECK=content
+          # HIP: hash the preprocessed source, as the release builds do, so a changed header cannot be missed.
+          if [[ -d /opt/rocm ]]; then echo CCACHE_NODIRECT=1; fi
+        } >> "$GITHUB_ENV"
+        echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+    - if: github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.ccache-ci
+        key: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-${{ steps.setup.outputs.week }}
+        restore-keys: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-
+    - if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.ccache-ci
+        key: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-${{ steps.setup.outputs.week }}
+        restore-keys: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-

@@ -64,9 +64,11 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   (https://github.com/NVIDIA/NeMo-Speech.cpp), Copyright (c) 2026 NVIDIA
   CORPORATION & AFFILIATES, Apache-2.0.
 - VieNeu includes sea-g2p (https://github.com/pnnbao97/sea-g2p), Apache-2.0.
-- Mithi's text front end on Android ports the English tokenizer and tagger of spaCy
-  (https://github.com/explosion/spaCy, MIT) and misaki 0.9.4 (https://github.com/hexgrad/misaki,
-  Apache-2.0), and includes nlohmann/json (MIT).
+- Mithi's text front end ports the publisher's copy of the Maya Research text
+  normaliser (Apache-2.0), the English tokenizer and tagger of spaCy
+  (https://github.com/explosion/spaCy, MIT) and misaki 0.9.4
+  (https://github.com/hexgrad/misaki, Apache-2.0), and includes PCRE2 (BSD-3-Clause),
+  SentencePiece (Apache-2.0), utf8proc (MIT) and nlohmann/json (MIT).
 - KittenTTS 2 text processing includes OpenFst (https://www.openfst.org), Apache-2.0.
 - The turbo runner includes SIMDe (https://github.com/simd-everywhere/simde),
   Copyright (c) 2017 Evan Nemerson, MIT.

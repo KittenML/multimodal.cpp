@@ -550,8 +550,25 @@ struct Engine {
       ss << fidx.rdbuf();
       idx.str(ss.str());
     }
-    HC(hipMalloc(&wdev, sz));
-    HC(hipMemcpy(wdev, host.data(), sz, hipMemcpyHostToDevice));
+    const char* gmenv = getenv("KK_GEMM");
+    if (gmenv) gemm_mode = std::string(gmenv) == "blas" ? 1 : 0;
+    const char* cvenv = getenv("KK_CONV");
+    const bool want_wt = !(cvenv && std::string(cvenv) != "v2");
+    if (const char* gm = getenv("KC_GEN")) gen_mode = std::string(gm) == "tm" ? 0 : 1;
+    if (const char* lm = getenv("KK_LSTM")) lstm_mode = std::string(lm) == "k_lstm" ? 0 : 1;
+    if (const char* bg = getenv("KK_BERT_GAP")) bert_gap = atoi(bg);
+    if (const char* gmid = getenv("KK_GEMM_MID")) gemm_mid = atoi(gmid);
+    // A tensor goes to the card as exported only if the forward reads it that way. The others are read through a
+    // rearranged copy made below (WTT, WT, VL, VP, fcw). The debug switches read exported layouts: with one set, all go.
+    const bool debug = gemm_mode != 0 || !want_wt || gen_mode != 1 || lstm_mode != 1;
+    auto has = [](const std::string& n, const char* part) { return n.find(part) != std::string::npos; };
+    auto exported = [&](const std::string& n, size_t nd) {
+      return debug || nd < 2 || has(n, "emb") || has(n, ".pool.") || n == "gen.nc0.w" /* cuBLAS */ ||
+             n == "gen.ups1.w" /* k_reflect_frame0 */;
+    };
+    std::map<std::string, const float*> H;  // every tensor in host memory
+    std::vector<std::pair<std::string, size_t>> at;
+    std::vector<char> up;
     std::string line;
     while (std::getline(idx, line)) {
       if (line.empty()) continue;
@@ -563,8 +580,18 @@ struct Engine {
       for (auto& v : dims) ss >> v;
       size_t off;
       ss >> off;
-      W[name] = {dims, (float*)(wdev + off)};
+      H[name] = (const float*)(host.data() + off);
+      W[name] = {dims, nullptr};
+      if (!exported(name, dims.size())) continue;
+      size_t bytes = 4;
+      for (auto v : dims) bytes *= (size_t)v;
+      at.push_back({name, up.size()});
+      up.insert(up.end(), host.data() + off, host.data() + off + bytes);
+      up.resize((up.size() + 255) & ~size_t(255));
     }
+    HC(hipMalloc(&wdev, up.size()));
+    HC(hipMemcpy(wdev, up.data(), up.size(), hipMemcpyHostToDevice));
+    for (auto& a : at) W[a.first].second = (float*)(wdev + a.second);
     // AdaIN registry: every "<p>.fc.w" with "<p>.inw" (AdaIN1d), and predictor AdaLayerNorm "pred.te.alnI.fc"
     std::vector<std::pair<std::string, int>> layers[2];
     for (auto& kv : W) {
@@ -581,8 +608,8 @@ struct Engine {
       std::vector<float> hw((size_t)tot * 128), hb(tot);
       int off = 0;
       for (auto& l : layers[s]) {
-        const float* srcw = (const float*)(host.data() + ((char*)W[l.first + ".fc.w"].second - wdev));
-        const float* srcb = (const float*)(host.data() + ((char*)W[l.first + ".fc.b"].second - wdev));
+        const float* srcw = H.at(l.first + ".fc.w");
+        const float* srcb = H.at(l.first + ".fc.b");
         memcpy(&hw[(size_t)off * 128], srcw, (size_t)l.second * 128 * 4);
         memcpy(&hb[off], srcb, (size_t)l.second * 4);
         AdaIN a{s, l.second / 2, off, nullptr, nullptr};
@@ -596,35 +623,33 @@ struct Engine {
       HC(hipMemcpy(fcb[s], hb.data(), hb.size() * 4, hipMemcpyHostToDevice));
       fcn[s] = tot;
     }
-    // Linear weights (N x K) -> (K x N) copies for k_gemm (every 2-D tensor; embeddings are copied too, unused)
-    auto add_t = [&](const float* hostw, const float* devw, int N, int K) {
+    // Linear weights (N x K) -> (K x N) copies for k_gemm. k_gemm only looks the given pointer up, so where the exported
+    // layout stayed in host memory, w() gives the copy itself.
+    auto add_t = [&](const float* hostw, float*& devw, int N, int K) {
       std::vector<float> t((size_t)K * N);
       for (int n_ = 0; n_ < N; ++n_)
         for (int k = 0; k < K; ++k) t[(size_t)k * N + n_] = hostw[(size_t)n_ * K + k];
       float* dptr;
       HC(hipMalloc(&dptr, t.size() * 4));
       HC(hipMemcpy(dptr, t.data(), t.size() * 4, hipMemcpyHostToDevice));
+      if (!devw) devw = dptr;
       WTT[devw] = dptr;
     };
     for (auto& kv : W) {
+      const std::string& k = kv.first;
       auto& dims = kv.second.first;
       if (dims.size() != 2) continue;
-      add_t((const float*)(host.data() + ((char*)kv.second.second - wdev)), kv.second.second, (int)dims[0], (int)dims[1]);
+      // the other 2-D tensors are embeddings, pools, AdaIN fc (in fcw), LSTM W_hh (in VL) and generator packs
+      if (!debug && (has(k, "emb") || has(k, ".pool.") || has(k, ".fc.w") || has(k, ".whhT_") || k.rfind("gen.", 0) == 0))
+        continue;
+      add_t(H.at(k), kv.second.second, (int)dims[0], (int)dims[1]);
     }
     for (int s = 0; s < 2; ++s) {
       std::vector<float> hw((size_t)fcn[s] * 128);
       HC(hipMemcpy(hw.data(), fcw[s], hw.size() * 4, hipMemcpyDeviceToHost));
       add_t(hw.data(), fcw[s], fcn[s], 128);
     }
-    const char* gmenv = getenv("KK_GEMM");
-    if (gmenv) gemm_mode = std::string(gmenv) == "blas" ? 1 : 0;
     // conv taps (K, Cout, Cin) -> (K, Cin, Cout) copies for k_conv_v2 (the default time-major conv: fixed order)
-    const char* cvenv = getenv("KK_CONV");
-    const bool want_wt = !(cvenv && std::string(cvenv) != "v2");
-    if (const char* gm = getenv("KC_GEN")) gen_mode = std::string(gm) == "tm" ? 0 : 1;
-    if (const char* lm = getenv("KK_LSTM")) lstm_mode = std::string(lm) == "k_lstm" ? 0 : 1;
-    if (const char* bg = getenv("KK_BERT_GAP")) bert_gap = atoi(bg);
-    if (const char* gmid = getenv("KK_GEMM_MID")) gemm_mid = atoi(gmid);
     if (lstm_mode == 1) {
       for (auto& kv : W) {
         const std::string& k = kv.first;
@@ -633,7 +658,7 @@ struct Engine {
         const std::string base = k.substr(0, pos);
         std::vector<float> pk(vck_lstm_packed_floats(256, 2));
         for (int dir = 0; dir < 2; ++dir) {
-          const float* t = (const float*)(host.data() + ((char*)W.at(base + (dir ? ".whhT_b" : ".whhT_f")).second - wdev));
+          const float* t = H.at(base + (dir ? ".whhT_b" : ".whhT_f"));
           for (int g = 0; g < 1024; ++g)
             for (int kk = 0; kk < 256; ++kk) pk[((size_t)dir * 1024 + g) * 256 + kk] = t[(size_t)kk * 1024 + g];
         }
@@ -648,7 +673,7 @@ struct Engine {
       if (dims.size() != 3 || !want_wt) continue;
       if (gen_mode == 1 && kv.first.rfind("gen.", 0) == 0) continue;  // the channel-major generator uses vck packs
       int K = (int)dims[0], Co = (int)dims[1], Ci = (int)dims[2];
-      const float* src = (const float*)(host.data() + ((char*)kv.second.second - wdev));
+      const float* src = H.at(kv.first);
       std::vector<float> t((size_t)K * Ci * Co);
       for (int k = 0; k < K; ++k)
         for (int co = 0; co < Co; ++co)
@@ -659,7 +684,7 @@ struct Engine {
       WT[kv.first] = dptr;
     }
     // Generator weights packed for the core vck conv family (PyTorch layouts rebuilt from the export layouts).
-    auto hostp = [&](const std::string& k) { return (const float*)(host.data() + ((char*)W.at(k).second - wdev)); };
+    auto hostp = [&](const std::string& k) { return H.at(k); };
     auto put_dev = [&](const std::string& k, const std::vector<float>& v) {
       float* d;
       HC(hipMalloc(&d, v.size() * 4));

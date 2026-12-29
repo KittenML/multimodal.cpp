@@ -103,7 +103,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb openbox wmctrl imagemagick pulseaudio pulseaudio-utils dbus-x11
+          sudo apt-get install -y xvfb openbox wmctrl xdotool imagemagick pulseaudio pulseaudio-utils dbus-x11
           sudo apt-get install -y ./out/*.deb
           cat > session.sh <<'EOF'
           set -e

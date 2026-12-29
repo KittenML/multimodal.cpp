@@ -365,6 +365,7 @@
       "default_on": [
         "metal"
       ],
+      "fallback_on": ["cuda", "rocm"],
       "cpu_default_platforms": ["darwin-arm64"],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
       "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64", "windows"], "rocm": ["linux-x86_64", "linux-arm64"]},

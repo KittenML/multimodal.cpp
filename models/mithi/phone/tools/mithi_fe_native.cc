@@ -3,17 +3,25 @@
 // its own process (multimodal-gpl-g2p), started by this one.
 //
 //   mithi_fe_native [ignored positional] --assets A [--warm en,hi] [--fe-data D] [--gpl-helper H] [--espeak-data E]
-// Defaults are next to this executable: mithi_fe_data/, multimodal-gpl-g2p, espeak-ng-data/. The ignored positional
-// lets an engine that spawns `<helper_python> <helper_script> --assets A` use helper_python = this binary.
+// Defaults: mithi_fe_data/ and espeak-ng-data/ beside A (a model pack), else beside this executable;
+// multimodal-gpl-g2p beside this executable. The ignored positional lets an engine that spawns
+// `<helper_python> <helper_script> --assets A` use helper_python = this binary.
 //   request : {"id": <int>, "text": <str>, "lang": "en", "max_phonemes": 400}
 //   response: {"id": <int>, "pieces": [{"ids", "tok_word", "has_words", "n_words", "sp_ids", "sp_owner", "n_ps"}]}
 //             or {"id": <int>, "error": <str>}
-#include <limits.h>
-#include <algorithm>
+#if defined(_WIN32)
+#include "vc/windows_process.h"
+#else
 #include <signal.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#endif
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string>
 
@@ -23,14 +31,20 @@
 using namespace mfe;
 using nlohmann::json;
 
-static std::string exe_dir() {
-  char buf[PATH_MAX];
-  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-  if (n <= 0) return ".";
-  buf[n] = 0;
-  std::string s(buf);
-  size_t k = s.rfind('/');
-  return k == std::string::npos ? "." : s.substr(0, k);
+static std::filesystem::path exe_dir() {
+#if defined(_WIN32)
+  return vc::win::executable_path().parent_path();
+#elif defined(__APPLE__)
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::string path(size, '\0');
+  if (_NSGetExecutablePath(path.data(), &size) != 0) return ".";
+  return std::filesystem::path(path.c_str()).parent_path();
+#else
+  std::error_code error;
+  const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+  return error ? std::filesystem::path(".") : path.parent_path();
+#endif
 }
 
 static bool run(MithiFrontEnd& fe, const std::string& text, const std::string& lang, int maxp, json* pieces,
@@ -56,9 +70,14 @@ static bool run(MithiFrontEnd& fe, const std::string& text, const std::string& l
 }
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+  const int pid = static_cast<int>(GetCurrentProcessId());
+#else
   signal(SIGPIPE, SIG_IGN);
-  std::string ed = exe_dir();
-  FrontEndConfig cfg{"", ed + "/mithi_fe_data", ed + "/multimodal-gpl-g2p", ed + "/espeak-ng-data"};
+  const int pid = static_cast<int>(getpid());
+#endif
+  const auto ed = exe_dir();
+  FrontEndConfig cfg{"", "", (ed / "multimodal-gpl-g2p").string(), ""};
   std::string warm = "en";
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -69,6 +88,13 @@ int main(int argc, char** argv) {
     else if (a == "--gpl-helper") cfg.helper_exe = next();
     else if (a == "--espeak-data") cfg.espeak_data = next();
   }
+  const auto find_data = [&](const char* name) {
+    std::error_code error;
+    const auto in_pack = std::filesystem::path(cfg.assets) / ".." / name;
+    return (std::filesystem::is_directory(in_pack, error) ? in_pack.lexically_normal() : ed / name).string();
+  };
+  if (cfg.data.empty()) cfg.data = find_data("mithi_fe_data");
+  if (cfg.espeak_data.empty()) cfg.espeak_data = find_data("espeak-ng-data");
   MithiFrontEnd fe;
   std::string err;
   if (cfg.assets.empty() || !fe.init(cfg, &err)) {
@@ -83,7 +109,7 @@ int main(int argc, char** argv) {
     if (e == std::string::npos) break;
     s = e + 1;
   }
-  std::cout << json({{"ready", true}, {"pid", static_cast<int>(getpid())}}).dump() << "\n" << std::flush;
+  std::cout << json({{"ready", true}, {"pid", pid}}).dump() << "\n" << std::flush;
   std::string line;
   while (std::getline(std::cin, line)) {
     if (line.find_first_not_of(" \t\r") == std::string::npos) continue;

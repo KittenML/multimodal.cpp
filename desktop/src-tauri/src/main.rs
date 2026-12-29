@@ -5,12 +5,13 @@
 mod engine;
 mod track;
 
+use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, SubmenuBuilder};
-use tauri::webview::{PermissionKind, PermissionResponse};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuItem};
+use tauri::webview::{DownloadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 /// What the app's own page shows until the server's page takes its place.
@@ -32,6 +33,8 @@ struct Shared {
     settings: Arc<Mutex<track::Settings>>,
     answers: mpsc::Sender<Answer>,
     engine: engine::Owned,
+    /// For "Report a problem…": the last thing that failed, in the app or on the server's page.
+    last_error: Mutex<Option<String>>,
 }
 
 #[tauri::command]
@@ -58,6 +61,71 @@ fn retry(shared: State<Arc<Shared>>) {
     shared.view.lock().unwrap().error = None;
     let _ = shared.answers.send(Answer::Retry);
 }
+
+/// What "Report a problem…" would send, for its window to show.
+#[tauri::command]
+async fn report_draft(shared: State<'_, Arc<Shared>>) -> Result<Value, String> {
+    let system = match engine::port() {
+        engine::Port::Running(port) => track::get_json(&format!("http://127.0.0.1:{port}"), "/v1/system"),
+        engine::Port::Free(_) => Value::Null,
+    };
+    let engine = engine::find().and_then(|engine| engine::version(&engine));
+    let error = shared.last_error.lock().unwrap().clone();
+    let settings = shared.settings.lock().unwrap();
+    settings.report(track::token(), &system, engine, error.as_deref()).ok_or("This build sends nothing.".to_string())
+}
+
+/// The person pressed Send: exactly what their window showed. Only the app's own pages can call this.
+#[tauri::command]
+async fn report_send(report: Value) -> Result<(), String> {
+    track::post(&report)
+}
+
+/// The test build's script, run in each page of `window`; the titles it sets are printed, and one asks for the report.
+#[cfg(feature = "e2e")]
+fn hooked<'a, M: Manager<Wry>>(window: WebviewWindowBuilder<'a, Wry, M>) -> WebviewWindowBuilder<'a, Wry, M> {
+    let script = std::env::var("E2E_SCRIPT").ok().and_then(|path| std::fs::read_to_string(path).ok());
+    let script = script.unwrap_or_default();
+    window
+        .on_page_load(move |window, page| {
+            if page.event() == tauri::webview::PageLoadEvent::Finished {
+                let _ = window.eval(script.clone());
+            }
+        })
+        .on_document_title_changed(|window, title| {
+            eprintln!("TITLE {title}");
+            if title == "E2E open report" {
+                open_report(window.app_handle()); // as the menu does
+            }
+        })
+}
+
+fn open_report(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("report") {
+        let _ = window.set_focus();
+        return;
+    }
+    let app = app.clone();
+    // Not from inside a menu's handler: Windows would hang.
+    std::thread::spawn(move || {
+        let window = WebviewWindowBuilder::new(&app, "report", WebviewUrl::App("report.html".into()))
+            .title("Report a problem")
+            .inner_size(640.0, 720.0);
+        #[cfg(feature = "e2e")]
+        let window = hooked(window);
+        match window.build() {
+            Ok(_window) => {
+                #[cfg(not(target_os = "macos"))]
+                let _ = _window.remove_menu();
+            }
+            Err(error) => eprintln!("could not open the report window: {error}"),
+        }
+    });
+}
+
+/// Run in the page when a saved file has reached the Downloads folder: the window has no list of downloads to show it.
+const SAVED: &str = "{const note = document.getElementById('note'); const said = 'Saved to Downloads'; \
+    if (note) { note.textContent = said; setTimeout(() => { if (note.textContent === said) note.textContent = ''; }, 3000); }}";
 
 fn status(shared: &Shared, status: impl Into<String>, progress: Option<f64>) {
     let status = status.into();
@@ -98,7 +166,7 @@ const OWN_PAGE: &str = if cfg!(windows) { "http://tauri.localhost/" } else { "ta
 
 /// Shows the server's page for as long as its server runs, and reports what the person does there. Returns why it
 /// stopped.
-fn show(window: &WebviewWindow, port: u16, tracker: &track::Tracker) -> String {
+fn show(window: &WebviewWindow, shared: &Shared, port: u16, tracker: &track::Tracker) -> String {
     let base = format!("http://127.0.0.1:{port}");
     if let Err(error) = window.navigate(tauri::Url::parse(&base).expect("a loopback address")) {
         return error.to_string();
@@ -113,7 +181,11 @@ fn show(window: &WebviewWindow, port: u16, tracker: &track::Tracker) -> String {
     });
     let (send, made) = mpsc::channel::<String>();
     while stopped.recv_timeout(Duration::from_secs(2)) == Err(mpsc::RecvTimeoutError::Timeout) {
-        made.try_iter().for_each(|reply| track::report(&base, &reply, tracker));
+        for reply in made.try_iter() {
+            if let Some(error) = track::report(&base, &reply, tracker) {
+                *shared.last_error.lock().unwrap() = Some(error);
+            }
+        }
         if track::token().is_some() {
             let send = send.clone();
             let _ = window.eval_with_callback(track::MADE, move |reply| {
@@ -148,7 +220,7 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
                 while shared.view.lock().unwrap().notice {
                     let _ = answers.recv();
                 }
-                show(&window, port, &tracker)
+                show(&window, &shared, port, &tracker)
             }
             Err(failure) => {
                 reinstall = failure.reinstall;
@@ -156,6 +228,7 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
             }
         };
         eprintln!("failed: {failed}");
+        *shared.last_error.lock().unwrap() = Some(failed.clone());
         status(&shared, "Something went wrong", None);
         shared.view.lock().unwrap().error = Some(failed);
         while !matches!(answers.recv(), Ok(Answer::Retry)) {}
@@ -175,7 +248,7 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![view, consent, retry])
+        .invoke_handler(tauri::generate_handler![view, consent, retry, report_draft, report_send])
         .setup(|app| {
             let folder = app.path().app_data_dir()?;
             std::fs::create_dir_all(&folder)?;
@@ -188,38 +261,75 @@ fn main() {
                 settings: Arc::new(Mutex::new(settings)),
                 answers,
                 engine: engine::Owned::default(),
+                last_error: Mutex::default(),
             });
             app.manage(shared.clone());
 
             let item = CheckMenuItemBuilder::with_id("telemetry", "Send anonymous usage statistics")
                 .checked(telemetry)
                 .build(app)?;
-            let privacy = SubmenuBuilder::new(app, "Privacy").item(&item).build()?;
-            // macOS needs its usual menus for copy and paste to work.
+            // macOS needs its usual menus for copy and paste to work, and has a Help menu among them.
             #[cfg(target_os = "macos")]
-            let menu = tauri::menu::Menu::default(app.handle())?;
+            let (menu, help) = {
+                let menu = tauri::menu::Menu::default(app.handle())?;
+                let help = menu.get(tauri::menu::HELP_SUBMENU_ID).and_then(|help| help.as_submenu().cloned());
+                (menu, help.ok_or("no Help menu")?)
+            };
             #[cfg(not(target_os = "macos"))]
-            let menu = tauri::menu::Menu::new(app)?;
-            menu.append(&privacy)?;
+            let (menu, help) = {
+                let menu = tauri::menu::Menu::new(app)?;
+                let help = tauri::menu::Submenu::new(app, "Help", true)?;
+                menu.append(&help)?;
+                (menu, help)
+            };
+            if track::token().is_some() {
+                help.append(&MenuItem::with_id(app, "report", "Report a problem…", true, None::<&str>)?)?;
+            }
+            help.append(&item)?; // last
+            #[cfg(feature = "e2e")]
+            for entry in help.items()? {
+                let text = entry.as_menuitem().map(|entry| entry.text());
+                let text = text.or_else(|| entry.as_check_menuitem().map(|entry| entry.text()));
+                eprintln!("MENU Help: {}", text.transpose()?.unwrap_or_default());
+            }
             app.set_menu(menu)?;
             app.manage(item);
             app.on_menu_event(|app, event| {
-                if event.id() != "telemetry" {
-                    return;
-                }
-                if let Ok(on) = app.state::<CheckMenuItem<Wry>>().is_checked() {
-                    let shared = app.state::<Arc<Shared>>();
-                    let mut settings = shared.settings.lock().unwrap();
-                    settings.telemetry = on;
-                    settings.save();
+                if event.id() == "report" {
+                    open_report(app);
+                } else if event.id() == "telemetry" {
+                    if let Ok(on) = app.state::<CheckMenuItem<Wry>>().is_checked() {
+                        let shared = app.state::<Arc<Shared>>();
+                        let mut settings = shared.settings.lock().unwrap();
+                        settings.telemetry = on;
+                        settings.save();
+                    }
                 }
             });
 
+            // Named only where files do go there: without such a folder they land elsewhere, and nothing is said.
+            let downloads = app.path().download_dir().ok();
+            let saving = Mutex::new(HashSet::new()); // macOS does not say at the end where a file went
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Multimodal.cpp")
                 .inner_size(1200.0, 800.0)
                 .disable_drag_drop_handler() // the page takes dropped files itself
-                .on_download(|_, _| true) // saved sound and pictures go to the Downloads folder
+                .on_download(move |page, event| {
+                    match event {
+                        DownloadEvent::Requested { url, destination } => {
+                            if downloads.is_some() && destination.parent() == downloads.as_deref() {
+                                saving.lock().unwrap().insert(url);
+                            }
+                        }
+                        DownloadEvent::Finished { url, success, .. } => {
+                            if saving.lock().unwrap().remove(&url) && success {
+                                let _ = page.eval(SAVED);
+                            }
+                        }
+                        _ => {}
+                    }
+                    true
+                })
                 .on_permission_request(|_, kind| match kind {
                     PermissionKind::Microphone => PermissionResponse::Allow,
                     _ => PermissionResponse::Default,
@@ -229,15 +339,7 @@ fn main() {
             }
             #[cfg(feature = "e2e")]
             {
-                let script = std::env::var("E2E_SCRIPT").ok().and_then(|path| std::fs::read_to_string(path).ok());
-                let script = script.unwrap_or_default();
-                window = window
-                    .on_page_load(move |window, page| {
-                        if page.event() == tauri::webview::PageLoadEvent::Finished {
-                            let _ = window.eval(script.clone());
-                        }
-                    })
-                    .on_document_title_changed(|_, title| eprintln!("TITLE {title}"));
+                window = hooked(window);
             }
             let window = window.build()?;
             // WebKitGTK leaves the microphone off unless asked.
@@ -254,9 +356,14 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("could not start the app");
-    app.run(|app, event| {
-        if let tauri::RunEvent::Exit = event {
-            app.state::<Arc<Shared>>().engine.stop();
+    app.run(|app, event| match event {
+        // The report window does not keep the app open.
+        tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
+            if let Some(report) = app.get_webview_window("report") {
+                let _ = report.destroy();
+            }
         }
+        tauri::RunEvent::Exit => app.state::<Arc<Shared>>().engine.stop(),
+        _ => {}
     });
 }

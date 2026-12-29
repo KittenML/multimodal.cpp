@@ -1,0 +1,18 @@
+ggml-alloc: when a compute buffer cannot be allocated, forget the layout planned for it, so the next graph of the same
+shape is planned again instead of being placed in the buffer that is not there. For the shared ggml builds without CUDA
+or HIP; those get the same lines from ggml_cuda_report_failure.patch.
+
+diff --git a/src/ggml-alloc.c b/src/ggml-alloc.c
+index 90082d8..9f41295 100644
+--- a/src/ggml-alloc.c
++++ b/src/ggml-alloc.c
+@@ -937,6 +937,9 @@ static bool ggml_gallocr_reserve_n_impl(
+                 galloc->buffers[i] = ggml_vbuffer_alloc(galloc->bufts[i], galloc->buf_tallocs[i], GGML_BACKEND_BUFFER_USAGE_COMPUTE);
+                 if (galloc->buffers[i] == NULL) {
+                     GGML_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), new_size);
++                    // forget the layout: with it, the next graph of this shape would be placed in the buffer that is not there
++                    galloc->n_nodes = 0;
++                    galloc->n_leafs = 0;
+                     return false;
+                 }
+             }

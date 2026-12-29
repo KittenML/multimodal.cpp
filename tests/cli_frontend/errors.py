@@ -76,8 +76,10 @@ def main(executable, published_catalog=None, backend="cpu"):
                                    ("wisper", "whisper-turbo"), ("kokoro-v1.0", "kokoro")) if published_catalog else ()))
         ),
         *(
-            (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'", "see: multimodal list --all")
-            for typed in ("zzzz", "x" * 100)
+            (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'",
+             "there are no chat models here; try kokoro (speech), whisper-turbo (transcripts) or flux (images). "
+             "See: multimodal list --all")
+            for typed in ("llama3.2", "x" * 100)
         ),
         (
             ["serve", "--models", "qwen3-tts-custom:f32"],
@@ -121,8 +123,12 @@ def main(executable, published_catalog=None, backend="cpu"):
             HF_ENDPOINT="http://127.0.0.1:1",
             MULTIMODAL_HOME=temp,
             MULTIMODAL_CATALOG_DIR=str(catalog),
+            MULTIMODAL_SYSTEM_ROOT=temp,  # no GPU of this computer: its note would join the expected lines
         )
         check_errors(executable, env, cases)
+        # With no arguments there is something to copy and run, not only an error.
+        bare = subprocess.run([str(executable)], env=env, capture_output=True, text=True, timeout=15, check=False)
+        assert bare.returncode == 1 and 'multimodal run kokoro "Hello" -o hello.wav' in bare.stderr, bare
         # A bad time limit stops a command before it loads anything.
         refused = (1, "MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to 604800",
                    "unset it for the default of four hours")

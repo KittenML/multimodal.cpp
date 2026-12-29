@@ -9,6 +9,8 @@ multimodal pull omnivoice
 multimodal serve
 ```
 
+On a CPU the model computes on 2 threads unless `--threads` says otherwise. The CPU [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+
 ### Text to speech
 
 Use a full sentence for speech without a voice reference or description. For a short phrase, try [describing a voice](#voice-design) or [adding a reference recording](#voice-cloning).

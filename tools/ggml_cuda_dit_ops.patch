@@ -1595,12 +1595,14 @@ index 24c0377..f2f6a2b 100644
      launch(ctx, {src0->data, fusion.other ? fusion.other->data : nullptr}, (const ggml_half *) narrow, mmh_scales((ggml_half *) narrow, ne00, ne11), dst,
          fusion.residual ? (const float *) fusion.residual->data : nullptr, {fusion.gate ? (const float *) fusion.gate->data : nullptr, nullptr,
          fusion.gate && fusion.gate->ne[1] > 1 ? fusion.gate->nb[1]/sizeof(float) : 0, fusion.earlier ? (const float *) fusion.earlier->data : nullptr}, ne00, src0->ne[1], ne11, {});
-@@ -648,7 +663,7 @@ struct mmh_graph {
+@@ -648,7 +663,9 @@ struct mmh_graph {
          return x + ggml_nbytes(a) <= y || y + ggml_nbytes(b) <= x;
      }
      bool product(const int i) const {
 -        return is(i, GGML_OP_MUL_MAT) && !ggml_get_src_scale(node(i), 0) &&
 +        return is(i, GGML_OP_MUL_MAT) && !ggml_get_src_scale(node(i), 0) && node(i)->type == GGML_TYPE_F32 &&  // fusions read FP32
++            // exact columns run alone: whether a group fuses depends on where the allocator put its tensors
++            ggml_prec_get_src(node(i), 1) != GGML_PREC_Q8 &&
              ggml_cuda_should_use_mmh(node(i)->src[0], node(i)->src[1], node(i), ggml_cuda_info().devices[ctx.device].cc);
      }
  

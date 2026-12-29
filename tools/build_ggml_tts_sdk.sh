@@ -23,6 +23,11 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
 if [[ ";$models;" == *";omnivoice;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-short-text.patch")
 fi
+# Drama 3: about a sentence per generation and a limit on runs of known silent frames, so long text loses fewer
+# sentences.
+if [[ ";$models;" == *";fish_drama3;"* ]]; then
+  patches+=("$tool_dir/../models/ggml_tts/sdk-drama-long-text.patch")
+fi
 # Kokoro: "2.5" and "1,000,000" reach eSpeak whole, as in our own front end.
 if [[ ";$models;" == *";kokoro_tts;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
@@ -76,6 +81,13 @@ if [[ -n ${MM_GGML_TTS_ARM_ARCH:-} ]]; then
   flags+=(-DENGINE_ENABLE_NATIVE_CPU=OFF "-DGGML_CPU_ARM_ARCH=$MM_GGML_TTS_ARM_ARCH")
 fi
 
+# The patched tests of Drama 3's chunking and pause limit run in the x86-64 Linux CPU build.
+run_tests=
+if [[ $variant == patched && $backend == cpu && ";$models;" == *";fish_drama3;"* && $(uname -sm) == "Linux x86_64" ]]; then
+  run_tests=1
+  flags+=(-DENGINE_BUILD_TESTS=ON)
+fi
+
 mkdir -p "$destination/lib" "$destination/include"
 prefix=$(cd "$destination" && pwd)
 revision=b913f2e4cfc731eb97712af5545d80f3dbd68cad
@@ -111,6 +123,11 @@ if [[ $variant == patched ]]; then
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+if [[ -n $run_tests ]]; then
+  cmake --build "$source/build" --target text_chunking_test fish_drama3_sampler_test \
+    --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+  ctest --test-dir "$source/build" -R '^(text_chunking|fish_drama3_sampler)_test$' --no-tests=error --output-on-failure
+fi
 if [[ $backend != android ]]; then
   # The GGUF writer tools/get_model.py --precision runs on the publisher checkpoints of Chatterbox Turbo and BreezeTTS 2.
   cmake --build "$source/build" --target audiocpp_gguf --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"

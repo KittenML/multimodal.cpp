@@ -64,6 +64,7 @@ struct RunnerHandle {
 
     int port = 0;
     std::filesystem::path log_path;
+    std::shared_ptr<void> config_lifetime;  // released after the runner has stopped
 
 private:
     struct Process;
