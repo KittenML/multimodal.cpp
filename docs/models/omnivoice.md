@@ -77,7 +77,7 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks short requests that arrive together in one batch: as many as the GPU finishes in about a second, at most 8, so a small card may take them one at a time. Send requests in parallel; there is nothing to set. A long text is spoken on its own.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks short requests that arrive together in one batch: as many as the GPU finishes in about a second, at most 8, so a small card may take them one at a time. Send requests in parallel; there is nothing to set. A long text, and a request that sets `duration_sec`, is spoken on its own; so is every request when `session_options` sets `mem_saver`.
 
 The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
 

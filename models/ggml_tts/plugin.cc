@@ -446,12 +446,14 @@ class Instance final : public vc::ModelInstance {
     if (breeze_ && ctx.device_kind == MM_DEVICE_METAL) set_session_option("breeze_tts.batched_cfg", "true");
     if (runtime == "omnivoice" && (ctx.device_kind == MM_DEVICE_CUDA || ctx.device_kind == MM_DEVICE_HIP)) {
       // The SDK refuses flash attention together with its mem_saver, so a session_options request for that wins.
+      // Such a session also speaks one request at a time: a batch takes memory.
       const auto* extra = options.get("session_options");
-      if (!extra || !(extra->get("mem_saver") || extra->get("omnivoice.mem_saver")))
+      if (!extra || !(extra->get("mem_saver") || extra->get("omnivoice.mem_saver"))) {
         set_session_option("omnivoice.perf_mode", "flash_attention");
 #if defined(AUDIOCPP_HAS_RUN_BATCH)
-      batch_ = 8;  // at most: how many are taken depends on how fast this card speaks them (kBatchSeconds)
+        batch_ = 8;  // at most: how many are taken depends on how fast this card speaks them (kBatchSeconds)
 #endif
+      }
     }
     if (qwen_fp32) {
       set_session_option("qwen3_tts.talker_weight_type", "f32");
@@ -677,8 +679,9 @@ class Instance final : public vc::ModelInstance {
               (streaming_ || sentence_streaming_) && params.output == MM_OUTPUT_STREAM,
               Request(nullptr, audiocpp_request_free)};
       job.watermark = watermark_ && params.marking != MM_MARKING_NONE;
-      // A batch answers when its longest text is done, so only texts up to about 20 s of speech join one.
-      job.batchable = !job.streaming && text.size() <= 300;
+      // A batch answers when its longest text is done, so only texts up to about 20 s of speech join one. A speed
+      // below 1 stretches them; duration_sec (below) sets the length whatever the text.
+      job.batchable = !job.streaming && text.size() <= 300 * (speed ? std::min<double>(params.speed, 1) : 1);
       if (job.watermark && job.streaming && !sentence_streaming_) return unsupported("watermarked streaming");
 #if defined(MM_GGML_TTS_SPEECH_CPP)
       if (speech_model_) {
@@ -839,6 +842,7 @@ class Instance final : public vc::ModelInstance {
           } else if (omni && field.first == "duration_sec" && field.second.is_number() &&
                      field.second.num > 0 && field.second.num <= 600) {
             value = std::to_string(field.second.num);
+            job.batchable = false;  // up to 10 minutes of speech: no short request should wait for it
           } else if (field.first == "max_tokens") {  // never through to the Breeze branches below, which take any value
             if (!field.second.is_number() || !(field.second.num > 0 && field.second.num <= token_limit) ||
                 field.second.num != std::floor(field.second.num))
@@ -1194,7 +1198,9 @@ class Instance final : public vc::ModelInstance {
       }
       const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       lock.lock();
-      if (!ready.empty() && jobs.front().batchable)
+      // A failure returns early and says nothing about how fast the card is.
+      if (!ready.empty() && jobs.front().batchable &&
+          std::all_of(ready.begin(), ready.end(), [&](size_t i) { return status[i].ok(); }))
         seconds_per_job_ = (seconds_per_job_ + seconds / ready.size()) / 2;
       for (size_t i = 0; i < jobs.size(); ++i) cancelled[i] = jobs[i].cancellation;
       const auto finished = std::move(jobs);
