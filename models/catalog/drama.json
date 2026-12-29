@@ -44,7 +44,7 @@
         "dtype": "iq3_xxs",
         "quant": "iq3_xxs",
         "default_voice": "default",
-        "$backend": {"cuda": {"options": {"threads": "$cpu_limit:cores:8"}}},
+        "$backend": {"cuda": {"options": {"threads": "$cpu_limit:physical:8"}}},
         "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     }

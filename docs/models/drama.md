@@ -89,6 +89,6 @@ On an NVIDIA GPU, the experts of the first of the model's 40 MoE layers can run 
 | 9 to 11 GiB | 32 | 8.1 GiB | 10.9 GiB | 2.8 times |
 | under 9 GiB | 40 | 6.1 GiB | 9.7 GiB | 3.4 times |
 
-The peaks and times are from an RTX 4090 with text of up to 3,900 characters. To choose yourself, pass `--set cpu_expert_layers=N` (0 to 40) to `multimodal run` or `serve`, or send `cpu_expert_layers` with the request that loads the model. Cloning a long recording takes more memory than text: if less is free than that column shows, choose more layers, 32 with 11 to 14 GiB free and 40 with about 10 GiB. ROCm uses 4.
+The peaks and times are from an RTX 4090 with text of up to 3,900 characters. To choose yourself, pass `--set cpu_expert_layers=N` (0 to 40) to `multimodal run` or `serve`, or send `cpu_expert_layers` with the request that loads the model. Different placements give different audio for one seed: set `cpu_expert_layers` to pin one. Cloning a long recording takes more memory than text: if less is free than that column shows, choose more layers, 32 with 11 to 14 GiB free and 40 with about 10 GiB. Below about 9.7 GiB free, which includes every 8 GB card, no setting fits a 46-58 s recording: use a shorter one. ROCm uses 4.
 
 On Android, enable disk-backed experts. See [Android setup](../hardware/android.md) and [build from source](../build.md#development-builds).

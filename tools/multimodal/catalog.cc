@@ -386,13 +386,15 @@ unsigned cpu_limit(std::string_view limit) {
   if (limit == "quota" || limit == "half-quota" || limit == "cores") return std::min(phone, 128u);
   if (limit == "half-hardware-16") return std::min(phone, 16u);
 #endif
+  // "physical:N": "cores:N" that also counts physical cores on Windows, where "cores" counts logical CPUs. Only Drama
+  // asks for it, so a model that asks for "cores:N" keeps its thread count.
+  if (limit.starts_with("physical:")) {
+    unsigned cores = cpu_limit("cores");
 #ifdef _WIN32
-  // "cores:N" asks for physical cores, and "cores" counts logical CPUs on Windows.
-  if (limit.starts_with("cores:") && !target_cpus) {
-    if (const auto physical = windows_cores())
-      return std::min({physical, cpu_limit("cores"), cpu_limit(limit.substr(6))});
-  }
+    if (const auto physical = windows_cores(); physical && !target_cpus) cores = std::min(cores, physical);
 #endif
+    return std::min(cores, cpu_limit(limit.substr(9)));
+  }
   if (limit == "half-hardware-16") {
     const auto logical = target_cpus ? target_cpus : std::thread::hardware_concurrency();
     return std::clamp(logical / 2, 1u, 16u);
