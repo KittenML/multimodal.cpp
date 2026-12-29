@@ -2,7 +2,8 @@
 // as a DiT's do.
 // - 16-bit keys and values, Ampere or newer NVIDIA: GGML's own kernel adds them up in FP16 and is 0.4% off at 8,192
 //   tokens, 13% at 32,760.
-// - FP32 mode, NVIDIA and AMD: keys and values stay FP32. The first head's values are all 4.001, which FP16 rounds to 4.
+// - FP32 mode, NVIDIA and AMD: float32_attention keeps keys and values FP32 (GGML's kernels there round them to FP16).
+//   The first head's values are all 4.001, which FP16 rounds to 4.
 // Skips without such a card.
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
@@ -37,15 +38,18 @@ double error_of(ggml_backend* backend, int64_t d, int64_t tokens, bool fp32) {
   }
 
   const auto type = fp32 ? GGML_TYPE_F32 : GGML_TYPE_F16;
-  ggml_context* c = ggml_init({ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true});
+  ggml_context* c = ggml_init({ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true});
   auto* query = ggml_new_tensor_3d(c, GGML_TYPE_F32, d, tokens, heads);
   auto* key = ggml_new_tensor_3d(c, type, d, tokens, heads);
   auto* value = ggml_new_tensor_3d(c, type, d, tokens, heads);
-  auto* out = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(d)), 0.0f, 0.0f);
-  if (fp32)
-    ggml_prec_set_acc(out, GGML_PREC_F32);
-  else
+  ggml_tensor* out;  // [d, heads, tokens]
+  if (fp32) {
+    auto* by_key = ggml_cont(c, ggml_permute(c, value, 1, 0, 2, 3));  // [tokens, d, heads]
+    out = ggml_cont(c, ggml_permute(c, vc::media::float32_attention(c, query, key, by_key), 0, 2, 1, 3));
+  } else {
+    out = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(d)), 0.0f, 0.0f);
     vc::media::sum_attention_in_float32(backend, out);
+  }
   auto* graph = ggml_new_graph(c);
   ggml_build_forward_expand(graph, out);
   auto* buffer = ggml_backend_alloc_ctx_tensors(c, backend);
@@ -104,11 +108,11 @@ int main() {
     bool fp32;
   };
   std::vector<Case> cases;
-  // 8,229 tokens leave a partly filled block of queries and of keys.
+  // 8,229 tokens are two parts of queries for float32_attention.
   if (name == "CUDA" && vc::media::dit_compute_capability(backend) >= 800)
-    cases = {{128, 8192, false}, {64, 8229, true}, {128, 8229, true}};
+    cases = {{128, 8192, false}, {128, 8229, true}};
   else if (name == "ROCm")
-    cases = {{128, 8229, true}};  // under HIP the FP32 kernel takes 128-wide heads only
+    cases = {{128, 8229, true}};
   else
     return 77;
   bool failed = false;

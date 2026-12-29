@@ -94,7 +94,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
-            "image_ggml_hip_wmma.patch", "ggml_cuda_attention_f32.patch")]  # under HIP: 128-wide heads only (Wan)
+            "image_ggml_hip_wmma.patch")]
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",

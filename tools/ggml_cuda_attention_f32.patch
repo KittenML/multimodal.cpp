@@ -1,21 +1,23 @@
 diff --git a/src/ggml-cuda/fattn-f32.cu b/src/ggml-cuda/fattn-f32.cu
 new file mode 100644
-index 0000000..b14c23a
+index 0000000..ab6932e
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-f32.cu
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,223 @@
 +#include "fattn-f32.cuh"
 +
-+// Flash attention entirely in FP32, for exact 32-bit attention: ggml's other CUDA and HIP kernels round K and V to F16
-+// first. One block = NQ queries of one head against all keys, 64 keys at a time, with online softmax. No score matrix
-+// leaves shared memory. Head size 64 (NQ 64, 48 KiB of shared memory) or 128 (NQ 32, 56 KiB), no mask.
++#ifndef GGML_USE_HIP
 +
-+// K as [heads * ne3][D dims][keys, padded to 64], so that the attention kernel reads its key tiles in order. Each of
-+// the 256 threads turns one 4 x 4 block of a 64 x 64 tile; grid z picks the tile's 64 dims.
++// Flash attention entirely in FP32, for exact 32-bit attention: ggml's other CUDA kernels round K and V to F16 first.
++// One block = 64 queries of one head against all keys, 64 keys at a time, with online softmax. No score matrix
++// leaves shared memory. Head size 64, no mask.
++
++// K as [heads * ne3][64 dims][keys, padded to 64], so that the attention kernel reads its key tiles in order. Each of
++// the 256 threads turns one 4 x 4 block of a 64 x 64 tile.
 +static __global__ void flash_attn_f32_transpose(
-+        const char * __restrict__ K, float * __restrict__ Kt, const int nk, const int nkp, const int nh, const int D,
++        const char * __restrict__ K, float * __restrict__ Kt, const int nk, const int nkp, const int nh,
 +        const size_t ks1, const size_t ks2, const size_t ks3) {
-+    const int row = blockIdx.x * 64 + 4 * (threadIdx.x / 16), chunk = blockIdx.z * 16 + threadIdx.x % 16;
++    const int row = blockIdx.x * 64 + 4 * (threadIdx.x / 16), chunk = threadIdx.x % 16;
 +    const char * src = K + (blockIdx.y % nh) * ks2 + (blockIdx.y / nh) * ks3 + chunk * sizeof(float4);
 +    float4 a[4] = {};
 +#pragma unroll
@@ -24,72 +26,69 @@ index 0000000..b14c23a
 +            a[e] = *(const float4 *) (src + (size_t) (row + e) * ks1);
 +        }
 +    }
-+    float * out = Kt + ((size_t) blockIdx.y * D + 4 * chunk) * nkp + row;
++    float * out = Kt + ((size_t) blockIdx.y * 64 + 4 * chunk) * nkp + row;
 +    *(float4 *) (out + 0 * (size_t) nkp) = make_float4(a[0].x, a[1].x, a[2].x, a[3].x);
 +    *(float4 *) (out + 1 * (size_t) nkp) = make_float4(a[0].y, a[1].y, a[2].y, a[3].y);
 +    *(float4 *) (out + 2 * (size_t) nkp) = make_float4(a[0].z, a[1].z, a[2].z, a[3].z);
 +    *(float4 *) (out + 3 * (size_t) nkp) = make_float4(a[0].w, a[1].w, a[2].w, a[3].w);
 +}
 +
-+// 2 * NQ threads in groups of 16: thread tid takes queries [8 * (tid / 16), +8), keys (or dims) [4 * (tid % 16), +4) of
-+// a key tile, and those 4 values of every 64 of an output row. Grid: query tiles, heads, ne3.
-+template <int D, int NQ>
-+static __global__ void flash_attn_f32_block(
++// 128 threads: thread tid takes queries [8 * (tid / 16), +8) and keys (or dims) [4 * (tid % 16), +4).
++// Grid: query tiles, heads, ne3.
++static __global__ void flash_attn_f32_d64(
 +        const char * __restrict__ Q, const float * __restrict__ Kt, const char * __restrict__ V, char * __restrict__ dst,
 +        const int nq, const int nk, const int nkp, const size_t qs1, const size_t qs2, const size_t qs3,
 +        const size_t vs1, const size_t vs2, const size_t vs3, const size_t ds1, const size_t ds2, const size_t ds3,
 +        const float scale) {
-+    constexpr int threads = 2 * NQ, halves = D / 64;
-+    extern __shared__ __align__(16) float sm[];
-+    float (* q_sm)[NQ] = (float (*)[NQ]) sm;                // [dim][query]
-+    float * kv_sm = sm + D * NQ;                            // keys as [dim][64 keys], then values as [64 keys][dim]
-+    float (* p_sm)[64] = (float (*)[64]) (kv_sm + D * 64);  // [query][key]
++    __shared__ __align__(16) float q_sm[64][64];   // [dim][query]
++    __shared__ __align__(16) float kv_sm[64][64];  // keys as [dim][key], then values as [key][dim]
++    __shared__ __align__(16) float p_sm[64][64];   // [query][key]
 +
 +    const int tid = threadIdx.x;
-+    const int q0 = blockIdx.x * NQ, head = blockIdx.y, clip = blockIdx.z;
++    const int q0 = blockIdx.x * 64, head = blockIdx.y, clip = blockIdx.z;
 +    const int qi = 8 * (tid / 16), lane = 4 * (tid % 16);
-+    const size_t kbase = ((size_t) clip * gridDim.y + head) * D * nkp;
++    const size_t kbase = ((size_t) clip * gridDim.y + head) * 64 * nkp;
 +    const char * vbase = V + head * vs2 + clip * vs3;
 +
 +    // The scale goes into Q: for a power of two such as 1/8 that is exact.
 +#pragma unroll
-+    for (int i = tid; i < NQ * D / 4; i += threads) {
-+        const int q = i / (D / 4), chunk = i % (D / 4);
++    for (int r = 0; r < 8; ++r) {
++        const int i = r * 8 + tid / 16, chunk = tid % 16;
 +        float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-+        if (q0 + q < nq) {
-+            v = *(const float4 *) (Q + head * qs2 + clip * qs3 + (size_t) (q0 + q) * qs1 + chunk * sizeof(float4));
++        if (q0 + i < nq) {
++            v = *(const float4 *) (Q + head * qs2 + clip * qs3 + (size_t) (q0 + i) * qs1 + chunk * sizeof(float4));
 +        }
-+        q_sm[4 * chunk + 0][q] = scale * v.x;
-+        q_sm[4 * chunk + 1][q] = scale * v.y;
-+        q_sm[4 * chunk + 2][q] = scale * v.z;
-+        q_sm[4 * chunk + 3][q] = scale * v.w;
++        q_sm[4 * chunk + 0][i] = scale * v.x;
++        q_sm[4 * chunk + 1][i] = scale * v.y;
++        q_sm[4 * chunk + 2][i] = scale * v.z;
++        q_sm[4 * chunk + 3][i] = scale * v.w;
 +    }
 +
-+    float m[8], l[8], o[8][4 * halves];
++    float m[8], l[8], o[8][4];
 +#pragma unroll
 +    for (int a = 0; a < 8; ++a) {
 +        m[a] = -INFINITY;
 +        l[a] = 0.0f;
 +#pragma unroll
-+        for (int b = 0; b < 4 * halves; ++b) {
++        for (int b = 0; b < 4; ++b) {
 +            o[a][b] = 0.0f;
 +        }
 +    }
 +
 +    for (int k0 = 0; k0 < nk; k0 += 64) {
 +#pragma unroll
-+        for (int i = tid; i < 16 * D; i += threads) {
-+            const int d = i / 16, chunk = i % 16;
-+            *(float4 *) &kv_sm[d * 64 + 4 * chunk] = *(const float4 *) (Kt + kbase + (size_t) d * nkp + k0 + 4 * chunk);
++        for (int r = 0; r < 8; ++r) {
++            const int d = r * 8 + tid / 16, chunk = tid % 16;
++            *(float4 *) &kv_sm[d][4 * chunk] = *(const float4 *) (Kt + kbase + (size_t) d * nkp + k0 + 4 * chunk);
 +        }
 +        __syncthreads();
 +
 +        float s[8][4] = {};
 +#pragma unroll 4
-+        for (int d = 0; d < D; ++d) {
++        for (int d = 0; d < 64; ++d) {
 +            const float4 x = *(const float4 *) &q_sm[d][qi];
 +            const float4 y = *(const float4 *) &q_sm[d][qi + 4];
-+            const float4 k = *(const float4 *) &kv_sm[d * 64 + lane];
++            const float4 k = *(const float4 *) &kv_sm[d][lane];
 +            const float q[8] = {x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w};
 +#pragma unroll
 +            for (int a = 0; a < 8; ++a) {
@@ -102,13 +101,13 @@ index 0000000..b14c23a
 +        __syncthreads();  // every thread has read the keys
 +
 +#pragma unroll
-+        for (int i = tid; i < 16 * D; i += threads) {
-+            const int j = i / (D / 4), chunk = i % (D / 4);
++        for (int r = 0; r < 8; ++r) {
++            const int j = r * 8 + tid / 16, chunk = tid % 16;
 +            float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 +            if (k0 + j < nk) {
 +                v = *(const float4 *) (vbase + (size_t) (k0 + j) * vs1 + chunk * sizeof(float4));
 +            }
-+            *(float4 *) &kv_sm[j * D + 4 * chunk] = v;
++            *(float4 *) &kv_sm[j][4 * chunk] = v;
 +        }
 +
 +        // The maximum and the sum of each query run over the 16 lanes that hold its keys.
@@ -125,7 +124,7 @@ index 0000000..b14c23a
 +            }
 +#pragma unroll
 +            for (int x = 8; x > 0; x /= 2) {
-+                top = fmaxf(top, ggml_cuda_shfl_xor(top, x));
++                top = fmaxf(top, __shfl_xor_sync(0xffffffff, top, x));
 +            }
 +            const float next = fmaxf(m[a], top);
 +            const float alpha = expf(m[a] - next);
@@ -139,32 +138,29 @@ index 0000000..b14c23a
 +            }
 +#pragma unroll
 +            for (int x = 8; x > 0; x /= 2) {
-+                sum += ggml_cuda_shfl_xor(sum, x);
++                sum += __shfl_xor_sync(0xffffffff, sum, x);
 +            }
 +            l[a] = l[a] * alpha + sum;
 +#pragma unroll
-+            for (int b = 0; b < 4 * halves; ++b) {
++            for (int b = 0; b < 4; ++b) {
 +                o[a][b] *= alpha;
 +            }
 +        }
 +        __syncthreads();
 +
 +        for (int j = 0; j < 64; j += 4) {
++            float4 v[4];
 +#pragma unroll
-+            for (int h = 0; h < halves; ++h) {
-+                float4 v[4];
++            for (int e = 0; e < 4; ++e) {
++                v[e] = *(const float4 *) &kv_sm[j + e][lane];
++            }
 +#pragma unroll
-+                for (int e = 0; e < 4; ++e) {
-+                    v[e] = *(const float4 *) &kv_sm[(j + e) * D + 64 * h + lane];
-+                }
-+#pragma unroll
-+                for (int a = 0; a < 8; ++a) {
-+                    const float4 p = *(const float4 *) &p_sm[qi + a][j];
-+                    o[a][4 * h + 0] += p.x * v[0].x + p.y * v[1].x + p.z * v[2].x + p.w * v[3].x;
-+                    o[a][4 * h + 1] += p.x * v[0].y + p.y * v[1].y + p.z * v[2].y + p.w * v[3].y;
-+                    o[a][4 * h + 2] += p.x * v[0].z + p.y * v[1].z + p.z * v[2].z + p.w * v[3].z;
-+                    o[a][4 * h + 3] += p.x * v[0].w + p.y * v[1].w + p.z * v[2].w + p.w * v[3].w;
-+                }
++            for (int a = 0; a < 8; ++a) {
++                const float4 p = *(const float4 *) &p_sm[qi + a][j];
++                o[a][0] += p.x * v[0].x + p.y * v[1].x + p.z * v[2].x + p.w * v[3].x;
++                o[a][1] += p.x * v[0].y + p.y * v[1].y + p.z * v[2].y + p.w * v[3].y;
++                o[a][2] += p.x * v[0].z + p.y * v[1].z + p.z * v[2].z + p.w * v[3].z;
++                o[a][3] += p.x * v[0].w + p.y * v[1].w + p.z * v[2].w + p.w * v[3].w;
 +            }
 +        }
 +        __syncthreads();  // before the next keys and weights overwrite both
@@ -176,45 +172,21 @@ index 0000000..b14c23a
 +        if (q < nq) {
 +            float * out = (float *) (dst + head * ds1 + (size_t) q * ds2 + clip * ds3);
 +#pragma unroll
-+            for (int b = 0; b < 4 * halves; ++b) {
-+                out[64 * (b / 4) + lane + b % 4] = o[a][b] / l[a];
++            for (int b = 0; b < 4; ++b) {
++                out[lane + b] = o[a][b] / l[a];
 +            }
 +        }
 +    }
-+}
-+
-+template <int D, int NQ>
-+static void flash_attn_f32_launch(ggml_backend_cuda_context & ctx, ggml_tensor * dst, const float * keys, const int nkp) {
-+    const ggml_tensor * Q = dst->src[0];
-+    const ggml_tensor * K = dst->src[1];
-+    const ggml_tensor * V = dst->src[2];
-+    const int nq = Q->ne[1], nk = K->ne[1], nh = Q->ne[2], ne3 = Q->ne[3];
-+    float scale;
-+    memcpy(&scale, (const float *) dst->op_params, sizeof(float));
-+    constexpr size_t shared = sizeof(float) * (D * NQ + D * 64 + NQ * 64);
-+#ifndef GGML_USE_HIP
-+    if (shared > 48 * 1024) {
-+        CUDA_CHECK(cudaFuncSetAttribute((const void *) flash_attn_f32_block<D, NQ>,
-+                                        cudaFuncAttributeMaxDynamicSharedMemorySize, shared));
-+    }
-+#endif
-+    // The result is [D, heads, queries, ne3].
-+    flash_attn_f32_block<D, NQ><<<dim3((nq + NQ - 1) / NQ, nh, ne3), 2 * NQ, shared, ctx.stream()>>>(
-+        (const char *) Q->data, keys, (const char *) V->data, (char *) dst->data, nq, nk, nkp,
-+        Q->nb[1], Q->nb[2], Q->nb[3], V->nb[1], V->nb[2], V->nb[3], dst->nb[1], dst->nb[2], dst->nb[3], scale);
-+    CUDA_CHECK(cudaGetLastError());
 +}
 +
 +// What the op takes in the graph's buffer: its output, then the transposed keys. No pool scratch, so a full card is an
 +// error when the buffer is allocated and not an abort in the middle of the graph.
 +size_t ggml_cuda_flash_attn_ext_f32_alloc_size(const ggml_tensor * dst) {
 +    const ggml_tensor * K = dst->src[1];
-+    return GGML_PAD(ggml_nbytes(dst), 128) + sizeof(float) * K->ne[0] * GGML_PAD(K->ne[1], 64) * K->ne[2] * K->ne[3];
++    return GGML_PAD(ggml_nbytes(dst), 128) + sizeof(float) * 64 * GGML_PAD(K->ne[1], 64) * K->ne[2] * K->ne[3];
 +}
 +
-+// Asked before the tensors have addresses. Should an address be unaligned later, the F16 kernels that then run need less
-+// than ggml_cuda_flash_attn_ext_f32_alloc_size.
-+bool ggml_cuda_flash_attn_ext_f32_applies(const ggml_tensor * dst, const int device) {
++bool ggml_cuda_flash_attn_ext_f32_applies(const ggml_tensor * dst) {
 +    const ggml_tensor * Q = dst->src[0];
 +    const ggml_tensor * K = dst->src[1];
 +    const ggml_tensor * V = dst->src[2];
@@ -223,22 +195,11 @@ index 0000000..b14c23a
 +    memcpy(&softcap, (const float *) dst->op_params + 2, sizeof(float));
 +    for (const ggml_tensor * t : {Q, K, V}) {
 +        // rows are read four floats at a time
-+        if (t->type != GGML_TYPE_F32 || t->ne[0] != Q->ne[0] || t->nb[0] != sizeof(float) ||
++        if (t->type != GGML_TYPE_F32 || t->ne[0] != 64 || t->nb[0] != sizeof(float) ||
 +            (t->nb[1] | t->nb[2] | t->nb[3] | (uintptr_t) t->data) % sizeof(float4) != 0) {
 +            return false;
 +        }
 +    }
-+#ifdef GGML_USE_HIP
-+    GGML_UNUSED(device);
-+    if (Q->ne[0] != 128) {  // 64-wide heads keep ggml's HIP kernels
-+        return false;
-+    }
-+#else
-+    // 56 KiB of shared memory for 128-wide heads: Volta and newer
-+    if (Q->ne[0] != 64 && !(Q->ne[0] == 128 && ggml_cuda_info().devices[device].smpbo >= 56 * 1024)) {
-+        return false;
-+    }
-+#endif
 +    return ggml_flash_attn_ext_get_prec(dst) == GGML_PREC_F32 && dst->type == GGML_TYPE_F32 &&
 +           K->ne[2] == Q->ne[2] && V->ne[2] == Q->ne[2] && K->ne[3] == Q->ne[3] && V->ne[3] == Q->ne[3] &&
 +           !dst->src[3] && !dst->src[4] && !dst->src[5] && ggml_get_op_params_i32(dst, 4) == 0 && max_bias == 0.0f &&
@@ -246,22 +207,29 @@ index 0000000..b14c23a
 +}
 +
 +void ggml_cuda_flash_attn_ext_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-+    ggml_cuda_set_device(ctx.device);
++    const ggml_tensor * Q = dst->src[0];
 +    const ggml_tensor * K = dst->src[1];
-+    const int D = K->ne[0], nkp = GGML_PAD(K->ne[1], 64);
++    const ggml_tensor * V = dst->src[2];
++    float scale;
++    memcpy(&scale, (const float *) dst->op_params, sizeof(float));
++
++    const int nq = Q->ne[1], nk = K->ne[1], nkp = GGML_PAD(nk, 64), nh = Q->ne[2], ne3 = Q->ne[3];
 +    float * keys = (float *) ((char *) dst->data + GGML_PAD(ggml_nbytes(dst), 128));  // see ..._f32_alloc_size
-+    flash_attn_f32_transpose<<<dim3(nkp / 64, K->ne[2] * K->ne[3], D / 64), 256, 0, ctx.stream()>>>(
-+        (const char *) K->data, keys, K->ne[1], nkp, K->ne[2], D, K->nb[1], K->nb[2], K->nb[3]);
++    flash_attn_f32_transpose<<<dim3(nkp / 64, nh * ne3), 256, 0, ctx.stream()>>>(
++        (const char *) K->data, keys, nk, nkp, nh, K->nb[1], K->nb[2], K->nb[3]);
 +    CUDA_CHECK(cudaGetLastError());
-+    if (D == 64) {
-+        flash_attn_f32_launch<64, 64>(ctx, dst, keys, nkp);
-+    } else {
-+        flash_attn_f32_launch<128, 32>(ctx, dst, keys, nkp);
-+    }
++
++    // The result is [64, heads, queries, ne3].
++    flash_attn_f32_d64<<<dim3((nq + 63) / 64, nh, ne3), 128, 0, ctx.stream()>>>(
++        (const char *) Q->data, keys, (const char *) V->data, (char *) dst->data, nq, nk, nkp,
++        Q->nb[1], Q->nb[2], Q->nb[3], V->nb[1], V->nb[2], V->nb[3], dst->nb[1], dst->nb[2], dst->nb[3], scale);
++    CUDA_CHECK(cudaGetLastError());
 +}
++
++#endif // GGML_USE_HIP
 diff --git a/src/ggml-cuda/fattn-f32.cuh b/src/ggml-cuda/fattn-f32.cuh
 new file mode 100644
-index 0000000..8976a82
+index 0000000..5be1ffa
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-f32.cuh
 @@ -0,0 +1,8 @@
@@ -269,12 +237,52 @@ index 0000000..8976a82
 +
 +#include "common.cuh"
 +
-+// Flash attention in FP32 throughout, for F32 keys and values with GGML_PREC_F32: 64 or 128 values per head, no mask.
-+bool ggml_cuda_flash_attn_ext_f32_applies(const ggml_tensor * dst, int device);
++// Flash attention in FP32 throughout, for F32 keys and values with GGML_PREC_F32: 64 values per head, no mask.
++bool ggml_cuda_flash_attn_ext_f32_applies(const ggml_tensor * dst);
 +size_t ggml_cuda_flash_attn_ext_f32_alloc_size(const ggml_tensor * dst);
 +void ggml_cuda_flash_attn_ext_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+index a41b5c8..11c690b 100644
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -5,6 +5,7 @@
+ #include "fattn-vec.cuh"
+ #include "fattn.cuh"
+ #include "fattn-h.cuh"
++#include "fattn-f32.cuh"
+ 
+ #if !defined(GGML_USE_MUSA)
+ 
+@@ -894,6 +895,14 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+     GGML_ASSERT(K != nullptr);
+     GGML_ASSERT(V != nullptr);
+ 
++#ifndef GGML_USE_HIP
++    // Asked before the tensors have addresses. Should an address be unaligned later, the F16 kernels that then run need
++    // less than this.
++    if (ggml_cuda_flash_attn_ext_f32_applies(dst)) {
++        return ggml_cuda_flash_attn_ext_f32_alloc_size(dst);
++    }
++#endif
++
+     const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(device, dst);
+ 
+     bool need_f16_K = false;
+@@ -922,6 +931,12 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++#ifndef GGML_USE_HIP
++    if (ggml_cuda_flash_attn_ext_f32_applies(dst)) {
++        ggml_cuda_flash_attn_ext_f32(ctx, dst);
++        return;
++    }
++#endif
+     if (ggml_cuda_should_use_fattn_h(dst, ggml_cuda_info().devices[ctx.device].cc)) {
+         ggml_cuda_flash_attn_ext_h(ctx, dst);
+         return;
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index 5b29b2c..19fb044 100644
+index 89968ad..a234af0 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -27,6 +27,7 @@
@@ -285,31 +293,7 @@ index 5b29b2c..19fb044 100644
  #include "ggml-cuda/fp8.cuh"
  #include "ggml-cuda/fusion.cuh"
  #include "ggml-cuda/fwht.cuh"
-@@ -1310,9 +1311,9 @@ static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_ty
- static size_t ggml_backend_cuda_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
-     ggml_backend_cuda_buffer_type_context * buft_ctx = (ggml_backend_cuda_buffer_type_context *) buft->context;
- 
--    size_t size = tensor->op == GGML_OP_FLASH_ATTN_EXT
--        ? ggml_cuda_flash_attn_ext_get_alloc_size(buft_ctx->device, tensor)
--        : ggml_nbytes(tensor);
-+    size_t size = tensor->op != GGML_OP_FLASH_ATTN_EXT ? ggml_nbytes(tensor)
-+        : ggml_cuda_flash_attn_ext_f32_applies(tensor, buft_ctx->device) ? ggml_cuda_flash_attn_ext_f32_alloc_size(tensor)
-+        : ggml_cuda_flash_attn_ext_get_alloc_size(buft_ctx->device, tensor);
-     int64_t ne0 = tensor->ne[0];
- 
-     // [TAG_ALLOC_SIZE_EXPAND]
-@@ -2892,6 +2893,10 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
-             ggml_cuda_op_argsort(ctx, dst);
-             break;
-         case GGML_OP_FLASH_ATTN_EXT:
-+            if (ggml_cuda_flash_attn_ext_f32_applies(dst, ctx.device)) {
-+                ggml_cuda_flash_attn_ext_f32(ctx, dst);
-+                break;
-+            }
-             ggml_cuda_flash_attn_ext(ctx, dst);
-             break;
-         case GGML_OP_CROSS_ENTROPY_LOSS:
-@@ -4903,6 +4908,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4902,6 +4903,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }

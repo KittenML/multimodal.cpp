@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string_view>
 
 namespace vc::media {
 namespace {
@@ -113,10 +114,13 @@ struct Denoise {
   ggml_context* c = g.context.get();
   CpuGemm cpu = CpuGemm::none;
   ggml_backend* device;
+  bool rounds_keys;  // CUDA and ROCm: GGML's flash attention rounds FP32 keys and values to FP16
   // The fused blocks' activations: F16 for F16 weights, else BF16, as the publisher's pipeline at that precision.
   ggml_type act = GGML_TYPE_BF16;
 
   Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused, ggml_backend* backend) : cpu(kernel), device(backend) {
+    const std::string_view name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(device)));
+    rounds_keys = name == "CUDA" || name == "ROCm";
     if (dit.blocks.front().self.q.weight->type == GGML_TYPE_F16) act = GGML_TYPE_F16;
     patches = wan::input(c, GGML_TYPE_F32, kPatch, tokens);
     context = wan::input(c, GGML_TYPE_F32, kText, kContext);
@@ -167,20 +171,24 @@ struct Denoise {
     return ggml_concat(c, first, second, 0);
   }
 
-  // query, key, value [head, heads, tokens] -> [width, queries]. exact keeps FP32 keys and values, on CUDA and ROCm
-  // with the kernel of tools/ggml_cuda_attention_f32.patch: ggml's own kernels there round them to FP16.
+  // query, key, value [head, heads, tokens] -> [width, queries]. exact keeps FP32 keys and values.
   ggml_tensor* attend(ggml_tensor* query, ggml_tensor* key, ggml_tensor* value, bool exact) {
     const int64_t width = query->ne[0] * query->ne[1], queries = query->ne[2];
     if (cpu != CpuGemm::none) return cpu_attention(c, cpu, query, key, value, nullptr, nullptr, nullptr);
     const auto by_head = [&](ggml_tensor* t, ggml_type type) {  // [head, tokens, heads]
       return ggml_cont(c, ggml_permute(c, type == t->type ? t : ggml_cast(c, t, type), 0, 2, 1, 3));
     };
+    if (exact && rounds_keys) {
+      auto* out = float32_attention(c, by_head(query, GGML_TYPE_F32), by_head(key, GGML_TYPE_F32),
+                                    ggml_cont(c, ggml_permute(c, value, 1, 2, 0, 3)));  // [head, queries, heads]
+      return ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, out, 0, 2, 1, 3)), width, queries);
+    }
     const auto kv = exact ? GGML_TYPE_F32 : GGML_TYPE_F16;
     auto* out = ggml_flash_attn_ext(c, by_head(query, GGML_TYPE_F32), by_head(key, kv), by_head(value, kv), nullptr,
                                     1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
     if (!exact)
       sum_attention_in_float32(device, out);  // 81 frames at 832x480 are 32,760 tokens
-    else if (!ggml_prec_set_acc(out, GGML_PREC_F32))  // FP32 keys, values and sums
+    else if (!ggml_prec_set_acc(out, GGML_PREC_F32))  // FP32 sums
       throw std::runtime_error("GGML refused FP32 attention");
     return ggml_reshape_2d(c, out, width, queries);
   }
