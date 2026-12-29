@@ -284,7 +284,7 @@ jobs:
       - name: Configure and build the Cohere runner
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
-          models='stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;wespeaker;nemotron_diar'
+          models='stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;wespeaker;nemotron_diar;zonos3'
           # The Qwen3-TTS sampler with its patch, for mm_ggml_qwen_tts_sampler_test.
           git init -q build/qwentts
           git -C build/qwentts fetch --depth 1 https://github.com/ServeurpersoCom/qwentts.cpp.git 2edb35f87b709a070b2d5379f77e5c52a1daa585
