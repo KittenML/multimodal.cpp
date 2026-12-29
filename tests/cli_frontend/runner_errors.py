@@ -279,7 +279,7 @@ def test(executable, backend="cpu"):
         for mode, status in (("memory", 500), ("vram", 503)):
             serve_and_check(executable, root, dict(env, MM_TEST_RUNNER_MODE=mode, MM_TEST_FREE_MIB="4096", **card),
                             status)
-        # Drama's experts go where the free memory has room: most on the CPU under 10.5 GiB, none from 22 GiB. A user's
+        # Drama's experts go where the free memory has room: more on the CPU under 11 and 9 GiB, none from 22 GiB. A user's
         # own setting wins.
         manifest(catalog, "drama", "speech", "/v1/audio/speech", ["tts"],
                  {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
@@ -290,7 +290,7 @@ def test(executable, backend="cpu"):
         content.setdefault("params", {})["cpu_expert_layers"] = {
             "type": "int", "min": 0, "max": 40, "server": "cpu_expert_layers", "load": True}
         path.write_text(json.dumps(content))
-        for free, extra, experts in ((8000, [], 32), (10240, [], 32), (16000, [], None), (23000, [], 0),
+        for free, extra, experts in ((8000, [], 40), (10240, [], 32), (11500, [], None), (23000, [], 0),
                                      (8000, ["--set", "cpu_expert_layers=12"], 12),
                                      (23000, ["--set", "cpu_expert_layers=4"], 4)):
             for written in (root / "cache" / "runners").glob("drama--*.json"):

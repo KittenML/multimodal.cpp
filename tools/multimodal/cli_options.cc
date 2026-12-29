@@ -1404,11 +1404,15 @@ void set_offload(json& entry, const json& offload, const Device& device) {
   if (!offload.is_null() && reads_offload(entry.at("backend").get_ref<const std::string&>()))
     entry["options"]["offload"] = offload;
   // Drama computes the experts of the first 4 of its 40 MoE layers on the CPU. On an NVIDIA GPU the free memory picks
-  // another default: under 10.5 GiB, 32 of the 40 go there; from 22 GiB, none (faster on an RTX 4090). A user's
-  // cpu_expert_layers is written after this and wins. shortcut: measured on an RTX 4090 and 3070 Ti.
+  // the default; a user's cpu_expert_layers is written after this and wins. Peaks on an RTX 4090, text up to 3,900
+  // characters / cloning 46-58 s of audio, and time per second of audio against the engine's 4 layers:
+  //   40 layers 6.1 / 9.7 GiB (3.4x), 32 layers 8.1 / 10.9 GiB (2.8x), 4 layers 10.8 / 14.0 GiB, 0 11.5 / 14.0 (0.73x).
+  // shortcut: one card measured; move the limits when others are.
   if (entry.value("name", std::string()) == "drama" && device.backend == "cuda") {
-    if (const auto memory = gpu_memory(device); memory && memory->free < 10.5) entry["options"]["cpu_expert_layers"] = 32;
-    else if (memory && memory->free >= 22) entry["options"]["cpu_expert_layers"] = 0;
+    if (const auto memory = gpu_memory(device)) {
+      if (memory->free < 11) entry["options"]["cpu_expert_layers"] = memory->free < 9 ? 40 : 32;
+      else if (memory->free >= 22) entry["options"]["cpu_expert_layers"] = 0;
+    }
   }
   if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;
   const auto card = rocm_total_memory(device.index);
