@@ -50,21 +50,27 @@ class WhisperPack(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dims = dict(zip(tool.HPARAMS, (51866, 1500, 1280, 20, 32, 448, 1280, 20, 4, 128)))
-            (root / "legacy.bin").write_bytes(fixture(False, dims.values(), quantized=False))
+            name = b"encoder.conv1.bias"
+            bias = struct.pack("<5i", 2, len(name), 0, 1, 2) + name + struct.pack("<2f", 0, 0)
+            (root / "legacy.bin").write_bytes(fixture(False, dims.values(), quantized=False) + bias)
             (root / "meta.json").write_text('{"checkpoint_sha256": "original"}')
             (root / "vocab.bin").write_bytes(b"vocab")
             template, source, out = root / "base.gguf", root / "custom.pt", root / "out.gguf"
             tool.convert(root / "legacy.bin", template, root)
-            for bad in ({}, {"w": torch.ones(4)}, {"w": torch.ones(2, 2, dtype=torch.int32)}):
-                torch.save({"dims": dims, "model_state_dict": bad}, source)
+            state = {name.decode(): torch.tensor([2.0, -1.5])}
+            for bad in ({}, {"w": torch.ones(4)}, {"w": torch.ones(2, 2, dtype=torch.int32)},
+                        {"w": torch.full((2, 2), 1e6)}, {"w": torch.full((2, 2), float("nan"))}):
+                torch.save({"dims": dims, "model_state_dict": {**state, **bad}}, source)
                 with self.assertRaises(ValueError):
                     tool.convert_pt(source, template, out)
                 self.assertFalse(out.exists())
-            torch.save({"dims": dims, "model_state_dict": {"w": torch.ones(2, 2)}}, source)
+            torch.save({"dims": dims, "model_state_dict": {**state, "w": torch.ones(2, 2)}}, source)
             self.assertEqual(tool.main(["convert-pt", source, template, out]), 0)
             reader = gguf.GGUFReader(out)
             data = {t.name: t.data for t in reader.tensors}
             self.assertEqual(data["w"].tobytes(), struct.pack("<4e", 1, 1, 1, 1))
+            self.assertEqual(data[name.decode()].shape, (2, 1))
+            self.assertEqual(data[name.decode()].tobytes(), struct.pack("<2f", 2, -1.5))
             self.assertEqual(data["whisper.native.vocab_bin"].tobytes(), b"vocab")
             meta = json.loads(bytes(reader.fields["whisper.native.meta_json"].parts[-1]))
             self.assertEqual(meta["checkpoint_sha256"], tool.file_sha256(source))

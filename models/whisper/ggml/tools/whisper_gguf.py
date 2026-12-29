@@ -154,7 +154,10 @@ def convert_pt(source, template, output):
                 weight = weight[:, None]  # whisper.cpp stores each convolution bias as a column
             if weight.shape != data.shape:
                 raise ValueError(f"incompatible Whisper weight: {name}")
-            data = weight.detach().to(torch.float16 if data.dtype == np.float16 else torch.float32).contiguous().numpy()
+            dtype = torch.float16 if data.dtype == np.float16 else torch.float32
+            data = weight.detach().to(dtype).contiguous().numpy()
+            if not np.isfinite(data).all():
+                raise ValueError(f"non-finite values after conversion to {data.dtype}: {name}")
         writer.add_tensor(name, data)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
