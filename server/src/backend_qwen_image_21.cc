@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
+#include <utility>
 
 namespace vc {
 namespace {
@@ -45,6 +47,11 @@ class Placement {
       : offload_(parse_offload(options)), fixed_(options.value("stream_denoise_blocks", false)),
         partial_(options.value("flash_attention", false)) {
     if (device == "CPU") offload_.mode = Offload::Mode::none;
+    // An NVIDIA GPU without the option keeps every block on the card, as before, while that works. When the transformer
+    // alone does not fit, or a load or request runs out of memory, the blocks are placed as with "auto".
+    // shortcut: Windows pages instead of failing, so a card that holds the transformer but not the request still pages there.
+    when_short_ = offload_.mode == Offload::Mode::unset && !fixed_ && partial_ && device.starts_with("CUDA");
+    if (when_short_) offload_.mode = Offload::Mode::automatic;
     if (!offload_.streams()) return;
     ggml_backend_load_all();
     device_ = ggml_backend_dev_by_name(device.c_str());
@@ -73,7 +80,8 @@ class Placement {
   int streamed_blocks(size_t cached_tokens, bool edit) const {
     if (offload_.mode == Offload::Mode::none) return 0;
     if (!offload_.streams()) return fixed_ ? kBlocks : 0;
-    if (resident_ + extra(cached_tokens) <= available_) return 0;
+    const size_t resident = when_short_ && tokens_ < failed_ ? transformer_ : resident_;  // try first, estimate after
+    if (resident + extra(cached_tokens) <= available_) return 0;
     return partial_ ? streamed_within(available_, need(cached_tokens, edit)) : kBlocks;
   }
 
@@ -100,14 +108,21 @@ class Placement {
 
   // Call it first for each request, with its picture and reference tokens. After a request for which the resident model had
   // no room, only smaller ones try it again: a large edit must not slow every later picture.
-  void start_request(size_t tokens) {
-    tokens_ = tokens;
-    available_ = tokens < too_large_ ? measured_ : 0;
+  void start_request(size_t picture_tokens, size_t cached_tokens) {
+    tokens_ = picture_tokens + cached_tokens;
+    cached_ = cached_tokens;
+    available_ = tokens_ < too_large_ ? measured_ : 0;
   }
 
   // The resident model or its request did not fit after all, for example because another program took memory. False: nothing to change.
   bool give_up_resident() {
     if (!offload_.streams() || available_ == 0) return false;
+    if (when_short_ && tokens_ < failed_) {
+      failed_ = tokens_;
+      // Next as "auto": what fits beside the request stays on the card. Where its estimate keeps everything there, which
+      // just failed, do not run the same placement again.
+      if (resident_ + extra(cached_) > available_) return true;
+    }
     available_ = 0;
     too_large_ = tokens_;
     return true;
@@ -116,7 +131,14 @@ class Placement {
   // The streamed model did not load either: let the next request try the resident one again.
   void allow_resident() {
     available_ = measured_;
-    too_large_ = std::numeric_limits<size_t>::max();
+    too_large_ = failed_ = std::numeric_limits<size_t>::max();
+  }
+
+  // Call it on each load that streams: says once that runs are slower, unless the user asked for streaming.
+  void tell() const {
+    if (when_short_ && !std::exchange(told_, true))
+      std::fprintf(stderr, "note: Qwen Image does not fit in the free GPU memory: part of it waits in system memory and is "
+                           "copied in while it runs, which is slower\n");
   }
 
  private:
@@ -143,11 +165,13 @@ class Placement {
   }
 
   Offload offload_;
-  bool fixed_, partial_;
+  bool fixed_, partial_, when_short_ = false;
+  mutable bool told_ = false;
   ggml_backend_dev_t device_ = nullptr;
   size_t transformer_ = 0, resident_ = 0, available_ = 0, measured_ = 0;
   size_t free_at_start_ = 0, others_ = 0, idle_ = 0;
-  size_t tokens_ = 0, too_large_ = std::numeric_limits<size_t>::max();
+  size_t tokens_ = 0, cached_ = 0, too_large_ = std::numeric_limits<size_t>::max();
+  size_t failed_ = std::numeric_limits<size_t>::max();  // the smallest request that failed with every block resident
 };
 
 // The option resident_text: true keeps as many text encoder layers on the device as free memory allows, a number at most
@@ -167,8 +191,15 @@ class QwenImageBackend final : public Backend {
         limits_(media::qwen_image_21_limits(device_)),
         config_(config),
         placement_(options(), device_, config.at("assets").at("root").get<std::string>()),
-        streams_(placement_.streamed_blocks(0, true) > 0), runtime_(load()),
+        streams_(placement_.streamed_blocks(0, true) > 0),
         queue_([this] { cancelled_.store(true); }) {
+    try {
+      runtime_ = load();
+    } catch (const std::exception&) {  // the card holds less than it seemed to
+      if (streams_ || !placement_.give_up_resident()) throw;
+      streams_ = true;
+      runtime_ = load();
+    }
     if (streams_) placement_.loaded();
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check(defaults_)) throw std::invalid_argument(error.message);
@@ -280,6 +311,7 @@ class QwenImageBackend final : public Backend {
         on("flash_attention"), on("accelerator_text"), on("float16_sums"), set.value("spare_denoise_blocks", 0),
         // Only beside a denoiser that is on the device whole, and never past a budget that the user set.
         streams_ || parse_offload(set).mode == Offload::Mode::budget ? 0 : resident_text_layers(set), on("page_lock_text"));
+    if (streams_) placement_.tell();
     pipeline->shift_sigmas = set.value("shift_sigmas", true);
     if (shared_) pipeline->share_device(true);
     return pipeline;
@@ -374,7 +406,7 @@ class QwenImageBackend final : public Backend {
       }
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
-    placement_.start_request(size_t(width / 16) * size_t(height / 16) + cached_tokens);
+    placement_.start_request(size_t(width / 16) * size_t(height / 16), cached_tokens);
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;
     const auto reload = [&](bool streams) {
       std::lock_guard lock(runtime_mutex_);
@@ -408,18 +440,17 @@ class QwenImageBackend final : public Backend {
             std::max(streamed, placement_.streamed_now(cached_tokens, !references.empty())));
     };
     const auto image = [&] {
-      place();
-      try {
-        return render();
-      } catch (const media::QwenImage21OutOfMemory&) {
-        if (streams_ ? staged_blocks_ == all : !placement_.give_up_resident()) throw;
+      for (;;) {  // each failure leaves less on the device
+        place();
+        try {
+          return render();
+        } catch (const media::QwenImage21OutOfMemory&) {
+          if (streams_ && staged_blocks_ < all)
+            staged_blocks_ = runtime_->stream_denoise_blocks(all);  // no reload: only without the copies
+          else if (streams_ || !placement_.give_up_resident())
+            throw;
+        }
       }
-      if (streams_) {  // no reload: only without the copies
-        staged_blocks_ = runtime_->stream_denoise_blocks(all);
-        return render();
-      }
-      place();
-      return render();
     }();
     check_cancel();
     auto effective = identity_;
