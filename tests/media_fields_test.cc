@@ -53,7 +53,8 @@ int main() {
                        {"input_fidelity", "high"}, {"output_format", "png"}, {"output_compression", 100}, {"stream", false},
                        {"mask", nullptr}, {"task", "t2i"}});
     accepted("image", {{"stream", true}});
-    accepted("video", {{"stream", true}});
+    accepted("video", {{"stream", true}, {"preview", true}});
+    refused("video", "preview", "yes", "expected true or false");
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");

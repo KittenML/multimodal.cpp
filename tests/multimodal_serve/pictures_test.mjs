@@ -301,12 +301,12 @@ Object.assign(globalThis, {
   $: (query, root) => root === panel ? inPanel(query) : root ? query === "img" ? null : pick : query === "#stage" ? panel : query === "#text" ? prompt
     : query === "#picture-failure" ? message : query.startsWith("#t-") ? pick : query === "#create" || query === "#results" ? view : element,
   document: {getElementById: () => row, createElement: () => ({setAttribute() {}}), querySelectorAll: () => [], get activeElement() { return active; }},
-  requestAnimationFrame: draw => draw(), current: () => S.takes.find(t => t.id === S.on), select: take => { S.image.on = take?.id; page.drawStage(); },
+  requestAnimationFrame: draw => draw(), current: () => S.takes.find(t => t.id === S.on), select: take => { S[S.kind].on = take?.id; page.drawStage(); },
   manifest: async () => zimage, base64: bytes => Buffer.from(bytes).toString("base64"), keep: async () => {}, soundOf: async () => new Blob(["x"]), clock: () => "0 s",
   params: () => ({width: 512, height: 512}), api: async (_, {body}) => { bodies.push(JSON.stringify(body)); return answers.shift()(); },
   eventsOf: async function* (events) { yield* events; },
 });
-Object.defineProperty(S, "on", {get: () => S.image.on});
+Object.defineProperty(S, "on", {get: () => S[S.kind].on});
 Object.assign(S, {kind: "image", takes: [], runOn: {}, values: {}, before: {}, image: {model: zimage.id, refs: {image: [{name: "a.png", blob: new Blob(["x"])}]}}});
 const settle = () => new Promise(done => setTimeout(done, 20));
 const failure = () => [{type: "error", error: {code: "media_generation_failed", message: "Out of memory."}}];
@@ -375,4 +375,51 @@ answers.push(success);
 page.usePicture(failedPreview, "again");
 await settle();
 assert.notEqual(S.takes.at(-1), failedPreview);
+assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+
+// The Images and Video screens have separate opt-ins. Only local Wan text-to-video offers a still.
+page.setPreview(true);
+Object.assign(S, {kind: "video", video: {model: wan.id, refs: {}}});
+assert.match(page.drawShapes(wan), /id="video-preview"/);
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
+assert.doesNotMatch(page.drawShapes(distilled), /id="video-preview"/);
+globalThis.inCloud = () => true;
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview"/);
+globalThis.inCloud = () => false;
+page.setPreview(true);
+await page.addRefs([new File(["x"], "frame.png", {type: "image/png"})], "image");
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview"/);
+globalThis.manifest = async () => wan;
+globalThis.params = () => ({width: 768, height: 448});
+await make(success);
+assert.ok(JSON.parse(bodies.at(-1)).inputs.image);
+assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+page.unref("video", "image", 0);
+page.drawRefs(wan);
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
+S.kind = "image";
+assert.match(page.drawShapes(unsized), /id="image-preview" checked/);
+S.kind = "video";
+
+// Paint a progress PNG into the selected clip's canvas, then keep only the MP4.
+const stageQuery = globalThis.$, saved = [], beforePreview = draws;
+globalThis.$ = (query, root) => query === "#stage canvas" ? previewCanvas : stageQuery(query, root);
+globalThis.keep = async (_, file) => saved.push(file.type);
+page.setPreview(true);
+const clip = await make(() => {
+  running = panel.innerHTML;
+  return [{step: 1, steps: 2, preview_b64: "AA=="}, ...success()];
+});
+assert.match(running, /canvas width="768" height="448"/);
+assert.match(panel.innerHTML, /<video /);
+assert.equal(draws, beforePreview + 1);
+assert.deepEqual(saved, ["video/mp4"]);
+assert.equal(JSON.parse(bodies.at(-1)).preview, true);
+assert.equal(JSON.parse(bodies.at(-1)).params.stream, true);
+assert.ok(clip.done && !Object.hasOwn(clip, "preview"));
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
+answers.push(success);
+page.usePicture(clip, "again");
+await settle();
+assert.notEqual(S.takes.at(-1), clip);
 assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);

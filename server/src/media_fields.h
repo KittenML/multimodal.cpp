@@ -41,7 +41,7 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
       if (value.is_boolean()) continue;
       return {{key, "expected true or false"}};
     }
-    if (key == "preview" && !video_task) {
+    if (key == "preview") {
       if (value.is_boolean()) continue;
       return {{key, "expected true or false"}};
     }
