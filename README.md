@@ -183,6 +183,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux, Windows), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Video | [`wan2.1-t2v-1.3b`](docs/models/wan21.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 
 † Requires [local model setup](docs/build.md#model-builds).
 
