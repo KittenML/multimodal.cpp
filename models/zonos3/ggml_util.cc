@@ -82,7 +82,9 @@ ggml_context* Graph::begin() {
   inputs_.clear();
   outputs_.clear();
   kept_.clear();
-  ctx_ = ggml_init({kNodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(kNodes, false), nullptr, true});
+  const size_t bytes = kNodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(kNodes, false);
+  if (!memory_) memory_ = std::make_unique<uint8_t[]>(bytes);
+  ctx_ = ggml_init({bytes, memory_.get(), true});
   return ctx_;
 }
 

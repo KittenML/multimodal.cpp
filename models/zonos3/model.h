@@ -74,6 +74,9 @@ class Graph {
   ggml_backend_t backend_;
   ggml_gallocr_t allocator_ = nullptr;
   ggml_context* ctx_ = nullptr;
+  // The context's memory is kept, so a graph built again has its tensors at the same addresses: ggml-cuda replays a
+  // captured CUDA graph only when nothing in the graph, tensor headers included, has changed.
+  std::unique_ptr<uint8_t[]> memory_;
   std::vector<std::pair<ggml_tensor*, const void*>> inputs_;
   std::vector<std::pair<ggml_tensor*, std::vector<float>*>> outputs_;
   std::vector<ggml_tensor*> kept_;
@@ -133,7 +136,7 @@ class Backbone {
   int slots_, context_;
   std::vector<int> position_;
   std::unique_ptr<State> state_;
-  std::unique_ptr<Graph> graph_;
+  std::unique_ptr<Graph> graph_, step_graph_;  // prefill and move; the decode step
   std::vector<Layer> layers_;
 };
 

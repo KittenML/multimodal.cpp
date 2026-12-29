@@ -34,6 +34,7 @@ struct Backbone::Layer {
 };
 
 struct Backbone::Call {
+  Graph* graph = nullptr;
   ggml_context* c = nullptr;
   int n = 1;         // rows per stream
   int streams = 1;   // streams in slots [first_slot, first_slot + streams)
@@ -48,7 +49,8 @@ struct Backbone::Call {
 
 Backbone::Backbone(const Pack& pack, ggml_backend_t backend, int slots, int context)
     : pack_(pack), backend_(backend), slots_(slots), context_(context), position_(static_cast<size_t>(slots), 0),
-      state_(std::make_unique<State>(backend)), graph_(std::make_unique<Graph>(backend)), layers_(kLayers) {
+      state_(std::make_unique<State>(backend)), graph_(std::make_unique<Graph>(backend)),
+      step_graph_(std::make_unique<Graph>(backend)), layers_(kLayers) {
   for (int i = 0; i < kLayers; ++i) {
     Layer& l = layers_[static_cast<size_t>(i)];
     const std::string p = "blk." + std::to_string(i) + ".";
@@ -142,8 +144,8 @@ ggml_tensor* Backbone::gdn(Call& call, int layer, ggml_tensor* x) {
   // the result packs the outputs [512, columns] and then the new state
   ggml_tensor* next = ggml_view_4d(c, result, kGdnDim, kGdnDim, kGdnHeads, s, l.state->nb[1], l.state->nb[2],
                                    l.state->nb[3], static_cast<size_t>(columns) * result->nb[1]);
-  graph_->keep(kept);
-  graph_->keep(ggml_cpy(c, next, state));
+  call.graph->keep(kept);
+  call.graph->keep(ggml_cpy(c, next, state));
   ggml_tensor* recurrent = ggml_view_2d(c, result, kGdnInner, columns, result->nb[1], 0);
   ggml_tensor* per_head = ggml_reshape_3d(c, recurrent, kGdnDim, kGdnHeads, columns);
   ggml_tensor* normal = ggml_mul(c, ggml_rms_norm(c, per_head, kEps), l.gdn_norm);
@@ -165,24 +167,14 @@ ggml_tensor* Backbone::attention(Call& call, int layer, ggml_tensor* x) {
   k = ggml_rope(c, ggml_rms_norm(c, k, kQkEps), call.pos, kHeadDim, 0);
   ggml_tensor* v = ggml_reshape_3d(c, ggml_mul_mat(c, l.v, x), kHeadDim, kKvHeads, columns);
 
+  // Writes [dim, kv heads, n * streams] at each stream's position of the KV cache. The position is an input tensor
+  // (set_rows), not an offset in the graph, so ggml-cuda can replay the captured decode step.
   const auto write = [&](ggml_tensor* cache, ggml_tensor* rows) {
-    const size_t slot = cache->nb[3], row = cache->nb[1];
-    ggml_tensor* after = cache;
-    if (s == 1) {  // [dim, heads, n] -> [dim, n, heads] at the stream's position
-      ggml_tensor* block = ggml_cont(c, ggml_permute(c, rows, 0, 2, 1, 3));
-      const size_t offset = static_cast<size_t>(position_[static_cast<size_t>(call.first_slot)]) * row +
-                            static_cast<size_t>(call.first_slot) * slot;
-      after = ggml_set_inplace(c, cache, block, row, cache->nb[2], slot, offset);
-    } else {
-      for (int b = 0; b < s; ++b) {
-        ggml_tensor* one = ggml_view_2d(c, rows, kHeadDim, kKvHeads, rows->nb[1], static_cast<size_t>(b) * rows->nb[2]);
-        const size_t offset = static_cast<size_t>(position_[static_cast<size_t>(b)]) * row + static_cast<size_t>(b) * slot;
-        after = ggml_set_inplace(c, after, ggml_reshape_3d(c, one, kHeadDim, 1, kKvHeads), row, cache->nb[2], slot,
-                                 offset);
-      }
-    }
-    return ggml_view_4d(c, after, kHeadDim, call.cached, kKvHeads, s, row, cache->nb[2], slot,
-                        static_cast<size_t>(call.first_slot) * slot);
+    ggml_tensor* at = ggml_view_4d(c, cache, kHeadDim, context_, kKvHeads, s, cache->nb[1], cache->nb[2], cache->nb[3],
+                                   static_cast<size_t>(call.first_slot) * cache->nb[3]);
+    ggml_tensor* block = ggml_cont(c, ggml_permute(c, ggml_reshape_4d(c, rows, kHeadDim, kKvHeads, n, s), 0, 2, 1, 3));
+    ggml_tensor* after = ggml_set_rows(c, at, block, ggml_reshape_3d(c, call.pos, n, 1, s));
+    return ggml_view_4d(c, after, kHeadDim, call.cached, kKvHeads, s, after->nb[1], after->nb[2], after->nb[3], 0);
   };
   ggml_tensor* keys = write(l.keys, k);
   ggml_tensor* values = write(l.values, v);
@@ -233,8 +225,8 @@ ggml_tensor* Backbone::feed_forward(Call& call, int layer, ggml_tensor* x) {
 ggml_tensor* Backbone::forward(Call& call, ggml_tensor* x) {
   ggml_context* c = call.c;
   const int columns = call.columns();
-  call.pos = graph_->input(GGML_TYPE_I32, {columns}, call.positions.data());
-  call.masked = graph_->input(GGML_TYPE_F32, {call.cached, kGroup * call.n, 1, call.streams}, call.mask.data());
+  call.pos = call.graph->input(GGML_TYPE_I32, {columns}, call.positions.data());
+  call.masked = call.graph->input(GGML_TYPE_F32, {call.cached, kGroup * call.n, 1, call.streams}, call.mask.data());
   ggml_tensor* queries = pack_.at("attnres_q.weight");  // [1024, 23]
 
   // Full AttnRes keeps every sublayer output: `bank` [sources, dim, columns] for the mix (ggml multiplies over the
@@ -272,8 +264,8 @@ void Backbone::run(Call& call, ggml_tensor* hidden, std::vector<float>& logits) 
   ggml_context* c = call.c;
   ggml_tensor* out = ggml_mul_mat(c, pack_.at("output.weight"), hidden);  // [10 * 4098, rows]
   out = ggml_scale(c, ggml_tanh(c, ggml_scale(c, out, 1.0f / kSoftcap)), kSoftcap);
-  graph_->output(out, &logits);
-  graph_->run();
+  call.graph->output(out, &logits);
+  call.graph->run();
   for (int b = 0; b < call.streams; ++b) position_[static_cast<size_t>(call.first_slot + b)] += call.n;
 }
 
@@ -287,7 +279,8 @@ void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logit
     ggml_backend_tensor_memset(l.history, 0, static_cast<size_t>(slot) * l.history->nb[2], l.history->nb[2]);
   }
   Call call;
-  call.c = graph_->begin();
+  call.graph = graph_.get();
+  call.c = call.graph->begin();
   call.n = n;
   call.first_slot = slot;
   call.cached = std::min(context_, (n + 255) / 256 * 256);
@@ -304,11 +297,11 @@ void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logit
   ggml_tensor* x = nullptr;
   const auto add_rows = [&](ggml_tensor* rows) { x = x ? ggml_concat(c, x, rows, 1) : rows; };
   if (!prompt.speaker.empty()) {
-    ggml_tensor* embedding = graph_->input(GGML_TYPE_F32, {kSpeakerDim, 1}, prompt.speaker.data());
+    ggml_tensor* embedding = call.graph->input(GGML_TYPE_F32, {kSpeakerDim, 1}, prompt.speaker.data());
     add_rows(ggml_add(c, ggml_mul_mat(c, pack_.at("speaker_proj.weight"), embedding), pack_.at("speaker_proj.bias")));
   }
   for (int i = 0; i < 3; ++i) {
-    ggml_tensor* id = graph_->input(GGML_TYPE_I32, {1}, &prompt.buckets[static_cast<size_t>(i)]);
+    ggml_tensor* id = call.graph->input(GGML_TYPE_I32, {1}, &prompt.buckets[static_cast<size_t>(i)]);
     add_rows(ggml_get_rows(c, pack_.at("cond_embd." + std::to_string(i) + ".weight"), id));
   }
   const size_t m = prompt.rows.size();
@@ -318,7 +311,7 @@ void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logit
   ggml_tensor* sum = nullptr;
   for (int cb = 0; cb < kColumns; ++cb) {
     ggml_tensor* table = pack_.at(cb < kCodebooks ? "audio_embd." + std::to_string(cb) + ".weight" : "text_embd.weight");
-    ggml_tensor* column = graph_->input(GGML_TYPE_I32, {static_cast<int64_t>(m)}, ids.data() + cb * m);
+    ggml_tensor* column = call.graph->input(GGML_TYPE_I32, {static_cast<int64_t>(m)}, ids.data() + cb * m);
     ggml_tensor* rows = ggml_get_rows(c, table, column);
     sum = sum ? ggml_add(c, sum, rows) : rows;
   }
@@ -331,7 +324,8 @@ void Backbone::step(std::span<const std::array<int32_t, kColumns>> rows, std::ve
   const int s = static_cast<int>(rows.size());
   if (s < 1 || s > slots_) throw std::invalid_argument("bad stream count");
   Call call;
-  call.c = graph_->begin();
+  call.graph = step_graph_.get();
+  call.c = call.graph->begin();
   call.streams = s;
   int longest = 0;
   call.positions.resize(static_cast<size_t>(s));
@@ -355,7 +349,7 @@ void Backbone::step(std::span<const std::array<int32_t, kColumns>> rows, std::ve
   ggml_tensor* sum = nullptr;
   for (int cb = 0; cb < kColumns; ++cb) {
     ggml_tensor* table = pack_.at(cb < kCodebooks ? "audio_embd." + std::to_string(cb) + ".weight" : "text_embd.weight");
-    ggml_tensor* column = graph_->input(GGML_TYPE_I32, {s}, ids.data() + static_cast<size_t>(cb) * s);
+    ggml_tensor* column = call.graph->input(GGML_TYPE_I32, {s}, ids.data() + static_cast<size_t>(cb) * s);
     ggml_tensor* embedded = ggml_get_rows(c, table, column);
     sum = sum ? ggml_add(c, sum, embedded) : embedded;
   }
