@@ -14,6 +14,7 @@
 #include "container.h"
 #include "json.h"
 #include "kt2n/platform.h"
+#include "kt2n/render/hift.h"
 #include "kt2n/render/hift_stage.h"
 #include "kt2n/render/renderer.h"
 
@@ -349,11 +350,35 @@ std::unique_ptr<Renderer> Renderer::create(const std::string& path, const Render
         std::fprintf(stderr, "[mem] shared workspace: S_urgent %zu MiB, S_bulk %zu MiB, HiFT scratch %zu MiB -> %zu MiB\n",
                      urgent >> 20, sc.caller.workspace_bytes >> 20, hb >> 20, sc.caller.shared_workspace_bytes >> 20);
     }
+    // hift_in_workspace (renderer.h): size the two workspaces for the handles carved from them.
+    size_t hift_in_ws[2] = {0, 0};
+    if (cfg.hift && cfg.hift_in_workspace && !hift_shared && !sc.caller.pipeline_post && sc.caller.bulk_sms <= 0 &&
+        sc.caller.aux_max_rows <= 0) {
+      const size_t urgent = sc.caller.urgent_workspace_bytes > 0 ? sc.caller.urgent_workspace_bytes : sc.caller.workspace_bytes;
+      hift_in_ws[0] = kt2n_hift_scratch_bytes(cfg.hift_max_b, std::max(cfg.hift_max_t, cfg.hift_max_frame_rows), 0);
+      sc.caller.urgent_workspace_bytes = std::max(urgent, hift_in_ws[0]);
+      const int32_t fr = std::max(cfg.hift_bulk_max_t, cfg.hift_bulk_max_frame_rows);
+      const size_t compact = kt2n_hift_compact_scratch_bytes(cfg.hift_max_b, fr);
+      if (compact <= sc.caller.workspace_bytes) hift_in_ws[1] = compact;
+      sc.caller.post_scratch_in_workspace = true;
+      if (std::getenv("KT2N_DEBUG_MEM"))
+        std::fprintf(stderr, "[mem] HiFT scratch in the workspaces: S_urgent %zu of %zu MiB, S_bulk %zu of %zu MiB\n",
+                     hift_in_ws[0] >> 20, sc.caller.urgent_workspace_bytes >> 20, hift_in_ws[1] >> 20,
+                     sc.caller.workspace_bytes >> 20);
+    }
     m.service = std::make_unique<RenderService>(sc, std::vector<RenderStage>{m.program->stage()});
     if (cfg.hift) {
       std::string e;
-      m.hift = HiftStage::load(path, sc.arena.slots, cfg.hift_max_b, HiftRoleSize{cfg.hift_max_t, cfg.hift_max_frame_rows},
-                               HiftRoleSize{cfg.hift_bulk_max_t, cfg.hift_bulk_max_frame_rows, bulk_tc}, &e,
+      HiftRoleSize urgent_size{cfg.hift_max_t, cfg.hift_max_frame_rows};
+      HiftRoleSize bulk_size{cfg.hift_bulk_max_t, cfg.hift_bulk_max_frame_rows, bulk_tc};
+      for (int r = 0; r < 2; ++r) {
+        if (hift_in_ws[r] == 0) continue;
+        const StreamRole role = r == 0 ? StreamRole::kSUrgent : StreamRole::kSBulk;
+        HiftRoleSize& z = r == 0 ? urgent_size : bulk_size;
+        z.scratch = m.service->caller().workspace(role);
+        z.scratch_bytes = m.service->caller().workspace_bytes(role);
+      }
+      m.hift = HiftStage::load(path, sc.arena.slots, cfg.hift_max_b, urgent_size, bulk_size, &e,
                                m.service->caller().role_context(StreamRole::kSBulk),
                                sc.caller.aux_max_rows > 0 ? HiftRoleSize{cfg.hift_aux_max_t, cfg.hift_aux_max_frame_rows}
                                                           : HiftRoleSize{0, 0},

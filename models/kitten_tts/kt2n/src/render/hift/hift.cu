@@ -1376,6 +1376,7 @@ struct Hift {
   int prio_least = 0, prio_greatest = 0, n_prio = 0;
   cudaEvent_t ev_fork, ev_noise, ev_src[3], ev_x[3], ev_y[3][2];
   std::vector<void*> allocs;
+  bool view = false;  // kt2n_hift_create_compact_view: all but the run buffers belongs to the handle it views
 };
 
 const int kUpRates[3] = {8, 5, 3};
@@ -2100,6 +2101,74 @@ std::vector<size_t> compact_scratch_floats(size_t B, size_t FR, bool fuse_snake)
   n.push_back(std::max<size_t>(B * 300000, 4u << 20));
   return n;
 }
+// The ordinary handle's run buffers (all written by a run before it reads them), in carving order; alloc(n) returns
+// n floats. The snake buffers (sx) exist only for the KT2N_HIFT_FUSE_SNAKE experiment: the staged chain never
+// touches them (~150 KiB per frame-row).
+template <class A>
+void ordinary_buffers(Hift& h, size_t B, size_t FR, bool fuse_snake, A&& alloc) {
+  const size_t BF = 120 * FR + B;          // sum over rows of F = 120 T + 1
+  const size_t big = std::max<size_t>(64 * BF + 64 * B, 512 * FR);
+  const size_t st_len[3] = {256 * 8 * FR, 128 * 40 * FR, 64 * BF};
+  h.f0a = alloc(512 * FR); h.f0b = alloc(512 * FR); h.f0 = alloc(FR);
+  h.noise = alloc(9 * 480 * FR); h.sines = alloc(9 * 480 * FR); h.s = alloc(480 * FR); h.sst = alloc(18 * BF);
+  h.xpre = alloc(512 * FR); h.xup = alloc(big);
+  for (int j = 0; j < 3; ++j) {
+    for (int k = 0; k < 3; ++k) h.chain[j][k] = alloc(big);
+    h.chain_sx[j] = fuse_snake ? alloc(big) : nullptr;
+  }
+  for (int s = 0; s < 3; ++s) {
+    for (int k = 0; k < 4; ++k) h.src_chain[s][k] = alloc(st_len[s]);
+    h.src_sx[s] = fuse_snake ? alloc(st_len[s]) : nullptr;
+  }
+  for (int k = 0; k < kStreams; ++k) {
+    h.sc[k].part_floats = std::max<size_t>(B * 300000, 4u << 20);  // SIMT: per-row splits; TC: <= ~376 x 64 x 128
+    h.sc[k].part = alloc(h.sc[k].part_floats);
+  }
+}
+// run_compact's buffers, carved in compact_scratch_floats' order (external = from the caller's scratch).
+template <class A>
+void compact_buffers(Hift& h, size_t B, size_t FR, bool external, A&& alloc) {
+  const size_t BF = 120 * FR + B;
+  const size_t big = std::max<size_t>(64 * BF + 64 * B, 512 * FR);
+  h.compact = true;
+  h.group = 0;
+  if (!external) {
+    h.f0a = alloc(512 * FR); h.f0b = alloc(512 * FR);
+  }
+  h.f0 = alloc(FR);
+  if (!external) {
+    h.noise = alloc(9 * 480 * FR); h.sines = alloc(9 * 480 * FR);
+  }
+  h.s = alloc(480 * FR); h.sst = alloc(18 * BF);
+  h.xpre = alloc(512 * FR); h.xup = alloc(big);
+  float* t1 = alloc(big);
+  float* rb = alloc(big);
+  float* sx = g_fuse_snake ? alloc(big) : nullptr;
+  for (int j = 0; j < 3; ++j) {
+    h.chain[j][0] = t1;
+    h.chain[j][1] = alloc(big);
+    h.chain[j][2] = rb;
+    h.chain_sx[j] = sx;
+  }
+  if (external) {
+    // compact_scratch_floats: dead before t1 / rb / ra are first written (big >= 9 x 480 x FR >= 512 x FR).
+    h.f0a = rb; h.f0b = t1;
+    h.noise = h.chain[2][1]; h.sines = h.chain[1][1];
+  }
+  for (int s = 0; s < 3; ++s) {
+    h.src_chain[s][0] = h.chain[0][1];
+    h.src_chain[s][1] = t1;
+    h.src_chain[s][2] = h.chain[1][1];
+    h.src_chain[s][3] = rb;
+    h.src_sx[s] = sx;
+  }
+  h.sc[0].part_floats = std::max<size_t>(B * 300000, 4u << 20);
+  h.sc[0].part = alloc(h.sc[0].part_floats);
+  for (int k = 1; k < kStreams; ++k) {
+    h.sc[k].part_floats = h.sc[0].part_floats;
+    h.sc[k].part = h.sc[0].part;
+  }
+}
 }  // namespace
 
 extern "C" {
@@ -2230,22 +2299,31 @@ void* kt2n_hift_create3(const void* const* ptrs, int n_ptrs, int max_b, int max_
   return kt2n_hift_create4(ptrs, n_ptrs, max_b, max_t, max_frame_rows, flags, nullptr, 0);
 }
 
-size_t kt2n_hift_compact_scratch_bytes(int max_b, int max_frame_rows) {
+size_t kt2n_hift_scratch_bytes(int max_b, int max_frame_rows, int flags) {
   size_t total = 0;
-  // The lab switch KT2N_HIFT_FUSE_SNAKE adds a Snake buffer; create reads it the same way.
+  auto add = [&](size_t n) -> float* {
+    total += (n * sizeof(float) + 255) / 256 * 256;
+    return nullptr;
+  };
+  // The lab switch KT2N_HIFT_FUSE_SNAKE adds Snake buffers; create reads it the same way.
   int fuse = g_fuse_snake;
   if (const char* e = std::getenv("KT2N_HIFT_FUSE_SNAKE")) fuse = KT2N_HIFT_FUSE_SNAKE_BUILD ? std::atoi(e) : 0;
-  for (size_t n : compact_scratch_floats(size_t(std::max(1, max_b)), size_t(std::max(1, max_frame_rows)), fuse != 0))
-    total += (n * sizeof(float) + 255) / 256 * 256;
+  const size_t B = size_t(std::max(1, max_b)), FR = size_t(std::max(1, max_frame_rows));
+  if (flags & KT2N_HIFT_COMPACT) {
+    for (size_t n : compact_scratch_floats(B, FR, fuse != 0)) add(n);
+  } else {
+    Hift sizes;
+    ordinary_buffers(sizes, B, FR, fuse != 0, add);
+  }
   return total;
+}
+
+size_t kt2n_hift_compact_scratch_bytes(int max_b, int max_frame_rows) {
+  return kt2n_hift_scratch_bytes(max_b, max_frame_rows, KT2N_HIFT_COMPACT);
 }
 
 void* kt2n_hift_create4(const void* const* ptrs, int n_ptrs, int max_b, int max_t, int max_frame_rows, int flags,
                         void* scratch, size_t scratch_bytes) {
-  if (scratch != nullptr && !(flags & KT2N_HIFT_COMPACT)) {
-    snprintf(g_err, sizeof g_err, "external scratch needs KT2N_HIFT_COMPACT");
-    return nullptr;
-  }
   if (max_b < 1 || max_t < 1 || max_frame_rows < max_t) {
     snprintf(g_err, sizeof g_err, "workspace shape max_b=%d max_t=%d must be >= 1", max_b, max_t);
     return nullptr;
@@ -2325,7 +2403,6 @@ void* kt2n_hift_create4(const void* const* ptrs, int n_ptrs, int max_b, int max_
   const size_t FR = max_frame_rows, B = max_b;
   const size_t BF = 120 * FR + B;          // sum over rows of F = 120 T + 1
   const size_t big = std::max<size_t>(64 * BF + 64 * B, 512 * FR);
-  const size_t st_len[3] = {256 * 8 * FR, 128 * 40 * FR, 64 * BF};
   bool failed = false;
   auto alloc = [&](size_t n) {
     void* p = nullptr;
@@ -2336,91 +2413,37 @@ void* kt2n_hift_create4(const void* const* ptrs, int n_ptrs, int max_b, int max_
     h->allocs.push_back(p);
     return (float*)p;
   };
+  // External scratch (kt2n_hift_create4): the run buffers are carved from it, in kt2n_hift_scratch_bytes' order.
+  size_t carve_at = 0;
+  bool carve_short = false;
+  auto salloc = [&](size_t n) -> float* {
+    if (scratch == nullptr) return alloc(n);
+    const size_t bytes = (n * sizeof(float) + 255) / 256 * 256;
+    if (carve_at + bytes > scratch_bytes) {
+      carve_short = failed = true;
+      return nullptr;
+    }
+    float* p = reinterpret_cast<float*>(static_cast<char*>(scratch) + carve_at);
+    carve_at += bytes;
+    return p;
+  };
   if (flags & KT2N_HIFT_COMPACT) {
     // run_compact's buffers: xup, ra x 3, one t1, one rb (the source chain reuses ra[0], t1, ra[1], rb; st_len[s] <=
     // big), Snake buffers only with KT2N_HIFT_FUSE_SNAKE, one partial-sum buffer. The resblock grouping (one launch
     // with three partial-sum buffers) is off: run_compact always runs the branches one after the other.
-    h->compact = true;
-    h->group = 0;
-    // External scratch (kt2n_hift_create4): the same buffers, in compact_scratch_floats order, carved from it.
-    size_t carve_at = 0;
-    bool carve_short = false;
-    auto salloc = [&](size_t n) -> float* {
-      if (scratch == nullptr) return alloc(n);
-      const size_t bytes = (n * sizeof(float) + 255) / 256 * 256;
-      if (carve_at + bytes > scratch_bytes) {
-        carve_short = failed = true;
-        return nullptr;
-      }
-      float* p = reinterpret_cast<float*>(static_cast<char*>(scratch) + carve_at);
-      carve_at += bytes;
-      return p;
-    };
-    if (scratch == nullptr) {
-      h->f0a = salloc(512 * FR); h->f0b = salloc(512 * FR);
-    }
-    h->f0 = salloc(FR);
-    if (scratch == nullptr) {
-      h->noise = salloc(9 * 480 * FR); h->sines = salloc(9 * 480 * FR);
-    }
-    h->s = salloc(480 * FR); h->sst = salloc(18 * BF);
-    h->xpre = salloc(512 * FR); h->xup = salloc(big);
-    float* t1 = salloc(big);
-    float* rb = salloc(big);
-    float* sx = g_fuse_snake ? salloc(big) : nullptr;
-    for (int j = 0; j < 3; ++j) {
-      h->chain[j][0] = t1;
-      h->chain[j][1] = salloc(big);
-      h->chain[j][2] = rb;
-      h->chain_sx[j] = sx;
-    }
-    if (scratch != nullptr) {
-      // compact_scratch_floats: dead before t1 / rb / ra are first written (big >= 9 x 480 x FR >= 512 x FR).
-      h->f0a = rb; h->f0b = t1;
-      h->noise = h->chain[2][1]; h->sines = h->chain[1][1];
-    }
-    for (int s = 0; s < 3; ++s) {
-      h->src_chain[s][0] = h->chain[0][1];
-      h->src_chain[s][1] = t1;
-      h->src_chain[s][2] = h->chain[1][1];
-      h->src_chain[s][3] = rb;
-      h->src_sx[s] = sx;
-    }
-    h->ham = alloc(2 * kSrcCache);
-    h->ctr_n = 1u << 20;
-    h->ctr = reinterpret_cast<unsigned*>(alloc(h->ctr_n));
-    h->sc[0].part_floats = std::max<size_t>(B * 300000, 4u << 20);
-    h->sc[0].part = salloc(h->sc[0].part_floats);
-    for (int k = 1; k < kStreams; ++k) {
-      h->sc[k].part_floats = h->sc[0].part_floats;
-      h->sc[k].part = h->sc[0].part;
-    }
-    if (carve_short) {
-      snprintf(g_err, sizeof g_err, "external HiFT scratch of %zu bytes is smaller than the %zu the shape needs",
-               scratch_bytes, kt2n_hift_compact_scratch_bytes(max_b, max_frame_rows));
-      for (void* p : h->allocs) cudaFree(p);
-      delete h;
-      return nullptr;
-    }
+    compact_buffers(*h, B, FR, scratch != nullptr, salloc);
   } else {
-  h->f0a = alloc(512 * FR); h->f0b = alloc(512 * FR); h->f0 = alloc(FR);
-  h->noise = alloc(9 * 480 * FR); h->sines = alloc(9 * 480 * FR); h->s = alloc(480 * FR); h->sst = alloc(18 * BF);
-  h->xpre = alloc(512 * FR); h->xup = alloc(big);
-  for (int j = 0; j < 3; ++j) {
-    for (int k = 0; k < 3; ++k) h->chain[j][k] = alloc(big);
-    h->chain_sx[j] = alloc(big);
-  }
-  for (int s = 0; s < 3; ++s) {
-    for (int k = 0; k < 4; ++k) h->src_chain[s][k] = alloc(st_len[s]);
-    h->src_sx[s] = alloc(st_len[s]);
+    ordinary_buffers(*h, B, FR, g_fuse_snake != 0, salloc);
   }
   h->ham = alloc(2 * kSrcCache);
   h->ctr_n = 1u << 20;
   h->ctr = reinterpret_cast<unsigned*>(alloc(h->ctr_n));
-  for (int k = 0; k < kStreams; ++k) {
-    h->sc[k].part_floats = std::max<size_t>(B * 300000, 4u << 20);  // SIMT: per-row splits; TC: <= ~376 x 64 x 128
-    h->sc[k].part = alloc(h->sc[k].part_floats);
-  }
+  if (carve_short) {
+    snprintf(g_err, sizeof g_err, "external HiFT scratch of %zu bytes is smaller than the %zu the shape needs",
+             scratch_bytes, kt2n_hift_scratch_bytes(max_b, max_frame_rows, flags));
+    for (void* p : h->allocs) cudaFree(p);
+    delete h;
+    return nullptr;
   }
   if (failed) {
     (void)cudaGetLastError();
@@ -2527,10 +2550,33 @@ void* kt2n_hift_create4(const void* const* ptrs, int n_ptrs, int max_b, int max_
   return h;
 }
 
+void* kt2n_hift_create_compact_view(void* base, int max_t, int max_frame_rows, void* scratch, size_t scratch_bytes) {
+  if (!base || !scratch || max_t < 1 || max_frame_rows < max_t ||
+      scratch_bytes < kt2n_hift_compact_scratch_bytes(static_cast<Hift*>(base)->max_b, max_frame_rows)) {
+    snprintf(g_err, sizeof g_err, "compact view: no handle, a bad shape or a scratch too small for it");
+    return nullptr;
+  }
+  Hift* h = new Hift(*static_cast<Hift*>(base));
+  h->view = true;
+  h->allocs.clear();
+  h->max_t = max_t; h->max_fr = max_frame_rows;
+  char* at = static_cast<char*>(scratch);
+  compact_buffers(*h, size_t(h->max_b), size_t(max_frame_rows), true, [&](size_t n) {
+    float* p = reinterpret_cast<float*>(at);
+    at += (n * sizeof(float) + 255) / 256 * 256;
+    return p;
+  });
+  return h;
+}
+
 void kt2n_hift_destroy(void* handle) {
   Hift* h = static_cast<Hift*>(handle);
   if (!h) return;
   cudaDeviceSynchronize();
+  if (h->view) {
+    delete h;
+    return;
+  }
   for (int l = 0; l < Hift::kMaxPrio; ++l)
     for (int k = 0; k < kStreams - 1; ++k)
       if (h->side[l][k]) cudaStreamDestroy(h->side[l][k]);

@@ -4014,6 +4014,9 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       }
       e->text->start_loading();  // carrying on as the low profile (fitted, or standard sizes)
     }
+    // Only prefill reads the text embedding, and only the rows of its new tokens: they stay in the mapped engine file
+    // (-592 MiB of GPU memory, same results); decode's audio slice stays on the GPU.
+    lc.host_embedding = true;
     // Lab knobs (A/B and tests): KT2N_LM_HOST_EMBED=0|1 overrides the embedding placement, KT2N_LM_PREFILL_TOKENS
     // the prefill call size (64..4096).
     if (const char* v = std::getenv("KT2N_LM_HOST_EMBED"); v && *v) lc.host_embedding = std::atoi(v) != 0;
@@ -4042,7 +4045,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       std::fprintf(stderr, "[mem] lm sizing: host_embedding %d max_prefill_tokens %d voice_store %zu MiB max_rows %d\n",
                    lc.host_embedding ? 1 : 0, lc.max_prefill_tokens, lc.voice_store_bytes >> 20, lc.max_rows);
     if (burst) {  // every seat's K/V slot has an address; today's are backed at create
-      lc.mapped_rows = lc.max_rows;
+      lc.mapped_rows = std::min(lc.max_rows, e->row_cap + 1);  // + one finishing beside them; more are backed on demand
       lc.mapped_voice_store_bytes = size_t(cache_base_lm + cache_base_lm / 8 + (size_t{1} << 20));
       lc.max_rows = std::min(64, std::max(lc.max_rows, burst + 2));
     }
@@ -4217,7 +4220,10 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
           cfg->custom_voice_max_prefix_ids > 0)
         e->custom_prefix_limit = cfg->custom_voice_max_prefix_ids <= 1024 ? cfg->custom_voice_max_prefix_ids : 0;
     }
-    ro.prewarm_rows = env_int("KT2N_L7_PREWARM_ROWS", 0);
+    // Graphs are memory too (~200 MiB per row bucket set): prewarm the rows of max_streams (row_cap before any burst);
+    // more rows (overlapping requests of elastic seats) are captured when first used.
+    // The low-memory profile keeps every row bucket, so that serving captures nothing.
+    ro.prewarm_rows = env_int("KT2N_L7_PREWARM_ROWS", low_mem ? 0 : std::min(20, std::max(1, e->row_cap)));
     ro.prewarm_tokens = env_int("KT2N_L7_PREWARM_TOKENS", ro.prewarm_tokens);
     ro.reserve_pages = env_int("KT2N_L7_RESERVE", 1) != 0;
     const bool cache_pool = low_mem || cached_voices;
@@ -4236,23 +4242,6 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       // whole group runs on S_urgent (stream_for of its most urgent row).
       ro.urgent_ws_long_rows = e->row_cap > 1;
       ro.hift_share = e->max_streams == 1;
-      // Several streams (own S_urgent HiFT handle): S_urgent's HiFT rows are commit rows (a call with a commit 0 / 1
-      // row; finals and whole renders go to S_bulk), so a row is at most the mel cache plus two frames per token of
-      // the widest commit; a call has at most `slots` rows. Grouping is unchanged (up to max_b rows of 2,048 / T
-      // frame-rows), so the handle needs T x min(rows, max_b) frame-rows. Conductor experiment switches that send
-      // finals to S_urgent keep the default.
-      const bool urgent_routing = std::getenv("KT2N_HOLD_URGENT") || std::getenv("KT2N_BUFFER_URGENT_MS") ||
-                               std::getenv("KT2N_BUFFER_ROLE");
-      if (!ro.hift_share && !urgent_routing && ro.hift_max_frame_rows == 0) {
-        int widest = e->lv.preview_tokens;
-        for (const auto* sched : {&e->lv.helper_schedule, &e->lv.alone_schedule})
-          for (int w : *sched) widest = std::max(widest, w);
-        const int t = kt2n::render::kMelCacheFrames + kt2n::render::kMelPerToken * widest;
-        if (t <= 1024) {
-          ro.hift_max_t = t;
-          ro.hift_max_frame_rows = std::min(2048, t * std::min(ro.slots, 32));
-        }
-      }
       ro.free_pe_tables = true;
       ro.prewarm_geometries = true;
       ro.evict_while_reserved = true;
@@ -4275,8 +4264,6 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       // A multiple of 32 pages puts every plane of the pool on a 2 MiB granule.
       // Room for every row at a full budget: addresses cost nothing, and pages are backed only as rows reserve them.
       ro.pool_pages = (cache_lim.max_pages + burst * cache_row_pages + 31) / 32 * 32;
-      // Graphs are memory too: prewarm today's row buckets, capture larger ones when overlapping requests first use them.
-      if (ro.prewarm_rows <= 0) ro.prewarm_rows = std::min(20, ro.slots);
       ro.slots = std::min(64, burst + 4);
       ro.max_rows = ro.slots;
       // One voice still has to fit what create backs, or it would be taken and then fail until the seats grow.
@@ -4288,6 +4275,24 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       ro.urgent_ws_prompt_tokens = (cache_lim.max_voice_pages - 1) * kt2n::render::kPageTokens;
       ro.urgent_ws_long_rows = true;
     }
+    // Several handles (own S_urgent HiFT handle): S_urgent's HiFT rows are commit rows (a call with a commit 0 / 1 row;
+    // finals and whole renders go to S_bulk), so a row is at most the mel cache plus two frames per token of the widest
+    // commit. The handle holds the rows decoding at once and one finishing beside them; a call with more rows runs in
+    // more launches. Conductor experiment switches that send finals to S_urgent keep the default.
+    const bool urgent_routing = std::getenv("KT2N_HOLD_URGENT") || std::getenv("KT2N_BUFFER_URGENT_MS") ||
+                                std::getenv("KT2N_BUFFER_ROLE");
+    if (!ro.hift_share && !urgent_routing && ro.hift_max_frame_rows == 0) {
+      int widest = e->lv.preview_tokens;
+      for (const auto* sched : {&e->lv.helper_schedule, &e->lv.alone_schedule})
+        for (int w : *sched) widest = std::max(widest, w);
+      const int t = kt2n::render::kMelCacheFrames + kt2n::render::kMelPerToken * widest;
+      if (t <= 1024) {
+        ro.hift_max_t = t;
+        ro.hift_max_frame_rows = std::min(2048, t * std::min((burst ? burst : e->row_cap) + 1, 32));
+      }
+    }
+    // The default profile keeps a handle per role; their run scratch lives in the roles' flow workspaces.
+    ro.hift_in_workspace = !low_mem && env_int("KT2N_L7_HIFT_IN_WS", 1) != 0;
 #if KT2N_ENGINE_WITH_L7
     e->render = make_l7_render(ro, &msg);
 #else
@@ -4615,7 +4620,8 @@ static bool size_lab_switch_set() {
   for (const char* k : {"KT2N_L7_POOL_PAGES", "KT2N_L7_WORKSPACE_MB", "KT2N_L7_PREWARM", "KT2N_L7_RENDER_GRAPHS",
                         "KT2N_L7_HIFT_FRAME_ROWS", "KT2N_L7_HIFT_BULK_T", "KT2N_L7_HIFT_BULK_FRAME_ROWS",
                         "KT2N_L7_PREWARM_ROWS", "KT2N_L7_PREWARM_TOKENS", "KT2N_LM_MAX_CTX", "KT2N_LM_HOST_EMBED",
-                        "KT2N_LM_PREFILL_TOKENS"})
+                        "KT2N_LM_PREFILL_TOKENS",
+                        "KT2N_L7_HIFT_IN_WS"})
     if (std::getenv(k)) return true;
 #else
   extern char** environ;
