@@ -8,8 +8,9 @@ Apply with: git -C <llama.cpp checkout> apply models/kitten_asr/kasr/llama.cpp.p
 - llama: UTF-8 output paths on Windows in the quantizer; a seed that always mixes in the clock; in the Qwen3-VL
   decoder, op param 1 on the Q/K RMS norm, which a ggml that folds norm, weight and M-RoPE into one kernel
   reads to give the separate kernels' bits.
-- mtmd: Qwen3-Audio fixes (padded-frame trim, mel floor) and the mtmd_kitten_* audio window and mel API; a view after
-  each LayerNorm, so that no backend folds its weight and bias into the norm kernel.
+- mtmd: Qwen3-Audio fixes (padded-frame trim, mel floor) and the mtmd_kitten_* audio window and mel API; with
+  KASR_SYSTEM_GGML, a view after each LayerNorm, so that the shared ggml does not fold its weight and bias into the
+  norm kernel.
 Comments that start with "kitten:" explain each change.
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
@@ -1405,15 +1406,17 @@ diff --git a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
 index 350aa4c..a20f1f5 100644
 --- a/tools/mtmd/mtmd-graph.cpp
 +++ b/tools/mtmd/mtmd-graph.cpp
-@@ -407,6 +407,11 @@ ggml_tensor * mtmd_graph::build_norm(
+@@ -407,6 +407,13 @@ ggml_tensor * mtmd_graph::build_norm(
      cur = type == NORM_TYPE_RMS
          ? ggml_rms_norm(ctx0, cur, norm_eps)
          : ggml_norm(ctx0, cur, norm_eps);
++#ifdef KASR_SYSTEM_GGML
 +    if (type != NORM_TYPE_RMS) {
-+        // A view between the norm and its weight: a CUDA or HIP ggml that folds weight and bias into the norm
-+        // kernel rounds differently, and Kitten ASR's transcripts must not depend on which ggml it links.
++        // A view between the norm and its weight: the shared CUDA or HIP ggml folds weight and bias into the norm
++        // kernel, which rounds differently from the engine's own ggml. Not elsewhere: Metal's fused kernel needs it.
 +        cur = ggml_reshape_4d(ctx0, cur, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3]);
 +    }
++#endif
  
      if (mw) {
          cur = ggml_mul(ctx0, cur, mw);

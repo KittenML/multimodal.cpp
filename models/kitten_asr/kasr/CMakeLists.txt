@@ -78,6 +78,9 @@ set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_subdirectory("${KASR_LLAMA_DIR}" llama.cpp)
+if(KASR_SYSTEM_GGML)  # keeps the shared ggml's LayerNorm unfused (llama.cpp.patch, mtmd)
+    target_compile_definitions(mtmd PRIVATE KASR_SYSTEM_GGML)
+endif()
 
 # Intel Skylake to Cascade Lake (JCC erratum): a jump that crosses a 32-byte boundary skips the uop cache, so a size
 # change in unrelated code could slow the packed decoder kernels by 10%. Keep every jump inside those boundaries.
