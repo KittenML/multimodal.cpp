@@ -235,9 +235,9 @@ Models that prepare weights locally print setup instructions from `multimodal pu
 | [Mithi](models/mithi.md) | Prepare the desktop text frontend and model pack | `python3 tools/get_model.py mithi --backend cpu` (`cuda` on NVIDIA, `rocm` on AMD) |
 | [MiniMax-H3-Image](models/minimax-h3.md) | Convert the publisher weights | `python3 tools/get_model.py minimax-h3 --backend cpu` |
 
-### Qwen3-TTS 1.7B Base
+### Qwen3-TTS 1.7B
 
-Convert the publisher weights with the converter of the pinned [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) revision, then make the BF16 talker. Run from the Multimodal.cpp root, with `uv`, CMake and a C++ compiler.
+`multimodal pull` downloads ready weights. To rebuild them from the publisher's, use the converter of the pinned [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) revision, then make each talker precision. Run from the Multimodal.cpp root, with `uv`, CMake and a C++ compiler.
 
 ```sh
 git init qwentts.cpp
@@ -248,15 +248,24 @@ cmake -S qwentts.cpp -B qwentts.cpp/build -DCMAKE_BUILD_TYPE=Release
 cmake --build qwentts.cpp/build --target quantize --parallel 8
 uv venv qwentts.cpp/.venv -p 3.12
 uv pip install -p qwentts.cpp/.venv torch --index-url https://download.pytorch.org/whl/cpu
-uv pip install -p qwentts.cpp/.venv gguf safetensors numpy huggingface_hub
+uv pip install -p qwentts.cpp/.venv gguf==0.19.0 safetensors numpy==1.26.4 huggingface_hub
+# The converter drops the merge rules that begin with "#", so text with "#" is tokenized unlike the publisher.
+sed -i.bak 's/if ln and not ln.startswith("#")\]/if ln and not ln.startswith("#version")]/' qwentts.cpp/convert.py
 qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base --revision fd4b254389122332181a7c3db7f27e918eec64e3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-Base
+qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign --revision 5ecdb67327fd37bb2e042aab12ff7391903235d3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-VoiceDesign
 (cd qwentts.cpp && .venv/bin/python convert.py)
-qwentts.cpp/build/quantize qwentts.cpp/models/qwen-talker-1.7b-base-F32.gguf qwen3-tts-12hz-1.7b-base-talker-bf16.gguf BF16
+for model in base voicedesign; do
+  f32=qwentts.cpp/models/qwen-talker-1.7b-$model-F32.gguf
+  name=qwen3-tts-12hz-1.7b-$model-talker
+  cp $f32 $name-f32.gguf
+  qwentts.cpp/build/quantize $f32 $name-bf16.gguf BF16
+  qwentts.cpp/build/quantize $f32 $name-q8_0.gguf Q8_0
+  qwentts.cpp/build/quantize $f32 $name-q4_k_m.gguf Q4_K_M
+  qwentts.cpp/.venv/bin/python tools/gguf_retype.py $f32 $name-f16.gguf --type f16
+done
 ```
 
 The codec is the one the 0.6B models use.
-
-For VoiceDesign, download `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` at revision `5ecdb67327fd37bb2e042aab12ff7391903235d3` to `qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-VoiceDesign`, run `convert.py` again, and quantize `qwentts.cpp/models/qwen-talker-1.7b-voicedesign-F32.gguf` to `qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf`.
 
 ## Development builds
 
