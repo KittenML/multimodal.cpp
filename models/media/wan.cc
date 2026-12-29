@@ -2,6 +2,7 @@
 #include "wan.h"
 
 #include "cpu_gemm.h"
+#include "dit_ops.h"
 #include "ggml_cpu_backend.h"
 #include "wan_parts.h"
 
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 
@@ -103,24 +105,35 @@ struct Dit {
 };
 
 // The graph of one transformer call: patches [64, tokens] and the prompt's states in, the velocity [64, tokens] out.
+// fused: CUDA's fused kernels (dit_ops.h) with 16-bit activations; then `cosine` holds cos and sin, [128, tokens].
 struct Denoise {
   wan::Graph g;
-  ggml_tensor *patches, *context, *frequency, *cosine, *sine, *result;
+  ggml_tensor *patches, *context, *frequency, *cosine, *sine = nullptr, *result;
   ggml_context* c = g.context.get();
   CpuGemm cpu = CpuGemm::none;
+  // The fused blocks' activations: F16 for F16 weights, else BF16, as the publisher's pipeline at that precision.
+  ggml_type act = GGML_TYPE_BF16;
 
-  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel) : cpu(kernel) {
+  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused) : cpu(kernel) {
+    if (dit.blocks.front().self.q.weight->type == GGML_TYPE_F16) act = GGML_TYPE_F16;
     patches = wan::input(c, GGML_TYPE_F32, kPatch, tokens);
     context = wan::input(c, GGML_TYPE_F32, kText, kContext);
     frequency = wan::input(c, GGML_TYPE_F32, kFrequency);
-    cosine = wan::input(c, GGML_TYPE_F32, kHead / 2, 1, tokens);
-    sine = wan::input(c, GGML_TYPE_F32, kHead / 2, 1, tokens);
+    cosine = wan::input(c, GGML_TYPE_F32, fused ? kHead : kHead / 2, fused ? tokens : 1, fused ? 1 : tokens);
+    if (!fused) sine = wan::input(c, GGML_TYPE_F32, kHead / 2, 1, tokens);
 
     auto* text = linear(dit.text_out, ggml_gelu(c, linear(dit.text_in, context)));
     auto* time = linear(dit.time_out, ggml_silu(c, linear(dit.time_in, frequency)));
     auto* six = ggml_reshape_2d(c, linear(dit.projection, ggml_silu(c, time)), dit.width, 6);
     auto* x = linear(dit.patch, patches);
-    for (const auto& block : dit.blocks) x = run(dit, block, x, text, six);
+    if (fused) {
+      text = ggml_cast(c, text, act);
+      x = ggml_cast(c, x, act);
+      for (const auto& block : dit.blocks) x = run_fused(dit, block, x, text, six);
+      x = ggml_cast(c, x, GGML_TYPE_F32);
+    } else {
+      for (const auto& block : dit.blocks) x = run(dit, block, x, text, six);
+    }
     auto* e = ggml_add(c, dit.head_modulation, ggml_reshape_2d(c, time, dit.width, 1));
     result = linear(dit.head, modulated(x, part(e, 0), part(e, 1)));
     ggml_set_output(result);
@@ -186,6 +199,62 @@ struct Denoise {
     auto* forward = linear(block.ffn_out, ggml_gelu(c, linear(block.ffn_in, input)));
     return ggml_add(c, x, ggml_mul(c, forward, part(e, 5)));
   }
+
+  // The same block with 16-bit values between the matmuls and one kernel for each run of
+  // element-wise work, so a [width, tokens] tensor crosses GPU memory once per step and not once per ggml op.
+  ggml_tensor* run_fused(const Dit& dit, const Block& block, ggml_tensor* x, ggml_tensor* text, ggml_tensor* six) {
+    auto* e = ggml_add(c, block.modulation, six);
+    const int64_t tokens = x->ne[1];
+    const auto modnorm = [&](ggml_tensor* value, ggml_tensor* gain, ggml_tensor* shift) {  // no shift: RMSNorm
+      std::vector<ggml_tensor*> in{value, gain};
+      if (shift) in = {value, shift, gain};
+      return dit_op(c, "ggml_internal_dit_modnorm", act, {value->ne[0], value->ne[1], 1}, in,
+                    {dit_bits(kEpsilon)});
+    };
+    const auto one_plus = [&](int i) { return ggml_scale_bias(c, part(e, i), 1.0f, 1.0f); };
+    const auto project = [&](const Linear& layer, ggml_tensor* value) {
+      auto* out = layer.weight->type == act
+                      ? typed_mul_mat(c, layer.weight, value, act)
+                      : ggml_cast(c, ggml_mul_mat(c, layer.weight, ggml_cast(c, value, GGML_TYPE_F32)), act);
+      return ggml_add(c, out, layer.bias);
+    };
+    const auto heads = [&](ggml_tensor* rows) {  // [kHead, heads, tokens]
+      return ggml_view_3d(c, rows, kHead, dit.heads, rows->ne[1], kHead * rows->nb[0], rows->nb[1], 0);
+    };
+    // [width, tokens] -> RMSNorm over the width, then F16 [kHead, tokens, heads], rotated when there is a table.
+    const auto normed = [&](ggml_tensor* rows, ggml_tensor* weight, ggml_tensor* table) {
+      std::vector<ggml_tensor*> in{heads(modnorm(rows, weight, nullptr))};
+      if (table) in.push_back(table);
+      return dit_op(c, "ggml_internal_dit_qk", GGML_TYPE_F16, {kHead, rows->ne[1], dit.heads}, in,
+                    {dit_bits(kEpsilon), 0, 1, 0});
+    };
+    const auto attention = [&](ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
+      return dit_op(c, "ggml_internal_dit_attn", act, {dit.width, tokens, 1}, {query, key, heads(value)},
+                    {dit_bits(1.0f / std::sqrt(float(kHead))), 0, 0});
+    };
+    const auto residual = [&](ggml_tensor* value, std::vector<ggml_tensor*> terms) {  // x + term, or x + gate * term
+      terms.insert(terms.begin(), value);
+      return dit_op(c, "ggml_internal_dit_residual", act, {value->ne[0], value->ne[1], 1}, terms);
+    };
+
+    auto* input = modnorm(x, one_plus(1), part(e, 0));
+    auto* attended = attention(normed(project(block.self.q, input), block.self.norm_q, cosine),
+                               normed(project(block.self.k, input), block.self.norm_k, cosine),
+                               project(block.self.v, input));
+    x = residual(x, {part(e, 2), project(block.self.o, attended)});
+
+    input = modnorm(x, block.norm.weight, block.norm.bias);
+    attended = attention(normed(project(block.cross.q, input), block.cross.norm_q, nullptr),
+                         normed(project(block.cross.k, text), block.cross.norm_k, nullptr),
+                         project(block.cross.v, text));
+    x = residual(x, {project(block.cross.o, attended)});
+
+    input = modnorm(x, one_plus(4), part(e, 3));
+    // FP32 out of the first matmul: CUDA then adds the bias and the GELU in the product's own last kernel.
+    if (block.ffn_in.weight->type != GGML_TYPE_BF16) input = ggml_cast(c, input, GGML_TYPE_F32);
+    auto* hidden = ggml_gelu(c, ggml_add(c, ggml_mul_mat(c, block.ffn_in.weight, input), block.ffn_in.bias));
+    return residual(x, {part(e, 5), project(block.ffn_out, ggml_cast(c, hidden, act))});
+  }
 };
 
 // cos and sin, [64, 1, tokens] each, of the publisher's angles: of a head's 64 channel pairs, 22 turn with the frame,
@@ -224,12 +293,16 @@ struct Wan::Impl {
   Dit dit;
   WanVae vae;
   CpuGemm cpu = CpuGemm::none;
+  bool fused = false;
 
   Impl(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
        const std::filesystem::path& tokenizer, const std::filesystem::path& vae_file, ggml_backend* device, bool stage)
       : backend(device), staged(stage), scratch(device), text(text_encoder, tokenizer, device), dit(transformer, device),
         vae(vae_file, device) {
     if (is_cpu_backend(device)) cpu = cpu_gemm_kernel();
+    // FP32 weights keep FP32 activations. MM_WAN_PLAIN measures the graph without the fused kernels.
+    fused = std::getenv("MM_WAN_PLAIN") == nullptr && dit_compute_capability(device) >= 800 &&
+            dit.blocks.front().self.q.weight->type != GGML_TYPE_F32;
     if (!staged) text.load(), dit.weights.load(), vae.load();
   }
 };
@@ -285,11 +358,19 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   {
     check();
     if (impl.staged) impl.dit.weights.load();
-    Denoise model(impl.dit, tokens, impl.cpu);
+    Denoise model(impl.dit, tokens, impl.cpu, impl.fused);
     model.g.allocate(impl.backend, impl.scratch);
     const auto sigmas = flow_unipc_sigmas(request.steps, request.flow_shift);
     FlowUniPc solver(sigmas);
-    const auto [cosine, sine] = angles(frames, rows, columns);
+    auto [cosine, sine] = angles(frames, rows, columns);
+    if (impl.fused) {  // cos then sin, token by token
+      std::vector<float> table(cosine.size() * 2);
+      for (size_t t = 0; t < size_t(tokens); ++t) {
+        std::copy_n(&cosine[t * kHead / 2], kHead / 2, &table[t * kHead]);
+        std::copy_n(&sine[t * kHead / 2], kHead / 2, &table[t * kHead + kHead / 2]);
+      }
+      cosine = std::move(table);
+    }
     std::vector<float> patches(size_t(tokens) * kPatch), velocity(samples), denoised(samples);
     for (int step = 0; step < request.steps; ++step) {
       for (int64_t t = 0, token = 0; t < frames; ++t)
@@ -310,7 +391,7 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
         wan::set(model.patches, patches.data());
         wan::set(model.frequency, frequency.data());
         wan::set(model.cosine, cosine.data());
-        wan::set(model.sine, sine.data());
+        if (model.sine) wan::set(model.sine, sine.data());
         wan::set(model.context, contexts[i].data());
         model.g.compute(impl.backend, impl.scratch);
         outputs[i] = wan::get(model.result);
