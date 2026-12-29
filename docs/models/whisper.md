@@ -46,6 +46,14 @@ python models/whisper/ggml/tools/whisper_gguf.py verify turbo-f16.gguf ggml-mode
 multimodal run whisper-turbo:f16 speech.wav --device cpu --set weights=turbo-f16.gguf
 ```
 
+For an OpenAI-format large-v3-turbo fine-tune (`dims` and `model_state_dict`), use the catalog F16 GGUF as a template. The converter keeps its tokenizer and mel filters and replaces every weight from the checkpoint. This requires the original vocabulary and model dimensions.
+
+```sh
+python -m pip install torch==2.8.0 gguf==0.17.1 numpy==1.26.4
+python models/whisper/ggml/tools/whisper_gguf.py convert-pt my-turbo.pt whisper-large-v3-turbo-f16.gguf my-turbo.gguf
+multimodal run whisper-turbo:f16 speech.wav --set weights=my-turbo.gguf
+```
+
 ### Languages
 
 Set a language hint, such as `en` for English.
