@@ -1304,6 +1304,7 @@
           ["git", "init", "-q", "${downloads}/speech.cpp"],
           ["git", "-C", "${downloads}/speech.cpp", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
           ["git", "-C", "${downloads}/speech.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["git", "-C", "${downloads}/speech.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/speech_qwen_asr_cuda_compact.patch"],
           ["git", "-C", "${downloads}/speech.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/speech_shared_ggml.patch"],
           ["cmake", "-S", "${downloads}/speech.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DSPEECH_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "speech"],
