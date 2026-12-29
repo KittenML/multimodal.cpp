@@ -138,8 +138,8 @@ if [[ $backend == cuda ]]; then
   git -C "$source" apply "$tool_dir/qwen_tts_codec_f32.patch"
   # Those F32 kernels take the shared ggml's F32 implicit GEMM (F32 FMA, no tensor cores).
   git -C "$source" apply "$tool_dir/qwen_tts_shared_ggml.patch"
-  # The talker hidden states take one column until requests run together: wider, a request alone was 6 % slower on an
-  # RTX 5090. (ROCm showed no such loss and keeps one column per seat.)
+  # A request alone keeps the talker hidden states in a one column buffer of its own: in the wide one it was 6 % slower on
+  # an RTX 5090. (ROCm showed no such loss and keeps one column per seat.)
   git -C "$source" apply "$tool_dir/qwen_tts_bridge_grow.patch"
 fi
 if [[ $backend == rocm ]]; then
