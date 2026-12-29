@@ -1,0 +1,294 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "zonos3-mini",
+  "aliases": [
+    "zonos3"
+  ],
+  "name": "ZONOS3-Mini",
+  "kind": "speech",
+  "runner": "cohere-asr",
+  "server_model": "zonos3-mini",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Zyphra/ZONOS3-Mini/tree/8843977b1f3340c2bd8d7082692809ad5189e33c",
+  "gated": false,
+  "tasks": [
+    "tts",
+    "clone"
+  ],
+  "inputs": {
+    "text": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "input"
+    },
+    "ref_audio": {
+      "types": [
+        "wav"
+      ],
+      "tasks": [
+        "clone"
+      ],
+      "server": "reference_audio_b64",
+      "required": true
+    }
+  },
+  "params": {
+    "voice": {
+      "type": "enum",
+      "values": [
+        "Cillian",
+        "Imogen",
+        "Jett",
+        "Morgana",
+        "Rupert",
+        "Sakura",
+        "Savannah",
+        "Thaddeus",
+        "Willow",
+        "Wyatt",
+        "Gaspard",
+        "Liesel",
+        "Wolfgang",
+        "Ananya",
+        "Arjun",
+        "Ginevra",
+        "Lorenzo",
+        "Minjun",
+        "Seoyeon",
+        "Haoran",
+        "Meilin",
+        "Leonor",
+        "Thiago",
+        "Rodrigo",
+        "Ximena",
+        "Chaitanya",
+        "Sravya"
+      ],
+      "default": "Imogen",
+      "flag": "--voice",
+      "server": "voice"
+    },
+    "seed": {
+      "type": "int",
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed",
+      "server": "seed"
+    }
+  },
+  "outputs": {
+    "sample_rate": 44100,
+    "formats": [
+      "wav",
+      "mp3",
+      "flac",
+      "opus",
+      "aac",
+      "pcm"
+    ],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "q4_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "files": [
+        "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "zonos3-mini",
+        "plugin": "zonos3",
+        "backend": "multimodal",
+        "pack": "$file:ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf",
+        "revision": "8843977b1f3340c2bd8d7082692809ad5189e33c",
+        "dtype": "q4_0",
+        "quant": "q4_0",
+        "default_voice": "Imogen",
+        "options": {
+          "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+          "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 16
+          },
+          "rocm": {
+            "max_inflight": 16
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "zonos3-mini",
+        "plugin": "zonos3",
+        "backend": "multimodal",
+        "pack": "$file:ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf",
+        "revision": "8843977b1f3340c2bd8d7082692809ad5189e33c",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "default_voice": "Imogen",
+        "options": {
+          "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+          "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 16
+          },
+          "rocm": {
+            "max_inflight": 16
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "zonos3-mini",
+        "plugin": "zonos3",
+        "backend": "multimodal",
+        "pack": "$file:ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf",
+        "revision": "8843977b1f3340c2bd8d7082692809ad5189e33c",
+        "dtype": "f16",
+        "quant": "none",
+        "default_voice": "Imogen",
+        "options": {
+          "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+          "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 16
+          },
+          "rocm": {
+            "max_inflight": 16
+          }
+        }
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "zonos3-mini",
+        "plugin": "zonos3",
+        "backend": "multimodal",
+        "pack": "$file:ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf",
+        "revision": "8843977b1f3340c2bd8d7082692809ad5189e33c",
+        "dtype": "bf16",
+        "quant": "none",
+        "default_voice": "Imogen",
+        "options": {
+          "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+          "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 16
+          },
+          "rocm": {
+            "max_inflight": 16
+          }
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+        "ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "zonos3-mini",
+        "plugin": "zonos3",
+        "backend": "multimodal",
+        "pack": "$file:ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf",
+        "revision": "8843977b1f3340c2bd8d7082692809ad5189e33c",
+        "dtype": "f32",
+        "quant": "none",
+        "default_voice": "Imogen",
+        "options": {
+          "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
+          "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 16
+          },
+          "rocm": {
+            "max_inflight": 16
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "clone": "now",
+    "preset_voices": "now",
+    "stream": "now",
+    "languages": "partial"
+  }
+}

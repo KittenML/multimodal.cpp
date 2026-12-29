@@ -525,7 +525,14 @@
     "Mithi-V1-Flash-GGUF/mithi-v1-flash-files.gguf": "725b36b8b8d06a1d90ea034a7ce95893e1a221545e8b9c6d6ee2ee6cbd8244ac",
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf": "91d9947032ffa2dedfb1dacf4a4f6efb81035d89e8b879a89b43d1fb5cfeb4c4",
     "SanoTTS-GGUF/sano-amy-files.gguf": "14e3591548bd0bdf1f5a9ff2c77656b4a352daedeac2cf431abca073d52bd909",
-    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": "587b2357563de761e7786dc0a6a1590f208f42bde145cc9f193973afd516a315"
+    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": "587b2357563de761e7786dc0a6a1590f208f42bde145cc9f193973afd516a315",
+    "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf": "5973613be6ed16e1567a75ee46bf809afc8abc58ce1dcb0efd2c89022ea174bb",
+    "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf": "f26bac719e3f8e3acfa5f067de90f1a09d9f980e9e4e4c2f4e8f693e6f41ddfd",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf": "4b01dfdf613601c2dd54975c93d33e2350445959bb049ec618fc3d463e353b4b",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "8353c5d0ef562496613ff97b08ef9537da8eb5f5c4ce3c83dfde17514cf2c2b1",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "ee96ceada081b3670e974fc68b503cec79e371bd39d4bae7e3b32a2dd2b8d646",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "c7500054cf84f3d6902cfabfba6070a54a6ef5a078e1befb8749048c73c491b3",
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "5bee465fe1d362370a76292ca4a8744c75f4a082d17680061af15509ca9a3bbc"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -870,7 +877,14 @@
     "Mithi-V1-Flash-GGUF/mithi-v1-flash-files.gguf": 2625568,
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf": 11425120,
     "SanoTTS-GGUF/sano-amy-files.gguf": 18701248,
-    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": 62875712
+    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": 62875712,
+    "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf": 290359968,
+    "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf": 1772810176,
+    "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf": 1772810176,
+    "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": 3544971200,
+    "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": 662858176,
+    "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": 1029532096,
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

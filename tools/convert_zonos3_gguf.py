@@ -5,10 +5,10 @@
   codec:    autoencoder/generator.pt + autoencoder/heads/keep2_plain/step_0050000.pt
   speaker:  speaker_encoders/ownmect_s2/ckpt_0037.pth
 
-  python -I tools/convert_zonos3_gguf.py <release dir> <out dir> [--types ptq,q8_0,f16,bf16,f32] [--parts backbone,codec,speaker]
+  python -I tools/convert_zonos3_gguf.py <release dir> <out dir> [--types q4_0,q8_0,f16,bf16,f32] [--parts backbone,codec,speaker]
 
-Precision rules are the publisher's: `ptq` = routed experts Q4_0, GDN in_proj and attention projections Q8_0, other
-matrices F16; `q8_0` = all matrices Q8_0 except head, embeddings, routers, AttnRes queries and speaker projection
+Precision rules are the publisher's: `q4_0` = its post-training mix (`ptq`): routed experts Q4_0, GDN in_proj and
+attention projections Q8_0, other matrices F16; `q8_0` = all matrices Q8_0 except head, embeddings, routers, AttnRes queries and speaker projection
 (F16); vectors and the GDN convolution stay F32. The codec is F16 matrices (`--codec-type f32` for the training dtype).
 Needs torch, numpy, gguf.
 """
@@ -69,7 +69,7 @@ def backbone_type(kind, name):
         return whole[kind]
     if name.startswith("cond_embd."):
         return T.F16
-    if kind == "ptq":
+    if kind == "q4_0":
         if "_exps" in name:
             return T.Q4_0
         mixer = ("gdn_in", "attn_output", "attn_q", "attn_k", "attn_v", "attn_gate")
@@ -293,7 +293,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("release", type=pathlib.Path)
     ap.add_argument("out", type=pathlib.Path)
-    ap.add_argument("--types", default="ptq,q8_0,f16,bf16,f32")
+    ap.add_argument("--types", default="q4_0,q8_0,f16,bf16,f32")
     ap.add_argument("--codec-type", default="f16")
     ap.add_argument("--parts", default="backbone,codec,speaker")
     args = ap.parse_args()
