@@ -198,7 +198,11 @@ std::vector<float> Umt5::encode(const std::vector<int>& ids, GpuScratch& scratch
     h = ggml_add(c, h, ggml_mul_mat(c, layer.o, out));
     auto* second = norm(h, layer.norm2);
     auto* gated = ggml_mul(c, ggml_gelu(c, ggml_mul_mat(c, layer.gate, second)), ggml_mul_mat(c, layer.up, second));
-    h = ggml_add(c, h, ggml_mul_mat(c, layer.down, gated));
+    // GGML rounds these to FP16 to multiply with FP16 weights, and they pass FP16's largest number: the whole
+    // embedding turns into NaN on a long prompt.
+    const bool half = layer.down->type == GGML_TYPE_F16;
+    auto* fed = ggml_mul_mat(c, layer.down, half ? ggml_scale(c, gated, 1.0f / 32) : gated);
+    h = ggml_add(c, h, half ? ggml_scale(c, fed, 32) : fed);
   }
   auto* result = norm(h, impl_->final_norm);
   ggml_set_output(result);
