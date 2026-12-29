@@ -168,6 +168,9 @@ std::unique_ptr<Backend> make_flux2_klein_backend(const std::string& name, const
 std::unique_ptr<Backend> make_z_image_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_ideogram4_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
+#ifdef MM_WAN
+std::unique_ptr<Backend> make_wan_backend(const std::string& name, const json& cfg, std::string* err);
+#endif
 #ifdef MM_MINIMAX_H3_IMAGE
 std::unique_ptr<Backend> make_minimax_h3_backend(const std::string& name, const json& cfg, std::string* err);
 #endif

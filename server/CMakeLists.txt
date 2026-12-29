@@ -14,6 +14,7 @@ option(MM_SERVER_WITH_WHISPER "Build the optional whisper.cpp backend (WHISPER_R
 option(MM_SERVER_WITH_QWEN_IMAGE_21 "Build native Qwen Image 2.1 generation and editing" OFF)
 option(MM_SERVER_WITH_FLUX_IMAGE_3 "Build native FLUX.3 Image Klein generation and editing" OFF)
 option(MM_SERVER_WITH_MINIMAX_H3_IMAGE "Build the native GGML MiniMax-H3-Image backend" OFF)
+option(MM_SERVER_WITH_WAN "Build native Wan2.1 text-to-video" OFF)
 option(MM_SERVER_FUZZ "Build the libFuzzer target (clang only)" OFF)
 
 execute_process(COMMAND git -C "${PROJECT_SOURCE_DIR}" rev-parse --short=12 HEAD
@@ -53,11 +54,8 @@ if(MM_BUILD_TESTS)
     target_compile_definitions(mm_server_host PUBLIC MM_GGML_MEDIA=1)
   endif()
 endif()
-if(MM_EDGE_WAN_SDK)
-  find_path(_vc_edge_wan_include edge-dit.h PATHS "${MM_EDGE_WAN_SDK}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
-  find_library(_vc_edge_wan_library edgedit
-    PATHS "${MM_EDGE_WAN_SDK}/lib" "${MM_EDGE_WAN_SDK}/lib64" NO_DEFAULT_PATH NO_CACHE REQUIRED)
-  find_package(PNG REQUIRED)
+# FFmpeg's libraries, for the video backends (src/mp4_encode.h).
+if(MM_EDGE_WAN_SDK OR MM_SERVER_WITH_WAN)
   if(WIN32)  # vcpkg
     find_package(FFMPEG REQUIRED)
     add_library(mm_edge_wan_codec INTERFACE)
@@ -69,12 +67,18 @@ if(MM_EDGE_WAN_SDK)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(MM_EDGE_WAN_CODEC REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
   endif()
+endif()
+if(MM_EDGE_WAN_SDK)
+  find_path(_vc_edge_wan_include edge-dit.h PATHS "${MM_EDGE_WAN_SDK}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+  find_library(_vc_edge_wan_library edgedit
+    PATHS "${MM_EDGE_WAN_SDK}/lib" "${MM_EDGE_WAN_SDK}/lib64" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+  find_package(PNG REQUIRED)
   target_sources(mm_server_host PRIVATE src/backend_edge_wan.cc src/video_input.cc src/video_input_child.cc)
   target_include_directories(mm_server_host SYSTEM PRIVATE "${_vc_edge_wan_include}")
   target_link_libraries(mm_server_host PUBLIC "${_vc_edge_wan_library}" PNG::PNG PkgConfig::MM_EDGE_WAN_CODEC)
   target_compile_definitions(mm_server_host PUBLIC MM_GGML_MEDIA=1 MM_EDGE_WAN=1)
 endif()
-if(MM_SERVER_WITH_MINIMAX_H3_IMAGE OR MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3)
+if(MM_SERVER_WITH_MINIMAX_H3_IMAGE OR MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3 OR MM_SERVER_WITH_WAN)
   find_package(ggml CONFIG REQUIRED)
   find_package(PNG REQUIRED)
   set(media_root "${PROJECT_SOURCE_DIR}/models/media")
@@ -116,6 +120,17 @@ if(MM_SERVER_WITH_QWEN_IMAGE_21)
     "${media_root}/qwen_image_21_checkpoint.cc" "${media_root}/qwen_image_21_pipeline.cc"
     "${media_root}/qwen_image_21_vae.cc")
   target_compile_definitions(mm_server_host PRIVATE MM_QWEN_IMAGE_21=1)
+endif()
+if(MM_SERVER_WITH_WAN)
+  find_package(ICU REQUIRED COMPONENTS i18n uc)  # NFC for the umT5 tokenizer
+  target_sources(mm_server_host PRIVATE src/backend_wan.cc "${media_root}/wan.cc" "${media_root}/wan_text.cc"
+    "${media_root}/wan_vae.cc" "${media_root}/cpu_gemm.cc")
+  target_link_libraries(mm_server_host PUBLIC PkgConfig::MM_EDGE_WAN_CODEC ICU::i18n ICU::uc)
+  if(ANDROID)  # as below: the static common library needs the data archive after it
+    find_package(ICU REQUIRED COMPONENTS data)
+    target_link_libraries(mm_server_host PUBLIC ICU::data)
+  endif()
+  target_compile_definitions(mm_server_host PRIVATE MM_WAN=1)
 endif()
 if(MM_SERVER_WITH_FLUX_IMAGE_3)
   target_sources(mm_server_host PRIVATE src/backend_flux_image_3.cc

@@ -225,6 +225,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(mm_ast_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_whisper_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_gguf.py")
   set_tests_properties(mm_whisper_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
+  add_test(NAME mm_wan_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_wan_gguf.py")
+  set_tests_properties(mm_wan_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)

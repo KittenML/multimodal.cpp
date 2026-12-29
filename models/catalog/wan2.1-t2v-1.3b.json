@@ -1,0 +1,571 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "wan2.1-t2v-1.3b",
+  "aliases": [
+    "wan2.1"
+  ],
+  "name": "Wan2.1 T2V 1.3B",
+  "kind": "video",
+  "runner": "wan",
+  "server_model": "wan2.1-t2v-1.3b",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B",
+  "gated": false,
+  "tasks": [
+    "t2v"
+  ],
+  "inputs": {
+    "prompt": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "prompt"
+    }
+  },
+  "params": {
+    "width": {
+      "type": "int",
+      "server": "width",
+      "default": 832,
+      "min": 16,
+      "max": 1280,
+      "step": 16
+    },
+    "height": {
+      "type": "int",
+      "server": "height",
+      "default": 480,
+      "min": 16,
+      "max": 1280,
+      "step": 16
+    },
+    "size": {
+      "type": "size",
+      "server": "size",
+      "min": 16,
+      "max": 1280,
+      "step": 16,
+      "flag": "--size"
+    },
+    "frames": {
+      "type": "int",
+      "server": "num_frames",
+      "default": 81,
+      "min": 1,
+      "max": 625,
+      "step": 4,
+      "$backend": {
+        "cpu": {
+          "default": 33
+        },
+        "metal": {
+          "default": 33
+        }
+      }
+    },
+    "fps": {
+      "type": "int",
+      "server": "fps",
+      "default": 16,
+      "min": 1,
+      "max": 120
+    },
+    "steps": {
+      "type": "int",
+      "server": "steps",
+      "default": 50,
+      "min": 1,
+      "max": 250,
+      "flag": "--steps"
+    },
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 84037,
+      "min": -1,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {
+      "type": "float",
+      "server": "guidance_scale",
+      "default": 5,
+      "min": 0.01,
+      "max": 100
+    },
+    "negative_prompt": {
+      "type": "string",
+      "server": "negative_prompt",
+      "default": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards"
+    },
+    "flow_shift": {
+      "type": "float",
+      "server": "flow_shift",
+      "default": 3,
+      "min": 0.01,
+      "max": 20
+    },
+    "sampler": {
+      "type": "enum",
+      "values": [
+        "unipc",
+        "euler"
+      ],
+      "default": "unipc",
+      "server": "sampler"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "mp4"
+    ],
+    "default": "mp4",
+    "stream": false
+  },
+  "route": "/v1/clips",
+  "precisions": {
+    "mixed": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "files": [
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 12,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.1-t2v-1.3b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+          "dtype": "mixed",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-f16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 50,
+          "guidance_scale": 5,
+          "flow_shift": 3
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-bf16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f32.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 18,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.1-t2v-1.3b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+          "dtype": "bf16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-bf16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f32.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 50,
+          "guidance_scale": 5,
+          "flow_shift": 3
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 18,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.1-t2v-1.3b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-f16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 50,
+          "guidance_scale": 5,
+          "flow_shift": 3
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-f32.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f32.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f32.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 32,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.1-t2v-1.3b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+          "dtype": "fp32",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-f32.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f32.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f32.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 50,
+          "guidance_scale": 5,
+          "flow_shift": 3
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-q8_0.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 11,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.1-t2v-1.3b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+          "dtype": "q8_0",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-q8_0.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 50,
+          "guidance_scale": 5,
+          "flow_shift": 3
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    },
+    "q4_k": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-q4_k.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 8,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.1-t2v-1.3b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+          "dtype": "q4_k",
+          "quant": "q4_k"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-t2v-1.3b-q4_k.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 50,
+          "guidance_scale": 5,
+          "flow_shift": 3
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_video": "now",
+    "flow_shift": "now",
+    "publisher_resolution": "now"
+  }
+}

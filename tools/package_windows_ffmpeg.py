@@ -40,7 +40,7 @@ def bundle_video_ffmpeg_from_bin(stage, runners):
 
     runner_root = root / "libexec" / "multimodal"
     for name, _, _ in runners:
-        if name not in ("video", "video-cpu"):
+        if name not in ("video", "video-cpu", "wan", "wan-cpu"):
             continue
         directory = runner_root / name
         if not directory.is_dir():

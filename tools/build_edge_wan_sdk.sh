@@ -451,6 +451,7 @@ if [[ ($gpu == cuda || $gpu == rocm) && $ltx_compact == 1 ]]; then
 fi
 # Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
 cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
+cp "$tools/edge_wan_prompt_clean.hpp" "$source_dir/src/dit_models/components/text_encoders/wan_prompt_clean.hpp"  # for its patch
 patches+=(edge_wan_unipc.patch)
 patches+=(edge_wan_preview.patch)
 # A transformer that fits the card only while nothing else is on it (Wan2.2 TI2V-5B on 12 GB) is uploaded once for the
