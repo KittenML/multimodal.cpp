@@ -36,6 +36,11 @@
       "default_on": [],
       "files": ["Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-f32.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {"memory_gb": 8.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
+        "cuda": {"memory_gb": 7.8, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 7.8, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
@@ -55,6 +60,11 @@
       "default_on": [],
       "files": ["Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {"memory_gb": 4.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
+        "cuda": {"memory_gb": 5.4, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 5.4, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
@@ -75,6 +85,9 @@
       "default_on": [],
       "files": ["Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-f16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {"memory_gb": 5.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
+      },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
@@ -90,6 +103,11 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-q8_0.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {"memory_gb": 2.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
+        "cuda": {"memory_gb": 3.9, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 3.85, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
@@ -110,6 +128,11 @@
       "default_on": [],
       "files": ["Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-q4_k_m.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {"memory_gb": 2.15, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
+        "cuda": {"memory_gb": 2.3, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 2.3, "memory_gb_source": "measured"}
+      },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",

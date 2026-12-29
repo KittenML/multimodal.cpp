@@ -1,4 +1,4 @@
-# Qwen3-TTS Base and CustomVoice text-to-speech
+# Qwen3-TTS text-to-speech
 
 ## Run it
 
@@ -160,7 +160,7 @@ The same seed gives the same audio only while no other request is spoken. Reques
 
 ## 1.7B Base
 
-The 1.7B checkpoint clones voices like the 0.6B Base, with the same inputs and settings. It runs in `bf16` on x86-64 Linux and Windows, on NVIDIA GPUs (about 4.9 GB of GPU memory) or on the CPU with `--device cpu`, which is much slower than real time.
+The 1.7B checkpoint clones voices like the 0.6B Base, with the same inputs and settings.
 
 ```sh
 multimodal pull qwen3-tts-base-1.7b
@@ -169,15 +169,24 @@ multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav -
 
 ## 1.7B VoiceDesign
 
-VoiceDesign makes a new voice from a description. It takes no reference audio. It runs in `bf16` on the CPU of x86-64 Linux and Windows, slower than real time, and uses about 4.7 GB of memory. NVIDIA GPUs are not verified.
+VoiceDesign makes a new voice from a description. It takes no reference audio.
 
 ```sh
 multimodal pull qwen3-tts-design-1.7b
 multimodal run qwen3-tts-design-1.7b 'Hello there.' --instructions 'A calm, warm female voice.' -o design.wav
 ```
 
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-design-1.7b","input":"Hello there.","instructions":"A calm, warm female voice.","response_format":"wav"}' \
+  -o design.wav
+```
+
+Windows is not verified for the 1.7B models.
+
 ## Precisions and memory
 
-The 0.6B models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+All models default to `q8_0`, which uses about 3.3 GB of memory for the 0.6B models and 1.7B Base, and 3.9 GB for 1.7B VoiceDesign. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some 0.6B requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
 
 [Build from source](../build.md#development-builds).

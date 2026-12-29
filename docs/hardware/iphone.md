@@ -154,6 +154,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Kokoro | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **1.03 s**<br>1.12 s |
 | Chatterbox Turbo | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **973 ms**<br>1.71 s |
 | Qwen3-TTS Base | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **1.53 s**<br>2.18 s |
+| Qwen3-TTS 1.7B Base | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | 5.69 s<br>– |
+| Qwen3-TTS 1.7B VoiceDesign | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | 6.40 s<br>– |
 | Whisper large-v3-turbo | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.07 s**<br>1.13 s |
 | Qwen3-ASR 0.6B | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.20 s**<br>1.66 s |
 | Parakeet TDT 0.6B v3 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | 166 ms<br>169 ms |

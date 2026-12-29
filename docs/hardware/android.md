@@ -167,6 +167,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Chatterbox Turbo | Galaxy S25 | 4 s of speech, 8-bit | Multimodal.cpp<br>audio.cpp | **12.4 s**<br>13.5 s |
 | Qwen3-TTS Base | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.47 s**<br>7.66 s |
 | Qwen3-TTS CustomVoice | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **9.84 s**<br>17.6 s |
+| Qwen3-TTS 1.7B Base | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **8.83 s**<br>17.4 s |
+| Qwen3-TTS 1.7B VoiceDesign | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **9.40 s**<br>16.5 s |
 | BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 19.7 s<br>20.3 s |
 | Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | **7.16 s**<br>9.98 s |
 | Qwen3-ASR 0.6B | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>5.22 s |
