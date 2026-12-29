@@ -147,6 +147,8 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64.
 
+For text to video without references, select **Show rough preview frame while generating** on the local Video page. In the HTTP example above, add `"stream":true,"preview":true` and read the events instead of piping them to `jq`. Each step includes a small PNG from near the middle of the clip in `preview_b64`.
+
 Guide the first and last frame as with `ltx-2.5`, with `day.png` and `night.png` from above:
 
 ```sh

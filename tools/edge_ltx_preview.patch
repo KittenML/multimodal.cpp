@@ -1,0 +1,30 @@
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -335,5 +335,6 @@
+ );
+
+-/* Wan only. The clean latent is borrowed until the callback returns, in width, height, frames, channels order. */
++/* Wan and distilled LTX text to video. Borrowed until return, in width, height, frames, video channels order. */
++#define ED_LTX_PREVIEW 1
+ #define ED_WAN_PREVIEW 1
+ typedef void (*ed_wan_preview_fn)(void * user, int step, int steps, const float * latent, const int64_t shape[4]);
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1686,4 +1686,17 @@
+             };
+             const sd::Tensor<float> denoised = blend(blend(x - prediction * sigma));
++            if (control != nullptr && control->wan_preview != nullptr) {
++                // Only the leading video channels belong to the picture. Audio can follow in the same tensor.
++                const auto& shape = denoised.shape();
++                const int64_t video[4] = {shape[0], shape[1], shape[2], kVideoChannels};
++                control->wan_preview(control->wan_user, control->current_step.load() + 1,
++                                     control->total_steps.load(), denoised.data(), video);
++                if (control->should_cancel()) {
++                    control->mark_cancelled();
++                    diffusion_->free_compute_buffer();
++                    set_error(error, "generation cancelled");
++                    return {};
++                }
++            }
+             if (sigma_next > 0.f) {
+                 const auto [sigma_down, sigma_up, alpha_scale] = get_ancestral_step_flow(sigma, sigma_next);

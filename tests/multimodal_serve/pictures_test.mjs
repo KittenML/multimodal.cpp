@@ -406,13 +406,15 @@ await settle();
 assert.notEqual(S.takes.at(-1), failedPreview);
 assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
 
-// The Images and Video screens have separate opt-ins. Only local Wan text-to-video offers a still.
+// The Images and Video screens have separate opt-ins. Only supported local text-to-video models offer a still.
 page.setPreview(true);
 Object.assign(S, {kind: "video", video: {model: wan.id, refs: {}}});
 assert.match(page.drawShapes(wan), /id="video-preview"/);
 assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
-assert.doesNotMatch(page.drawShapes(distilled), /id="video-preview"/);
+assert.match(page.drawShapes(distilled), /id="video-preview"/);
+assert.doesNotMatch(page.drawShapes({...distilled, id: "ltx-2.5-dev"}), /id="video-preview"/);
 globalThis.inCloud = () => true;
+assert.doesNotMatch(page.drawShapes(distilled), /id="video-preview"/);
 assert.doesNotMatch(page.drawShapes(wan), /id="video-preview"/);
 globalThis.inCloud = () => false;
 page.setPreview(true);

@@ -20,6 +20,7 @@
 #include "offload_option.h"
 
 #ifdef MM_GGML_MEDIA
+#include "latent_preview.h"
 #include "png_encode.h"
 #endif
 
@@ -964,6 +965,14 @@ static void ltx_weights_test() {
 }
 
 #ifdef MM_GGML_MEDIA
+// The red and green planes are two frames apart. Smooth each channel separately, repeating edge pixels.
+static void preview_test() {
+  const float latent[] = {64, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 128};
+  const float weights[] = {1, 0, 0, 0, 1, 0, 0, 0, 9};
+  const uint8_t rgb[] = {49, 2, 9, 7, 14, 9, 7, 14, 9, 1, 98, 9};
+  CHECK(vc::preview_png(latent, 8, 2, 2, {2, 1, weights, 0}) == vc::base64(vc::encode_png(rgb, 2, 2, 3)));
+}
+
 // libpng reads back the pixels of pictures with one strip and with several.
 static void png_test() {
   std::mt19937 random(1);
@@ -1287,6 +1296,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
   realtime_test();
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
+  preview_test();
   png_test();
   png_text_test();
 #endif

@@ -1626,9 +1626,10 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (preview) {
         const bool picture = model.kind == "image" && task == "t2i" && target == "/v1/images/generations" &&
                              (model.server_model == "flux-2-klein-4b" || model.server_model == "flux-3-image-klein");
-        const bool clip = model.kind == "video" && task == "t2v" && target == "/v1/clips" && model.server_model == "wan2.2-ti2v-5b";
+        const bool clip = model.kind == "video" && task == "t2v" && target == "/v1/clips" &&
+                          (model.server_model == "wan2.2-ti2v-5b" || model.server_model == "ltx-2.5-distilled");
         if (!streaming || (!picture && !clip) || (!inputs.empty() && (inputs.size() != 1 || !inputs.contains("prompt"))))
-            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B or FLUX.3 Image Klein, or text to video with Wan2.2 TI2V-5B",
+            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B or FLUX.3 Image Klein, or text to video with Wan2.2 TI2V-5B or LTX-2.5 Distilled",
                                 "set params.stream to true and leave out references and masks");
         fields["preview"] = true;
     }

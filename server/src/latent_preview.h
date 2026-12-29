@@ -1,9 +1,7 @@
 #pragma once
 
-// A rough picture of a latent while it is being made. Every latent pixel becomes scale x scale RGB pixels, each a linear
-// function of the channels of the 3 x 3 latent pixels around it: a latent-to-RGB preview like ComfyUI's, with neighbours,
-// because without them these decoders' latents give a checkerboard. The weights in latent_preview_factors.h were fitted by
-// least squares against each model's own VAE decoder.
+// Each latent pixel becomes scale x scale RGB pixels. FLUX and Wan also use neighbouring cells to reduce
+// checkerboard patterns. The coefficients in latent_preview_factors.h are fitted to each model's own VAE.
 
 #include <algorithm>
 #include <cstddef>
@@ -31,14 +29,15 @@ inline float preview_dot(const float* a, const float* b, size_t n) {
 // Base64 PNG of a latent: channel c of the pixel (x, y) is latent[c * plane + y * columns + x].
 inline std::string preview_png(const float* latent, size_t plane, int columns, int rows, const PreviewFactors& factors) {
   const int scale = factors.scale, width = columns * scale, height = rows * scale;
-  const size_t inputs = size_t(factors.channels) * 9 + 1;
+  const int radius = factors.radius, side = 2 * radius + 1;
+  const size_t inputs = size_t(factors.channels) * side * side + 1;
   std::vector<uint8_t> rgb(size_t(width) * height * 3);
-  std::vector<float> around(inputs, 1.0f);  // the nine pixels' channels, then 1 for the bias
+  std::vector<float> around(inputs, 1.0f);  // the selected cells' channels, then 1 for the bias
   for (int y = 0; y < rows; ++y)
     for (int x = 0; x < columns; ++x) {
       float* input = around.data();
-      for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx) {
+      for (int dy = -radius; dy <= radius; ++dy)
+        for (int dx = -radius; dx <= radius; ++dx) {
           const size_t at = size_t(std::clamp(y + dy, 0, rows - 1)) * columns + std::clamp(x + dx, 0, columns - 1);
           for (int c = 0; c < factors.channels; ++c) *input++ = latent[c * plane + at];
         }
@@ -51,6 +50,20 @@ inline std::string preview_png(const float* latent, size_t plane, int columns, i
             rgb[(size_t(y * scale + dy) * width + x * scale + dx) * 3 + color] = uint8_t(value);
           }
     }
+  // A single-cell fit leaves a faint grid. Blend one eighth of each neighbour along each axis.
+  if (radius == 0) {
+    std::vector<uint8_t> tmp(rgb.size());
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x)
+        for (int c = 0; c < 3; ++c) {
+          const size_t i = (size_t(y) * width + x) * 3 + c;
+          tmp[i] = uint8_t((rgb[x ? i - 3 : i] + 6 * rgb[i] + rgb[x + 1 < width ? i + 3 : i] + 4) / 8);
+        }
+    const size_t stride = size_t(width) * 3;
+    for (int y = 0; y < height; ++y)
+      for (size_t i = y * stride; i < (y + 1) * stride; ++i)
+        rgb[i] = uint8_t((tmp[y ? i - stride : i] + 6 * tmp[i] + tmp[y + 1 < height ? i + stride : i] + 4) / 8);
+  }
   return base64(encode_png(rgb.data(), width, height, 3));
 }
 

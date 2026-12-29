@@ -486,6 +486,7 @@ fi
 # LTX audio input with the distilled recipe, in the builds that have that recipe.
 if grep -q ED_SAMPLER_EULER_A "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
     git -C "$source_dir" apply -C1 "$tools/edge_ltx_audio_two_pass.patch"
+    git -C "$source_dir" apply "$tools/edge_ltx_preview.patch"
 fi
 
 # Retake: one-pass source video editing, Linux compact CUDA only (the existing fused WSL gate).
