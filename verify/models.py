@@ -231,7 +231,9 @@ class Checker:
                     lambda r: judge_words(SENTENCE, r.get("text", ""), 0.15)
         if "tts" in tasks:
             path = out / "speech.wav"
-            yield "tts", [sentence, "-o", str(path)], lambda _: spoken(path, sentence, language)
+            described = manifest.get("features", {}).get("voice_design") == "now" and "clone" not in tasks
+            extra = ["--instructions", "A calm, warm female voice."] if described else []  # VoiceDesign speaks only from a description
+            yield "tts", [sentence, *extra, "-o", str(path)], lambda _: spoken(path, sentence, language)
         if "clone" in tasks and manifest["kind"] == "speech":
             path = out / "clone.wav"
             reference = self.speech("english", SENTENCE)
