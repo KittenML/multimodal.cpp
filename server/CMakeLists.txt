@@ -108,6 +108,8 @@ if(MM_SERVER_WITH_MINIMAX_H3_IMAGE OR MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_
 endif()
 if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3)
   target_sources(mm_server_host PRIVATE "${media_root}/qwen_image_21.cc" "${media_root}/cpu_gemm.cc" "${media_root}/qwen3_vl_text.cc")
+endif()
+if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3 OR MM_SERVER_WITH_WAN)  # they build cpu_gemm.cc
   # clang's __builtin_cpu_supports reads symbols from compiler-rt, which the Windows linker does not add by itself.
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
     execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:--print-libgcc-file-name /clang:--rtlib=compiler-rt
