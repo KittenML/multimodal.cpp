@@ -4,6 +4,9 @@ Arguments: the port of a running server, one of its KittenASR models, and a WAV 
 import json
 import subprocess
 import sys
+import tempfile
+import wave
+from pathlib import Path
 
 
 def ask(port, model, wav, *fields):
@@ -19,7 +22,21 @@ def check(segments, text, duration, longest):
     assert len(segments) > 1 and max(s["end"] - s["start"] for s in segments) <= longest, segments
 
 
+def check_silence(port, model):
+    with tempfile.TemporaryDirectory() as directory:
+        wav = Path(directory) / "silence.wav"
+        with wave.open(str(wav), "wb") as out:
+            out.setparams((1, 2, 16000, 0, "NONE", ""))
+            out.writeframes(bytes(5 * 16000 * 2))
+        result = json.loads(ask(port, model, wav, "response_format=verbose_json"))
+        assert result["duration"] == 5 and result["text"] == "" and result["segments"] == [], result
+        lines = ask(port, model, wav, "stream=true", "timestamp_granularities[]=segment").splitlines()
+        [done] = [json.loads(line[5:]) for line in lines if line.startswith("data:")]
+        assert done["type"] == "transcript.text.done" and done["text"] == "" and done["segments"] == [], done
+
+
 def main(port, model, wav):
+    check_silence(port, model)
     whole = json.loads(ask(port, model, wav, "response_format=verbose_json"))
     check(whole["segments"], whole["text"], whole["duration"], 35)
     for control, longest in (("{}", 60), ('{"max_chunk_sec":16}', 21)):

@@ -1,5 +1,6 @@
 Build speech.cpp against the package's shared ggml (ggml-org 4b326040, backends as modules) instead of the submodule.
-Applies after the other CUDA patches, with -DSPEECH_INSTALLED_GGML=ON.
+Applies after the other CUDA patches, with -DSPEECH_INSTALLED_GGML=ON. The Windows package's shared ggml links its
+backends, so Windows takes the CPU functions from it and leaves ggml-cpu-procs.cpp out.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 4b947ba..089609b 100644
@@ -9,7 +10,7 @@ index 4b947ba..089609b 100644
      src/common/storage.cpp
      src/common/quantize.cpp
      src/common/backend.cpp
-+    src/common/ggml-cpu-procs.cpp
++    $<$<NOT:$<PLATFORM_ID:Windows>>:src/common/ggml-cpu-procs.cpp>
      src/common/wav.cpp
      src/common/args.cpp
      src/common/language.cpp
