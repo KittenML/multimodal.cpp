@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -321,7 +322,7 @@ class TextEncoder {
  public:
   TextEncoder(const std::filesystem::path& index, ggml_backend_t backend, bool discard_converted_pages,
               ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights, ggml_backend_t text_device,
-              RequestMemory* memory)
+              RequestMemory* memory, std::string_view text_weights)
       : weights_(index), embedding_(weights_.at("model.language_model.embed_tokens.weight")),
         constants_(tensor_context(1 << 20)), buffer_(nullptr, &ggml_backend_buffer_free), backend_(backend),
         discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
@@ -358,6 +359,11 @@ class TextEncoder {
       if (text_device_ && std::any_of(sources.begin(), sources.end(), [](const auto* source) { return source->type != GGML_TYPE_BF16; }))
         throw std::invalid_argument("Qwen Image accelerator_text needs the BF16 text encoder");
     }
+    if (text_device_ && !text_weights.empty()) {
+      if (text_weights != "bf16" && text_weights != "q8_0") throw std::invalid_argument("Qwen Image text_weights must be bf16 or q8_0");
+      // Page-locking takes seconds, so it runs beside the rest of the load.
+      locking_ = std::async(std::launch::async, [this, q8 = text_weights == "q8_0"] { lock_layers(q8); });
+    }
     if (!stream_weights_) {
       buffer_ = allocate(constants_.get(), backend_);
       ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -365,11 +371,16 @@ class TextEncoder {
     }
   }
 
+  // Waits for lock_layers(). Before the first prompt.
+  void finish_loading() {
+    if (locking_.valid()) locking_.get();
+  }
+
   // The ring copies from the file's mapping when that is faster than reading the file. Pages that are not mapped yet then
   // fault one by one, which took the second request 0.9 s longer. Call this once the model is loaded to map them in the
   // background; until they are, the ring reads the file.
   void map_pages() {
-    if (!ring_) return;
+    if (!ring_ || locked_) return;
     populate_ = std::thread([this] {
       const auto map = [this](size_t first) {
         for (size_t layer = first; layer < sources_.size(); layer += 4)
@@ -402,7 +413,7 @@ class TextEncoder {
     for (size_t layer = 0; layer < count; ++layer)
       for (size_t i = 0; i < kTextWeights.size(); ++i) {
         const auto* like = layers_[first + layer].*kTextWeights[i];
-        layers[layer].*kTextWeights[i] = ggml_new_tensor(context.get(), GGML_TYPE_BF16, ggml_n_dims(like), like->ne);
+        layers[layer].*kTextWeights[i] = ggml_new_tensor(context.get(), sources_[first + layer][i]->type, ggml_n_dims(like), like->ne);
       }
     Buffer buffer(ggml_backend_alloc_ctx_tensors(context.get(), text_device_), &ggml_backend_buffer_free);
     if (!buffer) return;  // the device has less than it reports: every layer streams
@@ -415,9 +426,7 @@ class TextEncoder {
         groups[layer].push_back({layers[layer].*kTextWeights[i], sources.back()->data});
       }
     const auto nothing = [](size_t) {};  // through the ring, which also reads ahead from a file not yet in memory
-    ring_->run(groups, nothing, nothing, [&](const uint8_t* data, size_t bytes) {
-      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+    copy_weights(groups, sources, nothing, nothing);
     ggml_backend_synchronize(ring_->queue());
     resident_context_ = std::move(context);
     resident_buffer_ = std::move(buffer);
@@ -689,6 +698,48 @@ class TextEncoder {
     ggml_tensor* mask;
   };
 
+  // Keeps the streamed layers in one page-locked copy that the device reads straight. The copy from the file through the
+  // ring runs at the speed of one memcpy (16 GB/s), this at the speed of the bus, and with q8_0 half the bytes cross it.
+  void lock_layers(bool q8) {
+    size_t bytes = 0;
+    for (const auto& layer : sources_)
+      for (const auto* source : layer) bytes += source->bytes;
+    if (q8) bytes = bytes / 64 * 34;  // 34 bytes for 32 values that BF16 holds in 64
+    // Page-locked memory cannot be swapped out, so it takes at most a third of the machine's.
+    if (bytes > host_memory_bytes() / 3) return;
+    try {
+      weights_.pin(ggml_backend_dev_host_buffer_type(ggml_backend_get_device(text_device_)),
+                   [](std::string_view name) { return name.starts_with("model.language_model.layers."); }, true, false, {}, q8);
+      locked_ = true;
+    } catch (const std::runtime_error& error) {  // the ring streams from the file instead
+      std::fprintf(stderr, "qwen-image: text encoder stays in the file: %s\n", error.what());
+    }
+  }
+
+  // Queues the copies of streamed text weights on the ring's queue, group by group: before() and after() as in WeightRing::run.
+  template <class Before, class After>
+  void copy_weights(const std::vector<std::vector<WeightRing::Copy>>& groups, std::span<const MiniMaxH3Weight* const> sources,
+                    const Before& before, const After& after) const {
+    if (!locked_) {
+      ring_->run(groups, before, after, [&](const uint8_t* data, size_t bytes) {
+        if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
+      }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+      return;
+    }
+    ring_->open();
+    try {
+      for (size_t group = 0; group < groups.size(); ++group) {
+        before(group);
+        for (const auto& copy : groups[group])
+          ggml_backend_tensor_set_async(ring_->queue(), copy.target, copy.source, 0, ggml_nbytes(copy.target));
+        after(group);
+      }
+    } catch (...) {  // a cancelled prompt: no copy may outlive its target
+      ggml_backend_synchronize(ring_->queue());
+      throw;
+    }
+  }
+
   static TextInput text_input(ggml_context* data, int64_t count) {
     return {ggml_new_tensor_2d(data, GGML_TYPE_F32, kTextWidth, count), ggml_new_tensor_3d(data, GGML_TYPE_F32, 64, 1, count),
             ggml_new_tensor_3d(data, GGML_TYPE_F32, 64, 1, count), ggml_new_tensor_2d(data, GGML_TYPE_F32, count, count)};
@@ -775,7 +826,7 @@ class TextEncoder {
     Qwen3VLTextWeights staged{};
     for (size_t i = 0; i < kTextWeights.size(); ++i) {
       const auto* like = layers_.front().*kTextWeights[i];
-      staged.*kTextWeights[i] = ggml_new_tensor(data.get(), GGML_TYPE_BF16, ggml_n_dims(like), like->ne);
+      staged.*kTextWeights[i] = ggml_new_tensor(data.get(), sources_.front()[i]->type, ggml_n_dims(like), like->ne);
     }
     auto* residual = ggml_dup_tensor(data.get(), inputs.hidden);
     std::vector<ggml_tensor*> deepstack;
@@ -839,7 +890,7 @@ class TextEncoder {
       ggml_backend_t backend;
       ~Drain() { ggml_backend_synchronize(backend); }
     } const drain{queue};
-    ring_->run(groups, [&](size_t group) {
+    copy_weights(groups, sources, [&](size_t group) {
       check_cancel();
       if (group >= halves.size()) ggml_backend_event_wait(ring_->queue(), halves[group % 2].computed.get());
     }, [&](size_t group) {
@@ -850,9 +901,7 @@ class TextEncoder {
       ggml_backend_event_record(half.computed.get(), queue);
       const size_t layer = group / 2;
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
-    }, [&](const uint8_t* data, size_t bytes) {
-      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+    });
     if (kept) submit(kept);
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
@@ -885,6 +934,7 @@ class TextEncoder {
   mutable std::vector<Qwen3VLTextWeights> resident_;
   mutable bool encoding_ = false;  // under turn_
   std::unique_ptr<WeightRing> ring_;  // with text_device_
+  bool locked_ = false;               // sources_ are page-locked, in the form the device holds
   mutable std::unique_ptr<Ahead> ahead_;
   bool direct_ = false;
   std::vector<Qwen3VLTextWeights> layers_;
@@ -892,6 +942,7 @@ class TextEncoder {
   mutable std::unique_ptr<VisionWeights> vision_;
   std::atomic<bool> stop_{false}, mapped_{false}, shared_{false};
   std::thread populate_;
+  std::future<void> locking_;  // lock_layers(); the last member, so that it ends before what it writes
 };
 
 }  // namespace
@@ -908,7 +959,8 @@ struct QwenImage21Pipeline::Model {
         bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
         bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks, size_t resident_text_layers)
+        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks, size_t resident_text_layers,
+        std::string_view text_weights)
       : text_backend(cpu_backend(threads)),
         accelerator(accelerator_backend(device)),
         blas(cpu_blas_backend(cpu_blas, threads, device)),
@@ -918,7 +970,7 @@ struct QwenImage21Pipeline::Model {
         text(weights_file(shared_checkpoint, "text_encoder.gguf", "text_encoder/model.safetensors.index.json"),
              text_backend.get(), discard_text_pages,
              stream_edit_text ? compute_device() : nullptr, accelerator_vision ? compute_device() : nullptr,
-             stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get()),
+             stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get(), text_weights),
         float16_sums(fast_float16_sums && flash_attention && accelerator && has_fast_f16_sums(backend)),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
                     device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums, text.ring(),
@@ -931,6 +983,7 @@ struct QwenImage21Pipeline::Model {
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
         bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention), text_layers(resident_text_layers) {
+    text.finish_loading();
     limits = qwen_image_21_limits(device);
     if ((cache_edit_prefix || transpose_attention_values) && device != "CPU")
       throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
@@ -1555,13 +1608,13 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                          bool cache_edit_prefix, bool transpose_attention_values,
                                          bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
                                          bool accelerator_text, bool float16_sums, int spare_denoise_blocks,
-                                         size_t resident_text_layers)
+                                         size_t resident_text_layers, std::string_view text_weights)
     : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
                                     float_denoise_inputs, cast_denoise_weights,
                                     discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
                                     cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
                                     direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text,
-                                    float16_sums, spare_denoise_blocks, resident_text_layers)) {}
+                                    float16_sums, spare_denoise_blocks, resident_text_layers, text_weights)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 

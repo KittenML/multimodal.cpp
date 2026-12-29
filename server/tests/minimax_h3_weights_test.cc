@@ -1,6 +1,7 @@
 // Check that the weight loader copies only the selected tensors into the given buffer type, byte for byte, and leaves the
 // others in the mapped file; that a narrowing copy holds an F32 tensor as BF16, or refuses a value BF16 cannot hold; and that
-// packed BF16 matrices give the FP16 value of every number, in page-locked memory and in parts from the file.
+// packed BF16 matrices give the FP16 value of every number, in page-locked memory and in parts from the file; and that a copy
+// in Q8_0 holds the blocks ggml makes of the whole matrix.
 #include "minimax_h3_weights.h"
 #include "packed_weights.h"
 
@@ -155,6 +156,43 @@ int packing(const std::string& path) {
   return 0;
 }
 
+int quantizing(const std::string& path) {
+  constexpr int64_t kWidth = 1024, kRows = 12000;  // 24 MB: several parts of 8 MiB
+  std::vector<float> values(size_t(kWidth * kRows));
+  std::vector<ggml_bf16_t> stored(values.size());
+  for (size_t i = 0; i < values.size(); ++i)
+    stored[i] = ggml_fp32_to_bf16(float(i * 7919 % 251) / 64.0f - 2.0f);
+  std::fill_n(stored.begin(), 32, ggml_fp32_to_bf16(0.0f));  // a block of zeros
+  // A block whose scale is 1: values halfway between two steps round away from zero.
+  const float halves[]{127, 0.5f, -0.5f, 1.5f, -1.5f, 2.5f, -2.5f, 126.5f, -126.5f, -127};
+  for (size_t i = 0; i < std::size(halves); ++i) stored[32 + i] = ggml_fp32_to_bf16(halves[i]);
+  std::fill(stored.begin() + 32 + std::size(halves), stored.begin() + 64, ggml_fp32_to_bf16(0.25f));
+  for (size_t i = 0; i < values.size(); ++i) values[i] = ggml_bf16_to_fp32(stored[i]);
+  {
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(
+        ggml_init({2 * ggml_tensor_overhead() + stored.size() * sizeof(ggml_bf16_t) + 4096, nullptr, false}), &ggml_free);
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), &gguf_free);
+    auto* matrix = ggml_new_tensor_2d(context.get(), GGML_TYPE_BF16, kWidth, kRows);
+    auto* plain = ggml_new_tensor_1d(context.get(), GGML_TYPE_BF16, kWidth);
+    ggml_set_name(matrix, "block.matrix");
+    ggml_set_name(plain, "block.plain");
+    std::memcpy(matrix->data, stored.data(), ggml_nbytes(matrix));
+    std::memcpy(plain->data, stored.data(), ggml_nbytes(plain));
+    for (auto* tensor : {matrix, plain}) gguf_add_tensor(file.get(), tensor);
+    if (!gguf_write_to_file(file.get(), path.c_str(), false)) return std::puts("FAIL: could not write the Q8_0 test file"), 1;
+  }
+  vc::media::MiniMaxH3Weights weights(path);
+  weights.pin(ggml_backend_cpu_buffer_type(), [](std::string_view) { return true; }, false, false, {}, true);
+  const auto &matrix = weights.at("block.matrix"), &plain = weights.at("block.plain");
+  std::vector<uint8_t> expected(ggml_row_size(GGML_TYPE_Q8_0, kWidth) * size_t(kRows));
+  ggml_quantize_chunk(GGML_TYPE_Q8_0, values.data(), expected.data(), 0, kRows, kWidth, nullptr);
+  if (matrix.type != GGML_TYPE_Q8_0 || matrix.bytes != expected.size() || std::memcmp(matrix.data, expected.data(), expected.size()) != 0)
+    return std::puts("FAIL: the Q8_0 copy differs"), 1;
+  if (plain.type != GGML_TYPE_BF16 || plain.bytes != kWidth * sizeof(ggml_bf16_t) || std::memcmp(plain.data, stored.data(), plain.bytes) != 0)
+    return std::puts("FAIL: a vector changed in the Q8_0 copy"), 1;
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -194,6 +232,8 @@ int main(int argc, char** argv) {
     if (selected(name) == (distance(mapped, name) == distance(pinned, name)))
       return std::printf("FAIL: %s is in the wrong memory\n", name.c_str()), 1;
   }
-  if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf")) return 1;
+  if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf") ||
+      quantizing(std::string(argv[1]) + ".q8.gguf"))
+    return 1;
   return std::puts("PASS"), 0;
 }
