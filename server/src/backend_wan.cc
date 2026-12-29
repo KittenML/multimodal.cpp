@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <fstream>
 #include <random>
 #include <stdexcept>
@@ -121,7 +122,9 @@ class WanBackend final : public Backend {
       return invalid("width", "at most 1280x720 pixels");
     if (!integer("num_frames", 1, 625) || (settings.at("num_frames").get<int>() - 1) % 4)
       return invalid("num_frames", "expected 4n + 1 frames, at most 625");
-    if (!integer("fps", 1, 120)) return invalid("fps", "expected an integer from 1 to 120");
+    // The server hands fps over as a double.
+    if (!number("fps", 1, 120) || settings.at("fps").get<double>() != std::floor(settings.at("fps").get<double>()))
+      return invalid("fps", "expected an integer from 1 to 120");
     if (!integer("steps", 1, 250)) return invalid("steps", "expected an integer from 1 to 250");
     if (!settings.at("seed").is_number_integer()) return invalid("seed", "expected an integer");
     if (!number("guidance_scale", 0.01, 100)) return invalid("guidance_scale", "expected a number from 0.01 to 100");
