@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {mkdtempSync, readFileSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {delimiter, dirname, join} from "node:path";
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
-const code = app.slice(app.indexOf("const quote = "), app.indexOf("function command("));
-const page = userAgent => new Function("navigator", "location", code + "return {quote, said, curlJson}")({userAgent}, {origin: "http://host"});
+const code = app.slice(app.indexOf("const windows = "), app.indexOf("function command("));
+const page = userAgent => new Function("navigator", "location", code + "return {quote, said, curlJson, inShell}")({userAgent}, {origin: "http://host"});
 const linux = page("X11; Linux"), windows = page("Windows NT 10.0");
 const texts = ["plain.wav", "two words", "it's", 'say "hi"', "$(echo run) `echo run` $HOME", "wow!", "-n", "two\nlines", "a;b & c | d > e",
-  '5" & calc & "', "“curly” „quotes”", "back\\slash", "ends with \\", "'; echo run; '", "^old^new", "@file,name;type=x", "100% 'sure'", "-talk.wav"];
+  '5" & calc & "', "“curly” „quotes”", "back\\slash", "ends with \\", "'; echo run; '", "^old^new", "@file,name;type=x", "100% 'sure'", "-talk.wav", 'back\\"slash"\\', 'He said "hi" for $5, `now` | “later”', "%PATH% “a | b”", '%PATH% and 50% off, "100%"',
+  "a & b | c < d > e ^ f ! g", "it's a \\\"quote\\\"", "über 日本\nnext line", "“50%” `x` $HOME",
+  "„Tom“ & Jerry", "a” & calc & “.wav", "„Tom“\t& Jerry", "a”\t& calc\t& “.wav", "a\tb\x1b\x7f"];
 
 if (process.platform !== "win32") for (const text of texts) {
   const run = spawnSync("bash", ["-c", `printf %s ${linux.quote(text)}`], {encoding: "utf8"});
@@ -26,29 +28,53 @@ if (process.platform !== "win32") for (const text of texts) {
   for (const device of ["", "cpu"]) assert.equal(diarizerKey(asr, speakers.id, device), speakers.id + ":q8_0", device);
 }
 
-// Windows: inside the quotes every quote is doubled, so cmd stays inside them, and no "$" or "`" is left for PowerShell.
-const unquote = arg => arg.slice(1, -1).replace(/`([`$])|(["“”„])\2/g, (_, escaped, quote) => escaped ?? quote);
-for (const text of texts.filter(t => windows.quote(t) !== t)) {
-  const arg = windows.quote(text), left = arg.slice(1, -1).replace(/`[`$]|(["“”„])\1/g, "");
-  assert.doesNotMatch(left, /["“”„$`\r\n]/, text);
-  assert.equal(unquote(arg), text.replace(/\n/g, " "), text);
-  const curl = windows.curlJson("/v1/generate", {prompt: text}), json = curl.slice(curl.indexOf(" -d ") + 4);
-  assert.ok(curl.startsWith("curl.exe ") && !unquote(json).includes('\\"'), text);
-  assert.deepEqual(JSON.parse(unquote(json)), {prompt: text}, text);
+// Windows: every line as PowerShell and cmd have to pass it on, read as a program there reads its command line.
+function read(line) {
+  const args = [];
+  let arg = null, quoted = false;
+  for (let i = 0; i <= line.length; i++) {
+    if (i === line.length || (line[i] === " " && !quoted)) { if (arg !== null) args.push(arg); arg = null; continue; }
+    const slashes = line.slice(i).match(/^\\*/)[0].length;
+    arg ??= "";
+    if (line[i + slashes] !== '"') { arg += line.slice(i, i + slashes) || line[i]; i += Math.max(slashes, 1) - 1; continue; }
+    arg += "\\".repeat(slashes >> 1);
+    i += slashes;
+    if (slashes % 2) arg += '"';
+    else if (quoted && line[i + 1] === '"') { arg += '"'; i++; }
+    else quoted = !quoted;
+  }
+  return args;
 }
+const lines = texts.flatMap(text => {
+  const heard = text.replace(/[\x00-\x1f\x7f]+/g, " "), body = {prompt: text, seed: 1};
+  const run = windows.inShell(["multimodal run key", ...windows.said(text, ["-o", "a.wav"])].join(" "));
+  const post = windows.inShell(windows.curlJson("/v1/generate", body) + " -o a.wav");
+  // A plain text keeps the plain line.
+  assert.equal(run.startsWith("cmd --% /c multimodal run key "), /["`$“”„]|\\$|%.*%/.test(text), text);
+  assert.ok(post.startsWith("cmd --% /c curl.exe http://host/v1/generate "), text);
+  // The classic console changes curly quotes as it pastes, and cmd completes a file name at a tab.
+  for (const line of [run, post]) assert.doesNotMatch(line, /[“”„\x00-\x1f\x7f]/, text);
+  return [[run, linux.said(text, ["-o", "a.wav"]).map(arg => arg.startsWith("'") ? heard.replace(/[“”„]/g, '"') : arg)], [post, body]];
+}).map(([line, want]) => ({line, check(args, shell) {
+  if (Array.isArray(want)) return assert.deepEqual(args, ["run", "key", ...want], `${shell}: ${line}`);
+  assert.deepEqual([...args.slice(0, 4), ...args.slice(5)], ["http://host/v1/generate", "-H", "Content-Type: application/json", "-d", "-o", "a.wav"], `${shell}: ${line}`);
+  assert.deepEqual(JSON.parse(args[4]), want, `${shell}: ${line}`);
+}}));
+for (const {line, check} of lines) check(read(line.replace(/^(cmd --% \/c )?\S+ /, "")), "read");
 assert.deepEqual(linux.said("-talk.wav", ["-o", "a.txt"]), ["-o", "a.txt", "--", "'-talk.wav'"]);
 
 // On Windows the real shells too: what a program receives, and that nothing else runs.
 if (process.platform === "win32") {
-  const print = join(mkdtempSync(join(tmpdir(), "mm-")), "print.js");
-  writeFileSync(print, 'process.stdout.write(Buffer.from(process.argv[2]).toString("base64"))');
-  const received = run => Buffer.from(run.stdout, "base64").toString();
-  // cmd reads a "\" at the very end as part of the quote; nothing runs, but the program does not get the text as it was.
-  for (const text of texts.filter(t => !t.endsWith("\\"))) {
-    const arg = windows.quote(text), line = text.replace(/\n/g, " ");
-    const cmd = spawnSync(`"${process.execPath}" "${print}" ${arg}`, {shell: true, encoding: "utf8"});
-    assert.equal(received(cmd), line.replace(/[`$]/g, "`$&").replace(/[“”„]/g, "$&$&"), `cmd: ${text}`);
-    const script = Buffer.from(`& '${process.execPath}' '${print}' ${arg}`, "utf16le").toString("base64");
-    assert.equal(received(spawnSync("pwsh", ["-NoProfile", "-EncodedCommand", script], {encoding: "utf8"})), line, `PowerShell: ${text}`);
+  const folder = mkdtempSync(join(tmpdir(), "mm-"));
+  const options = {cwd: folder, encoding: "utf8", env: {...process.env, Path: dirname(process.execPath) + delimiter + process.env.Path}};
+  writeFileSync(join(folder, "print.js"), 'console.log(Buffer.from(JSON.stringify(process.argv.slice(2))).toString("base64"))');
+  const typed = line => line.replace(/multimodal|curl\.exe/, "node print.js"), received = text => JSON.parse(Buffer.from(text, "base64").toString());
+  writeFileSync(join(folder, "lines.ps1"), "\ufeff" + lines.map(({line}) => typed(line)).join("\n"));
+  for (const shell of ["powershell", "pwsh"]) {
+    const run = spawnSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "lines.ps1"], options);
+    const printed = run.stdout.trim().split(/\r?\n/);
+    assert.equal(printed.length, lines.length, run.stderr);
+    lines.forEach(({check}, i) => check(received(printed[i]), shell));
   }
+  for (const {line, check} of lines) check(received(spawnSync(typed(line), {...options, shell: true}).stdout), "cmd");
 }
