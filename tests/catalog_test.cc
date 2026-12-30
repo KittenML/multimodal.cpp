@@ -136,9 +136,14 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
+    require(mm::validate_request(whisper, {{"diarizer", "nemotron-3-diarization:q8_0"}}, {{"audio", "me.wav"}}, "").empty() &&
+                !mm::validate_request(whisper, {{"diarizer", "wespeaker:q8_0"}}, {{"audio", "me.wav"}}, "").empty(),
+            "the speaker model's precision can follow its name");
     require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "tts-1")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "kokoro")).find("FILE.sha256") != std::string::npos &&
                 mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
-            "show should list the local weights option for Whisper Turbo only");
+            "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
@@ -360,6 +365,36 @@ int main(int argc, char** argv) {
                 "only the Linux x86-64 CPU should get a KittenTTS thread count");
       }
     }
+    {
+      const auto& model = find(catalog, "kitten-tts-2-gguf");
+      const auto& ternary = model.precisions.at("ternary");
+      const auto& q8 = model.precisions.at("q8_0");
+      const auto accepts = [&](const mm::Precision& pack, const std::string& name) {
+        return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack).empty();
+      };
+      const std::set<std::string> names(ternary.voices.begin(), ternary.voices.end());
+      require(names.size() == 115 && names.size() == ternary.voices.size() && names.contains("AirportAnnouncer") &&
+                  names.contains("Willow") && model.params.at("voice").def == "Bruno",
+              "KittenTTS 2 ternary should offer its 115 public presets and default to Bruno");
+      for (const auto& name : names)
+        require(accepts(ternary, name) && accepts(q8, name), "both KittenTTS 2 precisions should offer " + name);
+      for (const auto* name : {"LittleGirlExplaining", "SchoolboyPresentation", "SpanishChildCuento", "PreparedBruno"})
+        require(!accepts(ternary, name) && !accepts(q8, name), std::string("KittenTTS 2 should refuse ") + name);
+      require(!accepts(ternary, "unlisted") && !accepts(q8, "unlisted") &&
+                  mm::render_show(model).find("\nVOICES (q8_0, ternary): 115\nAirportAnnouncer, ") != std::string::npos,
+              "KittenTTS 2 should list its voices once, with their number, and refuse unknown ones");
+      const auto refusal = [&](const mm::Precision& pack, const std::string& name) {
+        return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack);
+      };
+      require(refusal(q8, "Wilow").find(". Closest of 115 voices: Willow, ") != std::string::npos &&
+                  refusal(ternary, "chinesenews").find("voices: ChineseNewsCctv, ") != std::string::npos &&
+                  refusal(q8, "Wilow").find("Alfred") == std::string::npos,
+              "a mistyped voice should get the closest names, not all 115");
+      auto only = q8;
+      only.voices = {"Bruno"};
+      require(refusal(only, "Willow").ends_with(". The q8_0 precision has it"),
+              "a voice of another precision should name that precision");
+    }
     // KittenTTS 2 GGUF on a Linux x86-64 CPU: the same count as the compact KittenTTS models above.
     {
       const auto& gguf = find(catalog, "kitten-tts-2-gguf");
@@ -401,6 +436,13 @@ int main(int argc, char** argv) {
     // Drama on a Linux x86-64 CPU: one thread per physical core, at most 4, and two under a small CPU quota.
     {
       const auto& drama = find(catalog, "drama");
+      const auto& drama_seed = drama.params.at("seed");
+      require(drama_seed.flag == "--seed" && drama_seed.server == "seed" && drama_seed.def.is_null() &&
+                  mm::validate_request(drama, {{"seed", 0}}, {{"text", "Hello."}}, "tts").empty() &&
+                  mm::validate_request(drama, {{"seed", 4294967295LL}}, {{"text", "Hello."}, {"ref_audio", "me.wav"}}, "clone").empty() &&
+                  !mm::validate_request(drama, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty() &&
+                  !mm::validate_request(drama, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts").empty(),
+              "Drama3 accepts an optional unsigned 32-bit seed");
       const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, const char* backend = "cpu",
                               unsigned cores = 0) {
         mm::set_target_platform(platform, cpus, quota, cores);
@@ -446,6 +488,10 @@ int main(int argc, char** argv) {
       require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       require(!mm::runner_config(h3, h3.precisions.at(tag), "cuda", path).at("models").at(0).at("options").contains("threads"),
               "MiniMax-H3 on CUDA should keep the runner's own thread count");
+      require(mm::runner_config(h3, h3.precisions.at(tag), "rocm", path).at("models").at(0).at("options").at("offload") == "auto",
+              "MiniMax-H3 on AMD GPUs should stream the layers that do not fit");
+      require(h3.precisions.at(tag).memory_by_backend.contains("rocm"),
+              "serve should not budget MiniMax-H3 on AMD GPUs as an unmeasured runner");
     }
     mm::set_target_platform("", 0);
 #endif
@@ -714,11 +760,16 @@ int main(int argc, char** argv) {
       for (const std::string id : {"chatterbox-turbo", "chatterbox-turbo-clone"}) {
         const auto& turbo = find(there, id);
         for (const auto& [tag, precision] : turbo.precisions) {
-          const bool plugin = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0).contains("plugin");
+          auto entry = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0);
+          const bool plugin = entry.contains("plugin");
           require(precision.cpu_if_gpu_memory_short == (platform == "windows") &&
                       plugin == (platform == "windows" || id == "chatterbox-turbo-clone") &&
                       (platform != "windows" || precision.memory_by_backend.contains("cuda")),
                   "Wrong NVIDIA settings for " + id + ":" + tag + " on " + platform);
+          mm::set_threads(entry, 3);
+          const auto& options = entry.at("options");
+          require(plugin ? options.at("threads") == 3 : !options.contains("threads"),
+                  "Only the ggml Turbo plugin accepts --threads on NVIDIA");
         }
       }
       mm::override_cpu_platform("");
@@ -801,6 +852,13 @@ int main(int argc, char** argv) {
       if (platform == "darwin-arm64")
         require(mm::default_precision(z_image, "cpu") == "q8_0",
                 "Z-Image should still default to q8_0 on a Mac's CPU");
+    }
+    // FLUX.3 streams its text encoder, so a smaller one does not move the GPU memory figure.
+    {
+      const auto& base = find(catalog, "flux").precisions.at("q4_k");
+      const auto* small = mm::with_text_encoder(base, "q4_k");
+      require(small && std::abs(mm::memory_gb(*small, "cuda") - mm::memory_gb(base, "cuda")) < 1e-9,
+              "Wrong memory figure with a 4-bit text encoder for flux");
     }
     // FLUX.2 holds its encoder, so a smaller one lowers the figure.
     for (const auto& [id, delta] : {std::pair{"flux-2-klein-4b", -3.7}}) {
@@ -970,6 +1028,11 @@ int main(int argc, char** argv) {
                     std::string::npos,
             "a pulled precision without a runner should say that it cannot run");
     const auto list = mm::render_list(catalog, {}, true);
+    require(mm::render_show(find(catalog, "kitten-asr-medium-enhanced"))
+                    .find("Details  emotion, pauses, emphasis and accent: multimodal run kitten-asr-medium-enhanced ") !=
+                std::string::npos &&
+                mm::render_show(find(catalog, "kitten-asr-tiny")).find("Details  ") == std::string::npos,
+            "show should say how to get the details from an Enhanced model only");
     const auto show = mm::render_show(ltx);
     require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");
     require(show.find(ltx.id) != std::string::npos && show.find("q8_0") != std::string::npos,

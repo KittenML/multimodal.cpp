@@ -54,10 +54,11 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-The GGUF pack uses Bruno. The compact Nano 0.8 pack supports Jasper on Linux x86-64 and ARM64 CPU.
+KittenTTS 2 GGUF defaults to Bruno. `multimodal show kitten-tts-2-gguf` lists the 115 voices; `q8_0` and `ternary` have the same ones. The 0.8 models have Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki and Leo.
 
 ```sh
 multimodal run kitten-tts-2-gguf:q8_0 'Hello from KittenTTS.' --voice Bruno -o kitten.wav
+multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --voice Willow -o willow.wav
 ```
 
 ```sh
@@ -108,7 +109,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 The compact 0.8 and KittenTTS 2 packs here read English text. The examples also work with the other compact sizes in the table below.
 
-Times, prices, telephone numbers, years and house numbers are read the way they are said: `9am` is "nine a.m.", and in `221B Baker Street` or `flat 4B` the B is a letter. Elsewhere `175B` is billions.
+Times, prices, fractions, telephone numbers, years and house numbers are read the way they are said: `9am` is "nine a.m.", and in `221B Baker Street` or `flat 4B` the B is a letter. Elsewhere `175B` is billions.
 
 ```sh
 multimodal run kitten-tts-nano-0.8 'Good morning.' -o nano.wav

@@ -311,10 +311,10 @@ index 786fd1b6..2319f44a 100644
  void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scale_tensor);
  
 diff --git a/src/ggml-cuda/unary.cu b/src/ggml-cuda/unary.cu
-index 260b90e0..54aad277 100644
+index 260b90e0..0b04adf8 100644
 --- a/src/ggml-cuda/unary.cu
 +++ b/src/ggml-cuda/unary.cu
-@@ -114,6 +114,106 @@ static __device__ __forceinline__ float op_trunc(float x) {
+@@ -114,6 +114,110 @@ static __device__ __forceinline__ float op_trunc(float x) {
      return trunc(x);
  }
  
@@ -331,6 +331,7 @@ index 260b90e0..54aad277 100644
 +    if (i >= k) {
 +        return;
 +    }
++    ggml_cuda_pdl_sync();
 +    dst[i] = op_round_bf16(ggml_cuda_cast<float>(x[i]));
 +}
 +
@@ -345,6 +346,7 @@ index 260b90e0..54aad277 100644
 +    }
 +    const int64_t r = i / ne0;
 +    const T * row = (const T *) (x + (r % ne1)*nb1 + ((r / ne1) % ne2)*nb2 + (r / (ne1*ne2))*nb3);
++    ggml_cuda_pdl_sync();
 +    dst[i] = op_round_bf16(ggml_cuda_cast<float>(row[i % ne0]));
 +}
 +
@@ -353,6 +355,7 @@ index 260b90e0..54aad277 100644
 +    if (i >= k) {
 +        return;
 +    }
++    ggml_cuda_pdl_sync();
 +    dst[i] = op_round_bf16(a[i] + b[i]);
 +}
 +
@@ -368,6 +371,7 @@ index 260b90e0..54aad277 100644
 +        return;
 +    }
 +    const int64_t r = i / ne0, i1 = r % ne1, i2 = (r / ne1) % ne2, i3 = r / (ne1*ne2);
++    ggml_cuda_pdl_sync();
 +    const float g = op_round_bf16(((const float *) (gate + i1*g_nb1 + i2*g_nb2 + i3*g_nb3))[i % ne0]);
 +    const float u = op_round_bf16(((const float *) (up   + i1*u_nb1 + i2*u_nb2 + i3*u_nb3))[i % ne0]);
 +    dst[i] = op_round_bf16(op_round_bf16(g / (1.0f + expf(-g))) * u);

@@ -29,6 +29,7 @@ struct RunOptions {
     std::string phone;
     std::filesystem::path files_dir;
     std::vector<std::string> files;
+    bool local_weights = false;  // pulling a catalog file cannot repair a file given by path
 };
 
 struct RunnerError : std::runtime_error {

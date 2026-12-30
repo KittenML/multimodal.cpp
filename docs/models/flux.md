@@ -89,7 +89,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ## Precision and memory
 
-Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. At 1024×1024, CUDA uses about 10 GB of device memory in Q8_0 and 7.5 GB in Q4_K. ROCm uses about the same, or 7.8 GB and 5.2 GB on Radeon RX 7000 and 9000 cards with up to 24 GB.
+Q8_0 is the default denoiser precision. The text encoder and VAE use BF16; `--text-encoder` asks for a [smaller encoder](#smaller-text-encoder). At 1024×1024, CUDA uses about 10 GB of device memory in Q8_0 and 7.5 GB in Q4_K. ROCm uses about the same, or 7.8 GB and 5.2 GB on Radeon RX 7000 and 9000 cards with up to 24 GB.
 
 On Apple silicon, Metal runs Q8_0 and Q4_K. A 512×512 picture or edit peaked at about 6.5 GB and 4 GB of process footprint, respectively. Mapped weight files add to resident memory, so use a Mac with at least 16 GB. On a 16 GB Mac, editing with a 1024×1024 output runs out of memory in Q8_0. Use Q4_K or a smaller size. See `multimodal show flux` for other precisions.
 
@@ -132,17 +132,8 @@ The blocks cross the PCIe link at every step, so a picture takes slightly longer
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 
-## Smaller text encoder (your own server config)
+## Smaller text encoder
 
-`multimodal pull` and `multimodal serve` use the BF16 text encoder. To use a 4-bit one in a [server you configure yourself](../build.md#development-builds), quantize the downloaded file first. On Linux, with Python and NumPy:
+The text encoder is `bf16` whatever the denoiser's precision. `--text-encoder q8_0` or `q4_k` loads a smaller one (`run`, `pull` and `serve`; over HTTP, the `text_encoder` field of a picture request or a download). This is supported but not the optimal path: it is a lower precision. With `q8_0` pictures stay close to those of the `bf16` encoder; with `q4_k` details and layout can change. Use it to save system memory and download. FLUX copies the encoder to the GPU a layer at a time, so peak GPU memory stays about the same. With the `q4_k` denoiser on an RTX 3070 8 GB at 1024×1024, peak system memory is 2.4 GiB with the `q4_k` encoder and 3.9 GiB with `q8_0` instead of 6.8, and a first picture takes 21 s and 23 s instead of 26; later prompts take about 18 s with any of the three. On an RTX 3090 a first picture takes 13 s with `q4_k` and 15 s with `q8_0` instead of 19; later ones take 10 s with any of the three. The download with the `q4_k` denoiser is then 6.5 GB or 8.3 GB instead of 11.7.
 
-```sh
-git clone https://github.com/KittenML/multimodal.cpp
-cd multimodal.cpp
-multimodal pull flux
-python3 tools/gguf_retype.py "$(find "${MULTIMODAL_HOME:-$HOME/.cache/multimodal}" -name flux-3-image-klein-text-encoder-bf16.gguf -size +1G | head -n 1)" flux-text-q4_k.gguf --type q4_k
-```
-
-The last command takes 2 to 6 minutes on 8 CPU threads. Matrices become Q4_K. Norms and the embedding table stay as they are, so the text weights drop from 8.0 GB to 2.8 GB. On an x86 CPU, time per image and peak memory at 256 and 512 pixels were the same as with BF16: the gain is the smaller file. Small lettering can come out worse.
-
-In the server config, point `assets.text` at the new file and set `"text_float32": false`. With `"stream_text": true` on a CPU, the 4-bit layers are read in place from the mapped file. Pre-quantized text on CUDA and ROCm is untested. On ARM CPUs such as phones, set `"cpu_repack": true` with a Q4_K or Q4_0 denoiser. It is off by default.
+In a [server you configure yourself](../build.md#development-builds), set `"cpu_repack": true` with a Q4_K or Q4_0 denoiser on ARM CPUs such as phones. It is off by default.

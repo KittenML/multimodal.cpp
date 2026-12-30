@@ -1,4 +1,6 @@
 #include "offload_option.h"
+#include "latent_preview.h"
+#include <utility>
 #include "png_encode.h"
 #include "buffered_media_queue.h"
 #include "qwen_image_21_pipeline.h"
@@ -286,13 +288,14 @@ class QwenImageBackend final : public Backend {
       };
     return queue_.submit(deadline, std::move(sink),
                          [this, prepared, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references), reference_tokens]() mutable {
+                          references = std::move(references), reference_tokens, preview = request.preview]() mutable {
                            return queue_.images(count, settings, [&] {
-                             return generate(prompt, settings, references, reference_tokens, *prepared);
+                             return generate(prompt, settings, references, reference_tokens, *prepared, preview);
                            });
                          }, handle, std::move(prepare));
   }
 
+  bool takes_preview() const override { return true; }
   void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }
   void shutdown() override { queue_.stop(); }
 
@@ -376,7 +379,7 @@ class QwenImageBackend final : public Backend {
   }
 
   json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references,
-                size_t reference_tokens, const media::QwenImage21Prompt& prepared) {
+                size_t reference_tokens, const media::QwenImage21Prompt& prepared, bool preview) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -396,11 +399,16 @@ class QwenImageBackend final : public Backend {
     std::vector<float> sigmas;
     if (settings.at("sigmas").is_array()) sigmas = settings.at("sigmas").get<std::vector<float>>();
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
+    std::string picture;
+    std::function<void(std::span<const float>)> show;
+    if (preview) show = [&](std::span<const float> latent) {
+      picture = preview_png(latent.data(), latent.size() / kQwenPreview.channels, width / 16, height / 16, kQwenPreview);
+    };
     const auto render = [&] {
       try {
         return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
                                   references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas,
-                                  prepared, [&](int step) { queue_.progress(step, steps); });
+                                  prepared, [&](int step) { queue_.progress(step, steps, std::exchange(picture, {})); }, show);
       } catch (const media::QwenImage21PromptTooLong& error) {  // only the pipeline can count the tokens
         throw MediaRejected(invalid("prompt", error.what() + beyond_base_limits()));
       }

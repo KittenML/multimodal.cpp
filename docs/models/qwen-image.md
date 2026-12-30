@@ -28,6 +28,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > kite.png
 ```
 
+For text to image, both versions support **Show rough preview while generating** on the local Images page. In the HTTP example, add `"stream":true,"preview":true` and read the events instead of piping them to `jq`. Each step that changes the noise level includes a small PNG in `preview_b64`.
+
 ### Image editing
 
 Use an RGBA PNG and describe the change. The server accepts ordered references. CUDA edits missed the pixel tolerance in testing.
