@@ -466,7 +466,7 @@ function findInPaper(paper, query, active) {
 }
 
 // The visible badges use generated content. The text nodes stay exactly the words the user can search and copy.
-const badge = (type, label) => `<span class="asr-mark ${type}" role="img" aria-label="${esc(label)}"></span>`;
+const badge = (type, label, tip) => `<span class="asr-mark ${type}" role="img" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(tip)}"></span>`;
 const toneColor = emotion => /^(Happ|Amusement|Excitement|Tenderness)/.test(emotion) ? "warm" :
   /^(Sad|Ang|Frustration|Fear|Disgust|Contempt|Annoyed)/.test(emotion) ? "tense" :
   /^(Surpris|Embarrassment|Anxiety)/.test(emotion) ? "alert" : "plain";
@@ -479,7 +479,7 @@ function expression(text, annotations) {
     if (typeof event === "string" && event) {
       const pause = event.startsWith("pause_");
       const name = (pause ? event.slice(6) + " pause" : event).replaceAll("_", " ");
-      events += badge(pause ? "asr-pause" : "asr-event", t(name[0].toUpperCase() + name.slice(1)));
+      events += badge(pause ? "asr-pause" : "asr-event", t(name[0].toUpperCase() + name.slice(1)), pause ? t("Pause markers show breaks in speech.") : t("Labels mark sounds heard in the recording."));
       continue;
     }
     const word = entry?.word;
@@ -493,10 +493,10 @@ function expression(text, annotations) {
     const color = tone && toneColor(entry.emotion);
     if (tone !== open || gap.includes("asr-mark")) shut(); // a pause or a new tone ends the underline
     html += gap;
-    if (tone && previous !== tone) html += badge("asr-tone asr-" + color, tone);
+    if (tone && previous !== tone) html += badge("asr-tone asr-" + color, tone, t("Labels describe the tone of the words that follow."));
     previous = tone;
     const level = [1, 2, 3].includes(entry.emphasis) ? entry.emphasis : 0;
-    const spoken = level ? `<strong>${esc(word)}</strong><sup class="asr-mark" role="img" aria-label="${esc(t("Emphasis level {0} of 3", level))}" data-level="${level}"></sup>` : esc(word);
+    const spoken = level ? `<strong>${esc(word)}</strong><sup class="asr-mark" role="img" tabindex="0" aria-label="${esc(t("Emphasis level {0} of 3", level))}" data-tip="${esc(t("Numbers show emphasis from 1 (light) to 3 (strong)."))}" data-level="${level}"></sup>` : esc(word);
     if (tone && !open) html += `<span class="asr-styled asr-${color}">`;
     open = tone;
     html += spoken;
@@ -505,6 +505,26 @@ function expression(text, annotations) {
   shut();
   return html + esc(text.slice(offset)) + events;
 }
+
+// What a badge means: on hover, on keyboard focus and on a tap.
+function explain(badge) {
+  const box = $("#asr-tip");
+  $("[aria-describedby=asr-tip]")?.removeAttribute("aria-describedby");
+  if (!badge) return box.hidePopover();
+  box.textContent = badge.dataset.tip;
+  badge.setAttribute("aria-describedby", "asr-tip");
+  box.showPopover();
+  const at = badge.getBoundingClientRect(), under = at.bottom + 6;
+  box.style.left = `${Math.max(8, Math.min(at.left, document.documentElement.clientWidth - box.offsetWidth - 8))}px`;
+  box.style.top = `${under + box.offsetHeight < innerHeight ? under : at.top - box.offsetHeight - 6}px`;
+}
+const badgeAt = event => event.target.closest?.("[data-tip]");
+for (const type of ["pointerover", "focusin"]) document.addEventListener(type, event => { const badge = badgeAt(event); if (badge) explain(badge); });
+document.addEventListener("focusout", event => { if (badgeAt(event)) explain(); });
+document.addEventListener("pointerout", event => { if (event.pointerType === "mouse" && badgeAt(event) && badgeAt(event) !== document.activeElement) explain(); });
+document.addEventListener("pointerdown", event => { if (!badgeAt(event) && $("[aria-describedby=asr-tip]")) explain(); });
+document.addEventListener("keydown", event => { if (event.key === "Escape" && $("[aria-describedby=asr-tip]")) explain(); });
+document.addEventListener("scroll", () => { const badge = $("[aria-describedby=asr-tip]"); if (badge) explain(badge); }, true);
 
 let expressive = true;
 function markerTools() {
@@ -534,7 +554,7 @@ function paperHeading(take, timed, edit) {
     if (line.speaker) speakers.add(line.speaker);
     if (line.accent) accents.add(line.accent);
   }
-  const accent = accents.size ? `<span class="asr-accent">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ").replace(/\b[a-z]/g, c => c.toUpperCase())))}</span>` : "";
+  const accent = accents.size ? `<span class="asr-accent" tabindex="0" data-tip="${esc(t("The accent heard in the recording."))}">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ").replace(/\b[a-z]/g, c => c.toUpperCase())))}</span>` : "";
   if (take.seconds) info.push(clock(take.seconds));
   if (timed) info.push(take.lines.length === 1 ? t("1 segment") : t("{0} segments", take.lines.length));
   if (speakers.size) info.push(speakers.size === 1 ? t("1 speaker") : t("{0} speakers", speakers.size));
@@ -558,6 +578,7 @@ export function drawPaper() {
   el.transcript = take?.id;
   marked = [];
   paperFind = undefined;
+  $("#asr-tip")?.hidePopover?.(); // its badge is drawn anew
   if (!take) {
     el.innerHTML = `<div class="paper-heading"><h2>${t("Transcript")}</h2></div>
       <div class="paper-empty">${icon("speech")}<b>${t("Your transcript will appear here")}</b><p>${t("Record or choose a file to get started.")}</p></div>`;

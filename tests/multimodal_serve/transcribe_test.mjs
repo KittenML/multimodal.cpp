@@ -160,12 +160,14 @@ reset();
   const take = S.takes[0], line = take.lines[0], html = paperLine(line, 0, true, false);
   assert.deepEqual(line.word_level_annotations, word_level_annotations);
   assert.match(markerTools(), /Emotion-aware.*\n.*Clean text/);
-  assert.match(paperHeading(take, true, false), /Accent · American English/);
+  assert.match(paperHeading(take, true, false), />Accent · American English</);
   assert.equal(html.match(/Happy · Calm/g).length, 1); // the same tone continues past the pause
   assert.match(html, /aria-label="Long pause"/);
   assert.equal(html.match(/asr-styled/g).length, 2); // one underline on each side of the pause, not one for each word
   assert.match(html, /aria-label="Chuckle"/);
   assert.match(html, /<strong>will<\/strong><sup .*data-level="2"/);
+  for (const tip of [/tone of the words/, /breaks in speech/, /sounds heard/, /emphasis from 1/]) assert.match(html, new RegExp(`tabindex="0"[^>]*data-tip="[^"]*${tip.source}`));
+  assert.match(paperHeading(take, true, false), /tabindex="0" data-tip="The accent heard/);
   assert.equal(html.split("<p ")[1].replace(/^[^>]*>/, "").replace(/<[^>]*>/g, ""), text);
   assert.doesNotMatch(paperLine(line, 0, true, true), /asr-mark/);
   assert.match(saveMenu(), /Text with emotion markers/);

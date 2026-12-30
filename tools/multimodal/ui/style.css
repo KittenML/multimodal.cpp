@@ -749,6 +749,10 @@ header{padding:0 10px;gap:8px}
 .asr-mark::after{content:attr(aria-label)}
 .asr-event,.asr-pause{border-radius:14px;padding-inline:9px}
 .asr-event{margin-inline-start:.25em}
+[data-tip]{cursor:help}
+sup.asr-mark{position:relative}
+sup.asr-mark::before{content:"";position:absolute;inset:-12px -5px} /* room for a finger */
+#asr-tip{position:fixed;inset:auto;margin:0;max-width:min(260px,calc(100vw - 16px));padding:8px 10px;border:1px solid var(--edge);border-radius:8px;background:var(--menu);color:var(--ink);font-size:12px;line-height:1.4;box-shadow:0 4px 16px #0003}
 .asr-pause::before{content:"";width:2px;height:.8em;margin-inline-end:5px;border-inline:2px solid currentColor;box-sizing:content-box;flex:none}
 sup.asr-mark{display:inline;vertical-align:super;margin:0;margin-inline-start:2px;padding:1px 4px;line-height:0;border-radius:50%;font-size:10px;color:light-dark(#155f3c,#a3eabb)}
 sup.asr-mark::after{content:attr(data-level)}

@@ -2267,7 +2267,7 @@ function discard(gone) {
 }
 
 document.addEventListener("click", async event => {
-  const spot = event.target.closest("[data-at]"), button = event.target.closest("button");
+  const spot = !event.target.closest("[data-tip]") && event.target.closest("[data-at]"), button = event.target.closest("button");
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;
   const d = button.dataset, el = button.closest("[id^='t-']"), take = el ? S.takes.find(t => "t-" + t.id === el.id) : d.tool && current();
