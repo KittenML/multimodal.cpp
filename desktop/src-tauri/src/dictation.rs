@@ -2,6 +2,7 @@
 //! The sound is kept in memory, goes to the server on this computer and is dropped, and so is the text. Neither is
 //! written to a file, a log or the statistics.
 
+use std::error::Error;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,13 +13,12 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use crate::keyboard::Front;
 use crate::{engine, Shared};
 
 pub const KEY: &str = if cfg!(target_os = "macos") { "Alt+Space" } else { "Control+Shift+Space" };
+pub const MODEL: &str = "kitten-asr-tiny";
 const LONGEST: Duration = Duration::from_secs(5 * 60);
-/// The page's own list of models that write no words, and the model it starts with.
-const WORDLESS: [&str; 3] = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm"];
-const FIRST: &str = "kitten-asr-tiny";
 /// The size of the sign.
 const SIGN: (f64, f64) = (320.0, 44.0);
 
@@ -34,9 +34,11 @@ pub enum Order {
 
 pub struct Dictation {
     orders: mpsc::Sender<Order>,
-    /// Why the key could not be used.
+    /// Why it cannot be used, for its window.
     problem: Mutex<Option<String>>,
     sign: Mutex<Sign>,
+    /// On X11 the text is there for the other apps only as long as this is.
+    clipboard: Mutex<Option<arboard::Clipboard>>,
 }
 
 /// The small sign on the screen. Its page needs a moment the first time; it then says the newest message.
@@ -44,6 +46,8 @@ pub struct Dictation {
 struct Sign {
     ready: bool,
     says: String,
+    #[cfg(target_os = "linux")]
+    notice: Option<crate::notice::Notice>,
 }
 
 impl Dictation {
@@ -58,9 +62,12 @@ impl Dictation {
                     pressed = matches!(received.recv(), Ok(Order::Press | Order::Toggle));
                 }
                 pressed = false;
-                let ended = dictate(&app, &received, &answers, number);
-                if let Err(why) = ended {
-                    bar(&app, "problem", &why);
+                let (state, says) = match dictate(&app, &received, &answers, number) {
+                    Ok(done) => ("done", done.to_string()),
+                    Err(why) => ("problem", why),
+                };
+                if !says.is_empty() {
+                    bar(&app, state, &says);
                     let until = Instant::now() + Duration::from_secs(4);
                     // The next press does not wait for the sign to go.
                     while !pressed {
@@ -73,7 +80,7 @@ impl Dictation {
                 }
             }
         });
-        Dictation { orders, problem: Mutex::default(), sign: Mutex::default() }
+        Dictation { orders, problem: Mutex::default(), sign: Mutex::default(), clipboard: Mutex::default() }
     }
 
     pub fn toggle(&self) {
@@ -87,27 +94,28 @@ impl Dictation {
     }
 
     /// Takes the key, or gives it back. A key that cannot be taken turns dictation off.
-    pub fn apply(&self, app: &AppHandle) {
+    fn apply(&self, app: &AppHandle) {
         let shared = app.state::<Arc<Shared>>();
         let (on, key) = {
             let settings = shared.settings.lock().unwrap();
             (settings.dictation, settings.dictation_key.clone())
         };
-        let taken = if on && !wayland() { take(app, &key, &self.orders) } else { free(app) };
+        self.free(app);
+        let taken = if on && !wayland() { take(app, &key, &self.orders) } else { Ok(()) };
         let mut settings = shared.settings.lock().unwrap();
         settings.dictation &= taken.is_ok();
         settings.save();
         *self.problem.lock().unwrap() = taken.err();
     }
-}
 
-fn free(app: &AppHandle) -> Result<(), String> {
-    let _ = app.global_shortcut().unregister_all();
-    Ok(())
+    /// Without its key a recording would not end: it is dropped, and so is a text that is not typed yet.
+    fn free(&self, app: &AppHandle) {
+        let _ = self.orders.send(Order::Cancel);
+        let _ = app.global_shortcut().unregister_all();
+    }
 }
 
 fn take(app: &AppHandle, key: &str, orders: &mpsc::Sender<Order>) -> Result<(), String> {
-    free(app)?;
     let shortcut: Shortcut = key.parse().map_err(|_| "This key cannot be used. Choose another.")?;
     let orders = orders.clone();
     let pressed = move |_: &AppHandle, _: &Shortcut, event: tauri_plugin_global_shortcut::ShortcutEvent| {
@@ -150,46 +158,50 @@ impl Drop for Escape<'_> {
 /// Windows keeps Ctrl+Shift+Escape for itself, so there the key is looked at.
 fn escape_is_down() -> bool {
     #[cfg(windows)]
-    return is_down(0x1b);
+    return crate::keyboard::is_down(0x1b);
     #[cfg(not(windows))]
     false
 }
 
-/// There a program cannot take a key or type into another: `--dictate` starts and stops, and the text is copied.
-fn wayland() -> bool {
+/// There a program cannot take a key or type into another: `--dictate` starts and stops, and the text is copied. Only
+/// there, as on macOS a program that may not use the microphone could otherwise use this app's.
+pub fn wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
 }
 
-/// One recording, from the key to the typed text. An error is one short sentence for the bar.
-fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Sender<Order>, number: u64) -> Result<(), String> {
-    let shared = app.state::<Arc<Shared>>();
-    if !shared.settings.lock().unwrap().dictation {
+/// One recording, from the key to the typed text. What the sign says at the end, or why there is no text.
+fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Sender<Order>, number: u64) -> Result<&'static str, String> {
+    let model = {
+        let shared = app.state::<Arc<Shared>>();
+        let settings = shared.settings.lock().unwrap();
+        settings.dictation.then(|| settings.dictation_model.clone())
+    };
+    let Some(model) = model else {
         open(app);
-        return Ok(());
-    }
+        return Ok("");
+    };
     if !may_type(false) {
         open(app);
         return Err("macOS does not let Multimodal type yet.".into());
     }
-    let port = shared.port.load(Ordering::Relaxed);
-    if port == 0 {
-        return Err("The engine is not running.".into());
-    }
+    let mut front = if wayland() { None } else { Some(Front::here().map_err(|_| "The text could not be typed here.")?) };
+    base(app)?;
     // A sleeping or wireless microphone can take seconds to start. "Listening…" waits for its first sound.
     #[cfg(feature = "e2e")]
     let pressed = Instant::now();
-    bar(app, "starting", "One moment…");
+    if !bar(app, "starting", "One moment…") {
+        return Err(no_sign(app));
+    }
     let microphone = Microphone::open()?;
     let _escape = Escape::take(app, answers);
-    let base = format!("http://127.0.0.1:{port}");
-    let (models, at) = models(app, &base);
-    let Some(model) = at.map(|at| &models[at]).filter(|model| model.here) else {
+    let base = base(app)?;
+    let Some(model) = on_disk(&get(&base, "/v1/models"), &model) else {
         open(app); // it offers the download
         return Err("Download a speech model first.".into());
     };
-    model.load(&base);
+    load(&base, &model);
 
-    let started = Instant::now();
+    let (started, mut looked) = (Instant::now(), None::<Instant>);
     let mut listening = false;
     let mut ended = "Writing…";
     loop {
@@ -197,14 +209,28 @@ fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Send
             listening = true;
             #[cfg(feature = "e2e")]
             eprintln!("dictation: listening {:.3} s after the press", pressed.elapsed().as_secs_f32());
-            bar(app, "listening", "Listening…");
+            if !bar(app, "listening", "Listening…") {
+                return Err(no_sign(app));
+            }
         }
         match orders.recv_timeout(Duration::from_millis(if listening { 50 } else { 5 })) {
             Ok(Order::Release | Order::Toggle) => break,
-            Ok(Order::Cancel) => return Ok(()),
-            _ if escape_is_down() => return Ok(()),
+            Ok(Order::Cancel) => return Ok(""),
+            _ if escape_is_down() => return Ok(""),
             _ if microphone.gone() => ended = "The microphone stopped. Writing…",
             _ if started.elapsed() > LONGEST => ended = "Stopped after 5 minutes. Writing…",
+            _ if looked.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) => {
+                looked = Some(Instant::now());
+                let dictation = app.state::<Dictation>();
+                if started.elapsed() > Duration::from_secs(5) && !dictation.sign.lock().unwrap().ready {
+                    return Err(no_sign(app));
+                }
+                #[cfg(target_os = "linux")] // elsewhere a recording lasts only as long as its key is held
+                if dictation.sign.lock().unwrap().notice.as_ref().is_some_and(|notice| notice.locked()) {
+                    return Err("The screen was locked, so nothing was written.".into());
+                }
+                continue;
+            }
             _ => continue,
         }
         break;
@@ -214,7 +240,7 @@ fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Send
     bar(app, "writing", ended);
     let (samples, rate) = microphone.stop();
     if samples.len() < rate as usize / 3 {
-        return Err("Hold the key while you speak.".into());
+        return Err("That was too short. Speak while the sign says “Listening”.".into());
     }
     if samples.iter().all(|sample| sample.unsigned_abs() < 30) {
         return Err(if cfg!(target_os = "macos") {
@@ -224,51 +250,136 @@ fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Send
         });
     }
     #[cfg(feature = "e2e")]
-    eprintln!("dictation: {} with {:.2} s of sound", model.key, samples.len() as f32 / rate as f32);
-    let (answers, model) = (answers.clone(), model.clone());
+    eprintln!("dictation: {model} with {:.2} s of sound", samples.len() as f32 / rate as f32);
+    let base = self::base(app)?;
+    let answers = answers.clone();
     std::thread::spawn(move || {
-        let _ = answers.send(Order::Answer(number, model.write(&base, &wav(&samples, rate))));
+        let _ = answers.send(Order::Answer(number, transcribe(&base, &model, &wav(&samples, rate))));
     });
+    let busy = || {
+        bar(app, "writing", "Still writing the last one…");
+    };
     let text = loop {
         match orders.recv() {
             Ok(Order::Answer(this, text)) if this == number => break text?,
-            Ok(Order::Cancel) | Err(_) => return Ok(()),
+            Ok(Order::Press | Order::Toggle) => busy(),
+            Ok(Order::Cancel) | Err(_) => return Ok(""),
             _ => {}
         }
     };
     #[cfg(feature = "e2e")]
     eprintln!("dictation: answered {:.3} s after the release", released.elapsed().as_secs_f32());
-    // On one line: a line break would send a message in a chat.
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = one_line(&text);
     if text.is_empty() {
         return Err("No words were heard.".into());
     }
-    if wayland() {
-        copy(&text)?;
-        bar(app, "done", "Copied. Press Ctrl+V to paste.");
-        return Ok(());
-    }
-    // With Ctrl or Shift still down the letters would be commands.
-    while held() {
-        if let Ok(Order::Cancel) = orders.recv_timeout(Duration::from_millis(10)) {
-            return Ok(());
+    let Some(front) = &mut front else {
+        copy_on_wayland(&text)?;
+        return Ok("Copied. Press Ctrl+V to paste.");
+    };
+    let (mut free, mut told) = (Instant::now(), false);
+    let goes = |now: Now| {
+        match orders.try_recv() {
+            Ok(Order::Cancel) => return false,
+            Ok(Order::Press) => busy(),
+            _ => {}
         }
-    }
-    type_text(&text, || matches!(orders.try_recv(), Ok(Order::Cancel)))?;
+        if now != Now::Held {
+            free = Instant::now();
+        } else if !told && free.elapsed() > Duration::from_secs(1) {
+            told = true;
+            bar(app, "writing", "Let go of all keys to get the text.");
+        }
+        !escape_is_down()
+    };
+    let typed = type_text(front, &text, goes).map_err(|_| "The text could not be typed here.")?;
     #[cfg(feature = "e2e")]
     eprintln!("dictation: typed {:.3} s after the release", released.elapsed().as_secs_f32());
-    Ok(())
+    let Typed::UpTo(at) = typed else { return Ok("") };
+    let copied = arboard::Clipboard::new().and_then(|mut new| new.set_text(&text[at..]).map(|()| new));
+    let copied = copied.map_err(|_| "Another window came to the front, so the text was dropped.")?;
+    *app.state::<Dictation>().clipboard.lock().unwrap() = Some(copied);
+    Ok(match (at, cfg!(target_os = "macos")) {
+        (0, false) => "Another window is in front. Press Ctrl+V to paste the text.",
+        (0, true) => "Another app is in front. Press Command+V to paste the text.",
+        (_, false) => "Another window is in front. Press Ctrl+V to paste the rest.",
+        (_, true) => "Another app is in front. Press Command+V to paste the rest.",
+    })
 }
 
-/// Long text takes some seconds: `cancelled` is asked on the way.
-fn type_text(text: &str, cancelled: impl Fn() -> bool) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    let typed = crate::x11::type_text(text, cancelled).is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let typed = enigo::Enigo::new(&enigo::Settings::default()).is_ok_and(|mut keyboard| {
-        text.split_inclusive(' ').take_while(|_| !cancelled()).all(|word| enigo::Keyboard::text(&mut keyboard, word).is_ok())
-    });
-    typed.then_some(()).ok_or("The text could not be typed here.".into())
+/// Where this user's own engine answers. Asked each time: once it has ended, another program can take its port.
+fn base(app: &AppHandle) -> Result<String, String> {
+    own(app.state::<Arc<Shared>>().port.load(Ordering::Relaxed))
+}
+
+fn own(port: u16) -> Result<String, String> {
+    (port != 0 && engine::ours(port)).then(|| format!("http://127.0.0.1:{port}")).ok_or("The engine is not running.".into())
+}
+
+/// No recording without a sign.
+fn no_sign(app: &AppHandle) -> String {
+    let why = if wayland() {
+        "No recording is made without a sign on the screen, and this desktop shows no notifications."
+    } else {
+        "No recording is made without a sign on the screen, and it could not be shown."
+    };
+    *app.state::<Dictation>().problem.lock().unwrap() = Some(why.into());
+    open(app);
+    why.into()
+}
+
+/// On one line, as a line break would send a message in a chat, and without the signs that control a terminal.
+fn one_line(text: &str) -> String {
+    let text = text.replace(|sign: char| sign.is_control() || sign == '\u{feff}', " ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether text can be typed now into the window that was in front at the key press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Now {
+    Free,
+    /// With Ctrl, Shift, Alt or the Windows or Command key down a letter could be a command.
+    Held,
+    /// Another window is in front.
+    Away,
+}
+
+pub trait Keyboard {
+    /// How many letters go without another look at the keys and the window.
+    const STEP: usize;
+    fn now(&mut self) -> Result<Now, Box<dyn Error>>;
+    /// Whether it went to that window. Otherwise it went nowhere.
+    fn write(&mut self, part: &str) -> Result<bool, Box<dyn Error>>;
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    All,
+    Cancelled,
+    /// Then another window was in front.
+    UpTo(usize),
+}
+
+/// Long text takes some seconds: `goes` is asked on the way whether to go on.
+pub fn type_text<K: Keyboard>(keyboard: &mut K, text: &str, mut goes: impl FnMut(Now) -> bool) -> Result<Typed, Box<dyn Error>> {
+    let mut at = 0;
+    while at < text.len() {
+        let now = keyboard.now()?;
+        if !goes(now) {
+            return Ok(Typed::Cancelled);
+        }
+        match now {
+            Now::Held => std::thread::sleep(Duration::from_millis(10)),
+            Now::Away => return Ok(Typed::UpTo(at)),
+            Now::Free => {
+                let end = text[at..].char_indices().nth(K::STEP).map_or(text.len(), |(next, _)| at + next);
+                if keyboard.write(&text[at..end])? {
+                    at = end;
+                }
+            }
+        }
+    }
+    Ok(Typed::All)
 }
 
 /// Whether the system lets this app type. macOS asks for it once, when `ask`.
@@ -282,35 +393,8 @@ fn may_type(_ask: bool) -> bool {
     true
 }
 
-/// Whether Ctrl, Shift, Alt or the Windows or Command key is down.
-#[cfg(target_os = "linux")]
-use crate::x11::held;
-
-#[cfg(windows)]
-fn held() -> bool {
-    [0x10, 0x11, 0x12, 0x5b, 0x5c].into_iter().any(is_down) // Shift, Ctrl, Alt, both Windows keys
-}
-
-#[cfg(windows)]
-fn is_down(key: i32) -> bool {
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetAsyncKeyState(key: i32) -> i16;
-    }
-    unsafe { GetAsyncKeyState(key) < 0 }
-}
-
-#[cfg(target_os = "macos")]
-fn held() -> bool {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceFlagsState(state: i32) -> u64;
-    }
-    unsafe { CGEventSourceFlagsState(0) & 0x1e_0000 != 0 } // Shift, Control, Option, Command
-}
-
 /// wl-copy keeps the text for the other apps; a window without the keyboard may not.
-fn copy(text: &str) -> Result<(), String> {
+fn copy_on_wayland(text: &str) -> Result<(), String> {
     use std::io::Write;
     let missing = |_| "Install wl-clipboard, so that the text can be copied.".to_string();
     let mut child = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).spawn().map_err(missing)?;
@@ -319,127 +403,47 @@ fn copy(text: &str) -> Result<(), String> {
     (written && copied).then_some(()).ok_or("The text could not be copied.".into())
 }
 
-/// A model that writes what is said.
-#[derive(Clone)]
-struct Model {
-    id: String,
-    /// The model and its precision, as a request names them.
-    key: String,
-    device: Option<String>,
-    name: String,
-    /// On the disk. Otherwise `bytes` is what it takes to download.
-    here: bool,
-    bytes: u64,
-    /// The only languages it writes, if it has a list of them.
-    languages: Vec<String>,
-    /// The one it writes, if the person set it under Transcribe. Otherwise it finds out by itself.
-    language: Option<String>,
-}
-
-impl Model {
-    /// Loads it while the person speaks: a model loads on its first request.
-    fn load(&self, base: &str) {
-        let loaded = get(base, "/v1/models/loaded");
-        if loaded["data"].as_array().is_some_and(|all| all.iter().any(|one| one["id"] == *self.key)) {
-            return;
-        }
-        let (base, silence, model) = (base.to_string(), wav(&[0; 1600], 16000), self.clone());
-        std::thread::spawn(move || model.write(&base, &silence));
-    }
-
-    fn write(&self, base: &str, sound: &[u8]) -> Result<String, String> {
-        const EDGE: &str = "multimodal-desktop-dictation";
-        let mut body = Vec::with_capacity(sound.len() + 1024);
-        // vad: a recording without speech gets no text, where a model alone can make some up.
-        let device = self.device.as_deref().map(|device| ("device", device));
-        let language = self.language.as_deref().map(|language| ("language", language));
-        for (name, value) in [("model", self.key.as_str()), ("vad", "true")].into_iter().chain(device).chain(language) {
-            body.extend(format!("--{EDGE}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
-        }
-        body.extend(format!("--{EDGE}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n").bytes());
-        body.extend(sound);
-        body.extend(format!("\r\n--{EDGE}--\r\n").bytes());
-        // What went wrong is not named in detail: an answer could repeat what was said.
-        let failed = "The text could not be written. Try the model under Transcribe.";
-        let mut reply = engine::local_agent(None)
-            .post(format!("{base}/v1/audio/transcriptions"))
-            .header("Content-Type", format!("multipart/form-data; boundary={EDGE}"))
-            .send(&body[..])
-            .map_err(|error| if matches!(error, ureq::Error::StatusCode(_)) { failed } else { "The engine does not answer." })?;
-        let text = reply.body_mut().read_to_string().map_err(|_| failed)?;
-        let said: Value = serde_json::from_str(&text).map_err(|_| failed)?;
-        said["text"].as_str().map(str::to_string).ok_or(failed.into())
-    }
-}
-
 fn get(base: &str, path: &str) -> Value {
     crate::track::get_json(base, path)
 }
 
-/// The models the person can choose from, and which of them writes: None only when none runs here.
-fn models(app: &AppHandle, base: &str) -> (Vec<Model>, Option<usize>) {
-    let own = app.state::<Arc<Shared>>().settings.lock().unwrap().dictation_model.clone();
-    let (send, saved) = mpsc::channel();
-    if let Some(page) = app.get_webview_window("main") {
-        let read = "[localStorage.getItem('transcription-model'), JSON.parse(localStorage.getItem('settings')), navigator.language]";
-        let _ = page.eval_with_callback(read, move |reply| {
-            let _ = send.send(reply);
-        });
+/// The model with a precision that is on the disk: its default one, if that is there.
+fn on_disk(models: &Value, id: &str) -> Option<String> {
+    let model = models["data"].as_array()?.iter().find(|model| model["id"] == id)?;
+    let there = model["pulled_precisions"].as_array()?;
+    let precision = there.iter().find(|one| **one == model["default_precision"]).or(there.first())?;
+    Some(format!("{id}:{}", precision.as_str()?))
+}
+
+/// Loads it while the person speaks: a model loads on its first request.
+fn load(base: &str, model: &str) {
+    let loaded = get(base, "/v1/models/loaded");
+    if !loaded["data"].as_array().is_some_and(|all| all.iter().any(|one| one["id"] == model)) {
+        let (base, model) = (base.to_string(), model.to_string());
+        std::thread::spawn(move || transcribe(&base, &model, &wav(&[0; 1600], 16000)));
     }
-    let saved = saved.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-    let page: Value = serde_json::from_str(&saved).unwrap_or_default();
-    let languages = |id: &str| {
-        let listed = &get(base, &format!("/v1/models/{id}"))["params"]["language"]["values"];
-        listed.as_array().into_iter().flatten().filter_map(|one| Some(one.as_str()?.to_string())).collect()
-    };
-    let all = offered(&get(base, "/v1/models")["data"], &page, languages);
-    let at = pick(&all, &own, &page);
-    (all, at)
 }
 
-/// The language of the person's computer. A plain Linux system has "C" there, which is English.
-fn spoken(page: &Value) -> &str {
-    page[2].as_str().and_then(|code| code.split('-').next()).filter(|code| code.len() > 1).unwrap_or("en")
-}
-
-fn offered(models: &Value, page: &Value, languages: impl Fn(&str) -> Vec<String>) -> Vec<Model> {
-    let settings = &page[1];
-    let offer = |model: &Value| {
-        let id = model["id"].as_str().filter(|id| model["kind"] == "transcription" && !WORDLESS.contains(id))?;
-        let (precisions, there) = (model["precisions"].as_array()?, model["pulled_precisions"].as_array()?);
-        let (picked, device) = (&settings[2][id], &settings[3][id]); // as the page saves its settings
-        let mut wanted = [picked, &model["default_precision"]].into_iter();
-        let found = |precision: &Value| precisions.iter().find(|one| one["id"] == *precision);
-        let precision = match there.first() {
-            Some(first) => wanted.find(|one| there.contains(one)).unwrap_or(first),
-            None => wanted.find(|one| found(one).is_some_and(|one| one["available"] == true))?,
-        };
-        Some(Model {
-            id: id.to_string(),
-            key: format!("{id}:{}", precision.as_str()?),
-            device: device.as_str().filter(|device| !device.is_empty()).map(str::to_string),
-            name: model["name"].as_str().unwrap_or(id).to_string(),
-            here: !there.is_empty(),
-            bytes: found(precision).and_then(|one| one["download_bytes"].as_u64()).unwrap_or(0),
-            languages: languages(id),
-            language: settings[0][id]["language"].as_str().filter(|set| !set.is_empty()).map(str::to_string),
-        })
-    };
-    models.as_array().into_iter().flatten().filter_map(offer).collect()
-}
-
-/// The one chosen in the Dictation window, else the one the page has under Transcribe, else the first that is there. One
-/// that writes only other languages than the person's is used only when it was chosen in the window, which names them.
-fn pick(models: &[Model], own: &str, page: &Value) -> Option<usize> {
-    let language = spoken(page);
-    let writes = |model: &Model| model.languages.is_empty() || model.language.is_some() || model.languages.iter().any(|one| one == language);
-    let fits = |model: &Model| model.here && writes(model);
-    let find = |test: &dyn Fn(&Model) -> bool| models.iter().position(test);
-    find(&|model| model.id == own)
-        .or_else(|| find(&|model| page[0] == *model.id && fits(model)))
-        .or_else(|| find(&|model| model.id == FIRST && model.here))
-        .or_else(|| find(&fits))
-        .or_else(|| find(&|model| model.id == FIRST))
+fn transcribe(base: &str, model: &str, sound: &[u8]) -> Result<String, String> {
+    const EDGE: &str = "multimodal-desktop-dictation";
+    let mut body = Vec::with_capacity(sound.len() + 1024);
+    // vad: a recording without speech gets no text, where a model alone can make some up.
+    for (name, value) in [("model", model), ("vad", "true")] {
+        body.extend(format!("--{EDGE}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
+    }
+    body.extend(format!("--{EDGE}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n").bytes());
+    body.extend(sound);
+    body.extend(format!("\r\n--{EDGE}--\r\n").bytes());
+    // What went wrong is not named in detail: an answer could repeat what was said.
+    let failed = "The text could not be written. Try the model under Transcribe.";
+    let mut reply = engine::local_agent(None)
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .header("Content-Type", format!("multipart/form-data; boundary={EDGE}"))
+        .send(&body[..])
+        .map_err(|error| if matches!(error, ureq::Error::StatusCode(_)) { failed } else { "The engine does not answer." })?;
+    let text = reply.body_mut().read_to_string().map_err(|_| failed)?;
+    let said: Value = serde_json::from_str(&text).map_err(|_| failed)?;
+    said["text"].as_str().map(str::to_string).ok_or(failed.into())
 }
 
 /// What the default microphone hears, from `open` to `stop`, as one channel.
@@ -496,10 +500,11 @@ impl Microphone {
                 fails.lock().unwrap().failed = true;
             }
         };
-        // PulseAudio else hands over the sound in blocks of up to 2 seconds, and the last one would be lost.
+        // PulseAudio else hands over the sound in blocks of up to 2 seconds. With shorter ones than this, a busy
+        // computer is late for some, and they are lost.
         let buffer_size = match *config.buffer_size() {
             cpal::SupportedBufferSize::Range { min, max } if cfg!(target_os = "linux") => {
-                cpal::BufferSize::Fixed((config.sample_rate() / 50).clamp(min, max))
+                cpal::BufferSize::Fixed((config.sample_rate() / 10).clamp(min, max))
             }
             _ => cpal::BufferSize::Default,
         };
@@ -516,7 +521,12 @@ impl Microphone {
         heard.failed || heard.last.elapsed() > Duration::from_secs(3)
     }
 
+    /// The end of the last word comes with the next block of sound.
     fn stop(self) -> (Vec<i16>, u32) {
+        let now = Instant::now();
+        while self.heard.lock().unwrap().last < now && now.elapsed() < Duration::from_millis(250) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(self.stream);
         let samples = std::mem::take(&mut self.heard.lock().unwrap().samples);
         (samples, self.rate)
@@ -538,13 +548,21 @@ fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
 }
 
 /// What the sign at the bottom of the screen says. It never takes the keyboard. Without a `state` it goes.
-fn bar(app: &AppHandle, state: &str, text: &str) {
+/// Whether there is a sign; the first time its page is still on the way.
+fn bar(app: &AppHandle, state: &str, text: &str) -> bool {
     #[cfg(feature = "e2e")]
     eprintln!("bar: {state} {text}");
-    if wayland() {
-        return notify(text); // a window would take the keyboard there
-    }
     let sign = &app.state::<Dictation>().sign;
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        // A window would take the keyboard there.
+        let mut sign = sign.lock().unwrap();
+        if sign.notice.is_none() {
+            sign.notice = crate::notice::Notice::new(app.state::<Dictation>().orders.clone()).ok();
+        }
+        sign.ready = sign.notice.as_mut().is_some_and(|notice| notice.show(state, text).is_ok());
+        return sign.ready;
+    }
     let ready = {
         let mut sign = sign.lock().unwrap();
         sign.says = if state.is_empty() { String::new() } else { format!("show({}, {})", json!(state), json!(text)) };
@@ -552,9 +570,10 @@ fn bar(app: &AppHandle, state: &str, text: &str) {
     };
     match app.get_webview_window("bar") {
         Some(window) if ready => show(&window),
-        None if !state.is_empty() => make_bar(app),
+        None if !state.is_empty() => return make_bar(app),
         _ => {} // its page is on the way
     }
+    true
 }
 
 fn show(bar: &WebviewWindow) {
@@ -576,7 +595,7 @@ fn show(bar: &WebviewWindow) {
     let _ = bar.show();
 }
 
-fn make_bar(app: &AppHandle) {
+fn make_bar(app: &AppHandle) -> bool {
     let window = WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("bar.html".into()))
         .title("Dictation")
         .on_page_load(|window, page| {
@@ -595,55 +614,52 @@ fn make_bar(app: &AppHandle) {
         .focusable(false)
         .focused(false)
         .visible(false);
-    let _window = window.build();
+    let Ok(_window) = window.build() else { return false };
     #[cfg(not(target_os = "macos"))]
-    let _ = _window.map(|window| window.remove_menu());
+    let _ = _window.remove_menu();
+    true
 }
-
-#[cfg(target_os = "linux")]
-fn notify(text: &str) {
-    if !text.is_empty() {
-        let _ = std::process::Command::new("notify-send")
-            .args(["--app-name=Multimodal.cpp", "--hint=string:x-canonical-private-synchronous:dictation", text])
-            .spawn()
-            .and_then(|mut child| child.wait());
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn notify(_text: &str) {}
 
 pub fn open(app: &AppHandle) {
-    crate::open(app, "dictation", "Dictation", (520.0, 520.0));
+    crate::open(app, "dictation", "Dictation", (560.0, 560.0));
 }
 
 /// What the Dictation window shows.
 #[tauri::command]
 pub async fn dictation(app: AppHandle) -> Value {
+    let models = base(&app).map_or(vec![], |base| models(&base));
     let shared = app.state::<Arc<Shared>>();
-    let port = shared.port.load(Ordering::Relaxed);
-    let (models, at) = if port == 0 { Default::default() } else { models(&app, &format!("http://127.0.0.1:{port}")) };
-    let offers = models.iter().map(|one| json!({"id": one.id, "name": one.name, "here": one.here, "bytes": one.bytes, "languages": one.languages}));
     let settings = shared.settings.lock().unwrap();
     let problem = app.state::<Dictation>().problem.lock().unwrap().clone();
     let command = std::env::var("APPIMAGE").unwrap_or("multimodal-desktop".into());
-    json!({"on": settings.dictation, "key": settings.dictation_key, "models": offers.collect::<Vec<_>>(), "model": at, "problem": problem,
+    json!({"on": settings.dictation, "key": settings.dictation_key, "models": models, "model": settings.dictation_model, "problem": problem,
            "wayland": wayland().then_some(command), "mac": cfg!(target_os = "macos"), "may_type": may_type(false)})
+}
+
+/// The models that write what is said, with the languages of those that have a list of them.
+fn models(base: &str) -> Vec<Value> {
+    let mut models = get(base, "/v1/models")["data"].take();
+    let write = |model: &mut Value| {
+        let about = if model["kind"] == "transcription" { get(base, &format!("/v1/models/{}", model["id"].as_str()?)) } else { Value::Null };
+        model["languages"] = about["params"]["language"]["values"].clone();
+        about["features"]["transcription"].is_string().then(|| model.take())
+    };
+    models.as_array_mut().into_iter().flatten().filter_map(write).collect()
 }
 
 /// The person turned it on or off, or chose a key. While they choose one, `key` is empty and no key is taken.
 #[tauri::command]
 pub async fn dictation_set(app: AppHandle, on: bool, key: String) {
+    let dictation = app.state::<Dictation>();
     if key.is_empty() {
-        let _ = free(&app);
-        return;
+        return dictation.free(&app);
     }
     {
         let shared = app.state::<Arc<Shared>>();
         let mut settings = shared.settings.lock().unwrap();
         (settings.dictation, settings.dictation_key) = (on, key);
     }
-    app.state::<Dictation>().apply(&app);
+    dictation.apply(&app);
     if on {
         may_type(true);
         let _ = Microphone::open(); // macOS asks for the microphone now, not during the first sentence
@@ -663,17 +679,12 @@ pub fn dictation_model(shared: State<Arc<Shared>>, id: String) {
     settings.save();
 }
 
-/// Starts the download of the chosen model, and shows the page's list of models: there it can be followed and stopped.
+/// Starts the download of a model, and shows the page's list of models: there it can be followed and stopped.
 #[tauri::command]
-pub async fn dictation_download(app: AppHandle) {
-    let base = format!("http://127.0.0.1:{}", app.state::<Arc<Shared>>().port.load(Ordering::Relaxed));
-    let (models, at) = models(&app, &base);
-    let Some(model) = at.map(|at| &models[at]) else { return };
-    let mut wanted = json!({"model": model.key});
-    if let Some(device) = &model.device {
-        wanted["device"] = json!(device);
-    }
-    let _ = engine::local_agent(None).post(format!("{base}/v1/models/pull")).header("Content-Type", "application/json").send(wanted.to_string());
+pub async fn dictation_download(app: AppHandle, model: String) {
+    let Ok(base) = base(&app) else { return };
+    let wanted = json!({"model": model}).to_string();
+    let _ = engine::local_agent(None).post(format!("{base}/v1/models/pull")).header("Content-Type", "application/json").send(wanted);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval("location.hash = 'models'");
         let _ = window.unminimize();
@@ -685,55 +696,62 @@ pub async fn dictation_download(app: AppHandle) {
 mod tests {
     use super::*;
 
-    fn model(id: &str, pulled: &[&str]) -> Value {
-        let precisions = [("bf16", 200, true), ("int8", 100, true), ("q8_0", 90, false)];
-        let precisions = precisions.map(|(id, bytes, available)| json!({"id": id, "download_bytes": bytes, "available": available}));
-        json!({"id": id, "name": id.to_uppercase(), "kind": "transcription", "pulled_precisions": pulled,
-               "default_precision": "bf16", "precisions": precisions})
-    }
-
-    /// The model that writes, with a `*` when it must be downloaded first.
-    fn key(models: &Value, own: &str, page: Value) -> String {
-        let languages = |id: &str| if id == "hindi" { vec!["hi".to_string()] } else { vec![] };
-        let all = offered(models, &page, languages);
-        pick(&all, own, &page).map_or("none".into(), |at| format!("{}{}", all[at].key, if all[at].here { "" } else { "*" }))
+    #[test]
+    fn the_model_has_a_precision_that_is_on_the_disk() {
+        let model = |id: &str, there: &[&str]| json!({"id": id, "default_precision": "bf16", "pulled_precisions": there});
+        let models = json!({"data": [model("tiny", &["int4", "bf16"]), model("small", &["int8", "int4"]), model("medium", &[])]});
+        let found = ["tiny", "small", "medium", "large"].map(|id| on_disk(&models, id));
+        assert_eq!(found, [Some("tiny:bf16".into()), Some("small:int8".into()), None, None]);
+        assert_eq!(on_disk(&Value::Null, "tiny"), None);
     }
 
     #[test]
-    fn the_model_is_the_one_that_was_chosen() {
-        let models = json!([model("ast-audioset", &["f32"]), model("hindi", &["bf16"]), model("whisper", &["q8_0"]),
-                            model("kitten-asr-tiny", &["bf16", "int8"]), model("parakeet", &[]), {"id": "kokoro", "kind": "speech"}]);
-        assert_eq!(key(&models, "", Value::Null), "kitten-asr-tiny:bf16");
-        assert_eq!(key(&models, "", json!(["whisper", null, "en-GB"])), "whisper:q8_0"); // its default is not there
-        assert_eq!(key(&models, "", json!(["parakeet", null, "en"])), "kitten-asr-tiny:bf16"); // it is not there
-        assert_eq!(key(&models, "parakeet", json!(["whisper", null, "en"])), "parakeet:bf16*");
-        // One that writes only Hindi: for a person who uses Hindi, or who chose it in the window.
-        assert_eq!(key(&models, "", json!(["hindi", null, "en"])), "kitten-asr-tiny:bf16");
-        assert_eq!(key(&models, "", json!(["hindi", null, "hi-IN"])), "hindi:bf16");
-        assert_eq!(key(&models, "", json!(["hindi", [{"hindi": {"language": "hi"}}], "en"])), "hindi:bf16");
-        assert_eq!(key(&models, "hindi", json!([null, null, "en"])), "hindi:bf16");
-        let settings = json!([{}, {}, {"kitten-asr-tiny": "int8"}, {"kitten-asr-tiny": "cpu"}, {}]);
-        let all = offered(&models, &json!([null, settings, "en"]), |_| vec![]);
-        let tiny = all.iter().find(|model| model.id == FIRST).unwrap();
-        assert_eq!((tiny.key.as_str(), tiny.device.as_deref(), tiny.name.as_str(), tiny.bytes), ("kitten-asr-tiny:int8", Some("cpu"), "KITTEN-ASR-TINY", 100));
+    fn nothing_is_sent_to_a_port_without_our_engine() {
+        let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        assert!(own(other.local_addr().unwrap().port()).is_err());
+        assert!(own(0).is_err());
     }
 
     #[test]
-    fn the_language_is_the_one_set_in_the_page() {
-        let models = json!([model("cohere", &["bf16"]), model("whisper", &["q8_0"]), model("parakeet", &["bf16"])]);
-        let set = json!([{"cohere": {"language": "de"}, "whisper": {"language": ""}}]);
-        let all = offered(&models, &json!([null, set, "en"]), |_| vec![]);
-        assert_eq!(all.iter().map(|model| model.language.as_deref()).collect::<Vec<_>>(), [Some("de"), None, None]);
-        assert_eq!([json!([null, null, "zh-CN"]), json!([null, null, "C"]), Value::Null].each_ref().map(spoken), ["zh", "en", "en"]);
+    fn the_text_is_one_line_without_control_signs() {
+        assert_eq!(one_line(" rm x\r\n\ty\u{1b}[2J\u{3}\u{8}\u{9b}a\u{2028}b\u{0} \u{feff}"), "rm x y [2J a b");
+        assert_eq!(one_line("\u{feff}\n"), "");
+        assert_eq!(one_line("Größe, 你好 नमस्ते 😀"), "Größe, 你好 नमस्ते 😀");
+    }
+
+    /// Says what comes next each time it is asked, and `Free` after that.
+    struct Pretend(Vec<Now>, String);
+
+    impl Keyboard for Pretend {
+        const STEP: usize = 2;
+        fn now(&mut self) -> Result<Now, Box<dyn Error>> {
+            Ok(if self.0.is_empty() { Now::Free } else { self.0.remove(0) })
+        }
+        fn write(&mut self, part: &str) -> Result<bool, Box<dyn Error>> {
+            self.1.push_str(part);
+            self.1.push('|');
+            Ok(true)
+        }
     }
 
     #[test]
-    fn only_models_that_write_words_are_offered() {
-        assert_eq!(key(&json!([model("ast-audioset", &["f32"])]), "ast-audioset", Value::Null), "none");
-        assert_eq!(key(&json!([model("hindi", &["bf16"]), model("kitten-asr-tiny", &[])]), "", Value::Null), "kitten-asr-tiny:bf16*");
-        assert_eq!(key(&Value::Null, "", Value::Null), "none");
-        let settings = json!([{}, {}, {"parakeet": "q8_0"}]); // that precision does not run here
-        assert_eq!(key(&json!([model("parakeet", &[])]), "parakeet", json!([null, settings, "en"])), "parakeet:bf16*");
+    fn nothing_is_typed_while_a_key_is_held_or_into_another_window() {
+        use Now::{Away, Free, Held};
+        let run = |script: &[Now], goes: &mut dyn FnMut(Now) -> bool| {
+            let mut keyboard = Pretend(script.to_vec(), String::new());
+            let typed = type_text(&mut keyboard, "größer", goes).unwrap();
+            (typed, keyboard.1)
+        };
+        let mut asked = vec![];
+        let held = run(&[Held, Held, Free, Held, Free, Free], &mut |now| {
+            asked.push(now);
+            true
+        });
+        assert_eq!((held, asked), ((Typed::All, "gr|öß|er|".into()), vec![Held, Held, Free, Held, Free, Free]));
+        let away = run(&[Free, Free, Away], &mut |_| true);
+        assert_eq!(away, (Typed::UpTo("größ".len()), "gr|öß|".into()));
+        assert_eq!(run(&[Away], &mut |_| true), (Typed::UpTo(0), String::new()));
+        assert_eq!(run(&[Free, Held], &mut |now| now != Held), (Typed::Cancelled, "gr|".into()));
     }
 
     #[test]

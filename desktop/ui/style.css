@@ -28,8 +28,8 @@ kbd { font: inherit; }
 .licences h2 { margin: 24px 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 #larger { margin: -8px 0 16px; color: light-dark(#696963, #9e9e99); }
 #problem { color: light-dark(#a3261b, #ffb4a8); }
-body.bar { box-sizing: border-box; border: 1px solid light-dark(#d5d5d0, #45454a); display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; font-size: 14px; user-select: none; cursor: default; }
-#dot { width: 10px; height: 10px; border-radius: 50%; background: light-dark(#8a8a86, #8a8a8e); }
+body.bar { box-sizing: border-box; padding: 0 14px; border: 1px solid light-dark(#d5d5d0, #45454a); display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; font-size: 14px; user-select: none; cursor: default; }
+#dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: light-dark(#8a8a86, #8a8a8e); }
 #dot.listening { background: #d92d20; animation: pulse 1.2s ease-in-out infinite; }
 #dot.writing { background: #2563eb; }
 #dot.done { background: #16803c; }

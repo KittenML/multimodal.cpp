@@ -4,9 +4,11 @@
 
 mod dictation;
 mod engine;
-mod track;
+#[cfg_attr(target_os = "linux", path = "x11.rs")]
+mod keyboard;
 #[cfg(target_os = "linux")]
-mod x11;
+mod notice;
+mod track;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -333,7 +335,8 @@ fn main() {
     let app = tauri::Builder::default()
         // A second start shows the first window: two apps would share one server, and one quitting would end it.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if args.iter().any(|arg| arg == "--dictate") {
+            let test = cfg!(all(feature = "e2e", not(target_os = "linux"))); // e2e.py cannot press the key there
+            if (dictation::wayland() || test) && args.iter().any(|arg| arg == "--dictate") {
                 app.state::<dictation::Dictation>().toggle();
             } else if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();

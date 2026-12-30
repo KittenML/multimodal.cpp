@@ -28,7 +28,6 @@ pub struct Settings {
     pub telemetry: bool,
     pub dictation: bool,
     pub dictation_key: String,
-    /// The model chosen for it, or empty.
     pub dictation_model: String,
     path: PathBuf,
 }
@@ -42,7 +41,7 @@ impl Settings {
             telemetry: saved["telemetry"].as_bool().unwrap_or(true),
             dictation: saved["dictation"].as_bool().unwrap_or(false),
             dictation_key: saved["dictation_key"].as_str().unwrap_or(crate::dictation::KEY).to_string(),
-            dictation_model: saved["dictation_model"].as_str().unwrap_or_default().to_string(),
+            dictation_model: saved["dictation_model"].as_str().unwrap_or(crate::dictation::MODEL).to_string(),
             path,
         };
         settings.save();

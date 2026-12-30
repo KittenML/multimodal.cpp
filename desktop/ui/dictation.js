@@ -9,8 +9,8 @@ async function draw() {
   now = await invoke("dictation");
   if (choosing) return;
   $("how").textContent = now.wayland
-    ? `Under Wayland an app cannot take a key or type into another app. In your desktop's keyboard settings, give a key the command “${now.wayland} --dictate”. Press it once and speak, press it again to stop. The text is copied: paste it with Ctrl+V.`
-    : `Hold ${said(now.key)} and speak when the sign says “Listening”. Let go, and the words are typed into the app you are in. Escape cancels.`;
+    ? `Under Wayland an app cannot take a key or type into another app. In your desktop's keyboard settings, give a key the command “${now.wayland} --dictate”. Press it once and speak, press it again to stop. The text is copied: paste it with Ctrl+V. Closing the sign cancels.`
+    : `Hold ${said(now.key)} and speak when the sign says “Listening”. Let go, and the words are typed into the ${now.mac ? "app" : "window"} you began in. If another one is in front by then, they are copied instead. Escape cancels.`;
   $("on").checked = now.on;
   $("problem").hidden = !now.problem;
   $("problem").textContent = now.problem ?? "";
@@ -19,16 +19,23 @@ async function draw() {
   drawModels();
   $("typing").hidden = !now.mac;
   $("permit").hidden = now.may_type;
-  $("may").textContent = now.may_type ? "Allowed" : "Not allowed yet. macOS lets Multimodal type into other apps only when you turn it on in System Settings.";
+  $("may").textContent = now.may_type ? "Allowed" : "Not allowed yet. Turn Multimodal on in System Settings, so that it can type into other apps.";
 }
 
 const size = bytes => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
 const language = new Intl.DisplayNames("en", {type: "language"});
 
-/// Each model with its size, and with its languages if it writes only some.
+/// Each model with its size, and with its languages if it writes only some. The precision is one that is on this
+/// computer, else its default one.
 function drawModels() {
-  const select = $("model"), text = JSON.stringify([now.models, now.model]), chosen = now.models[now.model];
+  const models = now.models.flatMap(({id, name, languages, precisions, pulled_precisions: there, default_precision}) => {
+    const all = precisions.filter(one => there.length ? there.includes(one.id) : one.available);
+    const best = all.find(one => one.id === default_precision) ?? all[0];
+    return best ? [{id, name, languages: languages ?? [], here: there.length > 0, key: `${id}:${best.id}`, bytes: best.download_bytes}] : [];
+  });
+  const select = $("model"), chosen = models.find(model => model.id === now.model), text = JSON.stringify([models, now.model]);
   $("download").hidden = !chosen || chosen.here;
+  $("download").value = chosen?.key;
   $("download").textContent = `Download ${chosen?.bytes ? size(chosen.bytes) : ""}`;
   if (select.dataset.shows === text) return; // it may be open
   select.dataset.shows = text;
@@ -38,18 +45,18 @@ function drawModels() {
   };
   const group = (label, here) => {
     const group = Object.assign(document.createElement("optgroup"), {label});
-    group.append(...now.models.filter(model => model.here === here).sort((a, b) => a.bytes - b.bytes).map(option));
+    group.append(...models.filter(model => model.here === here).sort((a, b) => a.bytes - b.bytes).map(option));
     return group.childElementCount ? [group] : [];
   };
   select.replaceChildren(...group("On this computer", true), ...group("To download", false));
-  select.disabled = !now.models.length;
+  select.disabled = !models.length;
 }
 
 const set = async key => { choosing = false; await invoke("dictation_set", {on: $("on").checked, key}); $("change").textContent = "Change"; draw(); };
 $("on").onchange = () => set(now.key);
 $("model").onchange = async () => { await invoke("dictation_model", {id: $("model").value}); draw(); };
 $("permit").onclick = () => invoke("dictation_permit");
-$("download").onclick = () => invoke("dictation_download");
+$("download").onclick = () => invoke("dictation_download", {model: $("download").value});
 $("change").onclick = async () => {
   if (choosing) return set(now.key);
   choosing = true;

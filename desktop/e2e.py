@@ -337,16 +337,75 @@ def report(app, events, arrived, start, name):
     return properties
 
 
+def xdotool(*args):
+    return subprocess.run(["xdotool", *args], check=True, capture_output=True, text=True).stdout.split()
+
+
+def hold(way):
+    """Presses the key of the dictation, or lets go of it."""
+    xdotool(*(part for key in (("ctrl", "shift", "space") if way == "keydown" else ("space", "shift", "ctrl")) for part in (way, key)))
+
+
 def dictate(app, path):
     """The key is free, and the sign says what is missing: a model for speech, on some of these machines also a microphone."""
     assert json.loads((DATA / "settings.json").read_text())["dictation"], app.lines[-20:]
-    subprocess.run([path, "--dictate"], check=True, timeout=60)
+    if WINDOWS or MAC:
+        subprocess.run([path, "--dictate"], check=True, timeout=60)
+    else:
+        hold("keydown")
+        hold("keyup")
     sign = wait("the sign of the dictation", 60, lambda: app.said("bar: problem "))
     assert sign.removeprefix("bar: problem ") in (
         "Download a speech model first.", "No microphone was found.", "The microphone cannot be used.",
         "Allow the microphone in the system's settings first.",
         "macOS does not let Multimodal type yet."), sign
     screenshot("dictation")
+
+
+def dictate_words(app, speech):
+    """Linux: what the microphone hears is typed into the window that was in front at the key press, and into no other.
+    Turning dictation off ends a recording."""
+    def said(start):
+        return wait(f"the app saying “{start}”", 120, lambda: next((line for line in app.lines[begun:] if line.startswith(start)), None))
+
+    def records():
+        recorders = subprocess.run(["pactl", "list", "source-outputs"], check=True, capture_output=True, text=True).stdout
+        return f'application.process.id = "{app.process.pid}"' in recorders
+
+    model = "moonshine-streaming-tiny"
+    pull = urllib.request.Request("http://127.0.0.1:8000/v1/models/pull", json.dumps({"model": model + ":q8_0"}).encode(),
+                                  {"Content-Type": "application/json"})
+    urllib.request.urlopen(pull, timeout=60).read()
+    wait("the speech model", 600, lambda: any(one["id"] == model and one["pulled"]
+                                              for one in json.loads(get("http://127.0.0.1:8000/v1/models") or b'{"data": []}')["data"]))
+    typed = OUT / "typed.txt"
+    subprocess.Popen(["xterm", "-T", "E2E typed", "-e", f"cat > '{typed}'"])
+    terminal = xdotool("search", "--sync", "--name", "^E2E typed$")[-1]
+    wait("the sign gone, which has the same name", 10, lambda: "bar:" in app.lines)
+    settings = xdotool("search", "--onlyvisible", "--name", "^Dictation$")[-1]  # it came to offer the download
+    for away in (False, True):
+        begun = len(app.lines)
+        xdotool("windowactivate", "--sync", terminal)
+        hold("keydown")
+        said("bar: listening ")
+        subprocess.run(["paplay", str(speech)], check=True)
+        if away:
+            xdotool("windowactivate", "--sync", settings)
+        hold("keyup")
+        said("bar: done Another window is in front." if away else "dictation: typed ")
+    xdotool("windowactivate", "--sync", terminal, "key", "Return")
+    words = wait("the typed words", 10, typed.read_text)
+    assert len(re.findall("(?i)hello", words)) == 1, words
+    begun = len(app.lines)
+    hold("keydown")
+    said("bar: listening ")
+    assert records(), "the app does not record"
+    x, y = app.said("TITLE E2E switch ").split()[-2:]
+    xdotool("windowactivate", "--sync", settings, "mousemove", "--window", settings, x, y, "click", "1")
+    wait("the end of the recording", 5, lambda: not records())
+    assert not json.loads((DATA / "settings.json").read_text())["dictation"]
+    hold("keyup")
+    screenshot("dictation-off")
 
 
 def hooked(path):
@@ -396,7 +455,8 @@ def hooked(path):
     wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
 
     settings = json.loads((DATA / "settings.json").read_text())
-    (DATA / "settings.json").write_text(json.dumps({**settings, "telemetry": False, "dictation": True}))
+    (DATA / "settings.json").write_text(json.dumps({**settings, "telemetry": False, "dictation": True,
+                                                    "dictation_model": "moonshine-streaming-tiny"}))
     count = len(events)
     app = App(path, "switched-off", env)
     wait("the requests", 600, lambda: app.said("TITLE E2E done"))
@@ -404,6 +464,8 @@ def hooked(path):
     if not WINDOWS and not MAC:
         assert len(events) == count, f"sent while switched off: {events[count:]}"
     dictate(app, path)
+    if not WINDOWS and not MAC:
+        dictate_words(app, max(downloads.glob("multimodal-e2e*.wav"), key=lambda file: file.stat().st_mtime))
     report(app, events, arrived, count, "report-switched-off")
     assert len(events) == count + 1, f"sent while switched off: {events[count:]}"
     app.quit()
