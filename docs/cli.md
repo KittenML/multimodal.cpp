@@ -2,6 +2,7 @@
 
 ```text
 multimodal pull <model[:precision]>
+multimodal run [--no-ui]
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
 multimodal listen --list-mics
@@ -14,6 +15,10 @@ multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
 multimodal mcp
 multimodal --version
 ```
+
+`multimodal run` opens the [Playground](ui.md) at http://127.0.0.1:8000. Press Ctrl+C to stop it. `multimodal run --no-ui` serves only the API.
+
+After a successful model run in a desktop terminal, the Playground also opens if port 8000 is free. Its server exits after five minutes without a connection or download. To run just the model, use `multimodal run kokoro "Hello" -o hello.wav --no-ui`. Pipes, redirected output, SSH, `--json`, `--quiet` and `--stream` leave the browser closed.
 
 Leave off `:precision` to use the selected device's default for the model. When that default does not fit the GPU's free memory, some models take a smaller precision with checked quality instead, and `pull` and `run` say which and why. A precision that you name, a default that is already downloaded, or the default with `--offload`, is never changed, and `rm` without a precision removes the published default. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
 

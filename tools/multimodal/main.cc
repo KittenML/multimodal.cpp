@@ -97,6 +97,7 @@ bool check_cuda_runtime() {
 constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
+    "  run [--no-ui]                          Open the local Playground (Ctrl+C to stop)\n"
     "  run   <model[:precision]> [text|file|-] Run inference\n"
     "  listen <model[:precision]>             Write down what the microphone hears\n"
     "  serve                                  Start the model router\n"
@@ -115,6 +116,7 @@ constexpr std::string_view help =
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
+    "  --no-ui                                Run without the Playground (API only with no model)\n"
     "  -y, --yes                              (also pull: download without asking)\n\n"
     "Listen options (also --set, --language, --device):\n"
     "  --mic NAME          --list-mics\n\n"
@@ -128,6 +130,7 @@ constexpr std::string_view help =
 
 constexpr std::string_view getting_started =
     "multimodal makes speech, transcripts, images and video on this computer. Start with one of these:\n\n"
+    "  multimodal run                                   open the local Playground\n"
     "  multimodal run kokoro \"Hello\" -o hello.wav       text to speech\n"
     "  multimodal run whisper-turbo hello.wav           speech to text\n"
     "  multimodal run flux \"A red kite\" -o kite.png     an image\n"
@@ -1513,13 +1516,31 @@ int ask_router(const CliOptions& options) {
 
 int start_serve(const CliOptions& options, const Catalog& catalog) {
 #ifdef MM_HAVE_SERVE
-  return serve_main(options, catalog);
+  return serve_main(options, catalog, options.command == "run" ? Playground::foreground : Playground::off);
 #else
   (void)options;
   (void)catalog;
   throw CliError(1, "serve is unavailable in this build", "build with the multimodal serve sources");
 #endif
 }
+
+#ifdef MM_HAVE_SERVE
+bool open_after_run(const CliOptions& options) noexcept try {
+  if (options.command != "run" || options.no_ui || options.quiet || options.json || options.stream ||
+      options.output == "-" || options.positional == "-" || options.positional == "/dev/stdin" ||
+      iphone::requested(options.device) || !terminal(stdin) || !terminal(stdout) || !terminal(stderr)) return false;
+#ifdef _WIN32
+  DWORD mode;
+  for (auto handle : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
+    if (!GetConsoleMode(GetStdHandle(handle), &mode)) return false;
+#else
+  if (!typed_at_a_shell()) return false;
+#endif
+  return desktop_session();
+} catch (...) {
+  return false;
+}
+#endif
 
 }  // namespace
 }  // namespace mm
@@ -1529,6 +1550,14 @@ int main(int argc, char** argv) {
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--check-cuda-runtime")
       return check_cuda_runtime() ? 0 : 1;
+#ifdef MM_HAVE_SERVE
+    // The short-lived helper receives no model, input or command options.
+    if (argc == 2 && std::string_view(argv[1]) == "--run-playground") {
+      if (!desktop_session()) return 1;
+      check_cpu();
+      return serve_main({}, Catalog::load(catalog_dir()), Playground::background);
+    }
+#endif
     if (argc < 2) {
       std::cerr << getting_started;
       return 1;
@@ -1566,7 +1595,8 @@ int main(int argc, char** argv) {
     if (const char* platform = std::getenv("MULTIMODAL_TEST_PLATFORM")) override_cpu_platform(platform);
 #endif
     const auto catalog = Catalog::load(catalog_dir());
-    if (options.command == "serve") return start_serve(options, catalog);
+    if (options.command == "serve" || (options.command == "run" && options.model.empty()))
+      return start_serve(options, catalog);
 #ifdef SIGPIPE
     std::signal(SIGPIPE, SIG_IGN);
 #endif
@@ -1603,10 +1633,13 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
-    if (options.command == "run" && !options.positional.empty() &&
-        (!options.more.empty() || only_ending(utf8_path(options.output)) || recording_list(utf8_path(options.positional))))
-      return run_recordings(catalog, options, home, files);
-    return run_model(catalog, options, home, files);
+    const bool recordings = options.command == "run" && !options.positional.empty() &&
+        (!options.more.empty() || only_ending(utf8_path(options.output)) || recording_list(utf8_path(options.positional)));
+    const int result = recordings ? run_recordings(catalog, options, home, files) : run_model(catalog, options, home, files);
+#ifdef MM_HAVE_SERVE
+    if (!result && !interrupted() && open_after_run(options)) start_playground();
+#endif
+    return result;
   } catch (const CliError& ex) {
     diagnostic(ex.what(), ex.hint);
     return ex.code;
