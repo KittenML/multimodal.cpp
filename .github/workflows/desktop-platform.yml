@@ -34,7 +34,7 @@ jobs:
       - name: Icons
         working-directory: desktop/src-tauri
         run: npx --yes @tauri-apps/cli@2.13.1 icon ../ui/icon.svg
-      - name: Licences
+      - name: Licences and typeface
         run: python3 prepare.py || python prepare.py
       - name: Tests
         working-directory: desktop/src-tauri

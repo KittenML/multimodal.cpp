@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Writes ui/licences.html: the licences of the libraries in the app, which Help > Licences shows. Run it before a build."""
-import html, json, pathlib, re, subprocess
+"""Makes two files of the app's own pages. Run it before a build.
+
+ui/licences.html: the licences of the libraries in the app, which Help > Licences shows. ui/figtree.woff2: the typeface of
+the server's page."""
+import html, json, pathlib, re, shutil, subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
+PAGE = HERE.parent / "tools" / "multimodal" / "ui"
 NAMES = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)", re.I)
 
 
@@ -22,7 +26,7 @@ while new:  # all that the app uses, but not what only builds or tests it
     if one not in found:
         found.add(one)
         new += uses[one]
-rows, texts = [], {}
+rows, texts = ["<li>Figtree, the typeface: OFL-1.1</li>"], {(PAGE / "OFL.txt").read_text("utf-8").strip(): ["Figtree"]}
 for package in sorted((packages[one] for one in found - {app}), key=lambda one: (one["name"], one["version"])):
     name = f'{package["name"]} {package["version"]}'
     licence = package["license"] or "see its text below"
@@ -46,7 +50,7 @@ bodies = "\n".join(f"<h2>{html.escape(', '.join(dict.fromkeys(names)))}</h2>\n<p
 <body>
 <main class="report licences">
 <h1>Licences</h1>
-<p>This app is part of Multimodal.cpp, under the Apache License 2.0. It contains these libraries. The source of each is on crates.io, under its name.</p>
+<p>This app is part of Multimodal.cpp, under the Apache License 2.0. It contains these libraries and a typeface. The source of each library is on crates.io, under its name.</p>
 <ul>
 {chr(10).join(rows)}
 </ul>
@@ -55,4 +59,5 @@ bodies = "\n".join(f"<h2>{html.escape(', '.join(dict.fromkeys(names)))}</h2>\n<p
 </body>
 </html>
 """, "utf-8")
-print(f"{len(rows)} libraries, {len(texts)} licence texts")
+shutil.copyfile(PAGE / "figtree.woff2", HERE / "ui" / "figtree.woff2")
+print(f"{len(rows) - 1} libraries, {len(texts)} licence texts")
