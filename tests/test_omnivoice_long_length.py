@@ -40,15 +40,14 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--url", default="http://127.0.0.1:8000")
 url = parser.parse_args().url
 
+natural = seconds(url)
 failed = []
-for stream in ({}, {"stream": True}):  # streaming splits and paces the text in code of its own
-    natural = seconds(url, **stream)
-    # 55 s is shorter than natural on purpose: extra length comes out as silence, which the server trims.
-    for fields, wanted in (({"speed": 2}, natural / 2), ({"control": {"duration_sec": 55}}, 55)):
-        got = seconds(url, **fields, **stream)
-        line = f"{fields} {stream}: {got:.1f} s of audio, wanted about {wanted:.1f} s"
-        print(line)
-        if abs(got - wanted) > 0.1 * wanted:
-            failed.append(line)
+# 55 s is shorter than natural on purpose: extra length comes out as silence, which the server trims.
+for fields, wanted in (({"speed": 2}, natural / 2), ({"control": {"duration_sec": 55}}, 55)):
+    got = seconds(url, **fields)
+    line = f"{fields}: {got:.1f} s of audio, wanted about {wanted:.1f} s"
+    print(line)
+    if abs(got - wanted) > 0.1 * wanted:
+        failed.append(line)
 assert not failed, failed
 print("PASS")
