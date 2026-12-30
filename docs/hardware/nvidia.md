@@ -117,6 +117,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenASR Small Enhanced | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 182 ms<br>281 ms<br>**166 ms**<br>1.54 s |
 | KittenASR Small Enhanced | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 148 ms<br>267 ms<br>**125 ms** |
 | KittenASR Small Enhanced | NVIDIA RTX 4090 | 4-bit | Multimodal.cpp<br>llama.cpp | 126 ms<br>**105 ms** |
+| KittenASR Medium Enhanced | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 378 ms<br>442 ms<br>**322 ms**<br>1.51 s |
+| KittenASR Medium Enhanced | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 236 ms<br>345 ms<br>**204 ms** |
+| KittenASR Medium Enhanced | NVIDIA RTX 4090 | 4-bit | Multimodal.cpp<br>llama.cpp | 184 ms<br>**155 ms** |
 | AST AudioSet | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.6 ms**<br>12.8 ms<br>11.0 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.8 ms**<br>12.6 ms<br>7.0 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.2 ms**<br>12.7 ms<br>6.9 ms |

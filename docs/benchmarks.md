@@ -52,6 +52,7 @@ Open a model for its chart and exact numbers on every device.
 | [IndicConformer NeMo Hindi](benchmarks/indicconformer-nemo-hindi.md) | – | – | Ryzen 9 5950X | M6 Mac CPU | – |
 | [KittenASR Tiny](benchmarks/kittenasr-tiny.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
 | [KittenASR Small Enhanced](benchmarks/kittenasr-small-enhanced.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | – |
+| [KittenASR Medium Enhanced](benchmarks/kittenasr-medium-enhanced.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | – |
 
 ### Sound classification
 

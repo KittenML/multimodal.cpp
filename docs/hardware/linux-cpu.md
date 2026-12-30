@@ -116,6 +116,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenASR Small Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 3.01 s<br>5.31 s<br>**2.82 s**<br>7.60 s |
 | KittenASR Small Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 1.84 s<br>3.87 s<br>**1.75 s** |
 | KittenASR Small Enhanced | Ryzen 9 5950X CPU | 4-bit | Multimodal.cpp<br>llama.cpp | 1.30 s<br>1.30 s |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 8.18 s<br>10.9 s<br>**7.10 s**<br>14.4 s |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 4.47 s<br>6.67 s<br>**4.17 s** |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 4-bit | Multimodal.cpp<br>llama.cpp | 3.01 s<br>**2.75 s** |
 | AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms |
