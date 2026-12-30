@@ -184,7 +184,24 @@ std::string own_dir() {
 int32_t argmax(const float * logits, int32_t n) {
     int32_t best = 0;
     float bv = logits[0];
-    for (int32_t i = 1; i < n; i++) {
+    int32_t i = 1;
+    // 64 at a time: compilers vectorize the comparisons but not the search, and the vocabulary is read for every token
+    for (; i + 64 <= n; i += 64) {
+        int32_t above = 0;
+        for (int32_t j = i; j < i + 64; j++) {
+            above |= logits[j] > bv;
+        }
+        if (!above) {
+            continue;
+        }
+        for (int32_t j = i; j < i + 64; j++) {
+            if (logits[j] > bv) {
+                bv = logits[j];
+                best = j;
+            }
+        }
+    }
+    for (; i < n; i++) {
         if (logits[i] > bv) {
             bv = logits[i];
             best = i;
@@ -1495,22 +1512,25 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
                                   std::max(0, max_new_tokens[i]) + 1);
     }
     const int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->adaptive_ctx ? c->params.n_ctx : c->n_ctx));
-    c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
-    if (!c->lctx_b) {
-        set_error("could not create the batch decoding context: " + g_error);
-        return 0;
-    }
     // The encoder's and ggml's own buffers still grow during the call (0.2 GB measured), and ggml ends the process when
-    // the card is full. Leave them room.
-    size_t mem_free = 0, mem_total = 0;
-    if (ggml_backend_dev_t gpu = c->params.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr) {
-        ggml_backend_dev_memory(gpu, &mem_free, &mem_total);
-    }
-    if (mem_total && mem_free < (size_t) 512 << 20) {
+    // the card is full. Leave them room: where that or the context itself does not fit, decode half as many together.
+    for (;; n_slots /= 2) {
+        c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
+        size_t mem_free = 0, mem_total = 0;
+        if (ggml_backend_dev_t gpu = c->params.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr) {
+            ggml_backend_dev_memory(gpu, &mem_free, &mem_total);
+        }
+        if (c->lctx_b && (!mem_total || mem_free >= (size_t) 512 << 20)) {
+            break;
+        }
+        const std::string why = c->lctx_b ? "less than 512 MB of GPU memory would be left"
+                                          : "could not create the batch decoding context: " + g_error;
         llama_free(c->lctx_b);
         c->lctx_b = nullptr;
-        set_error("less than 512 MB of GPU memory would be left");
-        return 0;
+        if (n_slots <= 2) {
+            set_error(why);
+            return 0;
+        }
     }
     const int32_t room = ctx_seq - 1;
     std::memset(out, 0, sizeof(kasr_result) * (size_t) n);
@@ -1553,44 +1573,45 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
             break;
         }
         llama_batch_ext_clear(batch);
-        int32_t n_active = 0;
+        int32_t n_active = 0, last = 1;     // last: the highest sequence this step must reach
         for (int32_t s = 0; s < n_slots; s++) {
-            batch_slot & sl = slots[(size_t) s];
-            if (sl.win < 0) {
-                continue;
+            if (slots[(size_t) s].win >= 0) {
+                n_active++;
+                last = std::max(last, s);
             }
-            sl.idx = llama_batch_ext_add_token(batch, s, sl.cur);
-            if (sl.idx < 0) {
+        }
+        if (n_active == 0) {
+            break;
+        }
+        // Every sequence up to `last` gets a row, a free slot's a throwaway one, for two reasons. llama.cpp cuts a step
+        // wherever the sequence ids skip one (each KV stream is its own here), and every part is another full pass over
+        // the weights: a finished window in the middle made each later step twice as slow or worse. And a step is never
+        // one row: with one row ggml takes its single-token kernels (matrix-vector products and, from 512 cached
+        // positions, attention split across threads), whose summation order differs from the batched ones, so a
+        // window's text would depend on whether it was alone at the end of a list.
+        for (int32_t s = 0; s <= last; s++) {
+            const bool live = s < n_slots && slots[(size_t) s].win >= 0;
+            if (!live) {
+                llama_memory_seq_rm(llama_get_memory(c->lctx_b), s, -1, -1);
+            }
+            const int32_t i = llama_batch_ext_add_token(batch, s, live ? slots[(size_t) s].cur : 0);
+            llama_pos pos = live ? slots[(size_t) s].n_past : 0;
+            if (i < 0 || !llama_batch_ext_set_pos(batch, i, &pos)) {
                 set_error("decoder batch is full");
                 ok = false;
                 break;
             }
-            llama_pos pos = sl.n_past;
-            llama_batch_ext_set_pos(batch, sl.idx, &pos);
-            llama_batch_ext_set_output_logits(batch, sl.idx, true);
-            n_active++;
+            if (live) {
+                slots[(size_t) s].idx = i;
+                llama_batch_ext_set_output_logits(batch, i, true);
+            }
         }
-        if (!ok || n_active == 0) {
+        if (!ok) {
             break;
         }
         if (stopped()) {
             ok = false;
             break;
-        }
-        // A step is never one row: with one row ggml takes its single-token kernels (matrix-vector products and,
-        // from 512 cached positions, attention split across threads), whose summation order differs from the
-        // batched ones. A throwaway row in a free slot's sequence keeps every step on the batched kernels, so a window's
-        // text does not depend on which other windows share its steps (or on being alone at the end of a list).
-        if (n_active == 1) {
-            const llama_seq_id pad_seq = slots[0].win < 0 ? 0 : 1;
-            llama_memory_seq_rm(llama_get_memory(c->lctx_b), pad_seq, -1, -1);
-            int32_t pi = llama_batch_ext_add_token(batch, pad_seq, 0);
-            llama_pos p0 = 0;
-            if (pi < 0 || !llama_batch_ext_set_pos(batch, pi, &p0)) {
-                set_error("decoder batch is full");
-                ok = false;
-                break;
-            }
         }
         auto t = std::chrono::steady_clock::now();
         pause_other_pool(c, true);   // every step here runs on the batch pool (a lone window has its padding row)
