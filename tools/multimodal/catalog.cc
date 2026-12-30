@@ -616,7 +616,8 @@ std::string validate_param(const Model& model, const Param& param, const json& v
   const auto& text = value.get_ref<const std::string&>();
   if (type == "enum") {
     const auto& values = param.name == "voice" && precision && !precision->voices.empty() ? precision->voices : param.values;
-    if (!contains(values, text)) {
+    // A model is named as everywhere else, so its precision can follow. The model checks that when it runs.
+    if (!contains(values, param.name == "diarizer" ? text.substr(0, text.find(':')) : text)) {
       const auto refused = (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name;
       if (param.name == "voice") {
         for (const auto& [tag, other] : model.precisions)

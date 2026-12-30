@@ -136,6 +136,9 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
+    require(mm::validate_request(whisper, {{"diarizer", "nemotron-3-diarization:q8_0"}}, {{"audio", "me.wav"}}, "").empty() &&
+                !mm::validate_request(whisper, {{"diarizer", "wespeaker:q8_0"}}, {{"audio", "me.wav"}}, "").empty(),
+            "the speaker model's precision can follow its name");
     require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
                 mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
             "show should list the local weights option for Whisper Turbo only");

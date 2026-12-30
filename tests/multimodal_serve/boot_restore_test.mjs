@@ -102,6 +102,21 @@ console.log("PASS a result from a device that is gone is made again without it")
 }
 console.log("PASS a finished download says so on another task");
 
+// Files that waited for a download which ended on another screen start when Transcribe opens, once.
+{
+  const code = source.slice(source.indexOf("function show(kind)"), source.indexOf("function route()"));
+  const names = "$ $$ hush switchDraft box ASK openLibrary drawTiles PAGES PICTURES layout grow drawBox select current tick".split(" ");
+  for (const [kind, here, cloud, starts] of [["transcription", true, false, 1], ["transcription", false, false, 0], ["transcription", true, true, 0], ["speech", true, false, 0]]) {
+    const el = {setAttribute() {}}, S = {kind: "image", page: "transcribe", model: "parakeet", takes: [], transcription: {}, files: Object.assign(["talk.wav"], {cloud})};
+    let started = 0;
+    const stubs = {$: () => el, $$: () => [], box: el, ASK: {}, PAGES: {transcribe: ["Transcribe"]}, PICTURES: {image: "", video: ""}};
+    const show = new Function("S", "ready", "useFiles", ...names, code + "\nreturn show;")(S, () => here, () => { started++; S.files = []; }, ...names.map(name => stubs[name] ?? (() => {})));
+    show(kind); show(kind);
+    assert.equal(started, starts, `${kind}, model ${here ? "here" : "missing"}${cloud ? ", for Cloud" : ""}`);
+  }
+}
+console.log("PASS waiting files start when their screen opens");
+
 // A reload keeps what was typed on each screen; a box left empty stays empty, and no sample comes back over it.
 {
   const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const texts'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));

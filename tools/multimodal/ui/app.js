@@ -2169,6 +2169,8 @@ function show(kind) { // every kind shares one layout
   drawBox();
   select(current(), kind);
   tick();
+  // Files that waited for a download which ended while another screen was open.
+  if (kind === "transcription" && S.files.length && !S.files.cloud && !S.transcription.job && ready(S.model, false)) useFiles(S.files);
 }
 function route() {
   S.deviceChange?.controller.abort();
