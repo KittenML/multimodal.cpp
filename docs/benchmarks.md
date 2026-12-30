@@ -20,6 +20,8 @@ Open a model for its chart and exact numbers on every device.
 | [Chatterbox Turbo](benchmarks/chatterbox-turbo.md) | RTX 4090, Tesla T4 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Qwen3-TTS Base](benchmarks/qwen3-tts-base.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600X, Ryzen 9 9950X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Qwen3-TTS CustomVoice](benchmarks/qwen3-tts-customvoice.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 9950X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
+| [Qwen3-TTS 1.7B Base](benchmarks/qwen3-tts-1-7b-base.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7900X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
+| [Qwen3-TTS 1.7B VoiceDesign](benchmarks/qwen3-tts-1-7b-voicedesign.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7900X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [BreezeTTS 2](benchmarks/breezetts-2.md) | RTX 4090 | RX 7900 XTX | EPYC 7713 | M4 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Sano](benchmarks/sano.md) | – | RX 7900 XTX | Ryzen 7 7700X | – | iPhone 17 Pro, Galaxy S25 |
 | [VieNeu V3 Turbo](benchmarks/vieneu-v3-turbo.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | – | Galaxy S25 |
@@ -34,6 +36,7 @@ Open a model for its chart and exact numbers on every device.
 | [KittenTTS Nano 0.8](benchmarks/kittentts-nano-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
 | [Kyutai TTS 1.6B](benchmarks/kyutai-tts-1-6b.md) | – | – | Ryzen 9 7950X3D | – | – |
 | [Mithi V1 Flash](benchmarks/mithi-v1-flash.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | – | – |
+| [Chatterbox Turbo Clone](benchmarks/chatterbox-turbo-clone.md) | RTX 4090 | – | Ryzen 9 5950X | M6 Mac CPU | – |
 
 ### Transcription
 
@@ -49,6 +52,10 @@ Open a model for its chart and exact numbers on every device.
 | [Moonshine Streaming Tiny](benchmarks/moonshine-streaming-tiny.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [Moonshine Streaming Small](benchmarks/moonshine-streaming-small.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [Moonshine Streaming Medium](benchmarks/moonshine-streaming-medium.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
+| [IndicConformer NeMo Hindi](benchmarks/indicconformer-nemo-hindi.md) | – | – | Ryzen 9 5950X | M6 Mac CPU | – |
+| [KittenASR Tiny](benchmarks/kittenasr-tiny.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
+| [KittenASR Small Enhanced](benchmarks/kittenasr-small-enhanced.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | – |
+| [KittenASR Medium Enhanced](benchmarks/kittenasr-medium-enhanced.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | – |
 
 ### Sound classification
 
@@ -86,6 +93,7 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [Wan2.2 TI2V-5B](benchmarks/wan2-2-ti2v-5b.md) | RTX 4090, RTX 5090 | RX 7900 XTX, MI350X | Xeon E5-2673 v3 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [LTX-2.5](benchmarks/ltx-2-5.md) | RTX 4090, RTX 5090, RTX 3060, RTX PRO 6000, H100, L40S | RX 9070 XT, MI350X | Ryzen 9 7950X | M6 Mac GPU | – |
+| [LTX-2.5 distilled](benchmarks/ltx-2-5-distilled.md) | RTX 6000 Ada | RX 7900 XTX | Ryzen 9 9950X | – | – |
 
 ## Results by hardware
 

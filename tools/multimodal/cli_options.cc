@@ -1381,7 +1381,8 @@ bool offload_auto_applies(json config, const Device& device) {
   if (!reads_offload(runner)) return false;
   // Each runner's other settings can already do what "auto" would.
   if (runner == "qwen-image-21") return !options.value("stream_denoise_blocks", false);
-  if (runner == "flux2-klein" && device.backend == "cuda") return false;  // it streams by itself when short
+  if ((runner == "flux2-klein" || runner == "z-image") && device.backend == "cuda")
+    return false;  // they stream by themselves
   if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
   // No resident layers is its default: every denoising layer streams already.
   if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
@@ -1394,9 +1395,11 @@ bool offload_auto_applies(json config, const Device& device) {
 
 bool streams_on_a_full_card(const Model& model, const Precision& precision, const Device& device) {
   if (device.backend != "cuda") return false;
-  const auto runner = runner_config(model, precision, device.backend, ".").at("models").at(0);
-  // FLUX.2 streams its weights when short of memory, and Drama puts experts on the CPU: both start, but run slower.
-  if (runner.at("backend") != "flux2-klein" && runner.value("name", std::string()) != "drama") return false;
+  const auto config = runner_config(model, precision, device.backend, ".");
+  const auto& entry = config.at("models").at(0);
+  const auto& runner = entry.at("backend");
+  // FLUX.2 and Z-Image stream their weights when short of memory, and Drama puts experts on the CPU: they start slower.
+  if (runner != "flux2-klein" && runner != "z-image" && entry.value("name", std::string()) != "drama") return false;
   const auto memory = gpu_memory(device);
   return memory && memory->free < memory_gb(precision, device.backend) + runner_context_gib;
 }

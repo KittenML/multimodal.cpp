@@ -97,10 +97,12 @@ std::string packed_device_types(ggml_backend_dev_t device) {
             1024 % traits->blck_size != 0) {
             continue;
         }
+#ifndef GGML_BACKEND_DL  // a loaded CPU backend keeps its traits to itself; the shared ggml carries the kernels
         if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU &&
             !ggml_get_type_traits_cpu(type)->vec_dot) {
             continue;
         }
+#endif
         struct ggml_context * ctx = ggml_init({16 * ggml_tensor_overhead(), nullptr, true});
         if (!ctx) {
             continue;

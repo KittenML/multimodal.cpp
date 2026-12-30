@@ -19,9 +19,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -54,6 +56,13 @@ inline std::vector<uint8_t> adjacent_pairs(const MiniMaxH3Weight& weight, size_t
 
 // The tensors of one GGUF component on the device.
 class Weights {
+  struct Upload {
+    ggml_tensor* tensor;
+    const MiniMaxH3Weight* source;
+    size_t at;  // byte offset in the tensor
+    size_t item;  // bytes of a row or value to reorder into adjacent rotary pairs, or 0
+  };
+
  public:
   // true: drop the file pages once uploaded
   Weights(const std::filesystem::path& file, ggml_backend* backend)
@@ -99,32 +108,53 @@ class Weights {
       if (!buffer_) throw std::runtime_error("image transformer or text weights do not fit on the device");
       ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     }
-    const bool gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
-    auto* pinned = gpu && !registered_ ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_)) : nullptr;
-    parallel_load(pending_.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
-      Buffer staging(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
-      auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging.get())) : nullptr;
-      return [this, data, staging = std::move(staging)](size_t i) {
-        const auto& [tensor, source, at, item] = pending_[i];
-        file_->read_ahead(*source);
-        std::vector<uint8_t> turned;
-        if (item) turned = adjacent_pairs(*source, item);
-        const uint8_t* bytes = item ? turned.data() : source->data;
-        // Piece by piece, so that a thread holds no more of the mapped file than one piece: the embedding table alone
-        // is 0.8 GB of host memory at the peak otherwise.
-        for (size_t offset = 0; offset < source->bytes; offset += kStaging) {
-          const size_t count = std::min(kStaging, source->bytes - offset);
-          const uint8_t* piece = bytes + offset;
-          if (data) std::memcpy(data, piece, count), piece = data;
-          ggml_backend_tensor_set(tensor, piece, at + offset, count);
-          if (!item) MiniMaxH3Weights::discard_piece(source->data + offset, count);
-        }
-        file_->release(*source);
-      };
-    });
+    fill(pending_, !registered_);
     pending_.clear();
+    unstage();
     if (registered_) registered_->lock();  // without the lock the copies to the card still work, only slower
   }
+
+  // For weights that may wait outside the card (lent_blocks.h): they stay listed, so that they can be loaded again.
+  // Loads them into one buffer when it and `spare` more bytes fit in `room`. False: none of them has a buffer.
+  bool load_together(size_t room, size_t spare) {
+    auto* type = ggml_backend_get_default_buffer_type(backend_);
+    if (ggml_backend_alloc_ctx_tensors_from_buft_size(tensors_.get(), type) + spare > room) return false;
+    buffer_.reset(ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
+    if (!buffer_) return false;
+    ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    fill(pending_, true);
+    unstage();
+    return true;
+  }
+
+  // Frees that buffer. Its tensors must be forgotten before they get another one.
+  void release() { buffer_.reset(); }
+  bool loaded() const { return buffer_ != nullptr; }
+  size_t bytes() const { return buffer_ ? ggml_backend_buffer_get_size(buffer_.get()) : 0; }
+
+  // A buffer of their own for some of the listed tensors, filled from the file. Null when the card has no room. The
+  // page-locked staging stays for the next call, until unstage(): allocating it for every layer is slow.
+  Buffer load_own(std::span<ggml_tensor* const> some) {
+    auto* type = ggml_backend_get_default_buffer_type(backend_);
+    size_t bytes = 0;
+    for (auto* tensor : some) {
+      tensor->buffer = nullptr, tensor->data = nullptr;
+      bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(type, tensor), ggml_backend_buft_get_alignment(type));
+    }
+    Buffer card(ggml_backend_buft_alloc_buffer(type, bytes), &ggml_backend_buffer_free);
+    if (!card) return card;
+    ggml_backend_buffer_set_usage(card.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    auto places = ggml_tallocr_new(card.get());
+    for (auto* tensor : some)
+      if (ggml_tallocr_alloc(&places, tensor) != GGML_STATUS_SUCCESS) throw std::runtime_error("layer layout failed");
+    std::vector<Upload> uploads;
+    for (const auto& upload : pending_)
+      if (std::find(some.begin(), some.end(), upload.tensor) != some.end()) uploads.push_back(upload);
+    fill(uploads, true);
+    return card;
+  }
+
+  void unstage() { staging_.clear(); }
 
   // Leaves every declared tensor on its bytes in the mapped file: no buffer and no copy. For weights that are only read
   // to be copied to the device later. They are file pages, which the OS drops and reads again as it needs memory.
@@ -163,17 +193,43 @@ class Weights {
   }
 
  private:
+  // Several threads, each with page-locked staging when `lock`.
+  void fill(std::span<const Upload> uploads, bool lock) {
+    auto* device = ggml_backend_get_device(backend_);
+    const bool gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    auto* pinned = gpu && lock ? ggml_backend_dev_host_buffer_type(device) : nullptr;
+    std::atomic<size_t> threads{0};
+    while (pinned && staging_.size() < 8)
+      staging_.emplace_back(ggml_backend_buft_alloc_buffer(pinned, kStaging), &ggml_backend_buffer_free);
+    parallel_load(uploads.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
+      auto* staging = pinned ? staging_[threads++].get() : nullptr;
+      auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging)) : nullptr;
+      return [this, uploads, data](size_t i) {
+        const auto& [tensor, source, at, item] = uploads[i];
+        file_->read_ahead(*source);
+        std::vector<uint8_t> turned;
+        if (item) turned = adjacent_pairs(*source, item);
+        const uint8_t* bytes = item ? turned.data() : source->data;
+        // Piece by piece, so that a thread holds no more of the mapped file than one piece: the embedding table alone
+        // is 0.8 GB of host memory at the peak otherwise.
+        for (size_t offset = 0; offset < source->bytes; offset += kStaging) {
+          const size_t count = std::min(kStaging, source->bytes - offset);
+          const uint8_t* piece = bytes + offset;
+          if (data) std::memcpy(data, piece, count), piece = data;
+          ggml_backend_tensor_set(tensor, piece, at + offset, count);
+          if (!item) MiniMaxH3Weights::discard_piece(source->data + offset, count);
+        }
+        file_->release(*source);
+      };
+    });
+  }
+
   std::shared_ptr<MiniMaxH3Weights> file_;
+  std::vector<Buffer> staging_;  // one for each loading thread
   Context tensors_;
   Buffer buffer_{nullptr, &ggml_backend_buffer_free};
   std::unique_ptr<RegisteredMemory> registered_;  // in place of buffer_
   ggml_backend* backend_;
-  struct Upload {
-    ggml_tensor* tensor;
-    const MiniMaxH3Weight* source;
-    size_t at;  // byte offset in the tensor
-    size_t item;  // bytes of a row or value to reorder into adjacent rotary pairs, or 0
-  };
   std::vector<Upload> pending_;
   struct Piece {
     const uint8_t* data;

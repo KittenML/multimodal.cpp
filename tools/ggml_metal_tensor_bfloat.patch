@@ -1,0 +1,22 @@
+The first iOS 26.0's tensor API cannot take bfloat, and its matrix multiplies also return wrong values: released models
+gave wrong output on an A19 Pro there (test-backend-ops -o MUL_MAT fails). Where the bfloat probe fails, leave the whole
+tensor API unused; the SIMD-group kernels run instead and take bfloat too. Other releases pass the probe and are
+unchanged. For trees that have ggml_metal_on_demand.patch (apply after it). Trees with ggml_metal_encoder_a19.patch get
+the same lines from that patch. Test: test-backend-ops -o MUL_MAT on the chip and OS.
+
+diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-device.m
+index 2d9d1ca..8ff58fb 100644
+--- a/src/ggml-metal/ggml-metal-device.m
++++ b/src/ggml-metal/ggml-metal-device.m
+@@ -1597,5 +1597,8 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+                         dev->props.has_tensor = false;
+-                    } else if (dev->props.has_bfloat && !probe(@[@"bfloat"])) {
+-                        GGML_LOG_WARN("%s: - the tensor API does not support bfloat - disabling bfloat support\n", __func__);
+-                        dev->props.has_bfloat = false;
++                    } else if (!probe(@[@"bfloat"])) {
++                        // the first iOS 26.0: its tensor matmuls also return wrong values (test-backend-ops -o MUL_MAT
++                        // fails on an A19 Pro), so take the simdgroup kernels, which read bfloat too. Not gated on
++                        // has_bfloat: GGML_METAL_BF16_DISABLE clears it, and those matmuls are just as wrong then
++                        GGML_LOG_WARN("%s: - the tensor API does not support bfloat on this OS - disabling\n", __func__);
++                        dev->props.has_tensor = false;
+                     }

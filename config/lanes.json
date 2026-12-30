@@ -61,6 +61,7 @@
     {"model": "kitten-asr-medium-enhanced", "lane": "*", "mode": "default", "backend": "kitten-asr-native", "tier": "X", "precision": "publisher checkpoint GGUF", "evidence": "", "status": "active"},
     {"model": "qwen3-tts-base-native", "lane": "*", "mode": "default", "backend": "qwen-native", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
     {"model": "qwen3-tts-custom-native", "lane": "*", "mode": "default", "backend": "qwen-native", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "qwen3-tts-design-native", "lane": "*", "mode": "default", "backend": "qwen-native", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
     {"model": "qwen3-tts-base", "lane": "*", "mode": "default", "backend": "ggml-tts", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
     {"model": "qwen3-tts-custom", "lane": "*", "mode": "default", "backend": "ggml-tts", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
     {"model": "omnivoice", "lane": "*", "mode": "default", "backend": "ggml-tts", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},

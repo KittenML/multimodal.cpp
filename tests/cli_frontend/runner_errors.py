@@ -248,13 +248,14 @@ def test(executable, backend="cpu"):
             "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
         ]
-        for model in ("qwen-f32", "z-image", "ltx", "flux3"):
+        for model in ("qwen-f32", "ltx", "flux3"):
             assert hints(model) == offload_hints, (model, hints(model))
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
-        # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text.
-        for device in ("metal", "cuda:0"):
-            assert hints("klein", device=device) == [
+        # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and Z-Image
+        # on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
+        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0")):
+            assert hints(model, device=device) == [
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
             ]
