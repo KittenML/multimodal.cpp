@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import array
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -727,27 +728,80 @@ def busy_workers():
         return os.cpu_count() or 1
 
 
+def build_sha256(binary):
+    """Two builds can report the same version, or differ only in a runner."""
+    cli = Path(binary).expanduser().resolve(strict=True)
+    runners = cli.parent.parent / "libexec" / "multimodal"
+    files = {"cli": cli}
+    # runner_binary() in tools/multimodal/runner.cc also checks backend subdirectories.
+    server = "multimodal-server.exe" if os.name == "nt" else "multimodal-server"
+    for folder in (runners, runners / "cpu", runners / "cuda", runners / "rocm", runners / "metal"):
+        try:
+            entries = list(folder.iterdir())
+        except FileNotFoundError:
+            continue
+        for entry in entries:
+            path = entry / server
+            if path.is_file():
+                files[path.relative_to(runners).as_posix()] = path
+    build = hashlib.sha256()
+    for name, path in sorted(files.items()):
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                digest.update(block)
+        build.update(name.encode("utf-8") + b"\0" + digest.digest())
+    return build.hexdigest()
+
+
+def run_history(binary, results, resume):
+    """Check every saved row before even --version can overwrite the work folder's logs."""
+    done = {}
+    try:
+        build = build_sha256(binary)
+        if resume:
+            try:
+                stream = results.open(encoding="utf-8")
+            except FileNotFoundError:
+                if results.is_symlink():
+                    raise
+                return build, done  # first run in this work folder
+            with stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or not row.get("build_sha256"):
+                        raise ValueError("a saved result has no build identity")
+                    if row["build_sha256"] != build:
+                        raise ValueError("the installed build differs from the saved results")
+                    if row.get("result") not in ("PASS", "FAIL", "NOT RUN") or not isinstance(row.get("detail"), str):
+                        raise ValueError("invalid saved result")
+                    done[key_of(row)] = row
+            if not done:
+                raise ValueError("the saved results are empty")
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        if resume:
+            raise SystemExit(f"Cannot verify --resume for {results}: {error}. Use a fresh --work directory.") from error
+        raise SystemExit(f"Cannot identify the installed build: {error}") from error
+    return build, done
+
+
 class Checker:
-    def __init__(self, package, models, options):
+    def __init__(self, package, models, options, build=None, done=None):
         self.package, self.models, self.options = package, models, options
         self.work = package.work
         self.fixtures = self.work / "fixtures"
         self.out = self.work / "out"
         self.results_path = self.work / "results.jsonl"
-        self.done = {}
+        self.build = build
+        self.done = done if done is not None else {}
         self.label = "fixture"  # names the output files of the row that is running
         self.load = []  # the processes that keep the processor busy during a busy-cpu request
-        if self.results_path.exists():
-            if not options.resume:
-                self.results_path.unlink()
-            else:
-                for line in self.results_path.read_text("utf-8").splitlines():
-                    row = json.loads(line)
-                    self.done[key_of(row)] = row
+        if not options.resume:
+            self.results_path.unlink(missing_ok=True)
 
     def record(self, case, model, precision, device, result, detail="", **measured):
         row = {"case": case, "model": model, "precision": precision, "device": device, "result": result,
-               "detail": detail, **measured}
+               "detail": detail, "build_sha256": self.build, **measured}
         self.done[key_of(row)] = row
         with self.results_path.open("a", encoding="utf-8") as results:
             results.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1231,7 +1285,7 @@ def parse(argv=None):
     parser.add_argument("--delete-weights", action="store_true",
                         help="after a precision's checks, remove the weights this run downloaded for it")
     parser.add_argument("--baseline", type=Path, help="results.jsonl of the previous release on this computer")
-    parser.add_argument("--resume", action="store_true", help="keep the rows already in WORK/results.jsonl")
+    parser.add_argument("--resume", action="store_true", help="reuse WORK/results.jsonl from the same build")
     parser.add_argument("--plan", action="store_true", help="only list what would run and what it downloads")
     return parser.parse_args(argv)
 
@@ -1239,6 +1293,8 @@ def parse(argv=None):
 def main():
     options = parse()
     work = options.work.resolve()
+    if not options.plan:
+        build, done = run_history(options.binary, work / "results.jsonl", options.resume)
     (work / "out").mkdir(parents=True, exist_ok=True)
     home = (options.home or work / "home").resolve()
     package = Package(options.binary, home, work)
@@ -1264,7 +1320,7 @@ def main():
         print(f"{total / 1e9:.0f} GB at most; files shared between precisions are counted each time")
         return 0
 
-    checker = Checker(package, models, options)
+    checker = Checker(package, models, options, build, done)
     # The catalog offers a model only where it runs.
     for name, info in models.items():
         runs = any(info["offered"].values())
