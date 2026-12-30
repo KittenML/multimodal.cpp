@@ -17,7 +17,7 @@ multimodal serve
 
 ### Transcription
 
-Give Qwen3-ASR a recording of any length. It hears 60 seconds at a time, so the server cuts a longer one at quiet moments and returns one transcript.
+Give Qwen3-ASR a recording of any length.
 
 ```sh
 multimodal run qwen3-asr speech.wav
@@ -29,9 +29,11 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+For your microphone, use `multimodal listen qwen3-asr`.
+
 ### Languages
 
-On Linux CPU, pass a language hint to the GGUF checkpoint.
+On Linux CPU, pass a language hint.
 
 ```sh
 multimodal run qwen3-asr speech.wav --language en
@@ -59,6 +61,14 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-Available tags are `q8_0` (default), `f32`, `f16`, `q4_k` and, on CPU and on an iPhone (with Metal), `bf16`. BF16 takes about 1.5 to 1.8 times as long as `q8_0` on an x86-64 CPU and about 16 times as long on an ARM64 CPU, with no fewer word errors, so use `q8_0`. On an iPhone 17 Pro (a test app without Apple's increased memory limit, 3376 MiB per app), served requests after the first, for 9.5 to 24 s clips, took 0.5 to 1.2 s with `q8_0` and 0.9 to 2.2 s with `bf16`. `bf16` uses Metal on the iPhone because on the phone's CPU, tried in a test build, the same clips took 20 to 45 s, slower than real time. F32 uses an estimated 3.7 GB of system memory on CPU or 4.3–4.5 GB of device memory on CUDA. On ROCm it uses 3.8 GB for one user and up to 4.3 GB with many.
+Choose a precision with a suffix, such as `qwen3-asr:f16`.
 
-[Build from source](../build.md)
+| Precision | Download | Memory on a CPU | On a GPU |
+| --- | --- | --- | --- |
+| `f32` | 3.1 GB | 3.4 GB | 4.1 to 4.4 GB |
+| `f16` | 1.9 GB | 2.2 GB | 2.5 GB |
+| `bf16` (CPU and iPhone) | 1.9 GB | 2.2 GB | |
+| `q8_0` (default) | 0.8 GB | 1.2 GB | 2 GB |
+| `q4_k` | 0.5 GB | 0.9 GB | 1.9 GB |
+
+`bf16` is slower than `q8_0` and no more accurate. [Build from source](../build.md)
