@@ -111,6 +111,14 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **162 ms**<br>215 ms<br>460 ms |
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **160 ms**<br>454 ms |
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **175 ms**<br>250 ms |
+| KittenASR Tiny | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **182 ms**<br>350 ms<br>727 ms |
+| KittenASR Tiny | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **189 ms**<br>396 ms |
+| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 361 ms<br>542 ms<br>**285 ms**<br>1.00 s |
+| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 339 ms<br>607 ms<br>**260 ms** |
+| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 4-bit | Multimodal.cpp<br>llama.cpp | 292 ms<br>**209 ms** |
+| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 602 ms<br>737 ms<br>**454 ms**<br>1.43 s |
+| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 438 ms<br>663 ms<br>**323 ms** |
+| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 4-bit | Multimodal.cpp<br>llama.cpp | 367 ms<br>**259 ms** |
 | AST AudioSet | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.7 ms**<br>37.7 ms<br>43.6 ms |
 | WeSpeaker ResNet34-LM | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 9.7 ms<br>63.7 ms<br>**9.0 ms** |
 | WeSpeaker ResNet34-LM | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>PyTorch | **10.1 ms**<br>10.8 ms |
@@ -156,3 +164,5 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |
 | LTX-2.5 | AMD Instinct MI350X | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | 16.0 s<br>**11.4 s** |
 | LTX-2.5 | AMD Radeon RX 9070 XT | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **43.9 s**<br>60.9 s |
+| LTX-2.5 distilled | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>252 s |
+| LTX-2.5 distilled | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **38.8 s**<br>76.1 s |

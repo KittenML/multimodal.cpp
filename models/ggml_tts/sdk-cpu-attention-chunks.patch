@@ -1,0 +1,137 @@
+diff --git a/external/ggml/src/ggml-cpu/common.h b/external/ggml/src/ggml-cpu/common.h
+--- a/external/ggml/src/ggml-cpu/common.h
++++ b/external/ggml/src/ggml-cpu/common.h
+@@ -7,6 +7,9 @@
+ #include "simd-mappings.h"
+ 
+ #define GGML_FA_TILE_Q  64
++// KV chunks of single-query attention. Fixed, not one per thread: merging the chunks' partial softmax is not
++// associative in floating point, so the output changed with the thread count. 2 is what two threads computed.
++#define GGML_FA_KV_CHUNKS 2
+ #define GGML_FA_TILE_KV 64
+ 
+ #ifdef __cplusplus
+diff --git a/external/ggml/src/ggml-cpu/ggml-cpu.c b/external/ggml/src/ggml-cpu/ggml-cpu.c
+--- a/external/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/external/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3139,9 +3139,9 @@
+                         // Per-thread: Q_q + KQ + mask + VKQ32 + V32 + K_f32 + padding
+                         size_t prefill  = sizeof(float)*(GGML_FA_TILE_Q*DK + 2*GGML_FA_TILE_Q*GGML_FA_TILE_KV + GGML_FA_TILE_Q*DV + GGML_FA_TILE_KV*DV + GGML_FA_TILE_KV*DK)*n_tasks;
+ 
+-                        // Decode path: n_kv_chunks = n_tasks (one chunk per thread)
++                        // Decode path: a fixed number of KV chunks
+                         // Per-thread: VKQ accmulator (DV), partial M, partial S + intra-thread scratch for V, Q and VKQ
+-                        size_t n_chunks = n_tasks;
++                        size_t n_chunks = GGML_FA_KV_CHUNKS;
+                         size_t decode   = sizeof(float)*(neq2*n_chunks*(2+DV) + n_tasks*(DK + 2*DV));
+ 
+                         cur += MAX(prefill, decode);
+diff --git a/external/ggml/src/ggml-cpu/ops.cpp b/external/ggml/src/ggml-cpu/ops.cpp
+--- a/external/ggml/src/ggml-cpu/ops.cpp
++++ b/external/ggml/src/ggml-cpu/ops.cpp
+@@ -9224,26 +9224,28 @@
+     const bool use_split_kv_path = !use_ref && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == GGML_TYPE_F32 && nek1 >= 512;
+ 
+     if (use_split_kv_path) {
+-        const int64_t chunk_size = (nek1 + nth - 1) / nth;
++        const int64_t n_chunks   = GGML_FA_KV_CHUNKS;
++        const int64_t chunk_size = (nek1 + n_chunks - 1) / n_chunks;
+ 
+         // Partials buffer layout: [q_head][kv_chunk][M, S, VKQ]
+         const int64_t partial_size  = 2 + DV;
+         float *       partials_base = (float *) params->wdata + nth * (DK + 2*DV + CACHE_LINE_SIZE_F32);
+ 
+-        const int64_t ic_start = ith * chunk_size;
+-        const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
++        const int64_t partial_stride = n_chunks * partial_size;
+ 
+-        const int64_t partial_stride = nth * partial_size;
+-        float *       chunk_partials = partials_base + ith * partial_size;
++        // one job per (query head, KV chunk), shared among the threads
++        for (int64_t job = ith; job < neq2 * n_chunks; job += nth) {
++            const int64_t q_head   = job / n_chunks;
++            const int64_t chunk    = job % n_chunks;
++            const int64_t ic_start = chunk * chunk_size;
++            const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
++            float * chunk_partials = partials_base + chunk * partial_size;
+ 
+-        if (ic_start < nek1) {
+-            for (int64_t q_head = 0; q_head < neq2; q_head++) {
++            if (ic_start < nek1) {
+                 ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+                     params, dst, q_head, q_head + 1, ic_start, ic_end,
+                     chunk_partials, partial_stride);
+-            }
+-        } else {
+-            for (int64_t q_head = 0; q_head < neq2; q_head++) {
++            } else {
+                 float * q_partials = chunk_partials + q_head * partial_stride;
+                 q_partials[0] = -INFINITY;  // M
+                 q_partials[1] = 0.0f;       // S
+@@ -9251,7 +9253,7 @@
+         }
+ 
+         ggml_barrier(params->threadpool);
+-        ggml_flash_attn_ext_reduce_partials(params, dst, nth, chunk_size);
++        ggml_flash_attn_ext_reduce_partials(params, dst, n_chunks, chunk_size);
+     } else {
+ 
+         // total rows in q
+diff --git a/cmake/tests/unit.cmake b/cmake/tests/unit.cmake
+--- a/cmake/tests/unit.cmake
++++ b/cmake/tests/unit.cmake
+@@ -555,6 +555,9 @@
+ # text_chunking
+ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
+ 
++# CPU attention gives the same bytes at every thread count
++add_engine_test(cpu_attention_threads_test tests/unittests/test_cpu_attention_threads.cpp)
++
+ # text_normalization
+ add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
+ 
+diff --git a/tests/unittests/test_cpu_attention_threads.cpp b/tests/unittests/test_cpu_attention_threads.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/unittests/test_cpu_attention_threads.cpp
+@@ -0,0 +1,40 @@
++// CPU attention for one query over 600 cached keys (the path that splits the keys) gives the same bytes at every
++// thread count.
++#include "ggml.h"
++#include "ggml-cpu.h"
++
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++
++int main() {
++    const int64_t dim = 64, keys = 600, heads = 16;
++    std::vector<float> first;
++    for (const int threads : {1, 2, 4, 8, 16}) {
++        ggml_context * ctx = ggml_init({size_t(64) << 20, nullptr, false});
++        std::mt19937 random(1);
++        std::uniform_real_distribution<float> uniform(-1.0F, 1.0F);
++        const auto filled = [&](int64_t length) {
++            ggml_tensor * t = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, dim, length, heads);
++            for (int64_t i = 0; i < ggml_nelements(t); ++i) static_cast<float *>(t->data)[i] = uniform(random);
++            return t;
++        };
++        ggml_tensor * q = filled(1);
++        ggml_tensor * k = filled(keys);
++        ggml_tensor * v = filled(keys);
++        ggml_tensor * out = ggml_flash_attn_ext(ctx, q, k, v, nullptr, 0.125F, 0.0F, 0.0F);
++        ggml_cgraph * graph = ggml_new_graph(ctx);
++        ggml_build_forward_expand(graph, out);
++        if (ggml_graph_compute_with_ctx(ctx, graph, threads) != GGML_STATUS_SUCCESS) return 1;
++        const float * data = static_cast<const float *>(out->data);
++        if (first.empty()) first.assign(data, data + ggml_nelements(out));
++        const bool same = std::memcmp(first.data(), data, ggml_nbytes(out)) == 0;
++        ggml_free(ctx);
++        if (!same) {
++            std::fprintf(stderr, "attention output with %d threads differs from 1 thread\n", threads);
++            return 1;
++        }
++    }
++    std::puts("cpu_attention_threads=true");
++}

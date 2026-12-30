@@ -27,6 +27,8 @@ jobs:
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: python3 verify/models.py --selftest
       - run: ctest --preset cpu -j 4
+      # A speech seed gives the same audio at any thread count: the patched ggml attention and OmniVoice's noise order.
+      - run: tools/build_ggml_tts_sdk.sh "$RUNNER_TEMP/tts-determinism" cpu "" test "omnivoice;fish_drama3"
       - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf tests.test_vieneu_rust_build
       - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
       - run: python3 -m unittest tests.test_vieneu_to_gguf
@@ -107,9 +109,9 @@ jobs:
           sdk="$PWD/build/lite-sdk"
           cmake -S models/kitten_tts/lite -B build/lite-sdk-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DKITTEN_BUILD_C_LIBRARY=ON \
-            -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF -DENABLE_X86_AVX2=ON -DENABLE_CUDA=OFF
+            -DENABLE_OPENMP=ON -DKITTEN_REQUIRE_OPENMP=ON -DENABLE_NATIVE_ARCH=OFF -DENABLE_X86_AVX2=ON -DENABLE_CUDA=OFF
           cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 4
-          cmake --build build/lite-sdk-build --target kt_x86_isa_test --parallel 4
+          cmake --build build/lite-sdk-build --target kt_x86_isa_test kt_conv1d_int8_threads_test --parallel 4
           ctest --test-dir build/lite-sdk-build --output-on-failure
           cmake --install build/lite-sdk-build --component c_library --prefix "$sdk"
           cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \

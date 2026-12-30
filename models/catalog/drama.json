@@ -42,7 +42,8 @@
         "revision": "4a3078e885344bb9b24d511cec389d2726854d15",
         "dtype": "iq3_xxs",
         "quant": "iq3_xxs",
-        "default_voice": "default"
+        "default_voice": "default",
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     }
   },

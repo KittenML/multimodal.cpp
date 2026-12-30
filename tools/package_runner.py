@@ -65,6 +65,11 @@ def relocate_macos(destination, names):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# The CPU backends of the shared ggml that Kitten ASR ships: none with AVX-512. Its mel spectrogram runs on the CPU, and
+# AVX-512 adds in another order than the AVX2 ggml it was built with, which changes transcripts.
+KITTEN_ASR_CPU_BACKENDS = ("x64", "sse42", "sandybridge", "ivybridge", "piledriver", "haswell", "alderlake")
+
+
 def install_sdk(destination, build_bin, sdk_dirs):
     system = platform.system()
     for sdk in sdk_dirs:
@@ -72,6 +77,11 @@ def install_sdk(destination, build_bin, sdk_dirs):
             raise ValueError(f"SDK prefix does not exist: {sdk}")
         for subdir in ("lib", "lib64", "bin"):
             for library in sorted((sdk / subdir).glob("*")):
+                # Nor does it use BLAS: the shared ggml's BLAS backend would only add to every start
+                backend = library.name.removeprefix("lib").split(".")[0]  # libggml-cpu-x.so, ggml-cpu-x.dll
+                if destination.name == "kitten-asr" and (backend == "ggml-blas" or backend.startswith("ggml-cpu-")
+                                                         and backend[len("ggml-cpu-"):] not in KITTEN_ASR_CPU_BACKENDS):
+                    continue
                 if library.is_file() and shared_library(library):
                     copy_library(library, destination)
         notices = sdk / "share" / "licenses"

@@ -110,7 +110,14 @@ collect() { mkdir -p "$2/lib" "$2/include"; find "$1" -name '*.a' -exec cp {} "$
 # patch is made for ggml 4b32604; the other revisions with split kernel files differ a few lines around it (-C1).
 on_demand_kernels() {
   local options=(-C1 "--directory=${2:-}" "$repo/tools/ggml_metal_on_demand.patch")
-  git -C "$1" apply --reverse --check "${options[@]}" 2>/dev/null || git -C "$1" apply "${options[@]}"
+  # not a reverse check: tensor_bfloat (below) changes lines of this patch, and a re-run must still see it as applied
+  grep -q 'tensor API probes took' "$1/${2:+$2/}src/ggml-metal/ggml-metal-device.m" || git -C "$1" apply "${options[@]}"
+}
+# tensor_bfloat REPOSITORY [GGML_DIR]: no Metal tensor API where it cannot take bfloat (the first iOS 26.0, whose tensor
+# matmuls return wrong values). After on_demand_kernels, which writes the probe this changes.
+tensor_bfloat() {
+  grep -q 'bfloat on this OS' "$1/${2:+$2/}src/ggml-metal/ggml-metal-device.m" ||
+    git -C "$1" apply -C1 "--directory=${2:-}" "$repo/tools/ggml_metal_tensor_bfloat.patch"
 }
 # report_failures REPOSITORY [GGML_DIR]: a Metal graph the GPU could not run (out of memory, or an app in the background)
 # fails its own request, and the next one runs.
@@ -135,7 +142,7 @@ ggml-tts)
   # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-short-text drama-long-text}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-short-text omnivoice-thread-order drama-long-text cpu-attention-chunks}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
@@ -214,6 +221,7 @@ qwen-native)
   git -C "$S/qwentts/ggml" apply -R --check "$repo/tools/ggml_metal_im2col_1d.patch" 2>/dev/null ||
     git -C "$S/qwentts/ggml" apply "$repo/tools/ggml_metal_im2col_1d.patch"
   on_demand_kernels "$S/qwentts/ggml"
+  tensor_bfloat "$S/qwentts/ggml"
   report_failures "$S/qwentts/ggml"
   cmake -S "$S/qwentts" -B "$out/b-qwen" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-qwen" --target qwen-core --parallel "$J"
@@ -273,6 +281,7 @@ whisper)
     git -C "$S/whisper" apply --reverse "$profile_patch"
   fi
   on_demand_kernels "$S/whisper" ggml
+  tensor_bfloat "$S/whisper" ggml
   report_failures "$S/whisper" ggml
   cmake -S "$S/whisper" -B "$out/b-whisper" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
@@ -341,12 +350,25 @@ cohere-asr|kitten2)
   # Metal, the Arm CPU backend and Accelerate. The plugins link them through find_package(ggml).
   [[ -n $framework ]] || { echo "$route is a runner framework: use $0 app OUT $route" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
-  for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_attention_tiles ggml_alloc_topology; do
-    git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
-      git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
-  done
-  on_demand_kernels "$S/cohere-ggml"
-  report_failures "$S/cohere-ggml"
+  # The patches stack (the Metal encoder ones change lines that the earlier ones add), so a checkout takes the set once.
+  # Its stamp names the set: a checkout with another set, or part of one, is refused rather than built.
+  set_id=$(cat "$repo/tools"/ggml_{arm_f16_f32,arm_bf16,cpu_repack,cpu_attention_tiles,alloc_topology,metal_on_demand,metal_report_failure,metal_cpy,metal_fa_sg,metal_mul_mat_tail,metal_encoder_a19}.patch | git hash-object --stdin)
+  if [[ "$(cat "$S/cohere-ggml/.mm-patches" 2>/dev/null)" != "$set_id" ]]; then
+    ! grep -q GGML_TENSOR_FLAG_METAL_ENCODER "$S/cohere-ggml/include/ggml.h" ||
+      { echo "$S/cohere-ggml has another set of patches: delete it and run again" >&2; exit 1; }
+    for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_attention_tiles ggml_alloc_topology; do
+      git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
+        git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
+    done
+    on_demand_kernels "$S/cohere-ggml"
+    report_failures "$S/cohere-ggml"
+    # Metal's encoder kernels, which AST opts into on the chips they were tested on (A19 Pro here): scores in registers,
+    # and adds, GELU and F16 copies written by the matmuls.
+    for patch in ggml_metal_cpy ggml_metal_fa_sg ggml_metal_mul_mat_tail ggml_metal_encoder_a19; do
+      git -C "$S/cohere-ggml" apply --ignore-whitespace --whitespace=nowarn "$repo/tools/$patch.patch"
+    done
+    echo "$set_id" > "$S/cohere-ggml/.mm-patches"
+  fi
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"
@@ -367,6 +389,7 @@ image)
       git -C "$S/media-ggml" apply "$repo/tools/$patch.patch"
   done
   on_demand_kernels "$S/media-ggml"
+  tensor_bfloat "$S/media-ggml"
   report_failures "$S/media-ggml"
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \

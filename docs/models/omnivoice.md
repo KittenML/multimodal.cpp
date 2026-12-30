@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-The seed is optional. Keep `--threads` fixed on the same CPU, as changing it can change the voice even with the same seed.
+The seed is optional. On the same computer, the same seed gives the same audio at any `--threads`.
 
 ### Languages
 

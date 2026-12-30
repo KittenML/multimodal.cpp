@@ -168,13 +168,14 @@ class LentBlocks {
     shortage_ = false;
   }
 
-  // The card memory that the blocks and the graphs can have: what is free, and what the blocks on the card hold.
+  // The card memory that the blocks, their places and the graphs can have: what is free, and what those already hold.
   size_t room() const {
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
-    for (const auto& block : blocks_)
-      if (block.card) free += block.bytes;
-    return free;
+    size_t bytes = free + places_.size() * place_bytes_;
+    for (const auto& block : blocks_)  // blocks not yet divided may have no memory yet: those are in `free`
+      if (divided_ ? bool(block.card) : block.tensors.front()->data != nullptr) bytes += block.bytes;
+    return bytes;
   }
   size_t block_bytes() const { return place_bytes_; }  // of the largest one, once the blocks are divided
 
