@@ -110,6 +110,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | EPYC 9654 CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **776 ms**<br>2.24 s<br>15.2 s |
 | Moonshine Streaming Medium | EPYC 9654 CPU | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **831 ms**<br>1.81 s |
 | Moonshine Streaming Medium | EPYC 9654 CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **973 ms**<br>1.14 s<br>3.41 s |
+| IndicConformer NeMo Hindi | Ryzen 9 5950X CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **437 ms**<br>1.27 s<br>520 ms |
 | AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms |

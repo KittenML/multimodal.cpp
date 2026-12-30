@@ -49,6 +49,7 @@ Open a model for its chart and exact numbers on every device.
 | [Moonshine Streaming Tiny](benchmarks/moonshine-streaming-tiny.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [Moonshine Streaming Small](benchmarks/moonshine-streaming-small.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [Moonshine Streaming Medium](benchmarks/moonshine-streaming-medium.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
+| [IndicConformer NeMo Hindi](benchmarks/indicconformer-nemo-hindi.md) | – | – | Ryzen 9 5950X | M6 Mac CPU | – |
 
 ### Sound classification
 
