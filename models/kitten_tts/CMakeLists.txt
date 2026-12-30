@@ -5,7 +5,7 @@
 #   kitten2        KittenTTS 2 on the kt2n engine (kt2n/): CUDA or HIP kernels with MM_GPU=CUDA or HIP, the shared ggml
 #                  with MM_GPU=OFF. MM_KT2CPU_ROOT selects the TQ2_1 CPU SDK instead (built from tq2/ in the publisher's
 #                  llama.cpp project).
-# The Lite SDK is lite/ built as its own project with KITTEN_BUILD_C_LIBRARY=ON (docs/build.md#kittentts).
+# The Lite SDK is lite/ built as its own project with KITTEN_BUILD_C_LIBRARY=ON (docs/build.md#development-builds).
 set(MM_KITTEN_TTS_PLUGINS "kitten" CACHE STRING "KittenTTS plugins to build: kitten, kitten_native and/or kitten2")
 foreach(_plugin IN LISTS MM_KITTEN_TTS_PLUGINS)
   if(NOT _plugin MATCHES "^(kitten|kitten_native|kitten2)$")
