@@ -2563,7 +2563,10 @@ sheet.addEventListener("toggle", ({newState}) => {
     // A keyboard goes on inside the sheet. A touch screen gets no search focus: that would raise its keyboard.
     (matchMedia("(pointer:fine)").matches && !search.hidden ? search : chosen)?.focus({preventScroll: true});
   }
-  else { stopMic(); quiet(); } // a microphone does not go on where nobody sees it
+  else {
+    stopMic(); quiet(); // a microphone does not go on where nobody sees it
+    if (document.activeElement === document.body || sheet.contains(document.activeElement)) $("#c-voice")?.focus({preventScroll: true}); // the button that opened it was redrawn
+  }
 });
 // In the voice list, Enter in the search takes the first match and the arrows move between voices.
 sheet.addEventListener("keydown", event => {
