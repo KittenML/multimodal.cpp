@@ -33,6 +33,9 @@ if [[ ";$models;" == *";omnivoice;"* ]]; then
   # One CFG layout per request under flash attention, batched requests, reference encoders loaded on first use (GPU),
   # and an error, not a crash, for an answer too long to decode or too large to allocate.
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-speed.patch")
+  # x86-64 CPUs with AVX-512 VNNI: the q8_0 linears run a VNNI matmul over weights rearranged in place at load, and
+  # attention defaults to flash attention.
+  patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-q8-vnni.patch")
 fi
 # Drama 3: about a sentence per generation and a limit on runs of known silent frames, so long text loses fewer
 # sentences.
@@ -154,7 +157,7 @@ if [[ $variant == test ]]; then
   cmake -S "$source/external/ggml" -B "$source/build-ggml" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
   cmake --build "$source/build-ggml" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-  for name in cpu_attention_threads omnivoice_noise_order; do
+  for name in cpu_attention_threads omnivoice_noise_order omnivoice_q8_linear; do
     g++ -O2 -std=c++17 -I"$source/include" -I"$source/external/ggml/include" "$source/tests/unittests/test_$name.cpp" \
       "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/$name"
     "$source/build-ggml/$name"

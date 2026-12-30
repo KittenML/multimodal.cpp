@@ -1,0 +1,485 @@
+diff --git a/include/engine/models/omnivoice/q8_linear.h b/include/engine/models/omnivoice/q8_linear.h
+new file mode 100644
+index 0000000..1fdc8ad
+--- /dev/null
++++ b/include/engine/models/omnivoice/q8_linear.h
+@@ -0,0 +1,187 @@
++#pragma once
++
++// q8_0 matmul on x86-64 CPUs with AVX-512 VNNI, as two ggml custom ops. The weight is rearranged in place after loading
++// (same byte count): rows in panels of 16, and per panel and block of 32 columns
++// [R fp16 scales][8 groups of R x 4 bytes, weight + 128]. The activations are quantized as ggml quantizes them to q8_0,
++// so the integer arithmetic is that of ggml's q8_0 x q8_0; only the order of the float sums differs. Without VNNI
++// nothing is rearranged and ggml's mul_mat runs as before.
++
++#include <ggml.h>
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++
++#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
++#include <immintrin.h>
++#endif
++
++namespace engine::models::omnivoice {
++
++constexpr int64_t kQ8Block = 32;  // values per q8_0 block
++// Floats per block of quantized activations: 32 int8, a float scale, an int32 offset.
++constexpr int64_t kQ8ActFloats = 10;
++
++// ggml graph nodes for x [k, n0, n1] times a packed weight [k, m]: [m, n0, n1]. `x` must be contiguous.
++inline ggml_tensor * q8_mul_mat(ggml_context * ctx, ggml_tensor * weight, ggml_tensor * x);
++
++#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
++
++inline bool q8_linear_supported() {
++    return __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
++        __builtin_cpu_supports("avx512vl");
++}
++
++constexpr int64_t kQ8WeightBytes = 34;   // fp16 scale + 32 int8
++constexpr int64_t kQ8Rows = 16;          // weight rows per panel: one zmm lane each
++constexpr int64_t kQ8Cols = 8;           // activation rows per kernel call
++
++inline void q8_pack_in_place(ggml_tensor * weight) {
++    const int64_t blocks = weight->ne[0] / kQ8Block;
++    const int64_t rows = weight->ne[1];
++    const size_t row_bytes = weight->nb[1];
++    GGML_ASSERT(weight->type == GGML_TYPE_Q8_0 && row_bytes == static_cast<size_t>(blocks * kQ8WeightBytes));
++    std::vector<uint8_t> panel(static_cast<size_t>(kQ8Rows) * row_bytes);
++    for (int64_t first = 0; first < rows; first += kQ8Rows) {
++        const int64_t r = std::min(kQ8Rows, rows - first);
++        auto * data = static_cast<uint8_t *>(weight->data) + first * row_bytes;
++        std::memcpy(panel.data(), data, static_cast<size_t>(r) * row_bytes);
++        for (int64_t b = 0; b < blocks; ++b) {
++            uint8_t * out = data + b * kQ8WeightBytes * r;
++            for (int64_t i = 0; i < r; ++i) {
++                const uint8_t * in = panel.data() + i * row_bytes + b * kQ8WeightBytes;
++                std::memcpy(out + 2 * i, in, 2);
++                for (int64_t v = 0; v < kQ8Block; ++v) {
++                    out[2 * r + (v / 4) * 4 * r + 4 * i + v % 4] = in[2 + v] ^ 0x80;  // int8 + 128
++                }
++            }
++        }
++    }
++}
++
++// Row layout of the quantized activations: [blocks x 32 int8][blocks float scales][blocks int32: -128 * block sum].
++// Per block of 32, ggml's quantize_row_q8_0: the largest magnitude becomes 127, the scale is stored as fp16.
++inline __attribute__((target("avx512f,avx512bw,avx512vl,avx512vnni,f16c"))) void q8_quantize_op(ggml_tensor * dst, int ith, int nth, void *) {
++    const ggml_tensor * x = dst->src[0];
++    const int64_t k = x->ne[0];
++    const int64_t blocks = k / kQ8Block;
++    const int64_t rows = ggml_nelements(x) / k;
++    for (int64_t row = rows * ith / nth; row < rows * (ith + 1) / nth; ++row) {
++        const float * in = static_cast<const float *>(x->data) + row * k;
++        auto * values = reinterpret_cast<int8_t *>(static_cast<char *>(dst->data) + row * dst->nb[1]);
++        auto * scales = reinterpret_cast<float *>(values + blocks * kQ8Block);
++        auto * offsets = reinterpret_cast<int32_t *>(scales + blocks);
++        for (int64_t b = 0; b < blocks; ++b, in += kQ8Block) {
++            const __m512 low = _mm512_loadu_ps(in);
++            const __m512 high = _mm512_loadu_ps(in + 16);
++            const float peak = _mm512_reduce_max_ps(_mm512_max_ps(_mm512_abs_ps(low), _mm512_abs_ps(high)));
++            const __m512 inverse = _mm512_set1_ps(peak != 0.0F ? 127.0F / peak : 0.0F);
++            const __m512i low_q = _mm512_cvtps_epi32(_mm512_mul_ps(low, inverse));
++            const __m512i high_q = _mm512_cvtps_epi32(_mm512_mul_ps(high, inverse));
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(values + b * kQ8Block), _mm512_cvtsepi32_epi8(low_q));
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(values + b * kQ8Block + 16), _mm512_cvtsepi32_epi8(high_q));
++            scales[b] = _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtps_ph(_mm_set_ss(peak / 127.0F), _MM_FROUND_TO_NEAREST_INT)));
++            offsets[b] = -128 * _mm512_reduce_add_epi32(_mm512_add_epi32(low_q, high_q));
++        }
++    }
++}
++
++// out[n][0..r) = panel rows . activation rows n, for N activation rows.
++template <int N>
++__attribute__((target("avx512f,avx512bw,avx512vl,avx512vnni,f16c"))) void q8_kernel(
++    const uint8_t * weight, int r, int64_t blocks, const uint8_t * act, size_t act_stride, float * out, size_t out_stride) {
++    const __mmask16 lanes = static_cast<__mmask16>((1U << r) - 1U);
++    const __mmask64 bytes = r == 16 ? ~0ULL : (1ULL << (4 * r)) - 1ULL;
++    const uint8_t * scales = act + blocks * kQ8Block;
++    const uint8_t * offsets = scales + blocks * 4;
++    __m512 acc[N];
++#pragma GCC unroll 8
++    for (int n = 0; n < N; ++n) {
++        acc[n] = _mm512_setzero_ps();
++    }
++    for (int64_t b = 0; b < blocks; ++b, weight += kQ8WeightBytes * r) {
++        const __m512 weight_scale = _mm512_cvtph_ps(_mm256_maskz_loadu_epi16(lanes, weight));
++        __m512i sum[N];
++#pragma GCC unroll 8
++        for (int n = 0; n < N; ++n) {
++            int32_t offset;
++            std::memcpy(&offset, offsets + n * act_stride + 4 * b, 4);
++            sum[n] = _mm512_set1_epi32(offset);
++        }
++        const uint8_t * group = weight + 2 * r;
++#pragma GCC unroll 8
++        for (int g = 0; g < 8; ++g, group += 4 * r) {
++            const __m512i w = _mm512_maskz_loadu_epi8(bytes, group);
++#pragma GCC unroll 8
++            for (int n = 0; n < N; ++n) {
++                int32_t a;
++                std::memcpy(&a, act + n * act_stride + kQ8Block * b + 4 * g, 4);
++                sum[n] = _mm512_dpbusd_epi32(sum[n], w, _mm512_set1_epi32(a));  // unsigned weight x signed activation
++            }
++        }
++#pragma GCC unroll 8
++        for (int n = 0; n < N; ++n) {
++            float scale;
++            std::memcpy(&scale, scales + n * act_stride + 4 * b, 4);
++            acc[n] = _mm512_fmadd_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(sum[n]), weight_scale), _mm512_set1_ps(scale), acc[n]);
++        }
++    }
++#pragma GCC unroll 8
++    for (int n = 0; n < N; ++n) {
++        _mm512_mask_storeu_ps(out + n * out_stride, lanes, acc[n]);
++    }
++}
++
++// dst [M, n0, n1] = quantized activations (src 0) x packed weight (src 1, [k, M]).
++inline void q8_gemm_op(ggml_tensor * dst, int ith, int nth, void *) {
++    static const decltype(&q8_kernel<1>) kernels[kQ8Cols] = {
++        q8_kernel<1>, q8_kernel<2>, q8_kernel<3>, q8_kernel<4>,
++        q8_kernel<5>, q8_kernel<6>, q8_kernel<7>, q8_kernel<8>};
++    const ggml_tensor * act = dst->src[0];
++    const ggml_tensor * weight = dst->src[1];
++    const int64_t blocks = weight->ne[0] / kQ8Block;
++    const int64_t m = dst->ne[0];
++    const int64_t n = ggml_nelements(dst) / m;
++    const int64_t panels = (m + kQ8Rows - 1) / kQ8Rows;
++    const int64_t tiles = (n + kQ8Cols - 1) / kQ8Cols;
++    for (int64_t job = panels * tiles * ith / nth; job < panels * tiles * (ith + 1) / nth; ++job) {
++        const int64_t first_row = job / tiles * kQ8Rows;
++        const int64_t first_col = job % tiles * kQ8Cols;
++        kernels[std::min(kQ8Cols, n - first_col) - 1](
++            static_cast<const uint8_t *>(weight->data) + first_row * weight->nb[1],
++            static_cast<int>(std::min(kQ8Rows, m - first_row)),
++            blocks,
++            static_cast<const uint8_t *>(act->data) + first_col * act->nb[1],
++            act->nb[1],
++            static_cast<float *>(dst->data) + first_col * m + first_row,
++            static_cast<size_t>(m));
++    }
++}
++
++#else
++
++inline bool q8_linear_supported() {
++    return false;
++}
++
++inline void q8_pack_in_place(ggml_tensor *) {}
++inline void q8_quantize_op(ggml_tensor *, int, int, void *) {}
++inline void q8_gemm_op(ggml_tensor *, int, int, void *) {}
++
++#endif
++
++inline ggml_tensor * q8_mul_mat(ggml_context * ctx, ggml_tensor * weight, ggml_tensor * x) {
++    const int64_t k = weight->ne[0];
++    GGML_ASSERT(x->ne[0] == k && ggml_is_contiguous(x) && x->ne[3] == 1);
++    ggml_tensor * args[2] = {x, weight};
++    auto * quantized = ggml_custom_4d(
++        ctx, GGML_TYPE_F32, k / kQ8Block * kQ8ActFloats, x->ne[1], x->ne[2], 1,
++        args, 1, q8_quantize_op, GGML_N_TASKS_MAX, nullptr);
++    args[0] = quantized;
++    return ggml_custom_4d(
++        ctx, GGML_TYPE_F32, weight->ne[1], x->ne[1], x->ne[2], 1, args, 2, q8_gemm_op, GGML_N_TASKS_MAX, nullptr);
++}
++
++}  // namespace engine::models::omnivoice
+diff --git a/src/models/omnivoice/generator.cpp b/src/models/omnivoice/generator.cpp
+index ad52822..8be8b1b 100644
+--- a/src/models/omnivoice/generator.cpp
++++ b/src/models/omnivoice/generator.cpp
+@@ -1,5 +1,6 @@
+ #include "engine/models/omnivoice/generator.h"
+ #include "engine/models/omnivoice/noise_order.h"
++#include "engine/models/omnivoice/q8_linear.h"
+ 
+ #include "engine/framework/assets/tensor_source.h"
+ #include "engine/framework/debug/profiler.h"
+@@ -229,6 +230,14 @@ core::TensorValue grouped_flash_attention(
+         GGML_TYPE_F32);
+ }
+ 
++// x [..., k] times a packed weight [k, m] (ggml order), as LinearModule without bias would give it.
++core::TensorValue q8_linear(core::ModuleBuildContext & ctx, const core::TensorValue & x, const core::TensorValue & weight) {
++    const auto input = core::ensure_backend_addressable_layout(ctx, x);
++    auto shape = input.shape;
++    shape.dims[shape.rank - 1] = weight.tensor->ne[1];
++    return core::wrap_tensor(q8_mul_mat(ctx.ggml, weight.tensor, input.tensor), shape, GGML_TYPE_F32);
++}
++
+ struct Qwen3DiffusionLayerWeights {
+     core::TensorValue input_norm;
+     core::TensorValue q_proj;
+@@ -245,6 +254,7 @@ struct Qwen3DiffusionLayerWeights {
+     // [gate | up]. When valid, q/k/v_proj and gate/up_proj are not loaded.
+     core::TensorValue qkv_proj;
+     core::TensorValue gate_up_proj;
++    bool q8_packed = false;  // the matrices above are rearranged for q8_linear
+ };
+ 
+ struct Qwen3DiffusionWeights {
+@@ -254,6 +264,7 @@ struct Qwen3DiffusionWeights {
+     std::vector<Qwen3DiffusionLayerWeights> layers;
+     core::TensorValue norm;
+     core::TensorValue audio_head;
++    bool q8_packed = false;
+ };
+ 
+ Qwen3DiffusionWeights load_weights(
+@@ -364,6 +375,28 @@ Qwen3DiffusionWeights load_weights(
+         storage_type,
+         {config.num_audio_codebook * config.audio_vocab_size, config.llm.hidden_size});
+     weights.store->upload();
++    if (backend_type == core::BackendType::Cpu && q8_linear_supported()) {
++        std::vector<ggml_tensor *> matrices = {weights.audio_head.tensor};
++        for (const auto & w : weights.layers) {
++            for (const auto * matrix : {&w.q_proj, &w.k_proj, &w.v_proj, &w.o_proj, &w.gate_proj, &w.up_proj,
++                     &w.down_proj, &w.qkv_proj, &w.gate_up_proj}) {
++                if (matrix->valid()) {
++                    matrices.push_back(matrix->tensor);
++                }
++            }
++        }
++        if (std::all_of(matrices.begin(), matrices.end(), [](const ggml_tensor * t) {
++                return t->type == GGML_TYPE_Q8_0 && t->ne[0] % kQ8Block == 0;
++            })) {
++            for (auto * matrix : matrices) {
++                q8_pack_in_place(matrix);
++            }
++            for (auto & w : weights.layers) {
++                w.q8_packed = true;
++            }
++            weights.q8_packed = true;
++        }
++    }
+     return weights;
+ }
+ 
+@@ -447,6 +480,10 @@ core::TensorValue decoder_layer_with(
+         binding::linear_config(config.num_attention_heads * dim, config.hidden_size, false));
+     const modules::RMSNormModule hidden_norm({config.hidden_size, config.rms_norm_eps, true, false});
+     const modules::RMSNormModule head_norm({dim, config.rms_norm_eps, true, false});
++    const auto apply = [&](const modules::LinearModule & module, const core::TensorValue & x, const core::TensorValue & weight) {
++        return weights.q8_packed ? q8_linear(ctx, x, weight)
++                                 : module.build(ctx, x, binding::linear_data(ctx, weight));
++    };
+     auto x_norm = hidden_norm.build(ctx, input, binding::norm_data(ctx, weights.input_norm));
+     core::TensorValue q;
+     core::TensorValue k;
+@@ -454,8 +491,9 @@ core::TensorValue decoder_layer_with(
+     if (weights.qkv_proj.valid()) {
+         const int64_t q_out = config.num_attention_heads * dim;
+         const int64_t kv_out = config.num_key_value_heads * dim;
+-        const auto qkv = modules::LinearModule(binding::linear_config(config.hidden_size, q_out + 2 * kv_out, false))
+-                             .build(ctx, x_norm, binding::linear_data(ctx, weights.qkv_proj));
++        const auto qkv = apply(
++            modules::LinearModule(binding::linear_config(config.hidden_size, q_out + 2 * kv_out, false)),
++            x_norm, weights.qkv_proj);
+         // The head norm reads the strided q/k views in place; v stays a view.
+         const modules::RMSNormModule strided_head_norm({dim, config.rms_norm_eps, true, false, true});
+         q = strided_head_norm.build(
+@@ -468,9 +506,9 @@ core::TensorValue decoder_layer_with(
+             binding::norm_data(ctx, weights.k_norm));
+         v = packed_heads_view(ctx, qkv, q_out + kv_out, config.num_key_value_heads, dim);
+     } else {
+-        q = q_proj.build(ctx, x_norm, binding::linear_data(ctx, weights.q_proj));
+-        k = k_proj.build(ctx, x_norm, binding::linear_data(ctx, weights.k_proj));
+-        v = v_proj.build(ctx, x_norm, binding::linear_data(ctx, weights.v_proj));
++        q = apply(q_proj, x_norm, weights.q_proj);
++        k = apply(k_proj, x_norm, weights.k_proj);
++        v = apply(v_proj, x_norm, weights.v_proj);
+         q = head_norm.build(ctx, reshape_heads(ctx, q, config.num_attention_heads, dim), binding::norm_data(ctx, weights.q_norm));
+         k = head_norm.build(ctx, reshape_heads(ctx, k, config.num_key_value_heads, dim), binding::norm_data(ctx, weights.k_norm));
+         v = reshape_heads(ctx, v, config.num_key_value_heads, dim);
+@@ -479,32 +517,32 @@ core::TensorValue decoder_layer_with(
+     k = modules::RoPEModule({dim, GGML_ROPE_TYPE_NEOX, config.rope_theta}).build(ctx, k, positions);
+ 
+     auto context = attention(q, k, v);
+-    auto x = modules::AddModule{}.build(ctx, input, o_proj.build(ctx, context, binding::linear_data(ctx, weights.o_proj)));
++    auto x = modules::AddModule{}.build(ctx, input, apply(o_proj, context, weights.o_proj));
+ 
+     auto ff_in = hidden_norm.build(ctx, x, binding::norm_data(ctx, weights.post_norm));
+     if (weights.gate_up_proj.valid()) {
+-        const auto gate_up =
+-            modules::LinearModule(binding::linear_config(config.hidden_size, 2 * config.intermediate_size, false))
+-                .build(ctx, ff_in, binding::linear_data(ctx, weights.gate_up_proj));
++        const auto gate_up = apply(
++            modules::LinearModule(binding::linear_config(config.hidden_size, 2 * config.intermediate_size, false)),
++            ff_in, weights.gate_up_proj);
+         // silu(gate) * up in one kernel; gate is the first half of each row.
+         auto act_shape = gate_up.shape;
+         act_shape.dims[act_shape.rank - 1] = config.intermediate_size;
+         const auto act = core::wrap_tensor(ggml_swiglu(ctx.ggml, gate_up.tensor), act_shape, GGML_TYPE_F32);
+-        auto ff = modules::LinearModule(
+-                      binding::linear_config(config.intermediate_size, config.hidden_size, false))
+-                      .build(ctx, act, binding::linear_data(ctx, weights.down_proj));
++        auto ff = apply(
++            modules::LinearModule(binding::linear_config(config.intermediate_size, config.hidden_size, false)),
++            act, weights.down_proj);
+         return modules::AddModule{}.build(ctx, x, ff);
+     }
+-    auto gate = modules::LinearModule(
+-                    binding::linear_config(config.hidden_size, config.intermediate_size, false))
+-                    .build(ctx, ff_in, binding::linear_data(ctx, weights.gate_proj));
++    auto gate = apply(
++        modules::LinearModule(binding::linear_config(config.hidden_size, config.intermediate_size, false)),
++        ff_in, weights.gate_proj);
+     gate = modules::SiluModule{}.build(ctx, gate);
+-    auto up = modules::LinearModule(
+-                  binding::linear_config(config.hidden_size, config.intermediate_size, false))
+-                  .build(ctx, ff_in, binding::linear_data(ctx, weights.up_proj));
+-    auto ff = modules::LinearModule(
+-                  binding::linear_config(config.intermediate_size, config.hidden_size, false))
+-                  .build(ctx, modules::MulModule{}.build(ctx, gate, up), binding::linear_data(ctx, weights.down_proj));
++    auto up = apply(
++        modules::LinearModule(binding::linear_config(config.hidden_size, config.intermediate_size, false)),
++        ff_in, weights.up_proj);
++    auto ff = apply(
++        modules::LinearModule(binding::linear_config(config.intermediate_size, config.hidden_size, false)),
++        modules::MulModule{}.build(ctx, gate, up), weights.down_proj);
+     return modules::AddModule{}.build(ctx, x, ff);
+ }
+ 
+@@ -977,13 +1015,14 @@ core::TensorValue build_guided_logits(
+         ctx,
+         hidden,
+         core::TensorShape::from_dims({rows, target_frames, config.llm.hidden_size}));
+-    auto logits =
+-        modules::LinearModule(
+-            binding::linear_config(
+-                config.llm.hidden_size,
+-                config.num_audio_codebook * config.audio_vocab_size,
+-                false))
+-            .build(ctx, hidden, binding::linear_data(ctx, weights.audio_head));
++    auto logits = weights.q8_packed
++        ? q8_linear(ctx, hidden, weights.audio_head)
++        : modules::LinearModule(
++              binding::linear_config(
++                  config.llm.hidden_size,
++                  config.num_audio_codebook * config.audio_vocab_size,
++                  false))
++              .build(ctx, hidden, binding::linear_data(ctx, weights.audio_head));
+     auto conditional_logits = modules::SliceModule({0, 0, batch}).build(ctx, logits);
+     auto unconditional_logits = modules::SliceModule({0, batch, batch}).build(ctx, logits);
+     auto scale = core::reshape_tensor(ctx, guidance_scales, core::TensorShape::from_dims({batch, 1, 1}));
+diff --git a/src/models/omnivoice/session.cpp b/src/models/omnivoice/session.cpp
+index eeace51..984d6d7 100644
+--- a/src/models/omnivoice/session.cpp
++++ b/src/models/omnivoice/session.cpp
+@@ -1,4 +1,5 @@
+ #include "engine/models/omnivoice/session.h"
++#include "engine/models/omnivoice/q8_linear.h"
+ 
+ #include "engine/framework/debug/profiler.h"
+ #include "engine/framework/rknn/engine.h"
+@@ -53,7 +54,10 @@ bool mem_saver_from_options(const runtime::SessionOptions & options) {
+     return false;
+ }
+ 
+-OmniVoiceGeneratorPerfMode perf_mode_from_options(const runtime::SessionOptions & options, bool mem_saver) {
++OmniVoiceGeneratorPerfMode perf_mode_from_options(
++    const runtime::SessionOptions & options,
++    bool mem_saver,
++    core::BackendType backend) {
+     if (const auto value = runtime::find_option(options.options, {"omnivoice.perf_mode"})) {
+         if (*value == "off" || *value == "standard") {
+             return OmniVoiceGeneratorPerfMode::Standard;
+@@ -66,6 +70,10 @@ OmniVoiceGeneratorPerfMode perf_mode_from_options(const runtime::SessionOptions
+         }
+         throw std::runtime_error("Invalid omnivoice.perf_mode: " + *value);
+     }
++    // x86-64 CPUs with AVX-512 VNNI (measured): flash attention, which writes no score matrix and copies no K/V.
++    if (backend == core::BackendType::Cpu && !mem_saver && q8_linear_supported()) {
++        return OmniVoiceGeneratorPerfMode::FlashAttention;
++    }
+     return OmniVoiceGeneratorPerfMode::Standard;
+ }
+ 
+@@ -343,7 +351,7 @@ OmniVoiceSession::OmniVoiceSession(
+               "omnivoice.generator_weight_type",
+               option_weight_type(options, "omnivoice.weight_type", engine::assets::TensorStorageType::Native))),
+       mem_saver_(mem_saver_from_options(options)),
+-      generator_perf_mode_(perf_mode_from_options(options, mem_saver_)),
++      generator_perf_mode_(perf_mode_from_options(options, mem_saver_, execution_context().backend_type())),
+       generator_packed_cfg_(packed_cfg_from_options(options)),
+       generator_device_scoring_(device_scoring_from_options(options)),
+       generator_packed_projections_(packed_projections_from_options(options)),
+diff --git a/tests/unittests/test_omnivoice_q8_linear.cpp b/tests/unittests/test_omnivoice_q8_linear.cpp
+new file mode 100644
+index 0000000..577f97a
+--- /dev/null
++++ b/tests/unittests/test_omnivoice_q8_linear.cpp
+@@ -0,0 +1,66 @@
++// The VNNI q8_0 matmul gives the same values as ggml's q8_0 x q8_0 mul_mat, up to the order of the float sums.
++// Covers a last panel of fewer than 16 weight rows, a last tile of fewer than 8 activation rows, and several threads.
++// Without AVX-512 VNNI there is nothing to test.
++
++#include "engine/models/omnivoice/q8_linear.h"
++
++#include <ggml-cpu.h>
++
++#include <cmath>
++#include <cstdio>
++#include <random>
++#include <vector>
++
++int main() {
++    using namespace engine::models::omnivoice;
++    if (!q8_linear_supported()) {
++        std::puts("omnivoice_q8_linear: no AVX-512 VNNI, skipped");
++        return 0;
++    }
++    std::mt19937 random(7);
++    std::normal_distribution<float> normal(0.0F, 1.0F);
++    double worst = 0.0;
++    for (const int64_t k : {32, 96, 1024}) {
++        for (const int64_t m : {1, 7, 16, 17, 40}) {
++            for (const int64_t n : {1, 3, 8, 9, 23}) {
++                for (const int threads : {1, 5}) {
++                    ggml_context * ctx = ggml_init({32 * 1024 * 1024, nullptr, false});
++                    ggml_tensor * weight = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, k, m);
++                    ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, n, 2);
++                    std::vector<float> values(static_cast<size_t>(k * m));
++                    for (auto & v : values) {
++                        v = 0.05F * normal(random);
++                    }
++                    ggml_quantize_chunk(GGML_TYPE_Q8_0, values.data(), weight->data, 0, m, k, nullptr);
++                    auto * data = static_cast<float *>(x->data);
++                    for (int64_t i = 0; i < k * n * 2; ++i) {
++                        data[i] = i < k ? 0.0F : normal(random);  // one all-zero activation row
++                    }
++                    ggml_tensor * expected = ggml_mul_mat(ctx, weight, x);
++                    ggml_cgraph * reference = ggml_new_graph(ctx);
++                    ggml_build_forward_expand(reference, expected);
++                    ggml_graph_compute_with_ctx(ctx, reference, threads);
++                    q8_pack_in_place(weight);
++                    ggml_tensor * actual = q8_mul_mat(ctx, weight, x);
++                    ggml_cgraph * packed = ggml_new_graph(ctx);
++                    ggml_build_forward_expand(packed, actual);
++                    ggml_graph_compute_with_ctx(ctx, packed, threads);
++                    for (int64_t i = 0; i < m * n * 2; ++i) {
++                        const float want = static_cast<const float *>(expected->data)[i];
++                        const float got = static_cast<const float *>(actual->data)[i];
++                        const double error = std::fabs(got - want) / std::fmax(1.0F, std::fabs(want));
++                        worst = std::fmax(worst, error);
++                        if (!(error < 1e-5)) {
++                            std::fprintf(stderr, "omnivoice_q8_linear: k=%d m=%d n=%d threads=%d [%d] %g != %g\n",
++                                int(k), int(m), int(n), threads, int(i), got, want);
++                            return 1;
++                        }
++                    }
++                    ggml_free(ctx);
++                }
++            }
++        }
++    }
++    std::printf("omnivoice_q8_linear: ok, largest relative difference %.2g\n", worst);
++    return 0;
++}
