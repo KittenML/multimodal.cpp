@@ -86,6 +86,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **433 ms**<br>560 ms<br>610 ms |
 | Moonshine Streaming Medium | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **336 ms**<br>385 ms<br>403 ms |
 | IndicConformer NeMo Hindi | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **236 ms**<br>2.07 s<br>394 ms |
+| KittenASR Tiny | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch (32-⁠bit)<br>PyTorch (BF16) | **674 ms**<br>5.83 s<br>919 ms<br>6.07 s |
+| KittenASR Tiny | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **382 ms**<br>2.38 s |
+| KittenASR Tiny | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch (32-⁠bit) | **280 ms**<br>421 ms<br>1.23 s |
+| KittenASR Tiny | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **191 ms**<br>344 ms |
 | AST AudioSet | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 178 ms<br>567 ms<br>**172 ms** |
 | AST AudioSet | Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **487 ms**<br>584 ms<br>– |
 | AST AudioSet | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **339 ms**<br>538 ms |

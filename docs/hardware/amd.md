@@ -105,6 +105,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **162 ms**<br>215 ms<br>460 ms |
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **160 ms**<br>454 ms |
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **175 ms**<br>250 ms |
+| KittenASR Tiny | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **182 ms**<br>350 ms<br>727 ms |
+| KittenASR Tiny | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **189 ms**<br>396 ms |
 | AST AudioSet | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.7 ms**<br>37.7 ms<br>43.6 ms |
 | WeSpeaker ResNet34-LM | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 9.7 ms<br>63.7 ms<br>**9.0 ms** |
 | WeSpeaker ResNet34-LM | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>PyTorch | **10.1 ms**<br>10.8 ms |
