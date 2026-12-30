@@ -68,6 +68,9 @@ main{grid-area:1/2;display:flex;flex-direction:column;min-height:0}
 header{display:flex;align-items:center;gap:12px;height:56px;flex:none;padding:0 18px;border-bottom:1px solid var(--line)}
 header hr{width:1px;height:18px;margin:0;border:0;background:var(--edge)}
 header b{font-weight:600}
+#recording{min-height:36px;padding:0 9px;background:var(--warn);color:var(--bad)}
+#recording::before{content:"";width:8px;height:8px;background:currentColor;border-radius:50%}
+#recording:hover{text-decoration:underline}
 #search{display:flex;align-items:center;gap:8px;margin-left:auto;padding:0 12px;border:1px solid var(--edge);border-radius:9px;background:var(--card);box-shadow:var(--lift);color:var(--dim)}
 #search:hover,#search[aria-expanded=true]{color:var(--ink)}
 #offline{padding:10px 22px;background:var(--bad);color:var(--on);font-weight:550}
@@ -410,6 +413,8 @@ body.side nav{translate:0;visibility:visible}
 body.side #close-side{display:block;position:fixed;inset:0;z-index:7;background:#0007}
 #player{grid-area:2/1;width:calc(100% - 16px);margin-bottom:8px}
 header{padding:0 10px;gap:8px}
+#recording{min-height:44px}
+#where{overflow:hidden;text-overflow:ellipsis}
 #search span,#search kbd{display:none}
 #side,#search{width:44px;height:44px;justify-content:center;padding:0}
 .page{padding:16px 12px 24px;gap:14px}

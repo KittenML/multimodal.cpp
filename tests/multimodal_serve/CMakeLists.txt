@@ -21,7 +21,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing preview_routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set batch_seats one_batch_seat h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across allowed_origin saved_voices memory memory_load interrupt run run_refused)
+foreach(case routing preview_routing video_preview_routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set batch_seats one_batch_seat h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across allowed_origin saved_voices memory memory_load interrupt run run_refused)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -36,7 +36,7 @@ if(MM_SANITIZE STREQUAL "thread")
 endif()
 
 if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
-  foreach(case devices devices_seats devices_card devices_cpu default_budget_cards default_budget_card devices_late page_old_card page_no_gpu)
+  foreach(case devices devices_seats devices_card devices_cpu default_budget_cards default_budget_card devices_late run_short_card page_old_card page_no_gpu)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"

@@ -42,7 +42,7 @@ def short_wav_inputs():
     return {"short.wav": truncated, "streaming.wav": streaming}
 
 
-def whisper_gguf(*, version=3, architecture=b"whisper", ftype=None, file_type=None):
+def whisper_gguf(*, version=3, architecture=b"whisper", ftype=None, file_type=None, architecture_last=False):
     def string(value):
         return struct.pack("<Q", len(value)) + value
 
@@ -53,6 +53,8 @@ def whisper_gguf(*, version=3, architecture=b"whisper", ftype=None, file_type=No
         fields.append(string(b"whisper.ftype") + struct.pack("<Ii", 5, ftype))
     if file_type is not None:
         fields.append(string(b"general.file_type") + struct.pack("<II", 4, file_type))
+    if architecture_last:
+        fields.reverse()
     header = struct.pack("<4sIQQ", b"GGUF", version, 1, len(fields)) + b"".join(fields)
     header += string(b"weight") + struct.pack("<IQQIQ", 2, 4, 4, 1, 0)  # one 4 x 4 F16 tensor
     return header + bytes(-len(header) % 32) + bytes(32)

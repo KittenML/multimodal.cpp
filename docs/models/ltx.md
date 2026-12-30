@@ -28,6 +28,8 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > kite.mp4
 ```
 
+Both versions support previews for text to video without references. Select **Show rough preview frame while generating** on the local Video page. In the HTTP example above, add `"stream":true,"preview":true` and read the events instead of piping them to `jq`. Each step includes a small PNG from near the middle of the clip in `preview_b64`.
+
 ### Image to video
 
 Save a PNG or JPEG, here `day.png`, to guide the first frame.

@@ -105,6 +105,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
         # The graph trim qwen-tts had in its own ggml copy.
         patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
+        # Flash attention adds V*softmax in FP16 on Turing and later: 13% off at 32k keys without this.
+        patches.append(ROOT / "tools" / "ggml_cuda_flash_f32_sums.patch")
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
@@ -115,6 +117,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+        patches.append(ROOT / "tools" / "ggml_metal_q4_k_scale.patch")
         # Copies that keep the shape, or fill a packed destination, skip four 64-bit divisions per thread.
         patches.append(ROOT / "tools" / "ggml_metal_cpy.patch")
         # Apple M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
@@ -133,6 +136,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     # A memory plan is reused only for a graph wired like the one it was made for.
     patches.append(ROOT / "tools" / "ggml_alloc_topology.patch")
+    # A GGUF's numeric arrays are read in one call: embedded sidecar files made each open cost hundreds of milliseconds.
+    patches.append(ROOT / "tools" / "ggml_gguf_bulk_arrays.patch")
     if variables["backend"] == "cuda":
         patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
     if variables["backend"] in ("cuda", "rocm"):
@@ -148,6 +153,19 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         gpu = "cuda" if variables["backend"] == "cuda" else "hip"
         patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
                     ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
+    if sys.platform.startswith("linux") and variables["backend"] == "cuda":
+        # Graph slices and CUDA graph/stream procs that audio.cpp calls (models/ggml_tts/shared_ggml).
+        patches.append(ROOT / "tools" / "ggml_graph_slice.patch")
+        # NVML only when a matmul asks for the card's brand: loading it at every start delayed first requests.
+        patches.append(ROOT / "tools" / "ggml_cuda_lazy_nvml.patch")
+        # audio.cpp rounds to BF16 precision after most operations: one op for it, fused into its producers.
+        patches.append(ROOT / "tools" / "ggml_round_bf16.patch")
+        # audio.cpp takes strided views of one-frame (one element wide) permuted tensors while streaming.
+        patches.append(ROOT / "tools" / "ggml_view_one_wide.patch")
+        # A BF16 codec's convolutions lay their input out in BF16 (Drama encoding a voice to clone).
+        patches.append(ROOT / "tools" / "ggml_cuda_im2col_bf16.patch")
+        # Speech decoders' transposed convolutions find the taps of an output sample once, as audio.cpp's ggml did.
+        patches.append(ROOT / "tools" / "ggml_cuda_conv_transpose_1d_taps.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -268,6 +286,7 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.(?:sh|cmake)", steps)}
         if "build_ggml_tts_sdk.sh" in steps:
             inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+            inputs.update((ROOT / "models" / "ggml_tts" / "shared_ggml").glob("*"))
         for source in sorted(path for path in inputs if path.is_file()):
             fingerprint.update(source.relative_to(ROOT).as_posix().encode())
             fingerprint.update(source.read_bytes())
@@ -321,6 +340,8 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
          "--component", "MultimodalRunner", *strip], env, log)
+    for library in recipe.get("drop_libraries", []):  # shared ggml backends this runner never runs an op on
+        (stage / "libexec" / "multimodal" / name / library).unlink()
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)

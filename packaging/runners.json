@@ -239,8 +239,11 @@
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}", "-DMM_GGML_TTS_STREAMING=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cuda", "${arch}", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo"]
-        ]
+          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cuda", "${arch}", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"],
+        "drop_libraries": ["libggml-blas.so"]
       },
       "whisper": {
         "models": ["whisper-turbo"],
@@ -329,7 +332,10 @@
         "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;turbo;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk_owner": "ggml-tts"
+        "sdk_owner": "ggml-tts",
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"],
+        "drop_libraries": ["libggml-blas.so"]
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
@@ -339,7 +345,8 @@
           ["bash", "tools/build_parakeet_cuda_sdk.sh", "${sdk}", "${ggml}"]
         ],
         "shared_ggml": true,
-        "sdk_dirs": ["${sdk}", "${ggml}"]
+        "sdk_dirs": ["${sdk}", "${ggml}"],
+        "drop_libraries": ["libggml-blas.so"]
       },
       "image": {
         "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
@@ -1359,11 +1366,16 @@
           ["git", "-C", "${downloads}/audio.cpp", "fetch", "--depth", "1", "origin", "b913f2e4cfc731eb97712af5545d80f3dbd68cad"],
           ["git", "-C", "${downloads}/audio.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/audio.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-apple-cpu-sgemm.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-apple-cpu-chatterbox.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-metal.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-clone.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-long-text-length.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-thread-order.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-speed.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/ggml_cuda_report_failure.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/audiocpp_ggml_cuda_flash_f32_sums.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-drama-long-text.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-cpu-attention-chunks.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/audiocpp_windows_no_cufft.patch"],
@@ -1390,7 +1402,7 @@
         ]
       },
       "turbo": {
-        "models": ["chatterbox-turbo"],
+        "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_owner": "ggml-tts"

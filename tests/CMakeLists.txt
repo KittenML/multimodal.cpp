@@ -118,6 +118,16 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
     LIBS ggml::ggml mm_platform LABELS cpu)
   # tools/ggml_alloc_topology.patch; on a ggml without it the test fails.
   mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
+  # The speech engines' kernels (tools/ggml_round_bf16.patch), which only the Linux CUDA ggml has.
+  include(CheckCXXSymbolExists)
+  set(CMAKE_REQUIRED_LIBRARIES ggml::ggml)
+  check_cxx_symbol_exists(ggml_round_bf16 ggml.h MM_GGML_HAS_ROUND_BF16)
+  unset(CMAKE_REQUIRED_LIBRARIES)
+  if(MM_GGML_HAS_ROUND_BF16)
+    mm_add_test(mm_ggml_speech_ops_test SOURCES ggml_speech_ops_test.cc ../models/ggml_tts/shared_ggml/compat.cpp
+      LIBS ggml::ggml LABELS gpu)
+    set_tests_properties(mm_ggml_speech_ops_test PROPERTIES SKIP_RETURN_CODE 77)  # no GPU
+  endif()
 endif()
 
 # A qwentts.cpp checkout with tools/qwen_tts_sampler_draw.patch applied; without the patch the test fails.
@@ -161,6 +171,9 @@ if(APPLE AND TARGET mm_model_cohere_asr)
     PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(NOT APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_cuda_flash_f32_sums.patch and an NVIDIA card (skips without one).
+  mm_add_test(mm_ggml_cuda_flash_sums_test SOURCES ggml_cuda_flash_sums_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
+  set_tests_properties(mm_ggml_cuda_flash_sums_test PROPERTIES SKIP_RETURN_CODE 77)
   # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)

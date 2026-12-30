@@ -138,11 +138,11 @@ ggml-tts)
   clone https://github.com/0xShug0/audio.cpp.git b913f2e4cfc731eb97712af5545d80f3dbd68cad "$S/audio" nosub
   # Explicit order (a glob in name order silently skipped patches). Breeze's Metal mapping patches and sdk-turbo-ram.patch
   # both rewrite the weight store, so one app takes one set: the default loads the BreezeTTS Q4_0 pack on iPhone;
-  # MM_IOS_GGML_TTS_PATCHES="apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-ram streaming breeze-cpu-memory
+  # MM_IOS_GGML_TTS_PATCHES="apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-ram streaming breeze-stream-stateful breeze-cpu-memory
   # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-long-text-length omnivoice-short-text omnivoice-thread-order drama-long-text cpu-attention-chunks}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-stream-stateful breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-long-text-length omnivoice-short-text omnivoice-thread-order drama-long-text cpu-attention-chunks}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
@@ -384,7 +384,7 @@ image)
   # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/media-ggml" nosub
-  for patch in ggml_arm_bf16 ggml_alloc_topology; do
+  for patch in ggml_arm_bf16 ggml_alloc_topology ggml_metal_q4_k_scale; do
     git -C "$S/media-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
       git -C "$S/media-ggml" apply "$repo/tools/$patch.patch"
   done

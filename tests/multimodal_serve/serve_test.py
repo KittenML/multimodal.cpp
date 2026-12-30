@@ -37,7 +37,7 @@ WEIGHTS = {
     "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
-WAN = "wan2.2-ti2v-5b"
+PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled")
 PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein")
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
@@ -166,7 +166,8 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None):
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
+                 short_card=False, whisper_weights=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -175,6 +176,17 @@ class Router:
         self.files = self.home / "models" / release["repository"] / release["revision"]
         self.files.mkdir(parents=True)
         write_manifests(self.catalog)
+        if whisper_weights:
+            path = self.catalog / "whisper.json"
+            manifest = json.loads(path.read_text())
+            path.unlink()
+            manifest.update(id="whisper-turbo", aliases=["whisper"])
+            precision = manifest["precisions"]["q8_0"]
+            precision["server_config"].update(pack="$file:" + WEIGHTS["whisper"], revision="pinned", quant="q8_0", dtype="q8_0w+fp32")
+            (self.catalog / "whisper-turbo.json").write_text(json.dumps(manifest))
+            manifest.update(id="other-asr", aliases=[])
+            precision["aliases"] = []
+            (self.catalog / "other-asr.json").write_text(json.dumps(manifest))
         if sized:  # what the page's picture screen reads of every real picture model
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -200,8 +212,9 @@ class Router:
                 (self.catalog / f"{model}.json").write_text(json.dumps(preview_model), encoding="utf-8")
             video = json.loads((self.catalog / "ltx.json").read_text())
             video["precisions"]["q8_0"]["aliases"] = []
-            video.update(id=WAN, name=WAN, server_model=WAN, aliases=[])
-            (self.catalog / f"{WAN}.json").write_text(json.dumps(video), encoding="utf-8")
+            for model in PREVIEW_VIDEOS:
+                video.update(id=model, name=model, server_model=model, aliases=[])
+                (self.catalog / f"{model}.json").write_text(json.dumps(video), encoding="utf-8")
         if text_encoder:
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -265,6 +278,15 @@ class Router:
                 "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
                             "cuda_min_compute_capability": [7, 5], "backend_platforms": {"cuda": ["linux-x86_64"]}}}
             path.write_text(json.dumps(manifest))
+        if short_card:  # both models' precision is one that a card short of memory leaves to the processor
+            for model in (VOICE, "whisper"):
+                path = self.catalog / f"{model}.json"
+                manifest = json.loads(path.read_text())
+                manifest["precisions"]["q8_0"].update(
+                    backends=["cpu", "cuda"], default_on=["cpu", "cuda"], cpu_if_gpu_memory_short=["linux-x86_64"],
+                    memory_by_backend={backend: {"memory_gb": gb, "memory_gb_source": "measured"}
+                                       for backend, gb in (("cpu", 1), ("cuda", 2))})
+                path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
             for model in (VOICE, "whisper"):
@@ -294,10 +316,10 @@ class Router:
             env["MULTIMODAL_CLOUD_URL"] = os.environ["MM_SERVE_TEST_CLOUD"]
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
-        if gpus or driver:  # a test build stands in for the CUDA package, and a script for nvidia-smi
+        if gpus or driver or short_card:  # a test build stands in for the CUDA package, and a script for nvidia-smi
             smi = state / "bin" / "nvidia-smi"
             smi.parent.mkdir()
-            smi.write_text(f"#!{sys.executable}\n" + (driver or STAND_IN_SMI))
+            smi.write_text(f"#!{sys.executable}\n" + (HELD_SMI if short_card else driver or STAND_IN_SMI))
             smi.chmod(0o700)
             env.pop("CUDA_VISIBLE_DEVICES", None)
             env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"])
@@ -305,7 +327,7 @@ class Router:
             env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
             if card_mib:  # both cards with this much memory
                 env["MM_SERVE_TEST_CARD_MIB"] = str(card_mib)
-        if driver:
+        if driver or short_card:
             env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
@@ -465,7 +487,7 @@ def voices_unpulled(router):
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
-        VOICE: True, "whisper": True, "ltx": False, WAN: False, "flux": True, **dict.fromkeys(PREVIEW_MODELS, True),
+        VOICE: True, "whisper": True, "ltx": False, **dict.fromkeys(PREVIEW_VIDEOS, False), "flux": True, **dict.fromkeys(PREVIEW_MODELS, True),
     }, listing
     manifest = json.loads((router.catalog / f"{VOICE}.json").read_text())
     assert expect_ok(router.request("/v1/models/test-voice")) == manifest
@@ -608,12 +630,17 @@ def preview_routing(router):
     non_flux_false = expect_ok(router.request("/v1/generate", {**other, "preview": False}))
     assert non_flux_false["route"] == IMAGES and non_flux_false["request"].get("preview") is None, non_flux_false
     expect_error(router.request("/v1/generate", {**other, "preview": True}), 400)
-    clip_preview = {"model": WAN, "prompt": "a kite", "params": {"stream": True}, "preview": True}
-    clip = expect_ok(router.request("/v1/generate", clip_preview))
-    assert clip["route"] == CLIPS and clip["request"]["preview"] and clip["request"]["task"] == "t2v", clip
-    for change in ({"params": {}}, {"model": "ltx"}, {"inputs": {"image": "aGk="}}, {"task": "i2v"}):
-        expect_error(router.request("/v1/generate", {**clip_preview, **change}), 400)
-    print("Preview routing passed")
+    print("Image preview routing passed")
+
+
+def video_preview_routing(router):
+    for model in PREVIEW_VIDEOS:
+        clip_preview = {"model": model, "prompt": "a kite", "params": {"stream": True}, "preview": True}
+        clip = expect_ok(router.request("/v1/generate", clip_preview))
+        assert clip["route"] == CLIPS and clip["request"]["preview"] and clip["request"]["task"] == "t2v", clip
+        for change in ({"params": {}}, {"model": "ltx"}, {"inputs": {"image": "aGk="}}, {"task": "i2v"}):
+            expect_error(router.request("/v1/generate", {**clip_preview, **change}), 400)
+    print("Video preview routing passed")
 
 
 def generic_text_encoder(router):
@@ -1150,6 +1177,30 @@ def run_uses_server(router):
     _, log = run_command(router)
     assert loads() == before + 1 and "multimodal serve" not in log, log
     print("run used the server's loaded model, and ran by itself when the server could not or was gone")
+
+
+def run_short_card(router):
+    """A server's model fills the card: `run` still sends its work to that copy. A run that loads alone takes the CPU."""
+    router.mirror.flow.set()
+    (router.state / "release").touch()  # the text "pcm" has the stand-in runner answer with audio, at once
+
+    def run(model, given, out):
+        command = [str(router.cli), "run", model, given, "-o", str(router.state / out)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15, env=router.start["env"])
+        assert result.returncode == 0, (command, result.returncode, result.stderr)
+        return result.stderr
+
+    run(VOICE, "pcm", "a.wav")
+    (router.state / "held").touch()  # the card now has little free: the server's copy is what holds it
+    log = run(VOICE, "pcm", "b.wav")
+    assert "using    multimodal serve" in log and "on the CPU" not in log, log
+    assert len(router.starts(VOICE)) == 1, ("the server loaded a second copy", router.starts(VOICE))
+    # A model that this server does not serve: the run loads it itself, and the card has no room for it.
+    (router.state / "c.wav").write_bytes(b"RIFF")
+    log = run("whisper", str(router.state / "c.wav"), "c.json")
+    assert "did not take it" in log and "on the CPU: this GPU does not have enough free memory for it" in log, log
+    assert "whisper:q8_0 on CPU" in log, log
+    print("run shared the server's copy on a full card, and took the CPU when it loaded by itself")
 
 
 def run_refused(router):
@@ -1746,18 +1797,73 @@ def live_lanes(router, lanes):
         "Sec-WebSocket-Key": "c2VydmUtdGVzdC1rZXkhIQ==", "Sec-WebSocket-Version": "13"})
 
 
-def recording(router, lanes=None):
-    """A transcription upload, with the load setting `lanes` as this text."""
+def recording(router, lanes=None, *, model=b"whisper", weights=()):
+    """A transcription upload with optional load settings."""
     field = lambda name, value: b'--serve-test\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (name, value)
-    form = field(b"model", b"whisper") + (b"" if lanes is None else field(b"lanes", lanes))
-    form += b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\nRIFF\r\n--serve-test--\r\n'
+    form = field(b"model", model) + (b"" if lanes is None else field(b"lanes", lanes))
+    form += b"".join(field(b"weights", name.encode()) for name in weights)
+    form += b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n\r\nRIFF\r\n--serve-test--\r\n'
     return router.request(ASR, form, "multipart/form-data; boundary=serve-test")
 
 
 def loaded_as(router, options, how):
     """The options of the transcription runner; then it is unloaded, so that the next request starts one."""
-    assert runner_options(router, "whisper") == options, (how, runner_options(router, "whisper"))
+    assert runner_options(router, "whisper*") == options, (how, runner_options(router, "whisper*"))
     eventually(lambda: expect_ok(router.request("/v1/models/unload", {"model": "whisper"}))["unloaded"], "still in use")
+
+
+def recording_weights(router):
+    from runpy import run_path
+    whisper_gguf = run_path(str(Path(__file__).parents[1] / "cli_frontend" / "routes.py"))["whisper_gguf"]
+    addons = router.home / "addons"
+    addons.mkdir(exist_ok=True)
+    mine = addons / "mine.gguf"
+    for name in (mine.name, "other.gguf", "wrong.bin", ".hidden.gguf"):
+        (addons / name).write_bytes(whisper_gguf(ftype=7))
+    (addons / "half.gguf").write_bytes(whisper_gguf(ftype=1))
+    (addons / "moonshine.gguf").write_bytes(whisper_gguf(architecture=b"moonshine_streaming"))
+    (addons / "reordered.gguf").write_bytes(whisper_gguf(architecture=b"moonshine_streaming", file_type=2, architecture_last=True))
+    (router.files / WEIGHTS["whisper"]).unlink()
+    starts = router.starts("whisper")
+    model = b"whisper-turbo:q8_0"
+    for name in ("", "missing.gguf", "wrong.bin", ".hidden.gguf", "./mine.gguf", "../addons/mine.gguf", r".\mine.gguf", str(mine)):
+        expect_error(recording(router, model=model, weights=[name]), 400)
+    assert "f16" in expect_error(recording(router, model=model, weights=["half.gguf"]), 400)["message"]
+    for name in ("moonshine.gguf", "reordered.gguf"):
+        assert "Whisper Turbo" in expect_error(recording(router, model=model, weights=[name]), 400)["hint"]
+    expect_error(recording(router, model=model, weights=[mine.name, mine.name]), 400)
+    expect_error(recording(router, model=b"other-asr:q8_0", weights=[mine.name]), 400)
+    try:
+        (addons / "link.gguf").symlink_to(mine)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:  # Windows without symlink privileges
+            raise
+    else:
+        expect_error(recording(router, model=model, weights=["link.gguf"]), 400)
+    assert router.starts("whisper") == starts
+
+    def upload(*weights):
+        reply = expect_ok(recording(router, model=model, weights=weights))
+        form = reply["contents"]
+        assert reply["multipart"] and "fake-asr" in form and "RIFF" in form, reply
+        assert 'name="weights"' not in form and ".gguf" not in form, form
+        eventually(lambda: not at_work(router, "whisper-turbo"), "transcription runner still busy")
+        [loaded] = expect_ok(router.request("/v1/models/loaded"))["data"]
+        assert loaded.get("weights") == next(iter(weights), None), loaded
+        return reply["port"]
+
+    first = upload(mine.name)
+    assert upload(mine.name) == first
+    second = upload("other.gguf")
+    router.pull_fixture("whisper")
+    default = upload()
+    assert len({first, second, default}) == 3
+    assert router.starts("whisper") == starts + [first, second, default]
+    configs = [json.loads(p.read_text(encoding="utf-8"))["models"][0] for p in (router.home / "runners").glob("*.json")]
+    packs = {Path(entry["pack"]): entry for entry in configs}
+    assert set(packs) == {mine, addons / "other.gguf", router.files / WEIGHTS["whisper"]}, configs
+    for path in (mine, addons / "other.gguf"):
+        assert not {"revision", "quant", "dtype"} & packs[path].keys(), packs[path]
 
 
 def recording_load_option(router):
@@ -1775,6 +1881,7 @@ def recording_load_option(router):
                     router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}, "params": {"lanes": 9}})):
         assert "out of range (1-8)" in expect_error(refused, 400)["message"], refused
     print("A transcription model is loaded as the request wants it that starts its runner")
+    recording_weights(router)
 
 
 def serve_set(router):
@@ -2596,6 +2703,16 @@ def get(router, path):
         return response.status, response.headers, response.read()
 
 
+# nvidia-smi for one card, which has little memory free once the file `held` is there.
+HELD_SMI = """import os, sys
+from pathlib import Path
+held = (Path(os.environ["MM_SERVE_TEST_STATE"]) / "held").exists()
+card = {"uuid": "GPU-one", "name": "GPU", "memory.total": "8192", "memory.free": "100" if held else "8000",
+        "compute_cap": "8.9"}
+print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
+"""
+
+
 # nvidia-smi for two unlike cards, which it lists by slot.
 STAND_IN_SMI = """import os, sys
 cards = [{"uuid": "GPU-slow", "name": "Small GPU", "memory.total": "8192", "memory.free": "8000", "compute_cap": "8.6"},
@@ -2741,6 +2858,7 @@ def page(router):
         source = Path(__file__).parents[2] / "tools/multimodal/ui" / ("index.html" if path == "/" else Path(path).name)
         assert body == source.read_bytes(), path
         assert "default-src 'self'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff"
+        assert "media-src 'self' data: blob:;" in headers["Content-Security-Policy"], headers
         assert "connect-src 'self' ws://127.0.0.1:* ws://localhost:*;" in headers["Content-Security-Policy"], headers
         # The page works offline: it loads nothing from another host. The SVG namespace is a name, not an address.
         assert not re.search(rb"https?://", body.replace(b"http://www.w3.org/2000/svg", b"")), path
@@ -3168,6 +3286,11 @@ def page_destination(router):
         click('#go[data-act="record"]')
         until("!!document.querySelector('#go[data-act=stop]')")
         time.sleep(1.5)
+        click("#to-models")
+        until("document.querySelector('#recording')?.offsetWidth > 0")
+        click("#recording")
+        until("document.querySelector('#go[data-act=stop]')?.offsetWidth > 0 && document.querySelector('#recording').hidden")
+        assert not sent(), "leaving Transcribe sent the recording"
         pick(cloud=False)
         click('#go[data-act="stop"]')
         time.sleep(4)
@@ -3368,6 +3491,7 @@ def main():
         "one_batch_seat": (lambda router: batch_seats(router, 1), *batched(1, 8)),
         "routing": (routing, [], {"missing": {"ltx"}, "preview_fixture": True}),
         "preview_routing": (preview_routing, [], {"preview_fixture": True}),
+        "video_preview_routing": (video_preview_routing, [], {"preview_fixture": True}),
         "idle": (idle, ["--keep-alive", "1s"], {}),
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),
@@ -3396,7 +3520,7 @@ def main():
         "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True}),
         "server_text_encoder": (server_text_encoder, ["--text-encoder", "q4_k"], {"text_encoder": True, "mirror": True}),
         "load_option": (load_option, [], h3),
-        "recording_load_option": (recording_load_option, [], {}),
+        "recording_load_option": (recording_load_option, [], {"whisper_weights": True}),
         "serve_set": (serve_set, ["--set", "lanes=5", "--set", "pack_weights=on"], {}),
         "h3_budget": (lambda router: h3_budget(router, {"offload": "auto"}), [], h3),
         "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),
@@ -3408,6 +3532,7 @@ def main():
         "interrupt": (interrupt, [], {"mirror": True}),
         "run": (run_uses_server, [], {"mirror": True}),
         "run_refused": (run_refused, ["--models", VOICE], {"mirror": True}),
+        "run_short_card": (run_short_card, ["--models", VOICE], {"mirror": True, "short_card": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "long_replies": (long_replies, [], {"missing": {"whisper"}, "mirror": True}),
         "endless_headers": (endless_headers, [], {}),

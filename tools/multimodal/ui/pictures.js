@@ -34,7 +34,7 @@ const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXEL
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
 const canPreview = (m, there) => !there && m.kind === S.kind &&
-  (S.kind === "video" ? m.id === "wan2.2-ti2v-5b" : ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id))
+  (S.kind === "video" ? ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"].includes(m.id) : ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id))
   && !Object.values(S[S.kind].refs).some(list => list.length);
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
   if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
@@ -102,35 +102,49 @@ export function drawRefs(m) {
   }).join("");
 }
 const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: "That file could not be read as a picture.", hint: "Try a PNG, JPEG or WebP file."}; });
+// In a single-file slot the last choice wins, even if an older file finishes decoding later.
+const latest = new WeakMap();
+let selection = 0;
 // With no role, the first free place takes the file.
-export async function addRefs(files, role) {
-  const {kind} = S, at = S[kind], m = S.manifests[at.model];
+export async function addRefs(files, role, order = ++selection) {
+  const {kind} = S, at = S[kind], {refs} = at, m = S.manifests[at.model];
+  let stale = () => false;
   at.problem = null;
   resetPreview(kind);
   try {
     for (const file of files) {
+      if (at.refs !== refs) return; // a saved picture restored a different form
       const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
       // A mask goes only where it was put: another picture replaces the first one.
       const to = role ?? (fits.find(([name, input]) => name !== "mask" && (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
       if (!to) throw {message: "This model cannot use that file.", hint: "Choose another model, or continue without it."};
       const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || "Picture", blob: file};
-      if (isSound(m.inputs[to])) await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
-      else {
-        const {width, height} = await drawn(file);
-        if (!pictured(kind)) takeShape(m, width / height);
+      const list = at.refs[to] ??= [];
+      if (most === 1 && latest.get(list) > order) continue;
+      if (most === 1) latest.set(list, order);
+      stale = () => at.refs[to] !== list || (most === 1 && latest.get(list) !== order);
+      if (isSound(m.inputs[to])) {
+        await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
+        if (stale()) continue;
+      } else {
+        const image = await drawn(file), ratio = image.width / image.height;
+        image.close?.();
+        if (stale()) continue;
         // A picture made here, worked from with the seed that made it, comes out almost unchanged.
         const seed = S.values[m.id]?.seed; // text when typed, a number when restored
-        if (kind === "image" && seed >= 0 && seed !== "" && (await settingsIn(file).catch(() => null))?.settings?.seed === Number(seed)) {
+        const saved = kind === "image" && seed >= 0 && seed !== "" && await settingsIn(file).catch(() => null);
+        if (stale()) continue;
+        if (!pictured(kind)) takeShape(m, ratio);
+        if (saved?.settings?.seed === Number(seed) && S.values[m.id]?.seed === seed) {
           delete S.values[m.id].seed;
           note("Seed cleared, so that the picture can change.");
         }
         ref.url = URL.createObjectURL(file);
       }
-      const list = at.refs[to] ??= [];
       if (list.length >= most) unref(kind, to, most - 1);
       list.push(ref);
     }
-  } catch (error) { at.problem = error.message ? error : {message: String(error), hint: ""}; }
+  } catch (error) { if (!stale()) at.problem = error.message ? error : {message: String(error), hint: ""}; }
   if (S.kind === kind) drawBox();
 }
 // A picture made here carries its model, prompt and settings: a PNG text chunk named multimodal.
@@ -143,10 +157,19 @@ async function settingsIn(file) {
 // Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
 // With either there, it is a picture to work from, as any other.
 export async function takeFiles(files, role) {
-  const empty = S.kind === "image" && files.length === 1 && !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
-  const saved = empty && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
-  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role);
-  await choose(saved.model);
+  const order = ++selection;
+  const canRestore = () => order === selection && S.kind === "image" && files.length === 1 &&
+    !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
+  if (!canRestore()) return addRefs(files, role, order);
+  // Claim the slot before looking for saved settings. An older decode must not fill it meanwhile.
+  const {refs, model} = S.image, to = role ?? "image";
+  if (!(S.manifests[model].inputs[to]?.max_items > 1)) latest.set(refs[to] ??= [], order);
+  const saved = await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
+  if (S.kind !== "image" || refs !== S.image.refs) return;
+  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role, order);
+  if (!canRestore()) return;
+  await choose(saved.model, canRestore);
+  if (!canRestore()) return;
   const m = S.manifests[saved.model], set = {};
   if (!m) return drawBox(); // choose() says why
   for (const [name, p] of Object.entries(m.params)) { // the file may come from anywhere: only values of the right type and range
@@ -154,6 +177,7 @@ export async function takeFiles(files, role) {
     if ((p.type === "int" || p.type === "float" ? Number.isFinite(v) : typeof v === (p.type === "bool" ? "boolean" : "string")) && !(v > p.max || v < p.min)) set[name] = v;
   }
   if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
+  S.image.refs = {}; // discard pending reads from the old form
   S.values[m.id] = set;
   $("#text").value = saved.prompt;
   grow();
@@ -197,7 +221,10 @@ export async function create() {
   $("#text").value = ""; // before the pictures are ready, so that a second press does not ask twice
   grow();
   try {
-    for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
+    // Freeze all roles before preparing the first file. The next run can already be edited.
+    const selected = roles(m).map(([role, input]) => [role, input, at.refs[role]?.slice(0, input.max_items ?? 1)]);
+    for (const [role, input, files] of selected) if (files?.length)
+      refs[role] = await Promise.all(files.map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
     add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === preview.generation});
@@ -327,13 +354,22 @@ async function look(kind, file) { // a small copy for the grid
     return {width, height, seconds: image.duration ?? 0, thumb: await cut(image, width, height, Math.round(width * k), Math.round(height * k)).convertToBlob({type: "image/webp", quality: .8})};
   } catch {} finally { URL.revokeObjectURL(url); } // a browser that cannot open it can still save it
 }
+// On WebKitGTK a seek (including a loop) can read the wrong bytes once a blob: clip exceeds the 2 MiB ring buffer.
+function videoData(file) {
+  if (file.size <= 2 * 1024 * 1024 || !navigator.platform.startsWith("Linux") || !navigator.vendor.startsWith("Apple")) return;
+  return new Promise(done => {
+    const reader = new FileReader();
+    reader.onloadend = () => done(reader.result); // fall back to the blob URL if the read fails
+    reader.readAsDataURL(file);
+  });
+}
 async function lastFrame(file) {
-  const url = URL.createObjectURL(file);
+  const data = await videoData(file), url = data || URL.createObjectURL(file);
   try {
     const film = await picture("video", url);
-    await new Promise(done => { film.onseeked = done; film.currentTime = Math.max(0, film.duration - .01); });
+    await new Promise((done, fail) => { film.onseeked = done; film.onerror = fail; film.currentTime = Math.max(0, film.duration - .01); });
     return await cut(film, film.videoWidth, film.videoHeight, film.videoWidth, film.videoHeight).convertToBlob({type: "image/png"});
-  } finally { URL.revokeObjectURL(url); }
+  } finally { if (!data) URL.revokeObjectURL(url); }
 }
 
 // Results
@@ -413,15 +449,19 @@ export async function drawStage(fresh) {
     el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
   } else {
     const file = await soundOf(take).catch(() => null);
+    const data = file && take.kind === "video" && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
     if (!file) { revealRetry.delete(take); el.innerHTML = "<p>This one is no longer in the browser.</p>"; }
     else {
-      shown = URL.createObjectURL(file);
-      el.innerHTML = take.kind === "video" ? `<video src="${shown}" controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
+      shown = data ? "" : URL.createObjectURL(file);
+      el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
       if (revealRetry.delete(take)) (film ?? $("img", el))?.addEventListener(film ? "loadedmetadata" : "load", () => revealRetryFocus(take), {once: true});
-      if (film) film.onerror = () => { el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
-      if (film && fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
+      if (film) {
+        film.onerror = () => { if (film.isConnected) el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
+        film.src = data || shown;
+        if (fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
+      }
     }
   }
   if (focus) $("#picture-failure,button,video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry

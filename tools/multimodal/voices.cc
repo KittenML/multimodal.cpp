@@ -32,13 +32,17 @@ void write_whole(const fs::path& path, std::string_view data) {
 }  // namespace
 
 // Outside the model cache on Linux and macOS: people and cleaning tools empty ~/.cache.
-fs::path voices_dir() {
+fs::path user_data_dir() {
 #ifndef _WIN32
   const char* custom = std::getenv("MULTIMODAL_HOME");
   const char* home = std::getenv("HOME");
-  if (!(custom && *custom) && home && *home) return fs::path(home) / ".multimodal" / "voices";
+  if (!(custom && *custom) && home && *home) return fs::path(home) / ".multimodal";
 #endif
-  return multimodal_home() / "voices";
+  return multimodal_home();
+}
+
+fs::path voices_dir() {
+  return user_data_dir() / "voices";
 }
 
 // A name is a file name on every system, and UTF-8.

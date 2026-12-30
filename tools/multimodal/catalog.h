@@ -62,6 +62,8 @@ struct Precision {
   bool cpu_default = false;
   // GPU backends that ship only on these platforms (cpu_platform() names). Elsewhere they leave backends.
   std::map<std::string, std::vector<std::string>, std::less<>> backend_platforms;
+  // On this platform the CPU takes it when the GPU has less memory free than it needs (cpu_if_gpu_memory_short).
+  bool cpu_if_gpu_memory_short = false;
   // The name in the model's text_encoders of the one this precision loads, and copies of it that load each other one.
   // text_encoder is set on such a copy only.
   std::string default_encoder, text_encoder;
@@ -78,6 +80,8 @@ struct Model {
   std::vector<std::string> text_encoders;  // names a precision's text encoder can be swapped for
   bool gated = false;
   json manifest;
+
+  bool accepts_local_weights() const { return id == "whisper-turbo"; }
 };
 
 struct Catalog {

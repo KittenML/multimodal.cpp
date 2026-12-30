@@ -50,7 +50,7 @@ Describe what you want and press **Run**. The page shows each step while it work
 - A finished picture can start a video with **Make a video from it**.
 - A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.
 - To share a picture without its prompt, clear **Keep these settings in the picture** in the settings before you make it. Videos and recordings do not keep their settings.
-- A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** makes the next clip.
+- A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** sets the first frame of the next clip. Describe it and press **Run**.
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
 

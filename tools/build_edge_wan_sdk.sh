@@ -190,6 +190,8 @@ fi
 # Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
 # reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
+# Flash attention adds V*softmax in FP16 on Turing and later: 13% off at 32k keys (long video) without this.
+[[ $gpu != cuda ]] || ggml_patches+=(edge_ggml_cuda_flash_f32_sums.patch)
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)
 if [[ $gpu == metal ]]; then
@@ -483,9 +485,12 @@ if [[ $gpu == metal || $gpu == ios ]]; then
     git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"
 fi
 
+git -C "$source_dir" apply "$tools/edge_ltx_preview.patch"
+
 # LTX audio input with the distilled recipe, in the builds that have that recipe.
 if grep -q ED_SAMPLER_EULER_A "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
     git -C "$source_dir" apply -C1 "$tools/edge_ltx_audio_two_pass.patch"
+    git -C "$source_dir" apply "$tools/edge_ltx_distilled_preview.patch"
 fi
 
 # Retake: one-pass source video editing, Linux compact CUDA only (the existing fused WSL gate).

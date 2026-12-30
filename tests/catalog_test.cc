@@ -62,6 +62,15 @@ int main(int argc, char** argv) {
             "OmniVoice accepts an optional unsigned 32-bit seed");
     require(mm::render_show(omni).find("0 to 4294967295") != std::string::npos,
             "OmniVoice should display the exact seed range");
+    const auto& turbo_clone = find(catalog, "chatterbox-turbo-clone");
+    const auto& clone_seed = turbo_clone.params.at("seed");
+    const auto clone_error = [&](int64_t value) {
+      return mm::validate_request(turbo_clone, {{"seed", value}}, {{"text", "Hello."}, {"ref_audio", "me.wav"}}, "clone");
+    };
+    require(clone_seed.flag == "--seed" && clone_seed.server == "seed" && clone_seed.def.is_null() &&
+                clone_error(0).empty() && clone_error(4294967295LL).empty() && !clone_error(-1).empty() &&
+                !clone_error(4294967296LL).empty(),
+            "Chatterbox Turbo Clone accepts an optional unsigned 32-bit seed");
     for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone"})
       for (const auto& [name, precision] : find(catalog, id).precisions)
         require(precision.server_config.contains("max_chunk_chars"),
@@ -127,6 +136,9 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
+    require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
+            "show should list the local weights option for Whisper Turbo only");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
@@ -347,6 +359,31 @@ int main(int argc, char** argv) {
                     !config("linux-x86_64", 20, "cuda").at("options").contains("threads"),
                 "only the Linux x86-64 CPU should get a KittenTTS thread count");
       }
+    }
+    // KittenTTS 2 GGUF on a Linux x86-64 CPU: the same count as the compact KittenTTS models above.
+    {
+      const auto& gguf = find(catalog, "kitten-tts-2-gguf");
+      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, unsigned cores = 0,
+                              const char* backend = "cpu") {
+        mm::set_target_platform(platform, cpus, quota, cores);
+        auto entry = mm::runner_config(gguf, gguf.precisions.at("q8_0"), backend, path).at("models").at(0);
+        mm::set_target_platform("", 0);
+        return entry;
+      };
+      require(config("linux-x86_64", 20).at("options").at("threads") == 4 &&
+                  config("linux-x86_64", 6, 0, 3).at("options").at("threads") == 3 &&
+                  config("linux-x86_64", 4, 0, 2).at("options").at("threads") == 2,
+              "KittenTTS 2 GGUF should use one thread per physical core, from 2 to 4");
+      // A quota of 1.5 or 1.9 CPUs reads as one whole CPU.
+      require(config("linux-x86_64", 8, 1).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 1).at("options").at("threads") == 1,
+              "KittenTTS 2 GGUF should keep two threads under a small CPU quota");
+      require(!config("linux-arm64", 20).contains("options") &&
+                  !config("linux-x86_64", 20, 0, 0, "cuda").contains("options"),
+              "only the Linux x86-64 CPU should get a KittenTTS 2 GGUF thread count");
+      auto entry = config("linux-x86_64", 20);
+      mm::set_threads(entry, 3);
+      require(entry.at("options").at("threads") == 3, "--threads should win over the KittenTTS 2 GGUF default");
     }
     // Nemotron F16 and BF16 take 32 requests at once only on the cards where a batch gave each the words it gets alone.
     const auto& nemotron = find(catalog, "nemotron-3.5-asr-streaming");
@@ -664,10 +701,27 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
-      // NVIDIA cloning ships in the Linux x86-64 package only, at the same F32 default as its CPU.
+      // NVIDIA cloning ships for x86-64, at the same F32 default as its CPU; Arm64 has none.
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cuda") ==
                   (std::string(platform) == "linux-x86_64" ? "f32" : ""),
               std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
+    }
+    // Turbo on an NVIDIA card under Windows: the ggml plugin where Linux has a runner of its own, and the CPU when the
+    // card has too little free memory.
+    for (const std::string platform : {"linux-x86_64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      for (const std::string id : {"chatterbox-turbo", "chatterbox-turbo-clone"}) {
+        const auto& turbo = find(there, id);
+        for (const auto& [tag, precision] : turbo.precisions) {
+          const bool plugin = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0).contains("plugin");
+          require(precision.cpu_if_gpu_memory_short == (platform == "windows") &&
+                      plugin == (platform == "windows" || id == "chatterbox-turbo-clone") &&
+                      (platform != "windows" || precision.memory_by_backend.contains("cuda")),
+                  "Wrong NVIDIA settings for " + id + ":" + tag + " on " + platform);
+        }
+      }
+      mm::override_cpu_platform("");
     }
     // The image models' BF16 needs more than a 16 GB Arm board has at 1024x1024, so Arm64 Linux defaults lower.
     for (const auto& [id, arm] : {std::pair{"z-image-turbo", "q4_k"}, std::pair{"flux-2-klein-4b", "q8_0"},
@@ -967,7 +1021,27 @@ int main(int argc, char** argv) {
       const auto& mithi = find(catalog, "mithi").precisions.at("f32");
       require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
       std::filesystem::create_directories(root / "fe_assets");
-      require(mm::converted(mithi, "cpu", root), "a Mithi pack with its front-end data should count as converted");
+      const auto ready = [&](const char* backend) { return mm::converted(mithi, backend, root); };
+      require(!mm::converted_any(mithi, root), "Mithi text data alone has no weights");
+      std::ofstream(root / "mithi.vcmp").put('\n');
+      require(ready("cuda") && !ready("cpu") && !ready("rocm"), "CUDA Mithi weights are for CUDA alone");
+      std::ofstream(root / "mithi.json").put('\n');
+      require(!ready("rocm"), "ROCm Mithi still needs weights");
+      std::ofstream(root / "mithi.safetensors").put('\n');
+      require(ready("rocm") && !ready("cpu"), "ROCm Mithi weights cannot run on the CPU");
+      for (const auto* name : {"manifest.json", "mithi_decoder_fp32_arch.json", "mithi-v1-flash-cpu.gguf"})
+        std::ofstream(root / name).put('\n');
+      mm::override_cpu_platform("linux-x86_64");
+      require(ready("cpu"), "the published Mithi CPU pack uses GGUF");
+      mm::override_cpu_platform("android-arm64");
+      require(!ready("cpu"), "Android Mithi cannot read the desktop GGUF");
+      std::filesystem::remove(root / "mithi-v1-flash-cpu.gguf");
+      std::ofstream(root / "mithi_small.msw").put('\n');
+      require(!ready("cpu"), "Mithi still needs its decoder");
+      std::ofstream(root / "mithi_decoder_fp32.bin").put('\n');
+      require(ready("cpu"), "Android reads locally converted Mithi weights");
+      mm::override_cpu_platform("");
+      require(ready("cpu") && mm::converted_any(mithi, root), "locally converted Mithi CPU pack missing");
       std::filesystem::remove_all(root);
     }
     // An entry may start a program from "$file:../../.setup/NAME/bin/python" (no shipped one does since Mithi's

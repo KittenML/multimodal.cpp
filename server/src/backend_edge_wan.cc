@@ -451,7 +451,16 @@ class EdgeVideoBackend final : public Backend {
   json stats() override { return json::object(); }
 
 #ifdef ED_WAN_PREVIEW
-  bool takes_preview() const override { return !ltx_; }
+  bool takes_preview() const override {
+    if (!ltx_) return true;
+#ifdef ED_LTX_DEV_PREVIEW
+    if (!distilled_) return true;
+#endif
+#ifdef ED_LTX_PREVIEW
+    if (distilled_) return true;
+#endif
+    return false;
+  }
 #endif
 
   Error start_media(MediaParams&& args, std::shared_ptr<Sink> sink, uint64_t* handle) override {
@@ -657,11 +666,12 @@ class EdgeVideoBackend final : public Backend {
         if (state.error) return;
         try {
           // The channels span the whole clip. Take the same instant in every channel.
-          if (shape[3] != kWanPreview.channels || shape[0] < 1 || shape[1] < 1 || shape[2] < 1)
-            throw std::runtime_error("unexpected Wan preview dimensions");
+          const auto& factors = state.backend.ltx_ ? kLtxPreview : kWanPreview;
+          if (shape[3] != factors.channels || shape[0] < 1 || shape[1] < 1 || shape[2] < 1)
+            throw std::runtime_error("unexpected video preview dimensions");
           const size_t frame_size = size_t(shape[0] * shape[1]), frames = size_t(shape[2]);
           const auto* middle = latent + frames / 2 * frame_size;
-          state.backend.worker_.progress(step, steps, preview_png(middle, frame_size * frames, int(shape[0]), int(shape[1]), kWanPreview));
+          state.backend.worker_.progress(step, steps, preview_png(middle, frame_size * frames, int(shape[0]), int(shape[1]), factors));
         } catch (...) {  // Keep exceptions on this side of the C interface.
           state.error = std::current_exception();
           ed_context_request_cancel(state.backend.context_.get());

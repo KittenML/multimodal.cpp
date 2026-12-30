@@ -5,6 +5,7 @@
 #include "download.h"
 #include "end_wait.h"
 #include "iphone.h"
+#include "local_weights.h"
 #include "request.h"
 #include "request_timeout.h"
 #include "runner.h"
@@ -193,6 +194,8 @@ class RunnerPool {
  private:
   struct Slot {
     std::string id, device;  // model:precision, and the device that this copy of it is on
+    fs::path weights;  // a file chosen from the server's addons directory
+    std::string config_suffix;
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
     double memory_gb = 0;
@@ -250,7 +253,7 @@ class RunnerPool {
   }
 
   std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, bool live,
-                               std::shared_ptr<Lease> lease = {}) {
+                               std::shared_ptr<Lease> lease, const fs::path& weights) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     lease->live = live;
     lease->arrived = Clock::now();
@@ -263,7 +266,14 @@ class RunnerPool {
     }
     // shortcut: --max-memory stays one total, so a processor copy takes room from a card's; split it per device
     // when that unloads models that would have fitted.
-    Slot& slot = slots_[id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible];
+    auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible;
+    if (!weights.empty()) key += ' ' + utf8(weights.filename());
+    Slot& slot = slots_[key];
+    if (slot.id.empty() && !weights.empty()) {
+      slot.weights = weights;
+      // Concurrent loads use separate configs. Never put a client's file name in the config path.
+      slot.config_suffix = "-local-" + std::to_string(slots_.size());
+    }
     slot.id = id;
     slot.device = device.name;
     if (!open(slot) || !slot.waiters.empty()) {
@@ -323,7 +333,7 @@ class RunnerPool {
       if (convert && !converted(precision, device.backend, files)) {
         throw ServeError{503, key + " is not converted", conversion_hint(precision, device.backend, files), "model_not_pulled"};
       }
-      if (!convert && !cached(precision, files_dir_)) {
+      if (slot.weights.empty() && !convert && !cached(precision, files_dir_)) {
         throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
       }
       // A device holds one copy of a precision: an idle one with another text encoder makes way.
@@ -358,12 +368,16 @@ class RunnerPool {
         const auto dir = options_.home / "runners";
         fs::create_directories(dir);
         const auto te = precision.text_encoder.empty() ? "" : "-te-" + precision.text_encoder;
-        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + te + "-" + device.backend +
+        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + te + slot.config_suffix + "-" + device.backend +
                                  std::to_string(device.index) + (device.visible.empty() ? "" : "-only") + ".json");
         auto config = runner_config(model, precision, device.backend, files, gpu_kind(device));
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        if (!slot.weights.empty()) {
+          entry["pack"] = utf8(slot.weights);
+          for (const char* field : {"revision", "dtype", "quant"}) entry.erase(field);
+        }
         // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
         // image. On a CPU a speech model works on one request at a time, unless the catalog's cpu_max_inflight says how many
         // its runner takes there.
@@ -481,6 +495,7 @@ class RunnerPool {
       json entry = {{"id", slot.id}, {"object", "model"}, {"device", slot.device},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
+      if (!slot.weights.empty()) entry["weights"] = utf8(slot.weights.filename());
       if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
       if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
@@ -1632,9 +1647,11 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (preview) {
         const bool picture = model.kind == "image" && task == "t2i" && target == "/v1/images/generations" &&
                              (model.server_model == "flux-2-klein-4b" || model.server_model == "flux-3-image-klein");
-        const bool clip = model.kind == "video" && task == "t2v" && target == "/v1/clips" && model.server_model == "wan2.2-ti2v-5b";
+        const bool clip = model.kind == "video" && task == "t2v" && target == "/v1/clips" &&
+                          (model.server_model == "wan2.2-ti2v-5b" || model.server_model == "ltx-2.5-dev" ||
+                           model.server_model == "ltx-2.5-distilled");
         if (!streaming || (!picture && !clip) || (!inputs.empty() && (inputs.size() != 1 || !inputs.contains("prompt"))))
-            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B or FLUX.3 Image Klein, or text to video with Wan2.2 TI2V-5B",
+            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B or FLUX.3 Image Klein, or text to video with Wan2.2 TI2V-5B or LTX-2.5",
                                 "set params.stream to true and leave out references and masks");
         fields["preview"] = true;
     }
@@ -1740,6 +1757,35 @@ void add_form_field(ForwardRequest& forward, const std::string& name, const std:
                     httplib::detail::serialize_multipart_formdata_item_end() + finish;
 }
 
+// Select a regular file placed there by the operator. Only use paths from
+// the directory itself, never a path constructed from the request.
+fs::path whisper_weights(const httplib::Request& request, const Model& model, std::string& declared) {
+    const auto field = request.files.find("weights");
+    if (field == request.files.end()) return {};
+    if (model.id != "whisper-turbo" ||
+        (request.path != "/v1/audio/transcriptions" && request.path != "/v1/audio/translations"))
+        invalid_proxy_input("weights requires a Whisper Turbo recording", "use whisper-turbo on /v1/audio/transcriptions");
+    const auto& name = field->second.content;
+    if (request.files.count("weights") != 1 || !field->second.filename.empty() ||
+        !name.ends_with(".gguf") || !valid_voice_name(name))
+        invalid_proxy_input("weights must name one GGUF file", "give a file name from addons, without a path");
+    const auto dir = user_data_dir() / "addons";
+    std::error_code error;
+    if (fs::is_directory(fs::symlink_status(dir, error))) {
+        for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+            if (utf8(it->path().filename()) != name || !fs::is_regular_file(it->symlink_status(error))) continue;
+            std::ifstream file(it->path(), std::ios::binary);
+            if (!file) break;
+            auto metadata = local_whisper_metadata(file);
+            if (metadata.other_architecture)
+                invalid_proxy_input("the GGUF declares a different model architecture", "choose a Whisper Turbo GGUF");
+            declared = std::move(metadata.precision);
+            return it->path();
+        }
+    }
+    invalid_proxy_input("cannot read the requested Whisper weights", "put a regular GGUF file in the server's addons directory");
+}
+
 // The text_encoder field of a picture request, in a form or a JSON body.
 std::string encoder_field(const httplib::Request& request) {
     if (request.is_multipart_form_data())
@@ -1806,7 +1852,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
             // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
-            if (key == "device" || key == "diarizer" || key == "speaker_turns") continue;
+            if (key == "device" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
@@ -3183,7 +3229,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   const std::string cloud = cloud_url();
   const std::string policy = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" +
                              (cloud.empty() ? "" : " " + cloud) +
-                             "; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
+                             "; img-src 'self' data: blob:; media-src 'self' data: blob:; base-uri 'none'; "
                              "form-action 'none'; frame-ancestors 'none'";
   const auto page = [&](std::string_view bytes, const char* type) {
     return [&, bytes, type](const httplib::Request&, httplib::Response& res) {
@@ -3288,12 +3334,12 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
       for (const auto& [tag, listed] : model->precisions) {
         const auto& precision = served(listed);
-        // A request that names a precision this GPU cannot run goes to the CPU, if select_device() finds room for it.
+        // A request that names a precision this GPU cannot run goes to the CPU, if select_device() finds room for it,
+        // and one that the GPU has room for stays on it when the model's default goes to the CPU.
         // Available: pull and run accept it on the device that they take for it.
         const auto named = asked.empty() ? device_for(asked, model, tag, args.text_encoder) : device;
-        const auto& place = named.backend == "cpu" ? named : device;
         json entry = {{"id", tag}, {"available", runs_on(precision, named)}};
-        if (place.name != device.name) entry["device"] = place.name;
+        if (named.name != device.name) entry["device"] = named.name;
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
         else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files
@@ -3304,9 +3350,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
             if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
               entry["partial_bytes"] = left;
         }
-        if (const auto memory = memory_gb(precision, place.backend); memory > 0) {
+        if (const auto memory = memory_gb(precision, named.backend); memory > 0) {
           entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
-          if (const auto least = minimum_memory_gb(precision, place.backend); least < memory)
+          if (const auto least = minimum_memory_gb(precision, named.backend); least < memory)
             entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
         }
         precisions.push_back(std::move(entry));
@@ -3401,11 +3447,21 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   };
   const auto select = [&](const httplib::Request& req, std::string_view selector, const std::string& asked,
                           std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
-    const auto [model, tag] = named(selector);
+    auto [model, tag] = named(selector);
+    std::string declared;
+    const auto weights = whisper_weights(req, *model, declared);
+    if (!declared.empty() && selector.find(':') == selector.npos) tag = declared;
     auto encoder = model->kind == "image" ? encoder_field(req) : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);
+    if (!weights.empty()) {
+      if (!device.phone.empty()) invalid_proxy_input("local weights cannot be used on a phone", "choose a local device");
+      device.keep_default = true;
+    }
     const auto& precision = select_text_encoder(*model, select_precision(*model, tag, device), encoder);
+    if (!declared.empty() && declared != precision.tag)
+      invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
+                          "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
     check_phone_precision(*model, precision, device, model->id);
     // A runner this CPU cannot run is refused with that reason, not as a model to pull.
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
@@ -3414,7 +3470,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto forward = map_request(req, *model, precision, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
-    auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session));
+    auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights);
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto log_from_here = [](const fs::path& log) {

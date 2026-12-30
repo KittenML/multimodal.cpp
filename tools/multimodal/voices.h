@@ -22,6 +22,7 @@ struct VoiceFields {
   std::string audio, words, words_input, sound_only;
 };
 
+std::filesystem::path user_data_dir();
 std::filesystem::path voices_dir();
 bool valid_voice_name(std::string_view name);
 std::vector<std::string> saved_voices();

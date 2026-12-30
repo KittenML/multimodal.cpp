@@ -3,18 +3,22 @@
 # (-DMM_GGML_TTS_SDK=PREFIX). The deployed SDK patches are applied by default.
 set -euo pipefail
 
-destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock|test] [MODELS]}
+destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock|test] [MODELS] [SHARED_GGML]}
 backend=${2:?select a backend}
 arch=${3:-}
 variant=${4:-patched}
 models=${5:-chatterbox_turbo}
+# A ggml SDK prefix (the release package's shared build): audio.cpp links it instead of its own copy. Linux CUDA only.
+shared_ggml=${6:-}
 tool_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Order matters: sdk-turbo-metal.patch edits code that sdk-apple-cpu-chatterbox.patch adds, and sdk-turbo-clone.patch
 # (Chatterbox Turbo voice cloning) edits both, and sdk-turbo-metal-prefix.patch edits code that it adds.
 # sdk-streaming.patch adds the audio callback that a runner built with MM_GGML_TTS_STREAMING=ON calls.
+# sdk-breeze-stream-stateful.patch: a streamed BreezeTTS chunk decodes only its new frames.
 patches=("$tool_dir/../models/ggml_tts/sdk-apple-cpu-sgemm.patch" "$tool_dir/../models/ggml_tts/sdk-apple-cpu-chatterbox.patch"
          "$tool_dir/../models/ggml_tts/sdk-turbo-metal.patch" "$tool_dir/../models/ggml_tts/sdk-turbo-clone.patch"
-         "$tool_dir/../models/ggml_tts/sdk-turbo-metal-prefix.patch" "$tool_dir/../models/ggml_tts/sdk-streaming.patch")
+         "$tool_dir/../models/ggml_tts/sdk-turbo-metal-prefix.patch" "$tool_dir/../models/ggml_tts/sdk-streaming.patch"
+         "$tool_dir/../models/ggml_tts/sdk-breeze-stream-stateful.patch")
 flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=$models"
        -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF
        -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
@@ -92,6 +96,11 @@ if [[ -n ${MM_GGML_TTS_ARM_ARCH:-} ]]; then
   flags+=(-DENGINE_ENABLE_NATIVE_CPU=OFF "-DGGML_CPU_ARM_ARCH=$MM_GGML_TTS_ARM_ARCH")
 fi
 
+if [[ -n $shared_ggml ]]; then
+  [[ $backend == cuda ]] || { echo "a shared ggml is supported for cuda only" >&2; exit 2; }
+  flags+=("-DAUDIOCPP_GGML_SOURCE_DIR=$tool_dir/../models/ggml_tts/shared_ggml" "-DCMAKE_PREFIX_PATH=$shared_ggml")
+fi
+
 # The patched tests of Drama 3's chunking and pause limit, and of attention across thread counts, run in the x86-64 Linux
 # CPU build.
 run_tests=
@@ -127,10 +136,16 @@ if [[ $variant != stock ]]; then
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
       "$tool_dir/ggml_metal_report_failure.patch"
   fi
-  if [[ $backend == cuda || $backend == rocm ]]; then
+  # The shared ggml has this patch already.
+  if [[ ($backend == cuda || $backend == rocm) && -z $shared_ggml ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
       "$tool_dir/ggml_cuda_report_failure.patch"
+  fi
+  if [[ $backend == cuda ]]; then
+    # Flash attention adds V*softmax in FP16: 13% off at 32k keys (long generations) without this.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
+      "$tool_dir/audiocpp_ggml_cuda_flash_f32_sums.patch"
   fi
 fi
 # "test" (PR CI, cpu, models "omnivoice;fish_drama3"): only the tests that a seed's audio does not follow the thread

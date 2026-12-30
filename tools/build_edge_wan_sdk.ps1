@@ -37,12 +37,15 @@ foreach ($patch in $patches) {
     Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot $patch))
 }
 Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot 'edge_wan_preview.patch'))
+Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot 'edge_ltx_preview.patch'))
 if ($Backend -eq 'cpu') {
     Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
         (Join-Path $PSScriptRoot 'edge_ltx_cpu_im2col.patch'))
 } elseif ($Backend -eq 'cuda') {
     Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
         (Join-Path $PSScriptRoot 'edge_ggml_cuda_reduce_race.patch'),
+        # Flash attention adds V*softmax in FP16: 13% off at 32k keys (long video) without this.
+        (Join-Path $PSScriptRoot 'edge_ggml_cuda_flash_f32_sums.patch'),
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         (Join-Path $PSScriptRoot 'ggml_cuda_report_failure.patch'))
 }

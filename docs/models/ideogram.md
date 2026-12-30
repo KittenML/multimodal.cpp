@@ -3,8 +3,8 @@
 Text to image and editing by instruction with [ideogram-ai/Ideogram-4.6-dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev),
 in `bf16`, `fp8`, `q8_0` and `q4_k`. Verified on an NVIDIA RTX 4090, RTX 3060 (12 GB) and RTX 4060 Ti (8 GB), an AMD
 Radeon RX 7900 XTX, Linux x86-64 and ARM64 CPUs, a 16 GB M6 Mac and a 12 GB Galaxy S25 (the last two with `q4_k` and
-`--text-encoder q4_k`). It has not yet been run on Windows or iPhone, and its default text encoder is larger than an iPhone
-can map.
+`--text-encoder q4_k`). It has not yet been run on Windows. It does not run on an iPhone: the app cannot map the
+transformer and the text encoder together, even with both at `q4_k`.
 
 The weights are **not open source**: they are under the
 [Ideogram Non-Commercial Model Agreement](../licences.md#ideogram-46). Read it before you use the model, and do not offer

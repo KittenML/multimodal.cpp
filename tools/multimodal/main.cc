@@ -3,6 +3,7 @@
 #include "download.h"
 #include "iphone.h"
 #include "listen.h"
+#include "local_weights.h"
 #include "request.h"
 #include "request_timeout.h"
 #include "runner.h"
@@ -557,64 +558,6 @@ int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const f
   return 0;
 }
 
-// A local GGUF may have no precision metadata or use another converter's conventions.
-// Only diagnose an explicit conflict. Leave file validation and unknown types to the runner.
-std::string local_whisper_precision(std::istream& in) {
-  const auto get = [&](auto& x) { return bool(in.read(reinterpret_cast<char*>(&x), sizeof x)); };
-  const auto text = [&](std::string& s) {
-    uint64_t size;
-    if (!get(size) || size > 128) return false;
-    s.resize(static_cast<size_t>(size));
-    return bool(in.read(s.data(), static_cast<std::streamsize>(size)));
-  };
-  char magic[4];
-  uint32_t version;
-  uint64_t tensors, entries;
-  if (!get(magic) || std::string(magic, 4) != "GGUF" || !get(version) || (version != 2 && version != 3) ||
-      !get(tensors) || !tensors || !get(entries) || entries > 4096)
-    return {};
-
-  // The two numbering schemes differ for Q4_K and BF16 (tools/gguf_retype.py).
-  struct Type { const char* tag; uint32_t whisper, general; };
-  static constexpr Type types[] = {{"f32", 0, 0}, {"f16", 1, 1}, {"q8_0", 7, 7}, {"q4_k", 12, 14}, {"bf16", 24, 32}};
-  bool whisper = false;
-  const Type *ftype = nullptr, *file_type = nullptr;
-  for (uint64_t i = 0; i < entries; ++i) {
-    std::string key;
-    uint32_t kind;
-    if (!text(key) || !get(kind)) return {};
-    if (key == "general.architecture") {
-      std::string arch;
-      if (whisper || kind != 8 || !text(arch) || arch != "whisper") return {};
-      whisper = true;
-    } else if (key == "whisper.ftype" || key == "general.file_type") {
-      const bool local = key == "whisper.ftype";
-      auto& declared = local ? ftype : file_type;
-      uint32_t value;
-      if (declared || kind != (local ? 5u : 4u) || !get(value)) return {};
-      for (const auto& type : types)
-        if (value == (local ? type.whisper : type.general)) declared = &type;
-      if (!declared) return {};
-    } else {
-      // Skip unrelated fields without allocating their contents or reading tensor data.
-      constexpr unsigned widths[] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
-      uint64_t count = 1;
-      if (kind == 9 && (!get(kind) || !get(count))) return {};
-      if (kind > 12 || kind == 9 || count > (1u << 24)) return {};
-      if (kind == 8) {
-        if (count > 65536) return {};
-        for (uint64_t j = 0; j < count; ++j) {
-          uint64_t n;
-          if (!get(n) || n > (1u << 28) || !in.seekg(static_cast<std::streamoff>(n), std::ios::cur)) return {};
-        }
-      } else if (!in.seekg(static_cast<std::streamoff>(count * widths[kind]), std::ios::cur)) return {};
-    }
-  }
-  if (!whisper || (ftype && file_type && ftype != file_type)) return {};
-  const auto* declared = ftype ? ftype : file_type;
-  return declared ? declared->tag : "";
-}
-
 // `kept` holds the started model between runs of the same command.
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir,
               RunnerHandle* kept) {
@@ -631,7 +574,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     // setting is parsed, so no spelling of the key gets past it.
     if (std::getenv("MULTIMODAL_MCP_CALL"))
       throw CliError(1, "an assistant cannot set weights", "the user can use multimodal run --set weights=FILE");
-    if (options.command != "run" || model->id != "whisper-turbo")
+    if (options.command != "run" || !model->accepts_local_weights())
       throw CliError(1, "--set weights is only supported by multimodal run whisper-turbo", "choose Whisper and run a recording");
     if (local_weights) throw CliError(1, "--set weights was given more than once", "give one local weights file");
     local_weights = it->value;
@@ -646,6 +589,20 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     return 0;
   }
   auto device = select_device(options.device, model, tag, options.text_encoder);
+  // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
+  // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
+  const bool started_before = kept && kept->port != 0;
+  std::optional<int> server;
+  std::string alone;  // why a server on this computer does not take it
+#ifdef MM_HAVE_SERVE
+  if (options.command == "run" && !local_weights && !started_before && !options.verbose && device.phone.empty()) {
+    if (options.device.empty()) {
+      const auto served = select_device("", model, tag, options.text_encoder, true);
+      if ((server = local_server(options, home, *model, tag, served, alone))) device = served;
+    }
+    if (!server) server = local_server(options, home, *model, tag, device, alone);
+  }
+#endif
   // rm names what was published as the default, not what this card would be given. A given file has its own precision.
   device.keep_default = options.command == "rm" || local_weights || (!options.offload.empty() && options.offload != "none");
   // rm with an explicit precision removes it whichever device it was pulled for.
@@ -702,25 +659,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (!file.is_open())
       throw CliError(1, "cannot read local Whisper weights '" + *local_weights + "'", "provide a readable regular file");
     if (explicit_precision && model->id == "whisper-turbo") {
-      const auto declared = local_whisper_precision(file);
+      const auto declared = local_whisper_metadata(file).precision;
       if (!declared.empty() && declared != precision.tag)
         throw CliError(1, "local Whisper weights declare " + declared + ", but you selected " + precision.tag,
                        "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
     }
   }
   if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
-  // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
-  // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
-  const bool started_before = kept && kept->port != 0;
-  std::optional<int> server;
-#ifdef MM_HAVE_SERVE
-  if (options.command == "run" && !local_weights && !started_before && !options.verbose && device.phone.empty()) {
-    std::string why;
-    server = local_server(options, home, *model, precision.tag, device, why);
-    if (!server && !why.empty() && show_stages)
-      std::cerr << "note     " << why << ", so this run loads the model itself\n";
-  }
-#endif
+  if (!server && !alone.empty() && show_stages)
+    std::cerr << "note     " << alone << ", so this run loads the model itself\n";
   const auto address = server ? "127.0.0.1:" + std::to_string(*server) : std::string();
   PhoneScratch scratch;
   json params = json::object();
@@ -987,7 +934,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   RunnerHandle& runner = kept ? *kept : own;
   if (show_stages && !started_before && !local_weights) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
-  const auto device_detail = label + " on " + device.label;
+  auto device_detail = label + " on " + device.label;
   // The runner has stopped by the time a hint is written, so what it held is free again.
   const auto smaller_precision = [&] {
     const auto named = smaller_precision_hint(*model, precision, device, false);
@@ -1075,7 +1022,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     stop_runner(runner);
     return 0;
   }
-  const ServeTarget target{label, device.name};
+  const ServeTarget target{label, options.device.empty() ? "" : device.name};  // a server chooses its own
   Clock::time_point generating;
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
@@ -1215,6 +1162,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (show_stages)
         std::cerr << "note     multimodal serve did not take it (" << refused.what() << "), so this run loads the model itself\n";
       server.reset();
+      if (options.device.empty()) {  // on its own, this command judges the card's free memory after all
+        device = select_device("", model, tag, options.text_encoder);
+        device_detail = label + " on " + device.label;
+        if (show_stages && !device.cpu_reason.empty())
+          std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
+      }
       if (card) warn_low_memory(*model, precision, device, options.offload, id, true);
     } catch (const std::exception& ex) {
       const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;

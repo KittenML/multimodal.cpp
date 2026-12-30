@@ -250,16 +250,22 @@ class PictureChecks(unittest.TestCase):
 
 
 class ClipChecks(unittest.TestCase):
-    def check_clip(self, frames, sound=None, pcm=b""):
+    def check_clip(self, frames, sound=None, pcm=b"", video_args=None, broken=None):
         def run(args, **_):
-            if "-map" in args:
-                return types.SimpleNamespace(stdout=pcm)
-            if "rawvideo" in args:
-                return types.SimpleNamespace(stdout=b"".join(frames))
+            if "-map" in args or "rawvideo" in args:
+                audio = "-map" in args
+                failed = broken == ("audio" if audio else "video")
+                return types.SimpleNamespace(stdout=pcm if audio else b"".join(frames), returncode=int(failed and audio),
+                                             stderr=b"partial file" if failed and not audio else b"")
             return types.SimpleNamespace(stderr="  Stream #0:0: Video: h264, yuv420p, 128x96, 24 fps, 24 tbr")
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(check.subprocess, "run", run):
-            return made_checker(folder, {}).check_clip("a.mp4", None, *([] if sound is None else [sound]))
+            checker = made_checker(folder, {"m": {"kind": "video", "manifest": {}}})
+            if video_args is not None:
+                checker.options.video_args = video_args
+                checker.request = mock.Mock(return_value=(Path("a.mp4"), {"wall_s": 1.5}))
+                return checker.other_case("request", "m", "q8", "cuda:0")[0]
+            return checker.check_clip("a.mp4", None, *([] if sound is None else [sound]))
 
     def setUp(self):
         self.moving = [b"".join(drawn_apple(128, 96, shift=i)[2]) for i in range(9)]
@@ -268,6 +274,19 @@ class ClipChecks(unittest.TestCase):
         self.assertIn("9 frames", self.check_clip(self.moving))
         shelves = [b"".join(apple_before_shelves(128, 96, shift=i)[2]) for i in range(9)]
         self.assertIn("9 frames", self.check_clip(shelves))
+
+    def test_video_size_matches_request(self):
+        self.assertIn("9 frames", self.check_clip(self.moving, video_args="--size 128x96"))
+        for size in ("128x192", "256x96"):
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(check.RequestFailed, "128x96") as error:
+                    self.check_clip(self.moving, video_args="--size " + size)
+                self.assertEqual(error.exception.measured["wall_s"], 1.5)
+
+    def test_decode_errors_with_usable_output_fail(self):
+        for stream, reason in (("video", "partial file"), ("audio", "ffmpeg exited 1")):
+            with self.subTest(stream=stream), self.assertRaisesRegex(check.CheckFailed, reason):
+                self.check_clip(self.moving, True, array.array("h", [400, -400] * 9000).tobytes(), broken=stream)
 
     def test_a_broken_frame_that_is_not_the_middle_one_fails(self):
         for broken in 0, 8:
@@ -365,12 +384,35 @@ class RowChecks(unittest.TestCase):
 
         checker = made_checker(self.folder, {"m": {"kind": "asr"}})
         with mock.patch.object(check.Checker, "asr_case", asr_case), \
+                mock.patch.object(check.os, "cpu_count", return_value=255), \
+                mock.patch.object(check.os, "sched_getaffinity", create=True, return_value={2, 3, 16, 17}), \
                 mock.patch.object(check.subprocess, "Popen", lambda *args: events.append("spin") or mock.Mock()):
             row = quiet(checker.run_case, "busy-cpu", "m", "q8", "cpu")
         self.assertEqual(row["result"], "FAIL")
         self.assertIn("stalled", row["detail"])
-        self.assertEqual(events[:2], ["request", "spin"])  # the idle time is measured on an idle processor
+        self.assertEqual(events, ["request", "spin", "spin", "spin", "spin", "busy-cpu"])
 
+    def test_busy_workers_without_affinity(self):
+        with mock.patch.object(check.os, "sched_getaffinity", create=True, side_effect=OSError), \
+                mock.patch.object(check.os, "cpu_count", side_effect=[3, None]):
+            self.assertEqual(check.busy_workers(), 3)
+            self.assertEqual(check.busy_workers(), 1)
+
+    def test_busy_cpu_reaps_workers_if_another_worker_fails_to_start(self):
+        checker = made_checker(self.folder, {"m": {}})
+        first, second, request = mock.Mock(), mock.Mock(), mock.Mock()
+        starts = [first, second, OSError("cannot start worker")]
+        with mock.patch.object(check, "busy_workers", return_value=3), \
+                mock.patch.object(check.subprocess, "Popen", side_effect=starts):
+            row = quiet(checker.attempt, "busy-cpu", "m", "q8", "cpu", request)
+        self.assertEqual(row["result"], "FAIL")
+        self.assertIn("cannot start worker", row["detail"])
+        self.assertIn("wall_s", row)
+        request.assert_not_called()
+        for worker in (first, second):
+            worker.kill.assert_called_once_with()
+            worker.wait.assert_called_once_with()
+        self.assertEqual(checker.load, [])
 
     def test_the_load_stops_when_the_request_ends_and_before_the_judge(self):
         events = []
@@ -391,7 +433,7 @@ class RowChecks(unittest.TestCase):
             return "heard", {"wall_s": 1.0}
 
         checker.done[("request", "m", "q8", "cpu")] = {"wall_s": 1.0}
-        with mock.patch.object(check.os, "cpu_count", lambda: 1), \
+        with mock.patch.object(check, "busy_workers", return_value=1), \
                 mock.patch.object(check.subprocess, "Popen", lambda *args: load):
             row = quiet(checker.attempt, "busy-cpu", "m", "q8", "cpu", judged)
         self.assertEqual(row["result"], "PASS", row["detail"])
@@ -510,6 +552,13 @@ class WholeRuns(unittest.TestCase):
     def cache(self):
         root = self.home / "models/org/repo/rev"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_plan_preserves_previous_results(self):
+        models = {"mine": listed_model(q8=["G/mine-q8.gguf"])}
+        code, rows = self.run_check(models, "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertTrue(rows)
+        self.assertEqual(self.run_check(models, "--plan"), (0, rows))
 
     def test_delete_weights_removes_only_what_the_run_downloaded(self):
         models = {"mine": listed_model(q8=["G/mine-q8.gguf", "G/tokens.json"], f32=["G/mine-f32.gguf", "G/tokens.json"]),

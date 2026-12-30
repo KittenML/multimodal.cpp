@@ -65,6 +65,7 @@ async function* eventsOf(response) {
 // The model of a screen runs in KittenML Cloud. Each visit starts on this computer: the user opens Cloud again.
 export const inCloud = id => { const at = S[S.models.get(id)?.kind]; return cloud.opened && !!at?.cloud && at.model === id; };
 export const where = (id, remote) => {
+  asking = false;
   S[S.models.get(id).kind].cloud = remote;
 };
 
@@ -77,11 +78,11 @@ const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion)
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 function tagOf(id) {
   const m = S.models.get(id), open = tag => m.precisions.some(p => p.id === tag && p.available), picked = open(S.picked[id]) ? S.picked[id] : undefined;
-  // A precision with its own device runs on the processor beside the GPU: it is not picked over one that runs on the GPU.
-  const here = tag => m.precisions.some(p => p.id === tag && p.available && !p.device);
+  // A precision that the server puts on the processor beside the GPU is not picked over one that runs on the GPU.
+  const here = tag => m.precisions.some(p => p.id === tag && p.available && p.device !== "cpu");
   // The server's default can be one that does not run here: a GPU's, when the GPU could not be asked about itself.
   const runs = open(m.default_precision);
-  const first = runs ? m.default_precision : (usable(m).find(p => !p.device) ?? usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
+  const first = runs ? m.default_precision : (usable(m).find(p => p.device !== "cpu") ?? usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
   return picked ?? (first && has(id, first) ? first : m.pulled_precisions?.find(here) ?? (runs ? undefined : m.pulled_precisions?.find(open)) ?? first) ?? m.precisions[0].id;
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
@@ -176,14 +177,16 @@ async function useDevice(id, device) {
   note(said);
   return said;
 }
-async function choose(id) {
+async function choose(id, wanted = () => true) {
   const {kind} = S.models.get(id), at = S[kind];
   at.cloud &&= !cloud.models.size || cloud.models.has(id); // a model that Cloud does not list runs here
   // A model picked that only another device runs goes to that one, and the page says so.
   const elsewhere = !at.cloud && otherDevice(S.models.get(id));
   if (elsewhere) await useDevice(id, elsewhere);
+  if (!wanted()) return;
   at.problem = null;
-  try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
+  try { await findVoices(await manifest(id)); } catch (error) { if (wanted()) at.problem = error; return; }
+  if (!wanted()) return;
   if (kind in PICTURES && at.model !== id) resetPreview(kind);
   at.model = id;
   at.chosen = true;
@@ -1306,7 +1309,12 @@ function useSpeechQueue(id, action) {
   drawSpeechQueue();
 }
 
+function showRecording() {
+  $("#recording").hidden = S.page === "transcribe" || S.transcription.job?.doing !== "Listening";
+}
+
 function drawDock() {
+  showRecording();
   const m = S.manifests[S.model];
   drawLineMode(m);
   if (!m) { $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
@@ -1375,7 +1383,10 @@ cloud.changed = () => {
 };
 // The key is saved: the model on screen moves to Cloud, or else the first one of its kind that Cloud has.
 async function useKey(key) {
+  // Saving the key can outlast "Not now" or a change of model.
+  const {model, page} = S, choice = asking = Symbol();
   await saveKey(key);
+  if (asking !== choice || S.model !== model || S.page !== page) return;
   const id = cloud.models.has(S.model) ? S.model : list(S.kind).find(m => cloud.models.has(m.id))?.id;
   if (!cloud.key || !id) return;
   asking = false;
@@ -1622,6 +1633,7 @@ function show(kind) { // every kind shares one layout
   tick();
 }
 function route() {
+  asking = false;
   const page = location.hash.slice(1);
   S.page = page in PAGES && offered(PAGES[page][1]) ? page : pages()[0][0];
   S.asking = null;
@@ -1632,6 +1644,7 @@ function route() {
   document.title = `${PAGES[S.page][0]} | Multimodal.cpp`;
   $("#create").hidden = S.page === "models";
   $("#models").hidden = S.page !== "models";
+  showRecording();
   $("#where").textContent = S.page in TALK ? "Playground" : PAGES[S.page][0];
   if (narrow.matches) side(false);
   if (S.page === "models") { sheet.togglePopover(false); document.body.append($("#player")); drawSettings(); drawModels(); drawPlayer(); } else show(PAGES[S.page][1]);

@@ -719,6 +719,14 @@ def unlink(path, tries=20):
 
 # --- the checks ------------------------------------------------------------------------------------------------
 
+def busy_workers():
+    """One competitor per CPU the checker and its children can run on."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, NotImplementedError, OSError):
+        return os.cpu_count() or 1
+
+
 class Checker:
     def __init__(self, package, models, options):
         self.package, self.models, self.options = package, models, options
@@ -956,9 +964,9 @@ class Checker:
                 detail = check_picture(width, height, rows)
                 check(not size or (width, height) == (int(size[1]), int(size[2])), f"asked for another size: {detail}")
                 return detail, measured
-            return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra)), sound), measured
+            return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra)), sound, requested=size), measured
 
-    def check_clip(self, path, frames, sound=False):
+    def check_clip(self, path, frames, sound=False, requested=None):
         """Five frames from the first to the last pass the picture check and are not one picture repeated, and the
         sound track is there when the model makes one. A sanity check, not a quality score."""
         probe = subprocess.run([self.package.ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
@@ -966,9 +974,20 @@ class Checker:
         size = re.search(r"Video: .*?, (\d+)x(\d+)", probe)
         check(size, "no picture in the clip")
         width, height = int(size[1]), int(size[2])
-        raw = subprocess.run([self.package.ffmpeg, "-loglevel", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt",
-                              "rgb24", "-"], capture_output=True, check=False).stdout
+        check(not requested or (width, height) == (int(requested[1]), int(requested[2])),
+              f"asked for another size: {width}x{height}")
+
+        def decode(*args):
+            # ffmpeg can write several good frames before reporting a damaged stream.
+            result = subprocess.run([self.package.ffmpeg, "-loglevel", "error", "-xerror", "-i", str(path), *args, "-"],
+                                    capture_output=True, check=False)
+            if result.returncode or result.stderr.strip():
+                raise CheckFailed(result.stderr.decode("utf-8", "replace").strip() or f"ffmpeg exited {result.returncode}")
+            return result.stdout
+
+        raw = decode("-f", "rawvideo", "-pix_fmt", "rgb24")
         length = width * height * 3
+        check(len(raw) % length == 0, "incomplete video frame")
         count = len(raw) // length
         check(count > 1 and (not frames or count == int(frames[1])), f"{count} frames")
         picked = sorted({i * (count - 1) // 4 for i in range(5)})
@@ -983,9 +1002,9 @@ class Checker:
                     for i in picked[1:])
         check(moved >= LIMITS["moved"], f"the {count} frames are one picture repeated ({moved:.3%} changes)")
         if sound:
-            pcm = subprocess.run([self.package.ffmpeg, "-loglevel", "error", "-i", str(path), "-map", "0:a:0", "-ac",
-                                  "1", "-ar", "48000", "-f", "s16le", "-"], capture_output=True, check=False).stdout
-            samples = array.array("h", pcm[:len(pcm) // 2 * 2])
+            pcm = decode("-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le")
+            check(len(pcm) % 2 == 0, "incomplete audio sample")
+            samples = array.array("h", pcm)
             check(samples, "no sound track in the clip")
             loud = (sum(s * s for s in samples) / len(samples)) ** 0.5
             check(loud > 32768 * 10 ** (LIMITS["clip_dbfs"] / 20), "the sound track is silent")
@@ -1080,10 +1099,12 @@ class Checker:
         if key in self.done:
             return self.done[key]
         self.label = "-".join(key).replace(":", "")
-        self.load = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(os.cpu_count())] \
-            if case == "busy-cpu" else []
         started = time.monotonic()
         try:
+            if case == "busy-cpu":
+                for _ in range(busy_workers()):
+                    self.load.append(subprocess.Popen([sys.executable, "-c", "while True: pass"]))
+                started = time.monotonic()  # exclude load setup from the request time
             detail, measured = function(*args)
             if case == "busy-cpu":
                 idle = self.done.get(("request", model, precision, device), {}).get("wall_s")
@@ -1242,7 +1263,6 @@ def main():
     kept = {options.judge, *FIXTURE_VOICES}
     kept_files = {f for m in kept & set(models) for p in models[m]["manifest"].get("precisions", {}).values()
                   for f in p.get("files", [])}
-    checker = Checker(package, models, options)
     wanted = lambda case: cases is None or case in cases
 
     if options.plan:
@@ -1255,6 +1275,7 @@ def main():
         print(f"{total / 1e9:.0f} GB at most; files shared between precisions are counted each time")
         return 0
 
+    checker = Checker(package, models, options)
     # The catalog offers a model only where it runs.
     for name, info in models.items():
         runs = any(info["offered"].values())
