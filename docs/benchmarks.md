@@ -27,7 +27,7 @@ Open a model for its chart and exact numbers on every device.
 | [VieNeu V3 Turbo](benchmarks/vieneu-v3-turbo.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | M6 Mac CPU | Galaxy S25 |
 | [Drama3 Small](benchmarks/drama3-small.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | M6 Mac GPU, M6 Mac CPU | – |
 | [OmniVoice](benchmarks/omnivoice.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | M6 Mac GPU, M6 Mac CPU | iPhone 17 Pro, Galaxy S25 |
-| [KittenTTS 2](benchmarks/kittentts-2.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | – | Galaxy S25 |
+| [KittenTTS 2](benchmarks/kittentts-2.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
 | [KittenTTS 2 Mini](benchmarks/kittentts-2-mini.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | Galaxy S25 |
 | [KittenTTS 2 Nano](benchmarks/kittentts-2-nano.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
 | [KittenTTS 2 Pico](benchmarks/kittentts-2-pico.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |

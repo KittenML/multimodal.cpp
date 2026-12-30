@@ -80,6 +80,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Drama3 Small | Apple M6 Mac CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **11.3 s**<br>14.7 s |
 | OmniVoice | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 3.70 s<br>**1.93 s** |
 | OmniVoice | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 15.6 s<br>15.9 s<br>17.0 s |
+| KittenTTS 2 | Apple M6 Mac CPU | mixed (ternary) | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.49 s**<br>22.7 s<br>35.6 s |
+| KittenTTS 2 | Apple M6 Mac GPU | mixed (ternary) | Multimodal.cpp<br>PyTorch | **4.05 s**<br>16.4 s |
+| KittenTTS 2 | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 11.5 s<br>11.4 s |
+| KittenTTS 2 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | 21.9 s<br>**21.3 s** |
 | Chatterbox Turbo Clone | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 6.07 s<br>**4.58 s** |
 | Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** |
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms |
