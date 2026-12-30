@@ -54,7 +54,8 @@ impl Owned {
         self.kill();
     }
 
-    fn kill(&self) {
+    /// Ends what the app started, to start something else.
+    pub fn kill(&self) {
         let mut slot = self.0.lock().unwrap();
         let Some(mut child) = slot.1.take() else { return };
         if child.stdin.take().is_some() {
@@ -304,6 +305,30 @@ fn release_sizes() -> Vec<(String, u64)> {
     assets.filter_map(|asset| Some((asset["name"].as_str()?.to_string(), asset["size"].as_u64()?))).collect()
 }
 
+/// The newest release's version, when that is newer than the engine here and has a package for this computer's system.
+/// Read from the release's list of checksums, which GitHub's limit on questions per address does not cover.
+pub fn newer(installed: &str) -> Option<String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    let sums = agent.get("https://github.com/KittenML/multimodal.cpp/releases/latest/download/SHA256SUMS").call();
+    newer_in(&sums.ok()?.body_mut().read_to_string().ok()?, installed)
+}
+
+fn newer_in(sums: &str, installed: &str) -> Option<String> {
+    let system = if cfg!(windows) {
+        "-windows-x64-"
+    } else if cfg!(target_os = "macos") {
+        "-macos-arm64-"
+    } else {
+        "-linux-x64-"
+    };
+    let numbers = |version: &str| -> Option<Vec<u32>> {
+        version.split(['-', '+']).next()?.split('.').map(|part| part.parse().ok()).collect()
+    };
+    let names = sums.lines().filter_map(|line| line.split_whitespace().nth(1));
+    let version = names.filter_map(|name| Some(name.trim_start_matches('*').strip_prefix("multimodal-v")?.split_once(system)?.0)).next()?;
+    (numbers(version)? > numbers(installed)?).then(|| version.to_string())
+}
+
 /// An agent for the server on this computer: never through a proxy.
 pub fn local_agent(timeout: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder().proxy(None).timeout_global(timeout).build().into()
@@ -442,6 +467,19 @@ mod tests {
             }
         }
         assert!(!download_name("other.tar.gz"));
+    }
+
+    #[test]
+    fn only_a_newer_release_with_a_package_for_this_system_is_offered() {
+        let release = |version: &str| {
+            let packages = ["linux-x64-cpu.tar.xz", "macos-arm64-metal.tar.gz", "windows-x64-cpu.zip"];
+            packages.map(|package| format!("{:064} *multimodal-v{version}-{package}\r\n", 0)).concat()
+        };
+        assert_eq!(newer_in(&release("0.1.10"), "0.1.6").as_deref(), Some("0.1.10"));
+        for (newest, installed) in [("0.1.6", "0.1.6"), ("0.1.6", "0.1.10"), ("0.1.6", "0.1.7-dev"), ("0.1.7", "")] {
+            assert_eq!(newer_in(&release(newest), installed), None, "{newest} {installed}");
+        }
+        assert_eq!(newer_in("00 multimodal-v0.1.7-other-cpu.tar.gz\n", "0.1.6"), None, "it has no package to install here");
     }
 
     #[test]

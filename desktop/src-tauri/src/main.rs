@@ -21,11 +21,14 @@ struct View {
     progress: Option<f64>,
     error: Option<String>,
     notice: bool,
+    /// A newer engine to offer: the version here and the new one.
+    update: Option<(String, String)>,
 }
 
 enum Answer {
     Notice,
     Retry,
+    Update(bool),
 }
 
 struct Shared {
@@ -40,7 +43,7 @@ struct Shared {
 #[tauri::command]
 fn view(shared: State<Arc<Shared>>) -> Value {
     let view = shared.view.lock().unwrap();
-    json!({"status": view.status, "progress": view.progress, "error": view.error, "notice": view.notice})
+    json!({"status": view.status, "progress": view.progress, "error": view.error, "notice": view.notice, "update": view.update})
 }
 
 /// The answer to the first-run notice.
@@ -60,6 +63,13 @@ fn consent(app: AppHandle, shared: State<Arc<Shared>>, allow: bool) {
 fn retry(shared: State<Arc<Shared>>) {
     shared.view.lock().unwrap().error = None;
     let _ = shared.answers.send(Answer::Retry);
+}
+
+/// The answer to the offer of a newer engine.
+#[tauri::command]
+fn update(shared: State<Arc<Shared>>, now: bool) {
+    shared.view.lock().unwrap().update = None;
+    let _ = shared.answers.send(Answer::Update(now));
 }
 
 /// What "Report a problem…" would send, for its window to show.
@@ -135,18 +145,33 @@ fn status(shared: &Shared, status: impl Into<String>, progress: Option<f64>) {
     (view.status, view.progress) = (status, progress);
 }
 
-/// A server's port, and the version and seconds of the engine install if it took one.
-type Ready = (u16, Option<(Option<String>, u64)>);
+/// A server that is there.
+struct Ready {
+    port: u16,
+    /// The version and seconds of the engine install, if it took one.
+    installed: Option<(Option<String>, u64)>,
+    /// The engine's version and a newer one, if there is one.
+    update: Option<(String, String)>,
+}
 
 fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result<Ready, engine::Failure> {
     status(shared, "Starting…", None);
     let port = match engine::port() {
-        engine::Port::Running(port) => return Ok((port, None)),
+        engine::Port::Running(port) => return Ok(Ready { port, installed: None, update: None }),
         engine::Port::Free(port) => port,
     };
-    let mut installed = None;
+    let (mut installed, mut asked) = (None, None);
     let engine = match engine::find().filter(|_| !reinstall) {
-        Some(engine) => engine,
+        Some(engine) => {
+            // Asked while the engine starts.
+            let (send, newer) = mpsc::channel();
+            let file = engine.clone();
+            std::thread::spawn(move || {
+                let _ = send.send(engine::version(&file).and_then(|here| engine::newer(&here).map(|newer| (here, newer))));
+            });
+            asked = Some(newer);
+            engine
+        }
         None => {
             status(shared, "Installing the engine", None);
             let started = Instant::now();
@@ -158,7 +183,9 @@ fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result
     };
     status(shared, "Starting the engine", None);
     engine::serve(&shared.engine, &engine, port, &folder.join("server.log"))?;
-    Ok((port, installed))
+    // A slow connection holds the page back no longer than this. The next start asks again.
+    let update = asked.and_then(|newer| newer.recv_timeout(Duration::from_secs(1)).ok().flatten());
+    Ok(Ready { port, installed, update })
 }
 
 /// The app's own page, as Tauri serves it. The window cannot be asked: before that page has loaded it says about:blank.
@@ -201,13 +228,13 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
     let (mut reinstall, mut opened) = (false, false);
     loop {
         let ready = prepare(&shared, &folder, reinstall);
-        let base = ready.as_ref().ok().map(|(port, _)| format!("http://127.0.0.1:{port}"));
+        let base = ready.as_ref().ok().map(|ready| format!("http://127.0.0.1:{}", ready.port));
         if !std::mem::replace(&mut opened, true) {
             let system = base.as_deref().map(|base| track::get_json(base, "/v1/system"));
             tracker.send("app_opened", system.as_ref().map_or_else(|| json!({}), track::hardware));
         }
         let failed = match ready {
-            Ok((port, installed)) => {
+            Ok(Ready { port, installed, update }) => {
                 reinstall = false;
                 if let Some((version, seconds)) = installed {
                     let mut properties = track::hardware(&track::get_json(&base.unwrap_or_default(), "/v1/system"));
@@ -219,6 +246,15 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
                 // The first-run notice is answered before the page replaces it.
                 while shared.view.lock().unwrap().notice {
                     let _ = answers.recv();
+                }
+                if update.is_some() {
+                    shared.view.lock().unwrap().update = update;
+                    let now = answers.iter().find_map(|answer| if let Answer::Update(now) = answer { Some(now) } else { None });
+                    if now == Some(true) {
+                        shared.engine.kill(); // Windows does not replace a program that runs
+                        reinstall = true;
+                        continue;
+                    }
                 }
                 show(&window, &shared, port, &tracker)
             }
@@ -253,7 +289,7 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![view, consent, retry, report_draft, report_send])
+        .invoke_handler(tauri::generate_handler![view, consent, retry, update, report_draft, report_send])
         .setup(|app| {
             let folder = app.path().app_data_dir()?;
             std::fs::create_dir_all(&folder)?;
