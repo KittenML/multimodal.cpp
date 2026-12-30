@@ -1,0 +1,32 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace mm_pokka {
+
+struct EnglishPart {
+  std::string_view text;
+  std::string_view pos;
+};
+
+// Part views refer to `normalized`, which must outlive the result.
+std::vector<EnglishPart> split_normalized_english(std::string_view normalized);
+
+// Encodes normalized English parts, with any available Penn Treebank tags.
+// The caller supplies the normalized sequence and the decompressed dictionaries.
+class EnglishTokens {
+ public:
+  EnglishTokens(std::string_view tokenizer_json, std::string_view frontend_pin,
+                std::string_view us_dictionary, std::string_view gb_dictionary);
+  std::vector<int32_t> encode(std::span<const EnglishPart> parts, std::string_view variety) const;
+
+ private:
+  struct Data;
+  std::shared_ptr<const Data> data_;
+};
+
+}  // namespace mm_pokka
