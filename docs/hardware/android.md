@@ -50,7 +50,9 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run whisper-turbo speech.wav
 ```
 
-The first run downloads the model. By default the CLI uses the phone's performance cores. To set the thread count, use `--threads N`. When you work over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`. See the [CLI reference](../cli.md).
+The first run downloads the model. The CLI uses the phone's performance cores; `--threads N` changes that. See the [CLI reference](../cli.md).
+
+When you work over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`.
 
 To serve the [HTTP API](../server.md), run `multimodal serve` on the phone. Over adb, forward the port to your computer first.
 
@@ -72,7 +74,9 @@ error: minimax-h3-image:bf16 needs conversion
 hint: on a computer with a Multimodal.cpp checkout, run: python3 tools/get_model.py minimax-h3 --backend cpu; then copy the contents of the folder it prints (FOLDER) to /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16 (over adb: adb push FOLDER/. /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16)
 ```
 
-Run the command on the computer, then copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`. After that, `multimodal list` shows the model as pulled and `run` works as usual. To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
+Run the command on the computer, then copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`.
+
+To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
 
 ## Models
 
@@ -88,7 +92,11 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Image | FLUX.2 Klein 4B §, FLUX.3 Klein, Ideogram 4.6 dev §, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
-§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`; `q4_k` made a 512x512 picture on the 12 GB Galaxy S25. With `--text-encoder q4_k`, Z-Image Turbo made a 512x512 picture on that phone too, and so did Qwen Image 2.1 Turbo with `q4_k`, and Ideogram 4.6 dev a 256x256 one with `q4_k`.
+§ Needs a phone with 16 GB of memory at the default precision. These run on a phone with 12 GB:
+
+- FLUX.2 Klein 4B and Qwen Image 2.1 Turbo with `q4_k`, at 512x512.
+- Z-Image Turbo with `--text-encoder q4_k`, at 512x512.
+- Ideogram 4.6 dev with `q4_k` and `--text-encoder q4_k`, at 256x256.
 
 ‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
 
@@ -102,7 +110,9 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Galaxy A36 | Snapdragon 6 Gen 3 | 6 GB | 16 |
 | Galaxy A16 | MediaTek Helio G99 | 4 GB | 14 |
 
-Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription is an 11-second English clip, speech is one sentence, and image and video are 128×128 with 4 steps (video: 9 frames). × means the weights are more than 1.5 times the phone's RAM; — means not run on that phone.
+Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription is an 11-second English clip, speech is one sentence, and image and video are 128×128 with 4 steps (video: 9 frames).
+
+× means the weights are more than 1.5 times the phone's RAM; — means not run on that phone.
 
 | Model | Task | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
 |---|---|---|---|---|---|---|
@@ -215,4 +225,10 @@ cmake --build --preset android
 bash packaging/android/build_aar.sh
 ```
 
-Add the AAR in `dist` to your app as a file dependency. It targets `arm64-v8a` and API 24 or later. Include the native libraries required by the selected model plugins. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`. Call `Engine.load` with the model ID, pack path and optional JSON model options. The Java API also provides `Model.transcribe` with prompt, timestamps and model-specific controls when the matching transcription plugin is built. The default build includes Kokoro.
+The default build includes Kokoro. The AAR targets `arm64-v8a` and API 24 or later.
+
+1. Add the AAR in `dist` to your app as a file dependency, with the native libraries that your model plugins need.
+2. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`.
+3. Call `Engine.load` with the model ID, pack path and optional JSON model options.
+
+With a transcription plugin, `Model.transcribe` takes a prompt, timestamps and model-specific controls.
