@@ -1,6 +1,6 @@
 # Local page
 
-The Playground makes speech, transcripts, images and video on your computer. It works offline once a model is downloaded.
+Make speech, transcripts, images and video in your browser. The page runs on your computer and works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
@@ -10,75 +10,87 @@ The Playground makes speech, transcripts, images and video on your computer. It 
 multimodal run
 ```
 
-If the browser does not open, visit the address that it prints, normally http://127.0.0.1:8000. Press Ctrl+C in the terminal to stop the server. `multimodal serve` also hosts the page and lets you choose another port.
+If no browser opens, go to the address that it prints, normally http://127.0.0.1:8000. Press Ctrl+C in the terminal to stop.
 
-The **Playground** has four screens: **Speech**, **Transcribe**, **Images** and **Video**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
+The **Playground** has a screen for **Speech**, **Transcribe**, **Images** and **Video**. On each one:
 
-- The model button, under the text or audio box, lists the models for the screen. Type a name or a task to find one. If nothing on this screen matches, choose **Show matches across all tasks**. The **i** beside a model shows how to run it, with commands to copy.
-- The **GPU** or **CPU** button in the header shows where the model runs. Press it to choose the graphics card or the processor.
+1. Choose a model with the model button. The page offers to download one if you have none.
+2. Type a text or a description and press **Generate**. On **Transcribe**, add a recording.
 
-Choose English, Español, 简体中文 or العربية beside the globe in the sidebar. Save your work first. Changing the interface language reloads the page.
+The **GPU** or **CPU** button at the top chooses where the model runs.
 
 ## Speech
 
-Pick a model and a voice, type the text and press **Generate**. Where a model has many voices, search them by name. The page shows when the model is loading, when speech is being made and when it is playing. With models that can stream, choose WAV to hear speech while it is made.
-
-While a request is running, type the next text and choose **Queue speech**. Requests run in the order you add them. Use **Cancel** beside a waiting request to remove it, or **Stop** to end the current request.
-
-- Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices. `[pause:2s]` makes a pause, and **Add pause** puts one in the text.
-- Models that clone voices copy a recording of one person, from a file or the microphone: press the voice button beside the model. 5 to 30 seconds works best. Save the voice to use it again. You can rename a saved voice, or export it to a file and add that file on another computer the same way as a recording.
-- Play, download, edit, repeat or keep each result as a favourite. **Command and API request** shows how to make a result without the page. A text with several voices gives one for each voice's part, each in its own file.
-- Write at least two spoken lines and choose **Make editable lines** to make one recording. Under **Recording lines**, play, redo, edit, move or remove a line. **Stop** cancels a redo and keeps the previous recording. **Save WAV** downloads the whole recording.
+| To | Do this |
+|---|---|
+| Change the voice | Press the voice button beside the model |
+| Copy a voice | Press the voice button and add 5 to 30 seconds of one person, from a file or the microphone |
+| Use a copied voice again | Save it. You can rename it, or export it for another computer |
+| Use several voices | Start each line with a voice, such as `Bella: Hello.` |
+| Make a pause | Press **Add pause**, or type `[pause:2s]` |
+| Add more work while one runs | Type the next text and press **Queue speech** |
+| Change one line of a recording | Press **Make editable lines**, then redo, edit, move or remove a line under **Recording lines** |
+| Hear it only when all of it is ready | Turn off **Play while it is made** |
 
 ![A saved voice on the Speech screen and a recording made with it](ui/voice.png)
 
-**Run on**, in Settings (under **Advanced settings** on this screen), chooses the graphics card or the processor. Turn off **Play while it is made**, above the text, to hear speech only once all of it is ready.
+**Advanced settings** has the precision and **Run on**, which chooses the graphics card or the processor.
 
 ![The Speech screen with Advanced settings open, showing Precision and Run on](ui/settings.png)
 
 ## Transcribe
 
+Drop sound or video files of up to 250 MB each, or press the microphone and speak.
+
 ![The Transcribe screen with a transcript that marks tone, pauses and emphasis](ui/transcribe.png)
 
-Drop sound or video files of up to 250 MB each, or press the microphone and speak. Several files are transcribed one after another, and **Stop** ends them all. With models that support live transcription, words appear as you speak. To hide live words, clear **Show words as they come** in Settings. The **Save** button on a transcript downloads it as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
-
-The KittenASR Enhanced models also show how the words were said: the tone, such as Happy, pauses, sounds such as a chuckle, and emphasis from 1 (light) to 3 (strong). Switch between **Emotion-aware** and **Clean text**. You can download the text with these markers or without them.
-
-For models that offer **Speaker labels** in Settings, choose a diarization model and download it from **Models** if needed. With labels on, words appear when the recording is finished. The labels are included when you copy or export the transcript.
-
-The player, here and on the Speech screen, has a **Playback speed** from 0.75× to 2×, to read along faster or to check a word slowly. It changes only what you hear, not the saved file.
+| To | Do this |
+|---|---|
+| Save the transcript | Press **Save**: text, or subtitles (SRT, WebVTT) and JSON with models that give times |
+| See who spoke | Choose a model under **Speaker labels** in Settings, where offered. The words then come when the recording is finished |
+| See tone, pauses and emphasis | Use a KittenASR Enhanced model. Switch between **Emotion-aware** and **Clean text** |
+| Hide words until the end | Turn off **Show words as they come** in Settings |
+| Listen faster or slower | Change **Playback speed**, 0.75× to 2× |
 
 ## Images and video
 
 ![The Images screen with a picture changed from another one](ui/images.png)
 
-Describe what you want and press **Generate**. The page shows each step while it works. If the model is not on your computer yet, the button downloads it. With a description typed, it downloads and then generates. To try a ready example, choose one and press **Use prompt**.
+| To | Do this |
+|---|---|
+| Try an example | Choose one and press **Use prompt** |
+| Make several pictures | Set **How many**, up to 10 |
+| Change a picture | Add it, then describe the change |
+| See the picture while it is made | Turn on **Show rough preview while generating**, where offered |
+| Make the same picture again | Drop a saved picture on the empty Images screen. It brings back its prompt, seed and settings |
+| Share a picture without its prompt | Turn off **Keep these settings in the picture** before you make it |
+| Turn a picture into a video | Press **Make a video from it** |
+| Make a longer video | Press **Continue from the last frame**, then describe the next clip |
 
-- **How many**, on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
-- Add a picture to edit it or to use it as a reference, with models that support this.
-- A finished picture can start a video with **Make a video from it**.
-- A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.
-- To share a picture without its prompt, clear **Keep these settings in the picture** in the settings before you make it. Videos and recordings do not keep their settings.
-- The model button says whether a video model makes sound or **Video only**.
-- A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** sets the first frame of the next clip. Describe it and press **Generate**.
+A video can start from a picture. With LTX-2.5, it can also end on one. The model button marks models without sound as **Video only**.
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
 
 ## Models
 
+Download and delete models, and see their size, licence and memory.
+
 ![The Models screen with downloaded models, their sizes and licences](ui/models.png)
 
-Download and delete models, choose a precision, and see the memory and disk space they need and the device they run on. **How to run** shows the commands for a model. **Engine not installed** means that the package on your computer does not include what the model needs: see [Install](install.md).
-
-**Memory**, at the bottom of the sidebar, shows the main memory that loaded models use. Open it to unload one of them, or all that are idle. On a phone-width window, open the sidebar with the button at the top left.
+| You see | Meaning |
+|---|---|
+| **How to run** | The commands for this model |
+| **Engine not installed** | Your package has no engine for this model. See [Install](install.md) |
+| **Memory**, in the sidebar | What loaded models use. Open it to unload them |
 
 ## KittenML Cloud
 
-KittenML Cloud is by invitation. To ask for an invite, choose **Cloud access** on the Speech, Transcribe, Images or Video screen. Asking sends only your email address and, if you fill it in, what you would like to run.
+KittenML Cloud is by invitation. Press **Cloud access** to ask for one. This sends your email address and, if you fill it in, what you want to run.
 
 ## Good to know
 
-- Press **Go to** (Ctrl+K, or the magnifying glass on a phone) to jump to a screen, a model, a voice or saved settings.
-- Your results stay in the browser: the last 500, and favourites until you delete them.
-- The page is served only to this computer. Turn it off with `multimodal serve --no-ui`.
-- A GPU install runs models on the GPU when the model supports it. Start it with `multimodal serve --device cpu` to run them on the processor.
+- Each result can be played, downloaded, edited, repeated or kept as a favourite. **Command and API request** shows how to make it without the page.
+- Your results stay in this browser: the last 500, and all favourites.
+- **Go to** (Ctrl+K) jumps to a screen, model, voice or saved settings.
+- The page is in English, Español, 简体中文 and العربية. Changing the language reloads it, so save your work first.
+- Only this computer can open the page. [`multimodal serve`](server.md) hosts it too, on another port with `--port`, or not at all with `--no-ui`.
