@@ -13,7 +13,7 @@
     "macos-arm64-metal": ["-G", "Ninja", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=Apple", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_BACKEND_DL=ON", "-DGGML_OPENMP=OFF"],
     "macos-arm64-cpu": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_METAL=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_BACKEND_DL=ON", "-DGGML_OPENMP=OFF"],
     "windows-x64-cpu": ["-G", "Ninja", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DGGML_OPENMP_FETCH=ON"],
-    "windows-x64-cuda": ["-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+    "windows-x64-cuda": ["-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DGGML_CUDA_GRAPHS=ON"],
     "android-arm64": ["-G", "Ninja", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16", "-DGGML_OPENMP=ON", "-DGGML_LLAMAFILE=ON"]
   },
   "platforms": {
@@ -170,7 +170,7 @@
         "sdk_dirs": ["${sdk}/speech"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -340,7 +340,7 @@
         "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -490,7 +490,7 @@
         ]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -601,7 +601,7 @@
         "shared_ggml": true
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -808,7 +808,7 @@
         ]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -923,7 +923,7 @@
         "shared_ggml": true
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -1166,7 +1166,9 @@
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-metal.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-turbo-clone.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-thread-order.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-drama-long-text.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-cpu-attention-chunks.patch"],
           ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "audiocpp"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
@@ -1224,7 +1226,7 @@
         }
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "-G", "Ninja", "-S", "${root}", "-B", "${build}", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "shared_ggml": true,
@@ -1304,19 +1306,18 @@
           ["git", "init", "-q", "${downloads}/speech.cpp"],
           ["git", "-C", "${downloads}/speech.cpp", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
           ["git", "-C", "${downloads}/speech.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/speech.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
-          ["git", "-C", "${downloads}/speech.cpp/ggml", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/ggml_cuda_report_failure.patch", "${root}/tools/ggml_cuda_report_failure_cublas.patch"],
-          ["cmake", "-S", "${downloads}/speech.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+          ["git", "-C", "${downloads}/speech.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/speech_shared_ggml.patch"],
+          ["cmake", "-S", "${downloads}/speech.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DSPEECH_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "speech"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
           ["cmake", "-E", "copy", "${downloads}/speech.cpp/include/speech.h", "${sdk}/include/"],
           ["cmake", "-E", "copy", "${build}-dep/Release/speech.lib", "${sdk}/lib/"],
           ["cmake", "-E", "copy", "${build}-dep/Release/speech.dll", "${sdk}/bin/"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/LICENSE", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/ggml/LICENSE", "${sdk}/share/licenses/ggml"]
-        ]
+          ["cmake", "-E", "copy", "${downloads}/speech.cpp/LICENSE", "${sdk}/share/licenses/speech.cpp"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "qwen-tts": {
         "models": ["qwen3-tts-base", "qwen3-tts-custom"],
@@ -1327,19 +1328,18 @@
           ["git", "-C", "${downloads}/qwentts.cpp", "remote", "add", "origin", "https://github.com/ServeurpersoCom/qwentts.cpp.git"],
           ["git", "-C", "${downloads}/qwentts.cpp", "fetch", "--depth", "1", "origin", "2edb35f87b709a070b2d5379f77e5c52a1daa585"],
           ["git", "-C", "${downloads}/qwentts.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/qwentts.cpp", "-c", "core.autocrlf=false", "submodule", "update", "--init", "--recursive", "--depth", "1"],
           ["git", "-C", "${downloads}/qwentts.cpp", "apply", "${root}/tools/qwen_tts_min_new_tokens.patch", "${root}/tools/qwen_tts_greedy_repetition.patch", "${root}/tools/qwen_tts_reference_codec_tail.patch", "${root}/tools/qwen_tts_host_text_embedding.patch", "${root}/tools/qwen_tts_kv_grow.patch", "${root}/tools/qwen_tts_release_encoders.patch", "${root}/tools/qwen_tts_kv_sets.patch", "${root}/tools/qwen_tts_codec_f32.patch"],
-          ["git", "-C", "${downloads}/qwentts.cpp/ggml", "apply", "${root}/tools/qwen_tts_ggml_cuda_trim.patch", "${root}/tools/qwen_tts_ggml_cuda_conv2d_f32.patch"],
-          ["git", "-C", "${downloads}/qwentts.cpp/ggml", "apply", "${root}/tools/ggml_cuda_report_failure.patch", "${root}/tools/ggml_cuda_report_failure_chunks.patch", "${root}/tools/ggml_cuda_report_failure_cublas.patch"],
-          ["cmake", "-S", "${downloads}/qwentts.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DQWEN_SHARED=ON", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+          ["git", "-C", "${downloads}/qwentts.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/qwen_tts_shared_ggml.patch"],
+          ["cmake", "-S", "${downloads}/qwentts.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DQWEN_SHARED=ON", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "qwen"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin", "${sdk}/share/licenses/qwen-native"],
           ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/src/qwen.h", "${sdk}/include/qwen.h"],
           ["cmake", "-E", "copy", "${build}-dep/Release/qwen.lib", "${sdk}/lib/qwen.lib"],
           ["cmake", "-E", "copy", "${build}-dep/Release/qwen.dll", "${sdk}/bin/qwen.dll"],
-          ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/LICENSE", "${sdk}/share/licenses/qwen-native/LICENSE.qwentts"],
-          ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/ggml/LICENSE", "${sdk}/share/licenses/qwen-native/LICENSE.ggml"]
-        ]
+          ["cmake", "-E", "copy", "${downloads}/qwentts.cpp/LICENSE", "${sdk}/share/licenses/qwen-native/LICENSE.qwentts"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "ggml-tts": {
         "models": ["omnivoice", "breeze", "drama", "kitten-tts-2-gguf"],
@@ -1352,8 +1352,11 @@
           ["git", "-C", "${downloads}/audio.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/audio.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-thread-order.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/ggml_cuda_report_failure.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-drama-long-text.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-cpu-attention-chunks.patch"],
+          ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/audiocpp_windows_no_cufft.patch"],
           ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "audiocpp"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
@@ -1444,7 +1447,7 @@
         }
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "shared_ggml": true,
@@ -1544,7 +1547,7 @@
         "shared_ggml": true
       },
       "image": {
-        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image", "qwen-image-2.1-turbo", "flux-2-klein-4b", "z-image-turbo"],
+        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image", "qwen-image-2.1-turbo", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,

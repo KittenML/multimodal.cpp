@@ -57,7 +57,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR streaming, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Sound classification | AST AudioSet |
-| Image | FLUX.2 Klein, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Diarization | Nemotron 3 Diarization |
 | Speaker embedding | WeSpeaker ResNet34-LM |
@@ -80,6 +80,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | VieNeu V3 Turbo | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **278 ms**<br>1.02 s<br>933 ms |
 | Drama3 Small | AMD Radeon RX 7900 XTX | 3-bit | Multimodal.cpp<br>audio.cpp | 7.27 s<br>**5.75 s** |
 | OmniVoice | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 741 ms<br>**662 ms**<br>2.82 s |
+| KittenTTS 2 | AMD Radeon RX 7900 XTX | mixed (ternary) | Multimodal.cpp<br>PyTorch | **1.91 s**<br>12.3 s |
+| KittenTTS 2 | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | 6.32 s<br>**6.01 s** |
+| Mithi V1 Flash | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **387 ms**<br>5.89 s |
 | Whisper large-v3-turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms |
 | Qwen3-ASR 0.6B | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **212 ms**<br>392 ms<br>344 ms |
 | Parakeet TDT 0.6B v3 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 258 ms<br>361 ms<br>**250 ms** |
@@ -134,6 +137,14 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.2 Klein | AMD Radeon RX 7900 XTX | 1024x1024 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **5.26 s**<br>7.18 s |
 | Qwen Image 2.1 Turbo | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.97 s**<br>6.05 s<br>3.59 s |
 | Qwen Image 2.1 Turbo | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **9.63 s**<br>21.7 s<br>13.0 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.66 s**<br>10.1 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **19.1 s**<br>36.0 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 7.02 s<br>**5.85 s**<br>7.23 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 21.4 s<br>21.8 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.97 s**<br>5.13 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 1024x1024, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 20.1 s<br>20.4 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.62 s**<br>4.89 s<br>7.27 s |
+| Ideogram 4.6 dev | AMD Radeon RX 7900 XTX | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **19.1 s**<br>20.8 s<br>27.6 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **41.9 s**<br>57.6 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **29.1 s**<br>69.2 s |
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |

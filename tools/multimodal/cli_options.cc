@@ -956,7 +956,8 @@ bool newer_than_tested(const Precision& precision, const Device& device) {
 // The runners that read "offload". The others are not given it: some model plugins refuse an option they do not know.
 bool reads_offload(const std::string& runner) {
   return runner == "qwen-image-21" || runner == "flux2-klein" || runner == "flux-image-3" ||
-         runner == "minimax-h3-image" || runner == "edge-wan" || runner == "edge-ltx" || runner == "z-image";
+         runner == "minimax-h3-image" || runner == "edge-wan" || runner == "edge-ltx" || runner == "z-image" ||
+         runner == "ideogram4";
 }
 
 }  // namespace
@@ -1388,7 +1389,7 @@ bool offload_auto_applies(json config, const Device& device) {
   if (runner == "edge-wan" || runner == "edge-ltx")
     return options.value("max_vram_gb", 21.0) != 0 && options.value("dit_segment_mb", 0) == 0 &&
            !options.value("stage_weights", false);
-  return true;  // z-image
+  return true;  // z-image and ideogram4
 }
 
 bool streams_on_a_full_card(const Model& model, const Precision& precision, const Device& device) {

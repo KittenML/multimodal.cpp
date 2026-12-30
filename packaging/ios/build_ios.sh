@@ -135,7 +135,7 @@ ggml-tts)
   # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-short-text drama-long-text}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-short-text omnivoice-thread-order drama-long-text cpu-attention-chunks}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
@@ -341,12 +341,25 @@ cohere-asr|kitten2)
   # Metal, the Arm CPU backend and Accelerate. The plugins link them through find_package(ggml).
   [[ -n $framework ]] || { echo "$route is a runner framework: use $0 app OUT $route" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
-  for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_attention_tiles ggml_alloc_topology; do
-    git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
-      git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
-  done
-  on_demand_kernels "$S/cohere-ggml"
-  report_failures "$S/cohere-ggml"
+  # The patches stack (the Metal encoder ones change lines that the earlier ones add), so a checkout takes the set once.
+  # Its stamp names the set: a checkout with another set, or part of one, is refused rather than built.
+  set_id=$(cat "$repo/tools"/ggml_{arm_f16_f32,arm_bf16,cpu_repack,cpu_attention_tiles,alloc_topology,metal_on_demand,metal_report_failure,metal_cpy,metal_fa_sg,metal_mul_mat_tail,metal_encoder_a19}.patch | git hash-object --stdin)
+  if [[ "$(cat "$S/cohere-ggml/.mm-patches" 2>/dev/null)" != "$set_id" ]]; then
+    ! grep -q GGML_TENSOR_FLAG_METAL_ENCODER "$S/cohere-ggml/include/ggml.h" ||
+      { echo "$S/cohere-ggml has another set of patches: delete it and run again" >&2; exit 1; }
+    for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_attention_tiles ggml_alloc_topology; do
+      git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
+        git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
+    done
+    on_demand_kernels "$S/cohere-ggml"
+    report_failures "$S/cohere-ggml"
+    # Metal's encoder kernels, which AST opts into on the chips they were tested on (A19 Pro here): scores in registers,
+    # and adds, GELU and F16 copies written by the matmuls.
+    for patch in ggml_metal_cpy ggml_metal_fa_sg ggml_metal_mul_mat_tail ggml_metal_encoder_a19; do
+      git -C "$S/cohere-ggml" apply --ignore-whitespace --whitespace=nowarn "$repo/tools/$patch.patch"
+    done
+    echo "$set_id" > "$S/cohere-ggml/.mm-patches"
+  fi
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"

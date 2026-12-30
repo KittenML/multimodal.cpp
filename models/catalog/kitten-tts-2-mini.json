@@ -43,7 +43,8 @@
         "dtype": "fp32",
         "quant": "none",
         "plugin": "kitten",
-        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"}
+        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"},
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     },
     "int8": {
@@ -64,7 +65,8 @@
         "dtype": "fp32",
         "quant": "int8",
         "plugin": "kitten",
-        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"}
+        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"},
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     },
     "int4": {
@@ -85,7 +87,8 @@
         "dtype": "fp32",
         "quant": "int4",
         "plugin": "kitten",
-        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"}
+        "options": {"input": "text", "g2p": "$file:KittenTTS-2-Tiny-GGUF/g2p-en-us.gguf"},
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     }
   },

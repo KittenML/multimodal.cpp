@@ -43,7 +43,8 @@
         "dtype": "fp32",
         "quant": "none",
         "plugin": "kitten",
-        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"}
+        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"},
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     },
     "int8": {
@@ -65,7 +66,8 @@
         "dtype": "fp32",
         "quant": "int8",
         "plugin": "kitten",
-        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"}
+        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"},
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     }
   },

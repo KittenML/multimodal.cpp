@@ -103,8 +103,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
             # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
-            # The graph trim qwen-tts had in its own ggml copy. Windows keeps that copy, so Linux only.
-            patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
+        # The graph trim qwen-tts had in its own ggml copy.
+        patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
@@ -121,6 +121,11 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_fa_sg.patch")
         # Likewise: the adds, GELU and F16 copy after its matmuls happen in the matmul's own store.
         patches.append(ROOT / "tools" / "ggml_metal_mul_mat_tail.patch")
+        # Likewise: the F16 copy after its layer norms is written by the norm kernel itself.
+        patches.append(ROOT / "tools" / "ggml_metal_norm_f16.patch")
+        # The flash attention and matmul tail above on the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
+        # (AST AudioSet opts in).
+        patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")

@@ -42,7 +42,7 @@ A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Diarization | Nemotron 3 Diarization |
-| Image | FLUX.2 Klein, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
@@ -68,6 +68,25 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | VieNeu V3 Turbo | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **655 ms**<br>765 ms<br>2.43 s |
 | Drama3 Small | Ryzen 7 7700X CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **18.9 s**<br>19.8 s |
 | OmniVoice | Ryzen 7 7700X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.7 s<br>17.0 s<br>**5.62 s** |
+| KittenTTS 2 | Ryzen 9 7950X3D CPU | mixed (ternary) | Multimodal.cpp<br>audio.cpp<br>PyTorch | **8.55 s**<br>20.3 s<br>48.8 s |
+| KittenTTS 2 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **29.3 s**<br>30.4 s |
+| KittenTTS 2 Mini | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **678 ms**<br>3.00 s<br>2.13 s |
+| KittenTTS 2 Mini | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **680 ms**<br>2.98 s<br>2.78 s |
+| KittenTTS 2 Mini | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **679 ms**<br>3.03 s |
+| KittenTTS 2 Nano | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **190 ms**<br>612 ms |
+| KittenTTS 2 Nano | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **190 ms**<br>900 ms |
+| KittenTTS 2 Nano | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **189 ms**<br>741 ms |
+| KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **109 ms**<br>374 ms |
+| KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **111 ms**<br>555 ms |
+| KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **110 ms**<br>504 ms |
+| KittenTTS Mini 0.8 | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **822 ms**<br>2.14 s<br>2.22 s |
+| KittenTTS Mini 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **661 ms**<br>2.13 s<br>2.24 s |
+| KittenTTS Micro 0.8 | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **407 ms**<br>1.34 s |
+| KittenTTS Micro 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **391 ms**<br>1.38 s |
+| KittenTTS Nano 0.8 | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **374 ms**<br>1.21 s |
+| KittenTTS Nano 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **375 ms**<br>1.41 s |
+| Kyutai TTS 1.6B | Ryzen 9 7950X3D CPU | 16-bit | Multimodal.cpp<br>PyTorch | **28.2 s**<br>47.1 s |
+| Mithi V1 Flash | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.30 s**<br>4.80 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **2.20 s**<br>3.11 s<br>2.44 s<br>2.57 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.28 s<br>2.41 s<br>**1.18 s** |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 8-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2 | 1.95 s<br>1.91 s<br>**1.65 s** |
@@ -121,6 +140,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **21.8 s**<br>51.4 s<br>78.9 s |
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.5 s**<br>51.7 s<br>16.5 s |
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.8 s**<br>16.5 s<br>21.7 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **50.3 s**<br>192 s<br>2,783 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **110 s**<br>225 s<br>2,705 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **54.8 s**<br>128 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **60.0 s**<br>71.0 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |

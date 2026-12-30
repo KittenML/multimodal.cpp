@@ -130,11 +130,15 @@ static void edge_mp4_test() {
 }
 
 // A clip from the engine's encoder: a red that brightens frame by frame, and a tone of `samples` stereo samples.
-static std::string clip_mp4(int width, int height, int fps, int count, int samples) {
+static std::string clip_mp4(int width, int height, int fps, int count, int samples, bool textured = false) {
   std::vector<std::vector<uint8_t>> pictures(count, std::vector<uint8_t>(width * height * 3));
   std::vector<ed_image_t> frames;
   for (int i = 0; i < count; ++i) {
-    for (size_t p = 0; p < pictures[i].size(); p += 3) pictures[i][p] = uint8_t(60 + 8 * i), pictures[i][p + 1] = 120, pictures[i][p + 2] = 40;
+    for (size_t p = 0; p < pictures[i].size(); p += 3) {
+      pictures[i][p] = uint8_t(60 + 8 * i);
+      pictures[i][p + 1] = uint8_t(textured ? 2 * (p / 3 % width) : 120);
+      pictures[i][p + 2] = uint8_t(textured ? 2 * (p / 3 / width) : 40);
+    }
     frames.push_back({uint32_t(width), uint32_t(height), 3, pictures[i].data()});
   }
   std::vector<float> stereo(samples * 2);
@@ -282,6 +286,26 @@ static void video_input_shape_test() {
   ntsc.rate = {30000, 1001};
   CHECK(vc::decode_source_video(remux(mp4, ntsc), {}, source).empty() && source.fps == 30);
   CHECK(source.frames == 21 && source.pcm.size() == size_t(std::llround(25.0 / 30 * 48000)) * 2);
+
+  // At input scale the centre crop must copy exact RGB bytes, even with padding after each decoded row.
+  const auto textured = clip_mp4(96, 96, 25, 9, 1024, true);
+  CHECK(vc::decode_source_video(textured, {}, source).empty());
+  const bool full = source.width == 96 && source.height == 96 && source.frames == 9 && source.rgb.size() == 9 * 96 * 96 * 3;
+  CHECK(full);
+  if (!full) return;
+  for (const auto& crop : {vc::VideoRequest{64, 96}, vc::VideoRequest{96, 64}}) {
+    vc::SourceVideo part;
+    CHECK(vc::decode_source_video(textured, crop, part).empty());
+    CHECK(part.width == crop.width && part.height == crop.height && part.frames == 9);
+    const int left = (96 - crop.width) / 2, top = (96 - crop.height) / 2;
+    std::vector<uint8_t> expected;
+    for (int frame = 0; frame < 9; ++frame)
+      for (int y = 0; y < crop.height; ++y) {
+        const auto row = source.rgb.begin() + ((frame * 96 + top + y) * 96 + left) * 3;
+        expected.insert(expected.end(), row, row + crop.width * 3);
+      }
+    CHECK(part.rgb == expected);
+  }
 }
 
 // Uploads that would take far more memory or sound than a clip needs, and running out of memory, are refused.
