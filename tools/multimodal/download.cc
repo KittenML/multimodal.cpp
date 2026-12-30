@@ -1626,8 +1626,13 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     const auto names = json(files).dump() + '\n';
     // `run` of a model that is ready does not wait for the download of another one.
     if (options.reuse_verification && ready(files_dir, marker, names, files, options.sha256_sidecars)) return {};
-    // Nor does one whose files all came with other models: it only has to be recorded.
-    if (options.reuse_verification && verified(files_dir, files)) {
+    // Nor does one whose files all came with other models: it only has to be recorded. A GGUF that a stopped pull left
+    // after taking its files out is removed in turn below: another pull can be writing it now.
+    const bool pack_left = std::ranges::any_of(files, [&](const auto& file) {
+      const auto pack = packed_in(file);
+      return !pack.empty() && fs::exists(files_dir / pack);
+    });
+    if (options.reuse_verification && !pack_left && verified(files_dir, files)) {
       std::optional<CacheLock> model_lock;
       if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
       const Claim claim(files_dir, marker, names, options);
