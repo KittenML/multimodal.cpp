@@ -1,10 +1,15 @@
 """Which Wan tensors each precision retypes, the 3D kernel layout, and the tokenizer file."""
+import importlib.util
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+if not importlib.util.find_spec("numpy"):
+    if __name__ == "__main__":
+        sys.exit(77)
+    raise unittest.SkipTest("requires numpy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from convert_wan_gguf import extents_of, fields, stored_as, tokenizer  # noqa: E402
 
