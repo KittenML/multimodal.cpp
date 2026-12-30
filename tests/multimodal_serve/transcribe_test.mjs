@@ -160,7 +160,7 @@ reset();
   const take = S.takes[0], line = take.lines[0], html = paperLine(line, 0, true, false);
   assert.deepEqual(line.word_level_annotations, word_level_annotations);
   assert.match(markerTools(), /Emotion-aware.*\n.*Clean text/);
-  assert.match(paperHeading(take, true, false), /Accent · american english/);
+  assert.match(paperHeading(take, true, false), /Accent · American English/);
   assert.equal(html.match(/Happy · Calm/g).length, 1); // the same tone continues past the pause
   assert.match(html, /aria-label="Long pause"/);
   assert.equal(html.match(/asr-styled/g).length, 2); // one underline on each side of the pause, not one for each word

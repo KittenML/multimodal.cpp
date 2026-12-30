@@ -522,7 +522,7 @@ function paperHeading(take, timed, edit) {
     if (line.speaker) speakers.add(line.speaker);
     if (line.accent) accents.add(line.accent);
   }
-  const accent = accents.size ? `<span class="asr-accent">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ")))}</span>` : "";
+  const accent = accents.size ? `<span class="asr-accent">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ").replace(/\b[a-z]/g, c => c.toUpperCase())))}</span>` : "";
   if (take.seconds) info.push(clock(take.seconds));
   if (timed) info.push(take.lines.length === 1 ? t("1 segment") : t("{0} segments", take.lines.length));
   if (speakers.size) info.push(speakers.size === 1 ? t("1 speaker") : t("{0} speakers", speakers.size));
