@@ -183,7 +183,7 @@ reset();
   assert.match(mismatch, /Other words\./);
   assert.doesNotMatch(mismatch, /asr-mark/);
   correct({dataset: {line: "0"}, textContent: "Changed."});
-  assert.deepEqual(line, {start: 0, end: 3, text: "Changed."});
+  assert.deepEqual(line, {start: 0, end: 3, text: "Changed.", accent: "american-english"});
   assert.doesNotMatch(saveMenu(), /emotion markers/);
   assert.equal(FILES.markers(take), "Changed.\n");
 }

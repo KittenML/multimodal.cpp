@@ -603,8 +603,7 @@ export function correct(el) {
   line.text = el.textContent.replace(/\s+/g, " ").trim(); // an empty line would end a subtitle
   delete line.words; // their times belong to the old text
   delete line.word_level_annotations;
-  delete line.enrich_text;
-  delete line.accent;
+  delete line.enrich_text; // the accent is the speaker's, so it stays
   take.text = take.lines.map(l => l.text).filter(Boolean).join(/\s/.test(take.text) ? " " : ""); // Chinese and Japanese have no spaces
   clearTimeout(saving.get(take));
   saving.set(take, setTimeout(() => {
