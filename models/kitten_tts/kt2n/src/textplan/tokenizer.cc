@@ -291,6 +291,8 @@ struct AddedToken {
 
 }  // namespace
 
+U32 normalize_nfc(std::u32string_view text) { return nfc(text); }
+
 struct Tokenizer::Impl {
   std::unordered_map<std::string, int32_t> vocab;  // raw bytes -> id
   std::unordered_map<uint64_t, std::pair<int32_t, int32_t>> merges;  // (l, r) -> (rank, new id)
