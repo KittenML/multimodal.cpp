@@ -256,10 +256,14 @@ pub fn install(owned: &Owned, folder: &Path, report: &dyn Fn(String, Option<f64>
         keep(line);
     }
     if success {
-        Ok(())
-    } else {
-        Err(Vec::from(tail).join("\n"))
+        return Ok(());
     }
+    let said = Vec::from(tail).join("\n");
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    Err(match agent.head("https://github.com").call() {
+        Err(ureq::Error::StatusCode(_)) | Ok(_) => said,
+        Err(_) => format!("The engine comes from GitHub, which this computer cannot reach. Check the internet connection, then try again.\n\n{said}"),
+    })
 }
 
 /// The newest release file in the install script's download folder: its name and the bytes there so far.

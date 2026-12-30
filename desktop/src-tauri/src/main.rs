@@ -362,6 +362,7 @@ fn main() {
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Multimodal.cpp")
                 .inner_size(1200.0, 800.0)
+                .min_inner_size(360.0, 480.0) // as narrow as the page goes
                 .disable_drag_drop_handler() // the page takes dropped files itself
                 .on_navigation(move |url| !elsewhere(url))
                 .on_new_window(move |url, _| {
