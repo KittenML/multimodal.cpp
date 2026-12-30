@@ -1,7 +1,7 @@
 // Fetch models in parallel, but do not publish model controls before saved takes are restored.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const source = readFileSync(new URL('../../tools/multimodal/ui/app.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../../tools/multimodal/ui/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n'); // Git on Windows
 const refresh = source.slice(source.indexOf('let refreshing = null;'), source.indexOf('async function useDevice('));
 const boot = source.slice(source.indexOf('const restored = records('), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
 assert.ok(refresh.indexOf('api("/v1/models")') < refresh.indexOf('await restored;') && refresh.indexOf('await restored;') < refresh.indexOf('S.models ='));
