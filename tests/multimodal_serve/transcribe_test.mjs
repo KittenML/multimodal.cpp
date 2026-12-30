@@ -21,7 +21,7 @@ Object.assign(globalThis, {
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, FILES, record, micOpen, transcriptMatches} = await import("data:text/javascript," + encodeURIComponent(source));
+const {useFiles, drawDrop, FILES, record, openMic, micOpen, transcriptMatches} = await import("data:text/javascript," + encodeURIComponent(source));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
   {line: 0, start: 4, end: 9},
@@ -222,3 +222,30 @@ assert.equal(sent.length, 1);
 assert.equal(sent[0].size, 44 + 3200);
 assert.equal(S.takes[0].text, "recorded");
 assert.equal(S.transcription.job, null);
+
+// A microphone that requires the browser's rate must still supply tenths of a second at the model rate.
+for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [44100, 24000]]) {
+  let requests = 0, closes = 0, stops = 0, captured;
+  const track = {stop() { stops++; }};
+  navigator.mediaDevices.getUserMedia = async () => { requests++; return {getTracks: () => [track]}; };
+  globalThis.AudioContext = class {
+    constructor(options) { this.sampleRate = options?.sampleRate ?? native; }
+    audioWorklet = {addModule: async () => {}};
+    createMediaStreamSource() {
+      if (this.sampleRate !== native) throw new DOMException("Rate mismatch", "NotSupportedError");
+      return {connect() {}};
+    }
+    createBiquadFilter() { return {frequency: {}, Q: {}, connect() {}}; }
+    close() { closes++; }
+  };
+  const close = await openMic(rate, data => { captured = data; }, () => {}, () => true);
+  const input = Float32Array.from({length: native / 10}, (_, i) => i / native);
+  port.onmessage({data: input});
+  assert.equal(captured.length, rate / 10);
+  for (let i = 0; i < captured.length; i++) assert.ok(Math.abs(captured[i] - i / rate) < 1e-6);
+  close();
+  assert.equal(requests, 1);
+  assert.equal(closes, 2);
+  assert.equal(stops, 1);
+  assert.equal(micOpen(), false);
+}
