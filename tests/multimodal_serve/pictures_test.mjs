@@ -17,7 +17,7 @@ Object.assign(globalThis, {
   grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, setPreview, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, setPreview, takeFiles, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -235,6 +235,18 @@ const madeWith = seed => {
   head.write("iTXt", 4);
   return new File([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), head, data, Buffer.alloc(4)], "made.png", {type: "image/png"});
 };
+// A saved picture can finish reading its settings after a newer picture restored its own.
+S.models.set(klein.id, klein);
+Object.assign(S, {kind: "image", image: {model: klein.id, refs: {}}, values: {}});
+element.value = "";
+let finishRead;
+const older = takeFiles([{arrayBuffer: () => new Promise(resolve => { finishRead = resolve; })}]);
+await takeFiles([madeWith(37)]);
+assert.equal(S.values[klein.id].seed, 37);
+finishRead(await madeWith(28).arrayBuffer());
+await older;
+assert.equal(S.values[klein.id].seed, 37);
+
 // A typed seed is text, a restored one a number; the page says when it clears one.
 for (const [kind, seed, left] of [["image", 7, undefined], ["image", "7", undefined], ["image", 8, 8], ["image", "", ""], ["video", 7, 7]]) {
   const m = kind === "image" ? klein : wan;

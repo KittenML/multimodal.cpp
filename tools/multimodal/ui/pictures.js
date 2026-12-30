@@ -156,11 +156,15 @@ async function settingsIn(file) {
 // Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
 // With either there, it is a picture to work from, as any other.
 export async function takeFiles(files, role) {
-  const order = ++selection;
-  const empty = S.kind === "image" && files.length === 1 && !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
-  const saved = empty && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
+  const {kind} = S, order = ++selection;
+  const canRestore = () => order === selection && S.kind === "image" && files.length === 1 &&
+    !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
+  const saved = canRestore() && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
+  if (kind !== S.kind) return;
   if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role, order);
-  await choose(saved.model);
+  if (!canRestore()) return;
+  await choose(saved.model, canRestore);
+  if (!canRestore()) return;
   const m = S.manifests[saved.model], set = {};
   if (!m) return drawBox(); // choose() says why
   for (const [name, p] of Object.entries(m.params)) { // the file may come from anywhere: only values of the right type and range

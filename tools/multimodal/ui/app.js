@@ -176,14 +176,16 @@ async function useDevice(id, device) {
   note(said);
   return said;
 }
-async function choose(id) {
+async function choose(id, wanted = () => true) {
   const {kind} = S.models.get(id), at = S[kind];
   at.cloud &&= !cloud.models.size || cloud.models.has(id); // a model that Cloud does not list runs here
   // A model picked that only another device runs goes to that one, and the page says so.
   const elsewhere = !at.cloud && otherDevice(S.models.get(id));
   if (elsewhere) await useDevice(id, elsewhere);
+  if (!wanted()) return;
   at.problem = null;
-  try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
+  try { await findVoices(await manifest(id)); } catch (error) { if (wanted()) at.problem = error; return; }
+  if (!wanted()) return;
   if (kind in PICTURES && at.model !== id) resetPreview(kind);
   at.model = id;
   at.chosen = true;
