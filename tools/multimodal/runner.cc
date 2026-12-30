@@ -269,6 +269,8 @@ std::string missing_library(std::string_view line) {
     return {};
 }
 
+constexpr std::string_view scratch_full = "not enough disk space for temporary model weights";
+
 std::string runner_log_error(const fs::path& path) {
     std::ifstream log(path);
     std::string line, best;
@@ -293,6 +295,10 @@ std::string runner_log_error(const fs::path& path) {
             }
             if (candidate && event != entry.end() && *event == "start_failed") candidate = 4;
         } else {
+            // The later start_failed event only says that the model could not load.
+            if (mentions(line, "cannot write the converted weights to the temporary folder "
+                               "(ED_MAPPED_SCRATCH_DIR, default /var/tmp): No space left on device"))
+                return std::string(scratch_full);
             const auto text = lower(line);
             if (!missing_library(line).empty() || mentions(text, "unsupported type combination")) candidate = 4;
             else if (memory_failure(text)) candidate = 3;
@@ -318,10 +324,12 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
     }
     const auto text = lower(message);
     // The error that names a failed load often leaves out why: only an earlier line of the log says that memory ran out.
-    const bool oom = memory_failure(text) || (loading && runner_out_of_memory(log));
+    const bool oom = message != scratch_full && (memory_failure(text) || (loading && runner_out_of_memory(log)));
     if (oom && !mentions(text, "memory")) message += ": out of memory";
     std::string hint;
-    if (const auto library = missing_library(message); !library.empty()) {
+    if (message == scratch_full) {
+        hint = "free disk space or set ED_MAPPED_SCRATCH_DIR to a folder on a drive with more room";
+    } else if (const auto library = missing_library(message); !library.empty()) {
         hint = "restore the missing runtime library " + library + " beside the runner";
     } else if (exit_detail == " (exit 127)" || exit_detail == " (exit 3221225781)") {
         hint = "restore the runner's bundled runtime libraries or reinstall its archive";
