@@ -12,11 +12,14 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 MM_DECLARE_PLUGINS(moonshine_asr);
@@ -29,6 +32,8 @@ std::set<const void*> encoders;  // the models that took one
 std::set<int> thread_counts;     // the numbers of threads a model was given
 size_t most_slots = 0;           // the most recordings decoded in one step
 std::atomic<int> steps_a_part{1};
+std::function<void()> on_encode;
+std::atomic<int> empty_from{0};  // simulate a decoder that gives no text for parts this long
 std::atomic<bool> no_more_models{false};
 int failures = 0;
 
@@ -42,9 +47,13 @@ struct Sink : vc::EventSink {
   std::mutex mutex;
   std::condition_variable more;
   int transcripts = 0, done = 0;
-  void publish(uint64_t, vc::EventRecord&& event) override {
+  std::vector<int64_t> times;
+  void publish(uint64_t id, vc::EventRecord&& event) override {
     std::lock_guard lock(mutex);
-    if (event.kind == MM_EVENT_TRANSCRIPT && event.is_final) ++transcripts;
+    if (event.kind == MM_EVENT_TRANSCRIPT && event.is_final) {
+      ++transcripts;
+      if (id == 55) times.insert(times.end(), {event.t0_ms, event.t1_ms});
+    }
     if (event.kind == MM_EVENT_DONE) ++done;
     more.notify_all();
   }
@@ -71,7 +80,7 @@ mm_asr_params params() {
 }
 
 // Speaks, pauses until that part is written, then sends `rest` and ends the stream. Returns the parts written.
-int after_a_pause(vc::ModelInstance& model, Sink& sink, uint64_t id, const std::vector<float>& rest) {
+int after_a_pause(vc::ModelInstance& model, Sink& sink, uint64_t id, const std::vector<float>& rest, int pauses = 1) {
   const int transcripts = sink.transcripts, done = sink.done;
   const mm_asr_params p = params();
   expect(model.asr_stream_open({id, 0}, p).ok(), "open");
@@ -81,12 +90,121 @@ int after_a_pause(vc::ModelInstance& model, Sink& sink, uint64_t id, const std::
   auto spoken = tone(2, 0.1f);
   const auto pause = tone(0.7, 0.0005f);
   spoken.insert(spoken.end(), pause.begin(), pause.end());
-  feed(spoken);
-  expect(sink.wait(sink.transcripts, transcripts + 1), "the pause did not end a part");
+  feed(spoken);  // the two-slot sink queues the second pause when it hears the first
+  expect(sink.wait(sink.transcripts, transcripts + pauses), "the pause did not end a part");
   feed(rest);
   expect(model.asr_stream_finalize(id).ok(), "finalize");
-  expect(sink.wait(sink.done, done + 1), "the stream did not end");
+  expect(sink.wait(sink.done, done + pauses), "the streams did not end");
   return sink.transcripts - transcripts;
+}
+
+// An empty piece ends a decode, including the check across the cut.
+enum class Check { normal, bypass, bad_token, bad_encode };
+struct BoundarySink : Sink {
+  Check check = Check::normal;
+  std::vector<std::string> pieces, finals;
+  std::vector<int64_t> times;
+  std::string deltas;
+  size_t next = 0, ends = 0;
+  bool in_order = true, early = false, ok = true;
+  vc::ModelInstance* pair = nullptr;
+  int peer_slot = -1, peer_token = 0;
+  std::string peer_text;
+  bool before = false, after = false, peer_final = false, active_at_failure = false;
+
+  int step() {
+    if (encoded.size() != ends + 1 || next >= pieces.size()) {
+      in_order = false;
+      return 0;
+    }
+    if (!pieces[next++].empty()) return static_cast<int>(next);
+    ++ends;
+    return ends == 3 && check == Check::bad_token ? -1 : 0;
+  }
+
+  void publish(uint64_t id, vc::EventRecord&& event) override {
+    if (event.kind == MM_EVENT_DONE && event.status != MM_OK) ok = false;
+    if (event.kind == MM_EVENT_TRANSCRIPT) {
+      if (id == 8) {
+        if (event.is_final) {
+          peer_final = event.text == "Mixed opinions" && event.t0_ms == 0 && event.t1_ms == 2000;
+        } else {
+          peer_text += event.text;
+          if (ends < 3) before = true;
+          else after = true;
+        }
+        return;  // only the first stream drives after_a_pause
+      }
+      if (id == 7 && !finals.empty() && ends < 2 * finals.size() + 1) early = true;
+      if (event.is_final) {
+        finals.push_back(event.text);
+        times.insert(times.end(), {event.t0_ms, event.t1_ms});
+        if (pair && finals.size() == 1) {
+          // Queue both parts from this callback, before the sole worker can take either.
+          auto pcm = tone(2, 0.1f);
+          pcm.resize(43200);  // another 700 ms pause
+          if (!pair->asr_stream_feed(7, pcm.data(), pcm.size() * sizeof(float)).ok() ||
+              !pair->asr_stream_finalize(8).ok()) ok = false;
+        }
+      } else {
+        deltas += event.text;
+      }
+    }
+    Sink::publish(id, std::move(event));
+  }
+};
+BoundarySink* boundary = nullptr;  // set only for the lifetime of the isolated stand-in
+
+void check_boundary(vc::LoadContext context, std::vector<std::string> pieces,
+                    const std::string& first, const std::string& second, Check check = Check::normal) {
+  BoundarySink sink;
+  sink.check = check;
+  sink.pieces = std::move(pieces);
+  const bool fallback = check == Check::bad_token || check == Check::bad_encode;
+  if (fallback) {
+    if (check == Check::bad_token) sink.pieces.insert(sink.pieces.end(), {" she could to soothe her", ""});
+    sink.pieces.insert(sink.pieces.end(), {" Feelings", " were mixed", "", " her feelings were mixed", ""});
+    sink.peer_token = static_cast<int>(sink.pieces.size());
+    sink.pieces.insert(sink.pieces.end(), {" Mixed", " o", "p", "in", "i", "ons"});
+  }
+  context.sink = &sink;
+  context.options_json = R"({"lanes":1})";
+  encoded.clear();
+  boundary = &sink;
+  std::unique_ptr<vc::ModelInstance> model;
+  const auto loaded = vc::ModelRegistry::instance().plugins().front()->load(context, &model);
+  expect(loaded.ok(), "load boundary stand-in");
+  if (loaded.ok()) {
+    if (fallback) {
+      sink.pair = model.get();
+      const auto other = tone(2, 0.1f);
+      expect(model->asr_stream_open({8, 0}, params()).ok(), "open unrelated stream");
+      expect(model->asr_stream_feed(8, other.data(), other.size() * sizeof(float)).ok(), "feed unrelated stream");
+    }
+    after_a_pause(*model, sink, 7, tone(3, 0.1f), fallback ? 2 : 1);
+  }
+  model.reset();
+  boundary = nullptr;
+  expect(sink.in_order && sink.ends == encoded.size(), "a decode was replaced before EOS");
+  expect(sink.ok, "optional verification failed a request");
+  if (check != Check::bypass) {
+    expect(encoded.size() == (fallback ? 5u : 3u) && encoded[2] == 4 * 16000 &&
+           (!fallback || encoded[4] == 4 * 16000), "expected two seconds on either side of the cut");
+    expect(!sink.early, "text escaped before the boundary check finished");
+  } else {
+    expect(sink.ends == 2, "an unambiguous part triggered the boundary check");
+  }
+  std::vector<std::string> expected{first, second};
+  std::vector<int64_t> times{0, 2700, 2700, fallback ? 5400 : 5700};
+  if (fallback) {
+    expect(sink.active_at_failure && sink.before && sink.after && sink.peer_final && sink.peer_text == "Mixed opinions",
+           "another slot did not keep decoding across verification failure");
+    expected.push_back(" were mixed");
+    times.insert(times.end(), {5400, 8400});
+  }
+  expect(sink.finals == expected, "wrong words at the cut");
+  expect(sink.deltas == std::accumulate(expected.begin(), expected.end(), std::string{}), "partial text differs");
+  expect(sink.times == times, "boundary check changed segment times");
 }
 
 }  // namespace
@@ -120,22 +238,47 @@ void Model::set_threads(int threads) {
 }
 int Model::max_positions() const { return 4096; }
 int Model::eos() const { return 0; }
-std::string Model::piece(int) const { return " word"; }
+std::string Model::piece(int token) const { return boundary ? boundary->pieces[token - 1] : " word"; }
 void Model::encode(std::span<const Audio> audio) {
   std::lock_guard lock(encoded_mutex);
+  if (on_encode) std::exchange(on_encode, {})();
   encoders.insert(this);
   for (const Audio& one : audio) {
+    if (boundary && boundary->pair && one.count == 2 * 16000) {
+      boundary->peer_slot = one.slot;
+      continue;
+    }
     encoded.push_back(one.count);
-    p_->written[one.slot] = 0;
+    p_->written[one.slot] = empty_from && one.count >= empty_from ? steps_a_part.load() : 0;
+  }
+  if (boundary && boundary->check == Check::bad_encode && encoded.size() == 3) {
+    boundary->active_at_failure = boundary->peer_slot >= 0 && boundary->peer_slot != audio.front().slot;
+    ++boundary->ends;
+    throw std::runtime_error("verification encode failed");
   }
 }
 void Model::step(std::span<const int> slots, int32_t* tokens) {
+  if (boundary) {
+    for (size_t i = 0; i < slots.size(); ++i) {
+      if (slots[i] == boundary->peer_slot) {
+        int& token = boundary->peer_token;
+        tokens[i] = token < static_cast<int>(boundary->pieces.size()) ? ++token : eos();
+      } else {
+        tokens[i] = boundary->step();
+        if (tokens[i] < 0) boundary->active_at_failure =
+            std::find(slots.begin(), slots.end(), boundary->peer_slot) != slots.end();
+      }
+    }
+    return;
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(5));  // long enough for more recordings to arrive
   for (size_t i = 0; i < slots.size(); ++i) tokens[i] = ++p_->written[slots[i]] > steps_a_part ? eos() : 1;
   std::lock_guard lock(encoded_mutex);
   most_slots = std::max(most_slots, slots.size());
 }
-void Model::release(int) {}
+void Model::release(int slot) {
+  if (boundary && slot == boundary->peer_slot) boundary->peer_slot = -1;
+}
 }  // namespace mm_moonshine
 
 int main() {
@@ -148,6 +291,28 @@ int main() {
   context.desc = &desc;
   context.options_json = "{}";
   context.sink = &sink;
+  check_boundary(context, {" myself to the", "", " The", " cause, and", "", " myself to the cause,", ""},
+                 "myself to the", " cause, and");
+  check_boundary(context, {" despatch it to", "", " to", " the oven", "", " dispatch it to the oven.", ""},
+                 "despatch it to", " the oven");
+  check_boundary(context, {" expect me to.", "", " To", " get acquainted", ""},
+                 "expect me to.", " To get acquainted", Check::bypass);
+  check_boundary(context, {" in that", "", " that", " place", "", " in that case", ""},
+                 "in that", " that place");
+  check_boundary(context, {" the ship entered the", "", " The", " bay", "", " the ship entered the bay", ""},
+                 "the ship entered the", " bay");
+  check_boundary(context, {" entered the", "", " The", " bay", "", " entered the port and entered the bay", ""},
+                 "entered the", " The bay");
+  for (const bool repeated : {false, true}) {
+    check_boundary(context, {" all she could", " to", "", " To", " soothe", " her feelings", "",
+                             repeated ? " she could to to soothe her" : " she could to soothe her", ""},
+                   "all she could to", repeated ? " To soothe her feelings" : " soothe her feelings");
+  }
+  check_boundary(context, {" but it", "", " It", "'s", " been helpful", ""},
+                 "but it", " It's been helpful", Check::bypass);
+  for (const auto failure : {Check::bad_token, Check::bad_encode})
+    check_boundary(context, {" all she could to", "", " To", " soothe her feelings", ""},
+                   "all she could to", " To soothe her feelings", failure);
   std::unique_ptr<vc::ModelInstance> model;
   const vc::Status loaded = vc::ModelRegistry::instance().plugins().front()->load(context, &model);
   if (!loaded.ok()) {
@@ -186,6 +351,66 @@ int main() {
     return *std::max_element(encoded.begin(), encoded.end());
   };
   expect(longest() <= 30 * 16000, "a part longer than 30 seconds");
+
+  // When a part gives no words, a pause can separate it into two shorter recordings.
+  auto pair = tone(8, 0.1f);
+  pair.resize(pair.size() + 4);  // a partial input frame
+  std::fill(pair.begin() + 3 * 16000, pair.begin() + 4 * 16000, 0.f);
+  const auto empty_part = [&](uint64_t id, int threshold, const char* control, int written, size_t attempts) {
+    empty_from = threshold;
+    {
+      const std::lock_guard lock(encoded_mutex);
+      encoded.clear();
+    }
+    auto request = params();
+    request.audio = pair.data();
+    request.audio_len = pair.size() * sizeof(float);
+    request.control_json = control;
+    const int before = sink.transcripts, ended = sink.done;
+    expect(model->asr_submit({id, 0}, request).ok(), "submit an empty part");
+    expect(sink.wait(sink.done, ended + 1), "empty part did not end");
+    expect(sink.transcripts == before + written, "wrong number of transcripts after an empty part");
+    const std::lock_guard lock(encoded_mutex);
+    expect(encoded.size() == attempts, "wrong number of attempts on an empty part");
+    if (encoded.size() > 1) {
+      expect(std::accumulate(encoded.begin() + 1, encoded.end(), int64_t{0}) == encoded[0], "lost or repeated audio");
+    }
+    if (encoded.size() == 3) {
+      expect(encoded[1] >= 3 * 16000 && encoded[1] <= 4 * 16000, "missed the pause");
+      expect(encoded[1] % mm_moonshine::kFrame == 0, "the retry split an input frame");
+    }
+  };
+  empty_part(50, 6 * 16000, nullptr, 2, 3);
+  empty_part(51, 1, nullptr, 0, 3);  // neither half gives any words
+  empty_part(52, 1, R"({"max_tokens":1})", 0, 1);
+  pair = tone(8, 0.1f);
+  empty_part(53, 1, nullptr, 0, 1);  // no pause
+  pair = tone(8, 0.f);
+  empty_part(54, 1, nullptr, 0, 1);
+  pair = tone(24, 0.1f);
+  for (int sec : {5, 17}) std::fill_n(pair.begin() + sec * 16000, 16000, 0.001f);
+  std::fill_n(pair.begin() + 12 * 16000, 16000, 0.f);
+  empty_part(56, 10 * 16000, nullptr, 4, 5);
+  empty_part(57, 1, nullptr, 0, 5);  // no further splits
+
+  // More audio arrives while the first part is being encoded. The louder second half must not make
+  // the following soft word count as the end of a pause. Times must still cover the original 8 s.
+  pair = tone(8, 0.12f);
+  std::transform(pair.begin(), pair.begin() + 3 * 16000, pair.begin(), [](float x) { return x / 3; });
+  std::fill(pair.begin() + 3 * 16000, pair.begin() + 4 * 16000, 0.f);
+  std::fill(pair.end() - 11200, pair.end(), 0.f);
+  empty_from = 6 * 16000;
+  const int pending = sink.done;
+  expect(model->asr_stream_open({55, 0}, params()).ok(), "open for retry");
+  on_encode = [&] {
+    const auto tail = tone(1, 0.013f);
+    expect(model->asr_stream_feed(55, tail.data(), tail.size() * sizeof(float)).ok(), "feed during encode");
+    expect(model->asr_stream_finalize(55).ok(), "finalize during encode");
+  };
+  expect(model->asr_stream_feed(55, pair.data(), pair.size() * sizeof(float)).ok(), "feed for retry");
+  expect(sink.wait(sink.done, pending + 1), "retry stream did not end");
+  expect(sink.times == std::vector<int64_t>({0, 3100, 3100, 8000, 8000, 9000}), "lost the soft word or its time");
+  empty_from = 0;
 
   // The server gives a live stream over whole, however long: each sample goes to the model once, 30 s at most at a time.
   {

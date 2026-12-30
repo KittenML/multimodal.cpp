@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -194,6 +195,23 @@ int main(int argc, char** argv) {
     if (selected(name) == (distance(mapped, name) == distance(pinned, name)))
       return std::printf("FAIL: %s is in the wrong memory\n", name.c_str()), 1;
   }
+#if defined(__linux__)
+  // Asked for, the file is mapped shared: a page lock on a private mapping copies the file on newer kernels.
+  const auto perms = [](const uint8_t* data) {
+    std::ifstream maps("/proc/self/maps");
+    for (std::string line; std::getline(maps, line);) {
+      unsigned long long begin = 0, end = 0;
+      char flags[5] = {};
+      if (std::sscanf(line.c_str(), "%llx-%llx %4s", &begin, &end, flags) == 3 && uintptr_t(data) >= begin && uintptr_t(data) < end)
+        return std::string(flags);
+    }
+    return std::string();
+  };
+  const vc::media::MiniMaxH3Weights shared(argv[1], false, nullptr, {}, true);
+  if (!shared.shared() || mapped.shared() || perms(shared.at("block.0.mapped").data) != "r--s" ||
+      perms(mapped.at("block.0.mapped").data) != "r--p")
+    return std::puts("FAIL: the file's mapping is not what was asked for"), 1;
+#endif
   if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf")) return 1;
   return std::puts("PASS"), 0;
 }

@@ -52,11 +52,13 @@ struct CannotPack : std::runtime_error {
 class MiniMaxH3Weights {
  public:
   // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the
-  // others stay mapped.
+  // others stay mapped. shared: map the files shared where the file system can, for a caller that page-locks the mapping.
   explicit MiniMaxH3Weights(const std::filesystem::path& index_or_shard, bool release_pages = false,
                            ggml_backend_buffer_type_t pinned_host = nullptr,
-                           const std::function<bool(std::string_view)>& pinned = {});
+                           const std::function<bool(std::string_view)>& pinned = {}, bool shared = false);
   ~MiniMaxH3Weights();
+  // Every file is mapped shared. A page lock on a private mapping copies the file into ordinary memory (Linux 6.1 and later).
+  bool shared() const;
   MiniMaxH3Weights(const MiniMaxH3Weights&) = delete;
   MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;
 

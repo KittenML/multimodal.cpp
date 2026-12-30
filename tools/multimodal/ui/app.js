@@ -875,10 +875,14 @@ async function makeLine(m, body, line, rate, signal) {
   return clipPCM((await decode(await response.blob(), rate)).pcm, rate);
 }
 
-async function lineTakeFields(result, rate) {
+async function lineTakeFields(result, rate, parts) {
   const meter = meterOf(rate, 50), chunk = 262144;
   for (let at = 44; at < result.sound.size; at += chunk) {
     const pcm = new Int16Array(await result.sound.slice(at, at + chunk).arrayBuffer());
+    if (parts) {
+      if (pcm.byteLength !== Math.min(chunk, result.sound.size - at)) throw Error("Could not read the whole recording.");
+      parts.push(new Blob([pcm]));
+    }
     measure(meter, Float32Array.from(pcm, sample => sample / 32768));
   }
   const bars = squeeze(meter.heights);
@@ -1016,20 +1020,24 @@ function editedScript(lines, tail) {
 }
 
 async function storeLineEdit(take, result, signal) {
-  const fields = await lineTakeFields(result, take.rate);
+  // WebKit can save the entire old recording for each slice of a stored WAV.
+  // Keep the bytes we already read for the waveform, without any references to the old file.
+  const parts = [wavHeader(result.frames * 2, take.rate)];
+  const fields = await lineTakeFields(result, take.rate, parts);
+  const sound = new Blob(parts, {type: "audio/wav"});
   fields.lineEdit = {...take.lineEdit, revision: take.lineEdit.revision + 1};
   fields.voice = [...new Set(result.lines.map(line => speechLineVoice(take, line)))].join(", ");
   fields.text = editedScript(result.lines, fields.lineEdit.tail) || "Empty recording";
   signal.throwIfAborted();
   if (!S.takes.includes(take)) return;
-  if (unsaved.has(take.id)) unsaved.set(take.id, result.sound);
+  if (unsaved.has(take.id)) unsaved.set(take.id, sound);
   else {
     let saved = false;
     await records("readwrite", (takes, sounds) => {
       takes.get(take.id).onsuccess = ({target: {result: previous}}) => {
         if (previous?.lineEdit?.revision !== take.lineEdit.revision) return;
         takes.put({...previous, ...fields});
-        sounds.put(result.sound, take.id);
+        sounds.put(sound, take.id);
         saved = true;
       };
     }, signal);
@@ -1356,7 +1364,12 @@ cloud.changed = () => {
   // A model that Cloud does not list runs here.
   for (const kind in FIRST_MODEL) if (S[kind].cloud && cloud.models.size && !cloud.models.has(S[kind].model)) S[kind].cloud = false;
   if (S.page === "models") drawRows();
-  else if (S.manifests[S.model]) { drawDock(); drawSettings(); drawEmpty(); }
+  else if (S.manifests[S.model]) {
+    drawDock();
+    if (S.kind in PICTURES) swap($("#voices"), drawShapes(S.manifests[S.model])); // previews run only here
+    drawSettings();
+    drawEmpty();
+  }
   if (S.menu === "model") openMenu("model", true);
   if (S.kind === "transcription" && S.files.cloud && S.files.length && !S.job && inCloud(S.model) && cloudReady()) useFiles(S.files);
 };

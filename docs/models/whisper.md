@@ -31,10 +31,19 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Local weights
 
-Pass the path to a compatible Whisper Turbo GGUF and select its precision. The CLI starts a local runner for the request.
+Pass the path to a compatible Whisper Turbo GGUF and select its precision. An explicit tag must match the precision declared by the file. On a mismatch, the CLI suggests the correct tag. The CLI starts a local runner for the request.
 
 ```sh
 multimodal run whisper-turbo:f16 speech.wav --set "weights=Local Models/turbo-f16.gguf"
+```
+
+For a whisper.cpp large-v3-turbo F16 `.bin` file, run the [converter](../../models/whisper/ggml/tools/whisper_gguf.py) from the repository root. The default CPU backend can use the result.
+
+```sh
+python -m pip install gguf==0.17.1 numpy==1.26.4
+python models/whisper/ggml/tools/whisper_gguf.py convert ggml-model.bin turbo-f16.gguf
+python models/whisper/ggml/tools/whisper_gguf.py verify turbo-f16.gguf ggml-model.bin
+multimodal run whisper-turbo:f16 speech.wav --device cpu --set weights=turbo-f16.gguf
 ```
 
 ### Languages

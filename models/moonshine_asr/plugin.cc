@@ -4,6 +4,7 @@
 // which is slow between L3 caches, so under load a server with many caches does more with workers that share the threads.
 // A recording that is alone keeps them all.
 #include "model.h"
+#include "repeat.h"
 #include "../cohere_asr/cpu_backend.h"
 
 #include "vc/audio.h"
@@ -44,6 +45,8 @@ constexpr size_t kMinSamples = kSampleRate / 40;           // 25 ms
 constexpr int kGather = 4, kPatience = 4;
 constexpr double kPause = 0.02;  // the speaker has paused where the power is below this much of the speech before it
 
+constexpr size_t kContext = 2 * kSampleRate;  // each side of a possible repeated word
+
 struct Job {
   uint64_t id = 0;
   int64_t deadline = 0;
@@ -51,6 +54,8 @@ struct Job {
   int32_t format = MM_AUDIO_IN_PCM_F32;
   std::vector<float> pcm;  // 16 kHz mono that is not transcribed yet
   int64_t base = 0;        // samples transcribed and dropped from the front of pcm
+  size_t pieces[4] = {};  // a part that gave no text, in reverse order so the next piece is last
+  int retry = 0;
   size_t scanned = 0;      // samples already searched for a pause
   double heard = 0;        // mean power of the last part that went to the model
   int32_t cancellation = MM_OK;
@@ -64,6 +69,10 @@ struct Job {
   int max_tokens = 0;     // the request's own cap on the tokens of a part; 0 = none
   int max_part_s = kMaxPartSeconds;  // the request's longest part
   int segments = 0;
+  mm_moonshine::Boundary boundary;
+  std::vector<float> tail;  // end of the preceding part, for checking an ambiguous cut
+  bool checking = false;
+  std::string check;
 };
 
 double power(const float* pcm, size_t n) {
@@ -103,6 +112,34 @@ size_t quietest(const std::vector<float>& pcm, size_t from, size_t to, float* ra
   return at;
 }
 
+// The encoder reads whole frames. Leave a partial frame only at the original end.
+size_t pause_in(const Job& job, size_t begin, size_t end) {
+  const size_t quarter = (end - begin) / 4;
+  const size_t from = begin + quarter / mm_moonshine::kFrame * mm_moonshine::kFrame;
+  float ratio;
+  const size_t at = quietest(job.pcm, from, end - quarter, &ratio);
+  if (ratio >= kPause || power(job.pcm.data() + begin, at - begin) < kPause * job.heard ||
+      power(job.pcm.data() + at, end - at) < kPause * job.heard) return 0;
+  return at;
+}
+
+// A long part can yield just the end token. Try shorter phrases once, without moving the
+// original end or multiplying an explicit token budget.
+bool retry_at_pause(Job& job) {
+  if (job.retry || job.max_tokens || job.part < 4 * kSampleRate) return false;
+  const size_t mid = pause_in(job, 0, job.part);
+  if (!mid) return false;
+  const auto push = [&](size_t begin, size_t end) {
+    // Even half a long passage can come back empty. Use another pause if it is still over 10 s.
+    const size_t split = end - begin > 10 * kSampleRate ? pause_in(job, begin, end) : 0;
+    if (split) job.pieces[job.retry++] = end - split;
+    job.pieces[job.retry++] = (split ? split : end) - begin;
+  };
+  push(mid, job.part);
+  push(0, mid);
+  return true;
+}
+
 // Whether the last 600 ms are quiet against all that came before them: the speaker has paused.
 bool ends_quiet(const std::vector<float>& pcm) {
   const size_t tail = pcm.size() - kSampleRate * 3 / 5;
@@ -114,6 +151,7 @@ bool ends_quiet(const std::vector<float>& pcm) {
 // How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part: when the
 // speaker pauses, or at its quietest point once 20 s have arrived without a pause.
 size_t ready_part(Job& job) {
+  if (job.retry) return job.pieces[job.retry - 1];
   const size_t n = job.pcm.size(), longest = static_cast<size_t>(job.max_part_s) * kSampleRate;
   float ratio = 1.f;
   if (job.closed) {
@@ -132,7 +170,7 @@ size_t ready_part(Job& job) {
 // Whether a job that no worker holds may have a part to transcribe (ready_part decides).
 bool due(const std::shared_ptr<Job>& job) {
   return job->slot < 0 &&
-         (job->closed || job->pcm.size() >= std::max<size_t>(kSampleRate, job->scanned + kSampleRate / 5));
+         (job->closed || job->retry || job->pcm.size() >= std::max<size_t>(kSampleRate, job->scanned + kSampleRate / 5));
 }
 
 // Bytes of `text` that end on a whole UTF-8 character.
@@ -382,6 +420,11 @@ class Instance final : public vc::ModelInstance {
       if (job.segments && !piece.empty()) piece.insert(0, 1, ' ');
     }
     job.text += piece;
+    if (!job.sent && job.boundary.possible(job.text)) return;
+    publish_partial(job);
+  }
+
+  void publish_partial(Job& job) {
     if (!job.partial) return;
     const size_t whole = whole_characters(job.text);
     if (whole <= job.sent) return;
@@ -389,8 +432,34 @@ class Instance final : public vc::ModelInstance {
     job.sent = whole;
   }
 
+  // Reuse the slot after the original part ends. Regular batch steps still check
+  // cancellation and deadlines, but no text from this second decode is published.
+  bool check_boundary(mm_moonshine::Model& model, Job& job) {
+    if (job.sent || job.boundary.next(job.text).empty()) return false;
+    const size_t n = job.tail.size() + std::min(job.part, kContext);
+    const int limit = static_cast<int>(n * mm_moonshine::kTokensPerSecondX10 / (10 * kSampleRate)) - 1;
+    if (limit < 3) return false;
+    try {
+      job.tail.reserve(n);
+      {
+        std::lock_guard guard(mutex_);
+        job.tail.insert(job.tail.end(), job.pcm.begin(), job.pcm.begin() + std::min(job.part, kContext));
+      }
+      model.release(job.slot);
+      const mm_moonshine::Model::Audio audio{job.slot, job.tail.data(), static_cast<int64_t>(n)};
+      model.encode({&audio, 1});
+    } catch (const std::exception&) {
+      return false;  // This optional encode only writes the finished slot. Keep the original text.
+    }
+    job.limit = limit;
+    job.checking = true;
+    job.check.clear();
+    return true;
+  }
+
   // The caller then takes the job out of its slot, under the lock and together with the audio that was transcribed.
   void finish_part(mm_moonshine::Model& model, Job& job) {
+    publish_partial(job);
     transcript(job, job.text, true);
     if (!job.text.empty()) ++job.segments;
     job.text.clear();
@@ -442,7 +511,7 @@ class Instance final : public vc::ModelInstance {
         if (job.cancellation == MM_OK && job.deadline > 0 && now >= job.deadline) {
           job.cancellation = MM_ERR_DEADLINE_EXCEEDED;
         }
-        const bool over = job.closed && job.slot < 0 &&
+        const bool over = job.closed && job.slot < 0 && !job.retry &&
                           (job.pcm.size() < kMinSamples || all_pause(job.pcm, job.heard));
         if (job.cancellation != MM_OK || over) {
           if (job.slot >= 0) {
@@ -494,7 +563,7 @@ class Instance final : public vc::ModelInstance {
         if (job->max_tokens) job->limit = std::min(job->limit, job->max_tokens);
         used[free] = true;
         copies.emplace_back(job->pcm.begin(), job->pcm.begin() + part);
-        job->heard = power(job->pcm.data(), part);
+        if (!job->retry) job->heard = power(job->pcm.data(), part);  // compare a trailing pause to the whole part
         admitted.push_back(job);
       }
       busy_[lane] = !active.empty() || !admitted.empty();
@@ -540,7 +609,7 @@ class Instance final : public vc::ModelInstance {
           model.step(slots, tokens.data());
           for (size_t i = 0; i < active.size(); ++i) {
             Job& job = *active[i];
-            if (tokens[i] < 0) {  // finite but extreme samples can overflow the model: only this request fails
+            if (tokens[i] < 0 && !job.checking) {  // finite but extreme samples can overflow the model: only this request fails
               used[job.slot] = false;
               model.release(job.slot);
               {
@@ -553,15 +622,46 @@ class Instance final : public vc::ModelInstance {
               continue;
             }
             const bool end = tokens[i] == model.eos();
-            if (!end) add_token(job, tokens[i]);
-            if (!end && --job.limit > 0) continue;
+            const bool complete = job.checking || end;  // the original part reached EOS
+            if (job.checking) {
+              if (!end && tokens[i] >= 0) {
+                job.check += model.piece(tokens[i]);
+                if (--job.limit > 0) continue;
+              }
+              if (end && job.boundary.confirms(job.text, job.check)) job.text.erase(0, 1 + job.boundary.word.size());
+              job.checking = false;
+            } else {
+              if (!end) add_token(job, tokens[i]);
+              if (!end && --job.limit > 0) continue;
+              if (end && check_boundary(model, job)) continue;
+            }
+            const bool empty = end && job.text.empty();
+            if (!empty) {
+              job.boundary.word.clear();
+              if (complete && job.stream && !job.max_tokens && job.max_part_s >= 4) {
+                try {
+                  job.boundary.remember(job.text);
+                  if (!job.boundary.word.empty()) job.tail.reserve(std::min(job.part, kContext));
+                } catch (const std::bad_alloc&) {
+                  job.boundary.word.clear();
+                }
+              }
+            }
             used[job.slot] = false;
             finish_part(model, job);
             std::lock_guard guard(mutex_);
             job.slot = -1;
-            job.base += static_cast<int64_t>(job.part);
-            job.pcm.erase(job.pcm.begin(), job.pcm.begin() + static_cast<std::ptrdiff_t>(job.part));
-            job.scanned = 0;
+            if (!empty || !retry_at_pause(job)) {
+              if (empty) job.boundary.word.clear();
+              if (!job.boundary.word.empty()) {
+                auto last = job.pcm.begin() + static_cast<std::ptrdiff_t>(job.part);
+                job.tail.assign(last - std::min(job.part, kContext), last);
+              }
+              if (job.retry) --job.retry;
+              job.base += static_cast<int64_t>(job.part);
+              job.pcm.erase(job.pcm.begin(), job.pcm.begin() + static_cast<std::ptrdiff_t>(job.part));
+              job.scanned = 0;
+            }
             active[i].reset();
             freed = true;
           }

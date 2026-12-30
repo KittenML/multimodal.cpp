@@ -144,6 +144,18 @@ case " $* " in *' --continue-at - --speed-limit '*) tail -c +21 "$from" >>"$out"
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("retrying", result.stderr)
 
+    def test_mac_unpacks_a_verified_file_without_a_fifo(self):
+        mac = {"SYSTEM": "Darwin", "ARCH": "arm64"}
+        for parts in (False, True):
+            with self.subTest(parts=parts), tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, {"mkfifo": "exit 1"}):
+                root = Path(temporary)
+                result = self.install(root, "v1", "echo v1", "macos-arm64-metal", system=mac, parts=parts)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.install(root, "v2", "echo v2", "macos-arm64-metal", system=mac, parts=parts,
+                                      tamper=lambda data: data[:-1])
+                self.assertIn("checksum verification failed", result.stderr)
+                self.assertEqual(subprocess.check_output([root / "prefix/bin/multimodal"], text=True), "v1\n")
+
     def test_the_archive_is_unpacked_while_it_downloads(self):
         # The archive stops after its first 600,000 bytes (gzip holds back up to 256 KiB) until the program in them
         # is on disk.

@@ -329,6 +329,17 @@ class RowChecks(unittest.TestCase):
                 row = quiet(checker.attempt, case, "m", "q8", "cpu", checker.speech_case, case, "m", "q8", "cpu")
                 self.assertEqual((row["result"], row["wall_s"]), (result, 1.0), row["detail"])
 
+    def test_voice_design_is_asked_with_a_description(self):
+        # Without --instructions a VoiceDesign model refuses the request.
+        for manifest, described in (({"tasks": ["tts"], "inputs": {}, "features": {"voice_design": "now"}}, True),
+                                    ({"tasks": ["tts"], "inputs": {}, "features": {}}, False),
+                                    ({"tasks": ["tts", "clone"], "inputs": {}, "features": {"voice_design": "now"}}, False)):
+            checker = made_checker(self.folder, {"m": {"manifest": manifest}})
+            checker.request = mock.Mock(side_effect=check.CheckFailed("stop"))
+            quiet(checker.attempt, "request", "m", "q8", "cpu", checker.speech_case, "request", "m", "q8", "cpu")
+            self.assertEqual("--instructions" in checker.request.call_args[0][3], described)
+            checker.done.clear()
+
     def test_a_failed_live_session_keeps_its_time(self):
         check.write_wav(self.folder / "fixtures" / "long.wav", array.array("h", [0]) * 16000, 16000)
         checker = made_checker(self.folder, {"m": {"kind": "asr"}})

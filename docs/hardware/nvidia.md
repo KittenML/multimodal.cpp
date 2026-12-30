@@ -51,7 +51,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Diarization | Nemotron 3 Diarization |
-| Image | FLUX.2 Klein, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
@@ -69,6 +69,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Chatterbox Turbo | NVIDIA Tesla T4 | 32-bit | Multimodal.cpp<br>audio.cpp | **606 ms**<br>1.68 s |
 | Qwen3-TTS Base | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 844 ms<br>**749 ms**<br>8.63 s |
 | Qwen3-TTS CustomVoice | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 918 ms<br>**858 ms**<br>10.7 s |
+| Qwen3-TTS 1.7B Base | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.43 s**<br>1.47 s<br>5.08 s |
+| Qwen3-TTS 1.7B Base | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 896 ms<br>902 ms<br>6.11 s |
+| Qwen3-TTS 1.7B Base | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | 728 ms<br>**682 ms** |
+| Qwen3-TTS 1.7B VoiceDesign | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.53 s<br>**1.48 s**<br>5.20 s |
+| Qwen3-TTS 1.7B VoiceDesign | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 905 ms<br>915 ms<br>6.63 s |
+| Qwen3-TTS 1.7B VoiceDesign | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | 732 ms<br>733 ms |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, F16 cache | Multimodal.cpp<br>audio.cpp | 2.82 s<br>**2.51 s** |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, BF16 cache | Multimodal.cpp<br>PyTorch | 1.37 s<br>**1.20 s** |
 | VieNeu V3 Turbo | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **153 ms**<br>269 ms<br>486 ms |
@@ -87,6 +93,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **139 ms**<br>489 ms |
 | KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **167 ms**<br>4.04 s |
 | Mithi V1 Flash | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **126 ms**<br>1.27 s |
+| Chatterbox Turbo Clone | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **1.11 s**<br>1.64 s |
 | Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | 87.3 ms<br>86.4 ms<br>111 ms<br>106 ms |
 | Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, beam 5 | Multimodal.cpp<br>CTranslate2<br>PyTorch | **109 ms**<br>117 ms<br>196 ms |
 | Qwen3-ASR 0.6B | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **132 ms**<br>198 ms<br>197 ms |
@@ -112,6 +119,14 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **88.5 ms**<br>144 ms<br>921 ms |
 | Moonshine Streaming Medium | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **89.2 ms**<br>899 ms |
 | Moonshine Streaming Medium | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **87.1 ms**<br>143 ms |
+| KittenASR Tiny | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.3 ms**<br>152 ms<br>853 ms |
+| KittenASR Tiny | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **76.8 ms**<br>154 ms |
+| KittenASR Small Enhanced | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 182 ms<br>281 ms<br>**166 ms**<br>1.54 s |
+| KittenASR Small Enhanced | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 148 ms<br>267 ms<br>**125 ms** |
+| KittenASR Small Enhanced | NVIDIA RTX 4090 | 4-bit | Multimodal.cpp<br>llama.cpp | 126 ms<br>**105 ms** |
+| KittenASR Medium Enhanced | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 378 ms<br>442 ms<br>**322 ms**<br>1.51 s |
+| KittenASR Medium Enhanced | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 236 ms<br>345 ms<br>**204 ms** |
+| KittenASR Medium Enhanced | NVIDIA RTX 4090 | 4-bit | Multimodal.cpp<br>llama.cpp | 184 ms<br>**155 ms** |
 | AST AudioSet | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.6 ms**<br>12.8 ms<br>11.0 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.8 ms**<br>12.6 ms<br>7.0 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.2 ms**<br>12.7 ms<br>6.9 ms |
@@ -182,6 +197,19 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.72 s<br>**1.61 s**<br>2.10 s |
 | Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 4.69 s<br>**4.59 s**<br>5.44 s |
 | Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.17 s**<br>6.45 s<br>18.0 s |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 15.5 s<br>**12.1 s**<br>24.7 s |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 48.5 s<br>**35.0 s** |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.1 s**<br>11.0 s |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 10.5 s<br>10.7 s |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.2 s<br>**35.8 s** |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.55 s**<br>3.95 s<br>38.2 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **9.49 s**<br>11.1 s<br>42.7 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 3.46 s<br>**2.21 s**<br>3.24 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 10.7 s<br>**8.11 s**<br>11.6 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 2.37 s<br>2.40 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 8.94 s<br>**7.70 s** |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **1.86 s**<br>2.15 s<br>2.64 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 8.58 s<br>**7.65 s**<br>10.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **18.6 s**<br>26.1 s<br>26.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **13.7 s**<br>22.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.2 s**<br>20.3 s |
@@ -194,3 +222,5 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | LTX-2.5 | NVIDIA H100 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **6.50 s**<br>7.57 s |
 | LTX-2.5 | NVIDIA H100 | 768x448, 121 frames, 16-bit | Multimodal.cpp<br>PyTorch | **14.8 s**<br>15.5 s |
 | LTX-2.5 | NVIDIA L40S | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **19.7 s**<br>33.4 s<br>25.7 s |
+| LTX-2.5 distilled | NVIDIA RTX 6000 Ada | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.61 s**<br>11.2 s<br>13.9 s |
+| LTX-2.5 distilled | NVIDIA RTX 6000 Ada | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.35 s**<br>7.31 s |

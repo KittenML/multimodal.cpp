@@ -1,0 +1,126 @@
+Kitten ASR on the shared ggml (CUDA, ROCm). The weight types and their kernels come from the ggml half of
+models/kitten_asr/kasr/llama.cpp.patch and llama.cpp-cuda-packed.patch, applied as they are (package_release.py).
+The ggml_kitten_asr*.patch files are that half for the files where the shared ggml differs from llama.cpp's.
+
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index d3267bd..d6f7e7b 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -292,6 +292,38 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
+         .nrows                    = 1,
+ #endif
+     },
++    [GGML_TYPE_KASR_Q8] = { // kitten: weights are packed by the ASR converter
++        .vec_dot                  = ggml_vec_dot_kasr_q8_q8_1,
++        .vec_dot_type             = GGML_TYPE_Q8_1,
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++        .nrows                    = 2,
++#else
++        .nrows                    = 1,
++#endif
++    },
++    [GGML_TYPE_KASR_Q4] = {
++        .vec_dot                  = ggml_vec_dot_kasr_q4_q8_1,
++        .vec_dot_type             = GGML_TYPE_Q8_1,
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++        .nrows                    = 2,
++#else
++        .nrows                    = 1,
++#endif
++    },
++    [GGML_TYPE_KASR_IQ2] = {
++        .vec_dot                  = ggml_vec_dot_kasr_iq2_cq_act,
++        .vec_dot_type             = GGML_TYPE_KASR_CQ_ACT,
++        .nrows                    = 2,
++    },
++    [GGML_TYPE_KASR_IQ4] = {
++        .vec_dot                  = ggml_vec_dot_kasr_iq4_cq_act,
++        .vec_dot_type             = GGML_TYPE_KASR_CQ_ACT,
++        .nrows                    = 2,
++    },
++    [GGML_TYPE_KASR_CQ_ACT] = {
++        .from_float               = ggml_kasr_cq_rotate_row,
++        .nrows                    = 1,
++    },
+     [GGML_TYPE_Q8_1] = {
+         .from_float               = quantize_row_q8_1,
+         .vec_dot_type             = GGML_TYPE_Q8_1,
+@@ -1455,7 +1487,7 @@ UseGgmlGemm1:;
+         assert(params->wsize >= ne13*nbw3);
+         // src1 is either packed from F32 or BF16 into vec_dot_type, or widened from F16 or BF16 into the F32 work buffer
+         GGML_ASSERT(src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16 ||
+-                    (src1->type == GGML_TYPE_F16 && vec_dot_type == GGML_TYPE_F32));
++                    (src1->type == GGML_TYPE_F16 && (vec_dot_type == GGML_TYPE_F32 || vec_dot_type == GGML_TYPE_KASR_CQ_ACT)));
+ 
+     #if 0
+         for (int64_t i13 = 0; i13 < ne13; ++i13) {
+@@ -1487,6 +1519,10 @@ UseGgmlGemm1:;
+                     } else {
+                         from_float((const float *) src1_row, wdata_row, ne10_block_size);
+                     }
++                    if (src1->type == GGML_TYPE_F16 && vec_dot_type == GGML_TYPE_KASR_CQ_ACT) {
++                        // The transformed activation occupies exactly the same bytes as F32.
++                        ggml_kasr_cq_rotate_row((const float *) wdata_row, wdata_row, ne10_block_size);
++                    }
+                 }
+             }
+         }
+diff --git a/src/ggml-cpu/ggml-cpu.cpp b/src/ggml-cpu/ggml-cpu.cpp
+index 7cf96f3..bf195ae 100644
+--- a/src/ggml-cpu/ggml-cpu.cpp
++++ b/src/ggml-cpu/ggml-cpu.cpp
+@@ -476,7 +476,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+             // F16 in src1 is widened into the F32 work buffer, BF16 is widened or converted to vec_dot_type
+             return src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16 ||
+                    src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type ||
+-                   (src1->type == GGML_TYPE_F16 && ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_F32);
++                   (src1->type == GGML_TYPE_F16 && (ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_F32 ||
++                                                   ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_KASR_CQ_ACT));
+         case GGML_OP_MUL_MAT_ID:
+             // src1 is converted to vec_dot_type from F32 or BF16 only
+             return src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16 ||
+@@ -797,6 +798,13 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
+     if (strcmp(name, "ggml_threadpool_pause") == 0) {
+         return (void *)ggml_threadpool_pause;
+     }
++    // kitten: pause/resume are needed by callers that load this backend dynamically (GGML_BACKEND_DL)
++    if (strcmp(name, "ggml_threadpool_pause") == 0) {
++        return (void *)ggml_threadpool_pause;
++    }
++    if (strcmp(name, "ggml_threadpool_resume") == 0) {
++        return (void *)ggml_threadpool_resume;
++    }
+     if (strcmp(name, "ggml_backend_cpu_set_threadpool") == 0) {
+         return (void *)ggml_backend_cpu_set_threadpool;
+     }
+diff --git a/src/gguf.cpp b/src/gguf.cpp
+index 61e9355..16b3e7b 100644
+--- a/src/gguf.cpp
++++ b/src/gguf.cpp
+@@ -722,6 +722,11 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
+             }
+ 
+             // check that tensor type is within defined range
++            if (info.t.type == GGML_TYPE_KASR_CQ_ACT) {
++                GGML_LOG_ERROR("%s: internal rotated activation type cannot occur in a GGUF: '%s'\n", __func__, info.t.name);
++                ok = false;
++                break;
++            }
+             if (type < 0 || type >= GGML_TYPE_COUNT) {
+                 GGML_LOG_ERROR("%s: tensor '%s' has invalid ggml type %d. should be in [0, %d)\n",
+                     __func__, info.t.name, type, GGML_TYPE_COUNT);
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index 3b0879d..9d0aa4b 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -5566,6 +5566,10 @@ void ggml_compute_forward_get_rows(
+         case GGML_TYPE_Q5_0:
+         case GGML_TYPE_Q5_1:
+         case GGML_TYPE_Q8_0:
++        case GGML_TYPE_KASR_Q8: // kitten: packed ASR token embeddings
++        case GGML_TYPE_KASR_Q4:
++        case GGML_TYPE_KASR_IQ2:
++        case GGML_TYPE_KASR_IQ4:
+         case GGML_TYPE_Q8_1:
+         case GGML_TYPE_MXFP4:
+         case GGML_TYPE_NVFP4:

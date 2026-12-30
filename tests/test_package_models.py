@@ -128,6 +128,11 @@ GAPS = {
 
     ("ios-arm64", "drama", "iq3_xxs"),  # not enough memory or address space to map or read the 10.46 GB file
 
+    ("ios-arm64", "ideogram-4.6-dev", "bf16"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "fp8"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "q8_0"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "q4_k"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+
     ("ios-arm64", "cohere-transcribe-2.0", "bf16"),  # cannot allocate Cohere weights
 
     ("ios-arm64", "flux-2-klein-4b", "f32"),  # CLI: is not available on iPhone CPU
@@ -177,6 +182,9 @@ GAPS = {
     ("ios-arm64", "qwen-image-2.1-turbo", "f16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "qwen-image-2.1-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "qwen-image-2.1-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
+
+    ("ios-arm64", "qwen3-tts-base-1.7b", "f32"),  # its 7.72 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
+    ("ios-arm64", "qwen3-tts-design-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
 
     ("ios-arm64", "wan2.2-ti2v-5b", "mixed"),  # CLI: does not run on the iPhone
     ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free

@@ -64,6 +64,8 @@ fi
 if [[ $backend == metal ]]; then
   # Compile the Metal kernels a graph uses, not all of them at a first start. Made for ggml 4b32604, hence -C1.
   git -C "$source/ggml" apply -C1 "$tool_dir/ggml_metal_on_demand.patch"
+  # No tensor API where it cannot take bfloat: the first iOS 26.0, whose tensor matmuls return wrong values.
+  git -C "$source/ggml" apply -C1 "$tool_dir/ggml_metal_tensor_bfloat.patch"
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$source/ggml" apply -C2 "$tool_dir/ggml_metal_report_failure.patch"
 fi
