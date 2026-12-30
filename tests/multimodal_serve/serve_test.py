@@ -166,7 +166,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False):
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, short_card=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -264,6 +264,15 @@ class Router:
                 "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
                             "cuda_min_compute_capability": [7, 5], "backend_platforms": {"cuda": ["linux-x86_64"]}}}
             path.write_text(json.dumps(manifest))
+        if short_card:  # both models' precision is one that a card short of memory leaves to the processor
+            for model in (VOICE, "whisper"):
+                path = self.catalog / f"{model}.json"
+                manifest = json.loads(path.read_text())
+                manifest["precisions"]["q8_0"].update(
+                    backends=["cpu", "cuda"], default_on=["cpu", "cuda"], cpu_if_gpu_memory_short=["linux-x86_64"],
+                    memory_by_backend={backend: {"memory_gb": gb, "memory_gb_source": "measured"}
+                                       for backend, gb in (("cpu", 1), ("cuda", 2))})
+                path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
             for model in (VOICE, "whisper"):
@@ -293,10 +302,10 @@ class Router:
             env["MULTIMODAL_CLOUD_URL"] = os.environ["MM_SERVE_TEST_CLOUD"]
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
-        if gpus or driver:  # a test build stands in for the CUDA package, and a script for nvidia-smi
+        if gpus or driver or short_card:  # a test build stands in for the CUDA package, and a script for nvidia-smi
             smi = state / "bin" / "nvidia-smi"
             smi.parent.mkdir()
-            smi.write_text(f"#!{sys.executable}\n" + (driver or STAND_IN_SMI))
+            smi.write_text(f"#!{sys.executable}\n" + (HELD_SMI if short_card else driver or STAND_IN_SMI))
             smi.chmod(0o700)
             env.pop("CUDA_VISIBLE_DEVICES", None)
             env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"])
@@ -304,7 +313,7 @@ class Router:
             env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
             if card_mib:  # both cards with this much memory
                 env["MM_SERVE_TEST_CARD_MIB"] = str(card_mib)
-        if driver:
+        if driver or short_card:
             env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
@@ -1141,6 +1150,30 @@ def run_uses_server(router):
     _, log = run_command(router)
     assert loads() == before + 1 and "multimodal serve" not in log, log
     print("run used the server's loaded model, and ran by itself when the server could not or was gone")
+
+
+def run_short_card(router):
+    """A server's model fills the card: `run` still sends its work to that copy. A run that loads alone takes the CPU."""
+    router.mirror.flow.set()
+    (router.state / "release").touch()  # the text "pcm" has the stand-in runner answer with audio, at once
+
+    def run(model, given, out):
+        command = [str(router.cli), "run", model, given, "-o", str(router.state / out)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15, env=router.start["env"])
+        assert result.returncode == 0, (command, result.returncode, result.stderr)
+        return result.stderr
+
+    run(VOICE, "pcm", "a.wav")
+    (router.state / "held").touch()  # the card now has little free: the server's copy is what holds it
+    log = run(VOICE, "pcm", "b.wav")
+    assert "using    multimodal serve" in log and "on the CPU" not in log, log
+    assert len(router.starts(VOICE)) == 1, ("the server loaded a second copy", router.starts(VOICE))
+    # A model that this server does not serve: the run loads it itself, and the card has no room for it.
+    (router.state / "c.wav").write_bytes(b"RIFF")
+    log = run("whisper", str(router.state / "c.wav"), "c.json")
+    assert "did not take it" in log and "on the CPU: this GPU does not have enough free memory for it" in log, log
+    assert "whisper:q8_0 on CPU" in log, log
+    print("run shared the server's copy on a full card, and took the CPU when it loaded by itself")
 
 
 def run_refused(router):
@@ -2587,6 +2620,16 @@ def get(router, path):
         return response.status, response.headers, response.read()
 
 
+# nvidia-smi for one card, which has little memory free once the file `held` is there.
+HELD_SMI = """import os, sys
+from pathlib import Path
+held = (Path(os.environ["MM_SERVE_TEST_STATE"]) / "held").exists()
+card = {"uuid": "GPU-one", "name": "GPU", "memory.total": "8192", "memory.free": "100" if held else "8000",
+        "compute_cap": "8.9"}
+print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
+"""
+
+
 # nvidia-smi for two unlike cards, which it lists by slot.
 STAND_IN_SMI = """import os, sys
 cards = [{"uuid": "GPU-slow", "name": "Small GPU", "memory.total": "8192", "memory.free": "8000", "compute_cap": "8.6"},
@@ -3436,6 +3479,7 @@ def main():
         "interrupt": (interrupt, [], {"mirror": True}),
         "run": (run_uses_server, [], {"mirror": True}),
         "run_refused": (run_refused, ["--models", VOICE], {"mirror": True}),
+        "run_short_card": (run_short_card, ["--models", VOICE], {"mirror": True, "short_card": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "long_replies": (long_replies, [], {"missing": {"whisper"}, "mirror": True}),
         "endless_headers": (endless_headers, [], {}),

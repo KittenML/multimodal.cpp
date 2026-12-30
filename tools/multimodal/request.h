@@ -27,7 +27,7 @@ struct RunnerResponseError : std::runtime_error {
 };
 
 // A `multimodal serve` that takes a request in place of this command's own runner. It names the model as
-// model:precision, and is told which device to run it on.
+// model:precision, and the device to run it on; "" leaves that to the server.
 struct ServeTarget {
     std::string model, device;
 };
