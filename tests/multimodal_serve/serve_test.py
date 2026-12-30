@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import signal
@@ -1181,6 +1182,16 @@ def playground_env(router, port):
     return env
 
 
+def port_for_later():
+    """A free port for a server that starts a little later. It is below the range that bind(0) picks from, so no other
+    test's server gets it in between."""
+    while True:
+        port = random.randrange(20000, 30000)
+        with socket.socket() as probe, suppress(OSError):
+            probe.bind(("127.0.0.1", port))
+            return port
+
+
 def playground(router):
     """Only open a page after binding it. The API alone and an explicit serve never open a browser."""
     log = router.home / "browser.log"
@@ -1228,9 +1239,7 @@ def playground(router):
 
     @contextmanager
     def start(*args, **changes):
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            page = SimpleNamespace(port=free.getsockname()[1])
+        page = SimpleNamespace(port=port_for_later())
         env = playground_env(router, page.port)
         if args[0] == "serve":
             args += ("--port", str(page.port))
@@ -1307,9 +1316,7 @@ def playground(router):
 def run_playground(router):
     """A real foreground terminal opens one local page after success, without passing any model or file name."""
     router.mirror.flow.set()
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+    port = port_for_later()
     env = playground_env(router, port)
     log = router.home / "browser.log"
     audio, out = router.state / "private recording.wav", router.state / "out.json"
@@ -1350,12 +1357,58 @@ def run_playground(router):
     terminal("--quiet")
     terminal(SSH_TTY="remote")
     assert not log.exists()
-    terminal()
-    assert healthy_within(router, port)
-    assert get(SimpleNamespace(port=port), "/")[0] == 200
-    time.sleep(2)
-    assert log.read_text().splitlines() == [f"http://127.0.0.1:{port}/"]
-    assert not router.healthy(port), "the detached helper did not exit after the page closed"
+
+    lock = router.home / "serve" / f"{port}.page.lock"  # the helper holds it while it shows the page
+
+    def shows_page():
+        import fcntl
+        if not lock.exists():
+            return False
+        with open(lock) as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+    def no_page():
+        if shows_page():
+            return "the helper started but does not answer"
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                return "another program took the helper's port"
+        return "the helper ended early" if lock.exists() else "the helper never started to serve"
+
+    # The recorded "browser" is a pipe. The helper writes the address before its idle time starts, and that write waits
+    # for a reader: the helper cannot end before this test has its page open, however long the command takes to exit
+    # (ThreadSanitizer adds a second, which is the helper's whole idle time here).
+    os.mkfifo(log)
+    browser = None
+    try:
+        terminal()
+        assert healthy_within(router, port, 20), no_page()
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=20)) as tab:
+            tab.request("GET", "/v1/events")  # an open page holds this stream
+            with closing(tab.getresponse()) as events:  # it owns the socket: closing only `tab` keeps it open
+                first = json.loads(events.readline().removeprefix(b"data: "))
+                assert first["type"] == "temporary", "another server has the helper's port"
+                assert shows_page()
+                browser = os.open(log, os.O_RDONLY | os.O_NONBLOCK)  # lets the helper go on
+                status = "the helper ended early, with the page open"
+                with suppress(OSError):
+                    status = get(SimpleNamespace(port=port), "/")[0]
+                assert status == 200, status
+        eventually(lambda: not shows_page(), "the detached helper did not exit after the page closed", 20)
+        assert not router.healthy(port)
+        assert os.read(browser, 4096) == f"http://127.0.0.1:{port}/\n".encode(), "the page was not opened once"
+    finally:
+        if browser is None:  # a failed test must not leave a helper waiting for a reader
+            browser = os.open(log, os.O_RDONLY | os.O_NONBLOCK)
+        log.unlink()
+        os.close(browser)
 
 
 def bare_name(router):
