@@ -54,7 +54,8 @@ impl Owned {
         self.kill();
     }
 
-    fn kill(&self) {
+    /// Ends what the app started, to start something else.
+    pub fn kill(&self) {
         let mut slot = self.0.lock().unwrap();
         let Some(mut child) = slot.1.take() else { return };
         if child.stdin.take().is_some() {
@@ -117,20 +118,52 @@ pub fn watch(mut args: impl Iterator<Item = OsString>) -> ! {
     }
 }
 
-/// `program` without the folders an AppImage adds: the engine and the installer must not load its libraries.
+/// `program` without the folders an AppImage adds to the environment: the engine, the installer and the browser must not
+/// load its libraries.
 fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    if let Some(appdir) = env::var_os("APPDIR") {
-        for name in ["PATH", "LD_LIBRARY_PATH"] {
-            if let Some(value) = env::var_os(name) {
-                match outside(&value, Path::new(&appdir)) {
-                    Some(kept) => command.env(name, kept),
-                    None => command.env_remove(name),
-                };
-            }
+    if let Some(folder) = env::current_exe().ok().and_then(|app| appimage(var("APPDIR")?, &app)) {
+        for (name, value) in without(&folder, env::vars_os()) {
+            match value {
+                Some(kept) => command.env(name, kept),
+                None => command.env_remove(name),
+            };
         }
     }
     command
+}
+
+/// The AppImage's folder when this app runs from one. Another program can have set APPDIR, to a folder that holds more.
+fn appimage(appdir: PathBuf, app: &Path) -> Option<PathBuf> {
+    let real = appdir.canonicalize().ok()?;
+    app.starts_with(real).then_some(appdir)
+}
+
+/// The variables that name something in `folder`, each with what is left of it.
+fn without(folder: &Path, all: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
+    let named = all.filter(|(_, value)| env::split_paths(value).any(|path| path.starts_with(folder)));
+    named.map(|(name, value)| (name, outside(&value, folder))).collect()
+}
+
+/// Opens a link in the person's browser.
+pub fn browse(link: &str) {
+    if cfg!(feature = "e2e") {
+        return eprintln!("BROWSER {link}");
+    }
+    let mut run = if cfg!(target_os = "macos") {
+        command("/usr/bin/open")
+    } else if cfg!(windows) {
+        let mut run = command("rundll32.exe");
+        run.arg("url.dll,FileProtocolHandler");
+        run
+    } else {
+        command("xdg-open")
+    };
+    let started = run.arg(link).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    match started {
+        Ok(mut child) => drop(thread::spawn(move || child.wait())),
+        Err(error) => eprintln!("could not open the browser: {error}"),
+    }
 }
 
 /// The entries of a search path that are not under `folder`. An empty entry means the current folder, so it goes too.
@@ -143,15 +176,19 @@ fn var(name: &str) -> Option<PathBuf> {
     env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
-/// Where the install scripts put the engine, then PATH.
-pub fn find() -> Option<PathBuf> {
-    let installed = if cfg!(windows) {
+/// The folder the install scripts put the engine in.
+fn installed() -> Option<PathBuf> {
+    if cfg!(windows) {
         var("LOCALAPPDATA").map(|folder| folder.join("Programs\\Multimodal.cpp\\bin"))
     } else {
         var("MULTIMODAL_PREFIX").or_else(|| var("HOME").map(|home| home.join(".local"))).map(|prefix| prefix.join("bin"))
-    };
+    }
+}
+
+/// Where the install scripts put the engine, then PATH.
+pub fn find() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
-    installed.into_iter().chain(env::split_paths(&path)).map(|folder| folder.join(EXE)).find(|file| file.is_file())
+    installed().into_iter().chain(env::split_paths(&path)).map(|folder| folder.join(EXE)).find(|file| file.is_file())
 }
 
 pub fn version(engine: &Path) -> Option<String> {
@@ -229,10 +266,14 @@ pub fn install(owned: &Owned, folder: &Path, report: &dyn Fn(String, Option<f64>
         keep(line);
     }
     if success {
-        Ok(())
-    } else {
-        Err(Vec::from(tail).join("\n"))
+        return Ok(());
     }
+    let said = Vec::from(tail).join("\n");
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    Err(match agent.head("https://github.com").call() {
+        Err(ureq::Error::StatusCode(_)) | Ok(_) => said,
+        Err(_) => format!("The engine comes from GitHub, which this computer cannot reach. Check the internet connection, then try again.\n\n{said}"),
+    })
 }
 
 /// The newest release file in the install script's download folder: its name and the bytes there so far.
@@ -285,6 +326,55 @@ fn release_sizes() -> Vec<(String, u64)> {
     assets.filter_map(|asset| Some((asset["name"].as_str()?.to_string(), asset["size"].as_u64()?))).collect()
 }
 
+const SYSTEM: &str = if cfg!(windows) {
+    "-windows-x64-"
+} else if cfg!(target_os = "macos") {
+    "-macos-arm64-"
+} else {
+    "-linux-x64-"
+};
+
+/// Whether the install script put this engine in `folder` from a release. One from a package manager, in another folder
+/// or built from source is the person's own to update.
+fn from_release(engine: &Path, version: &str, folder: &Path) -> bool {
+    if engine.parent() != Some(folder) {
+        return false;
+    }
+    if cfg!(windows) {
+        return true; // install.ps1 keeps no tag. The version of what it builds from source is "local", never an old one.
+    }
+    // install.sh links it to lib/multimodal/releases/TAG-PACKAGE.RANDOM/bin/multimodal. A build has no tag there.
+    let file = engine.canonicalize().unwrap_or_default();
+    let release = file.ancestors().nth(2).filter(|folder| folder.parent().is_some_and(|all| all.ends_with("multimodal/releases")));
+    let name = release.and_then(|folder| folder.file_name()?.to_str()).unwrap_or_default();
+    name.starts_with(&format!("v{version}{SYSTEM}")) && !name.contains("-kitten.") // that smaller package was a choice
+}
+
+/// The version of an engine that the install script put in `folder` from a release. It says it with a "v": v0.1.6.
+fn release_here(engine: &Path, folder: &Path) -> Option<String> {
+    let here = version(engine)?.trim_start_matches('v').to_string();
+    from_release(engine, &here, folder).then_some(here)
+}
+
+/// The engine's version and the newest release's, when that is newer and has a package for this computer's system.
+/// Read from the release's list of checksums, which GitHub's limit on questions per address does not cover.
+pub fn newer(engine: &Path) -> Option<(String, String)> {
+    let here = release_here(engine, &installed()?)?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    let sums = agent.get("https://github.com/KittenML/multimodal.cpp/releases/latest/download/SHA256SUMS").call();
+    let new = newer_in(&sums.ok()?.body_mut().read_to_string().ok()?, &here)?;
+    Some((here, new))
+}
+
+fn newer_in(sums: &str, installed: &str) -> Option<String> {
+    let numbers = |version: &str| -> Option<Vec<u32>> {
+        version.split(['-', '+']).next()?.split('.').map(|part| part.parse().ok()).collect()
+    };
+    let names = sums.lines().filter_map(|line| line.split_whitespace().nth(1));
+    let version = names.filter_map(|name| Some(name.trim_start_matches('*').strip_prefix("multimodal-v")?.split_once(SYSTEM)?.0)).next()?;
+    (numbers(version)? > numbers(installed)?).then(|| version.to_string())
+}
+
 /// An agent for the server on this computer: never through a proxy.
 pub fn local_agent(timeout: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder().proxy(None).timeout_global(timeout).build().into()
@@ -300,8 +390,9 @@ fn serves_page(port: u16) -> bool {
     get(port, "/").is_some_and(|page| page.contains("<title>Multimodal.cpp"))
 }
 
-/// The lock each `multimodal serve` holds in its user's folder for as long as it has the port.
-fn lock_path(port: u16) -> Option<PathBuf> {
+/// The locks a server holds in its user's folder for as long as it has the port: the first by `multimodal serve`, the
+/// second by every server with a page. The page that `multimodal run MODEL` leaves open holds only the second.
+fn lock_paths(port: u16) -> Vec<PathBuf> {
     // `multimodal_home()` in tools/multimodal/download.cc.
     let home = var("MULTIMODAL_HOME").or_else(|| {
         if cfg!(windows) {
@@ -310,18 +401,19 @@ fn lock_path(port: u16) -> Option<PathBuf> {
             var("HOME").map(|folder| folder.join(".cache/multimodal"))
         }
     });
-    home.map(|home| home.join(format!("serve/{port}.lock")))
+    let names = [format!("serve/{port}.lock"), format!("serve/{port}.page.lock")];
+    home.into_iter().flat_map(|home| names.each_ref().map(|name| home.join(name))).collect()
 }
 
 /// Whether the server on this port is this user's own. Anyone else on the computer can serve a page that looks the same.
 pub fn ours(port: u16) -> bool {
-    lock_path(port).is_some_and(|lock| held(&lock))
+    lock_paths(port).iter().any(|lock| held(lock))
 }
 
 /// Returns when the server on this port ends, however it ends: the system then drops its lock.
 /// shortcut: a server stopped gently closes its port a moment before that; closing the gap needs a proof from the engine.
 pub fn until_gone(port: u16) {
-    if let Some(Ok(lock)) = lock_path(port).map(fs::File::open) {
+    for lock in lock_paths(port).iter().flat_map(fs::File::open) {
         let _ = lock.lock_shared();
     }
 }
@@ -332,7 +424,8 @@ fn held(lock: &Path) -> bool {
     if !file.metadata().is_ok_and(|about| std::os::unix::fs::MetadataExt::uid(&about) == unsafe { libc::geteuid() }) {
         return false; // a MULTIMODAL_HOME that others write to
     }
-    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+    // Shared: a lock of its own, even for a moment, would turn away a server that starts right then.
+    matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
 }
 
 pub enum Port {
@@ -424,11 +517,72 @@ mod tests {
     }
 
     #[test]
+    fn only_a_newer_release_with_a_package_for_this_system_is_offered() {
+        let release = |version: &str| {
+            let packages = ["linux-x64-cpu.tar.xz", "macos-arm64-metal.tar.gz", "windows-x64-cpu.zip"];
+            packages.map(|package| format!("{:064} *multimodal-v{version}-{package}\r\n", 0)).concat()
+        };
+        assert_eq!(newer_in(&release("0.1.10"), "0.1.6").as_deref(), Some("0.1.10"));
+        for (newest, installed) in [("0.1.6", "0.1.6"), ("0.1.6", "0.1.10"), ("0.1.6", "0.1.7-dev"), ("0.1.7", "local"), ("0.1.7", "")] {
+            assert_eq!(newer_in(&release(newest), installed), None, "{newest} {installed}");
+        }
+        assert_eq!(newer_in("00 multimodal-v0.1.7-other-cpu.tar.gz\n", "0.1.6"), None, "it has no package to install here");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_an_engine_that_the_script_took_from_a_release_is_updated() {
+        let home = env::temp_dir().join(format!("multimodal-desktop-engines-{}", std::process::id()));
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let link = |folder: String| {
+            let real = home.join(folder).join("bin");
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join(EXE), "#!/bin/sh\necho multimodal v0.1.6\n").unwrap();
+            fs::set_permissions(real.join(EXE), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let _ = fs::remove_file(bin.join(EXE));
+            std::os::unix::fs::symlink(real.join(EXE), bin.join(EXE)).unwrap();
+        };
+        let ours = |version: &str| from_release(&bin.join(EXE), version, &bin);
+        link(format!("lib/multimodal/releases/v0.1.6{SYSTEM}cpu.a1B2c3"));
+        assert!(ours("0.1.6"));
+        assert!(!ours("0.1.7"), "the file is not the release's");
+        // Asked again for a moment: a file cannot start while a process that another test starts still has it open.
+        let says = (0..50).find_map(|_| {
+            thread::sleep(Duration::from_millis(20));
+            version(&bin.join(EXE))
+        });
+        assert_eq!(says.as_deref(), Some("v0.1.6"), "as a release says it");
+        assert_eq!(release_here(&bin.join(EXE), &bin).as_deref(), Some("0.1.6"));
+        assert!(!from_release(&bin.join(EXE), "0.1.6", &home), "found on PATH");
+        for own in [format!("lib/multimodal/releases/source-0123456789ab{SYSTEM}cpu.a1B2c3"), "source/build".into(),
+                    format!("lib/multimodal/releases/v0.1.6{SYSTEM}cpu-kitten.a1B2c3"), format!("v0.1.6{SYSTEM}cpu")] {
+            link(own.clone());
+            assert!(!ours("0.1.6"), "{own}");
+        }
+        fs::remove_file(bin.join(EXE)).unwrap();
+        fs::write(bin.join(EXE), "").unwrap();
+        assert!(!ours("0.1.6"), "a file of the person's own");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn appimage_folders_leave_the_search_path() {
         let folder = Path::new("/tmp/.mount_app");
         let value = env::join_paths(["/tmp/.mount_app/usr/lib", "/usr/lib", ""]).unwrap();
         assert_eq!(outside(&value, folder), Some("/usr/lib".into()));
         assert_eq!(outside(OsStr::new("/tmp/.mount_app/usr/bin"), folder), None);
+        let all = [("PATH", "/tmp/.mount_app/usr/bin"), ("GTK_PATH", "/tmp/.mount_app/usr/lib/gtk-3.0"), ("HOME", "/home/me")];
+        let left = without(folder, all.into_iter().map(|(name, value)| (name.into(), value.into())));
+        assert_eq!(left, [("PATH".into(), None), ("GTK_PATH".into(), None)], "every variable, not only the search paths");
+    }
+
+    #[test]
+    fn an_appdir_that_is_not_this_apps_is_left_alone() {
+        let home = env::temp_dir().canonicalize().unwrap();
+        let inside = home.join("usr").join("bin").join("multimodal-desktop");
+        assert_eq!(appimage(home.clone(), &inside), Some(home.clone()));
+        assert_eq!(appimage(home, Path::new("/usr/bin/multimodal-desktop")), None, "HOME and all would go");
     }
 
     /// Another user of this computer can listen on the port and serve a page with the same title.
@@ -455,10 +609,36 @@ mod tests {
         assert!(!held(&path));
         let server = fs::File::create(&path).unwrap();
         assert!(!held(&path), "the file a server that has ended leaves");
+        let looking = fs::File::open(&path).unwrap();
+        looking.lock_shared().unwrap();
+        assert!(!held(&path), "another look at the same time is no server");
+        drop(looking);
         server.lock().unwrap();
         assert!(held(&path));
         drop(server);
         let _ = fs::remove_file(path);
+    }
+
+    /// `multimodal run MODEL` leaves a page open that holds only the second lock. The app uses it, and leaves it running.
+    #[test]
+    fn a_page_that_a_run_left_open_is_ours() {
+        let home = env::temp_dir().join(format!("multimodal-desktop-home-{}", std::process::id()));
+        fs::create_dir_all(home.join("serve")).unwrap();
+        env::set_var("MULTIMODAL_HOME", &home);
+        assert!(!ours(8017));
+        let page = fs::File::create(home.join("serve/8017.page.lock")).unwrap();
+        page.lock().unwrap();
+        assert!(ours(8017) && !ours(8018));
+        let (gone, stopped) = mpsc::channel();
+        thread::spawn(move || {
+            until_gone(8017);
+            let _ = gone.send(());
+        });
+        assert!(stopped.recv_timeout(Duration::from_millis(300)).is_err(), "the page still runs");
+        drop(page);
+        assert!(stopped.recv_timeout(Duration::from_secs(5)).is_ok(), "the page has ended");
+        env::remove_var("MULTIMODAL_HOME");
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

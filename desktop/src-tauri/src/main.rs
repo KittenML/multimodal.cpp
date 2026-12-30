@@ -6,12 +6,13 @@ mod engine;
 mod track;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuItem};
-use tauri::webview::{DownloadEvent, PermissionKind, PermissionResponse};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 /// What the app's own page shows until the server's page takes its place.
@@ -21,11 +22,14 @@ struct View {
     progress: Option<f64>,
     error: Option<String>,
     notice: bool,
+    /// A newer engine to offer: the version here and the new one.
+    update: Option<(String, String)>,
 }
 
 enum Answer {
     Notice,
     Retry,
+    Update(bool),
 }
 
 struct Shared {
@@ -35,12 +39,23 @@ struct Shared {
     engine: engine::Owned,
     /// For "Report a problem…": the last thing that failed, in the app or on the server's page.
     last_error: Mutex<Option<String>>,
+    /// The port of the server whose page the window shows, else 0.
+    port: AtomicU16,
+}
+
+/// Whether an address belongs in the window: the app's own pages, its server's, and what a page makes itself.
+fn inside(url: &tauri::Url, port: u16) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri" | "blob" | "data" | "about", _) | ("http", Some("tauri.localhost")) => true,
+        ("http", Some("127.0.0.1")) => url.port_or_known_default() == Some(port),
+        _ => false,
+    }
 }
 
 #[tauri::command]
 fn view(shared: State<Arc<Shared>>) -> Value {
     let view = shared.view.lock().unwrap();
-    json!({"status": view.status, "progress": view.progress, "error": view.error, "notice": view.notice})
+    json!({"status": view.status, "progress": view.progress, "error": view.error, "notice": view.notice, "update": view.update})
 }
 
 /// The answer to the first-run notice.
@@ -60,6 +75,13 @@ fn consent(app: AppHandle, shared: State<Arc<Shared>>, allow: bool) {
 fn retry(shared: State<Arc<Shared>>) {
     shared.view.lock().unwrap().error = None;
     let _ = shared.answers.send(Answer::Retry);
+}
+
+/// The answer to the offer of a newer engine.
+#[tauri::command]
+fn update(shared: State<Arc<Shared>>, now: bool) {
+    shared.view.lock().unwrap().update = None;
+    let _ = shared.answers.send(Answer::Update(now));
 }
 
 /// What "Report a problem…" would send, for its window to show.
@@ -135,18 +157,33 @@ fn status(shared: &Shared, status: impl Into<String>, progress: Option<f64>) {
     (view.status, view.progress) = (status, progress);
 }
 
-/// A server's port, and the version and seconds of the engine install if it took one.
-type Ready = (u16, Option<(Option<String>, u64)>);
+/// A server that is there.
+struct Ready {
+    port: u16,
+    /// The version and seconds of the engine install, if it took one.
+    installed: Option<(Option<String>, u64)>,
+    /// The engine's version and a newer one, if there is one.
+    update: Option<(String, String)>,
+}
 
 fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result<Ready, engine::Failure> {
     status(shared, "Starting…", None);
     let port = match engine::port() {
-        engine::Port::Running(port) => return Ok((port, None)),
+        engine::Port::Running(port) => return Ok(Ready { port, installed: None, update: None }),
         engine::Port::Free(port) => port,
     };
-    let mut installed = None;
+    let (mut installed, mut asked) = (None, None);
     let engine = match engine::find().filter(|_| !reinstall) {
-        Some(engine) => engine,
+        Some(engine) => {
+            // Asked while the engine starts.
+            let (send, newer) = mpsc::channel();
+            let file = engine.clone();
+            std::thread::spawn(move || {
+                let _ = send.send(engine::newer(&file));
+            });
+            asked = Some(newer);
+            engine
+        }
         None => {
             status(shared, "Installing the engine", None);
             let started = Instant::now();
@@ -158,7 +195,9 @@ fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result
     };
     status(shared, "Starting the engine", None);
     engine::serve(&shared.engine, &engine, port, &folder.join("server.log"))?;
-    Ok((port, installed))
+    // A slow connection holds the page back no longer than this. The next start asks again.
+    let update = asked.and_then(|newer| newer.recv_timeout(Duration::from_secs(1)).ok().flatten());
+    Ok(Ready { port, installed, update })
 }
 
 /// The app's own page, as Tauri serves it. The window cannot be asked: before that page has loaded it says about:blank.
@@ -168,6 +207,7 @@ const OWN_PAGE: &str = if cfg!(windows) { "http://tauri.localhost/" } else { "ta
 /// stopped.
 fn show(window: &WebviewWindow, shared: &Shared, port: u16, tracker: &track::Tracker) -> String {
     let base = format!("http://127.0.0.1:{port}");
+    shared.port.store(port, Ordering::Relaxed);
     if let Err(error) = window.navigate(tauri::Url::parse(&base).expect("a loopback address")) {
         return error.to_string();
     }
@@ -193,6 +233,7 @@ fn show(window: &WebviewWindow, shared: &Shared, port: u16, tracker: &track::Tra
             });
         }
     }
+    shared.port.store(0, Ordering::Relaxed);
     "The engine stopped.".to_string()
 }
 
@@ -201,13 +242,13 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
     let (mut reinstall, mut opened) = (false, false);
     loop {
         let ready = prepare(&shared, &folder, reinstall);
-        let base = ready.as_ref().ok().map(|(port, _)| format!("http://127.0.0.1:{port}"));
+        let base = ready.as_ref().ok().map(|ready| format!("http://127.0.0.1:{}", ready.port));
         if !std::mem::replace(&mut opened, true) {
             let system = base.as_deref().map(|base| track::get_json(base, "/v1/system"));
             tracker.send("app_opened", system.as_ref().map_or_else(|| json!({}), track::hardware));
         }
         let failed = match ready {
-            Ok((port, installed)) => {
+            Ok(Ready { port, installed, update }) => {
                 reinstall = false;
                 if let Some((version, seconds)) = installed {
                     let mut properties = track::hardware(&track::get_json(&base.unwrap_or_default(), "/v1/system"));
@@ -219,6 +260,15 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
                 // The first-run notice is answered before the page replaces it.
                 while shared.view.lock().unwrap().notice {
                     let _ = answers.recv();
+                }
+                if update.is_some() {
+                    shared.view.lock().unwrap().update = update;
+                    let now = answers.iter().find_map(|answer| if let Answer::Update(now) = answer { Some(now) } else { None });
+                    if now == Some(true) {
+                        shared.engine.kill(); // Windows does not replace a program that runs
+                        reinstall = true;
+                        continue;
+                    }
                 }
                 show(&window, &shared, port, &tracker)
             }
@@ -253,7 +303,7 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![view, consent, retry, report_draft, report_send])
+        .invoke_handler(tauri::generate_handler![view, consent, retry, update, report_draft, report_send])
         .setup(|app| {
             let folder = app.path().app_data_dir()?;
             std::fs::create_dir_all(&folder)?;
@@ -267,6 +317,7 @@ fn main() {
                 answers,
                 engine: engine::Owned::default(),
                 last_error: Mutex::default(),
+                port: AtomicU16::new(0),
             });
             app.manage(shared.clone());
 
@@ -312,13 +363,29 @@ fn main() {
                 }
             });
 
+            // Links to other sites open in the person's browser, and mail in their mail program. Any other kind does nothing.
+            let shown = shared.clone();
+            let stays = move |url: &tauri::Url| {
+                let inside = inside(url, shown.port.load(Ordering::Relaxed));
+                if !inside && matches!(url.scheme(), "http" | "https" | "mailto") {
+                    engine::browse(url.as_str());
+                }
+                inside
+            };
+            let also = stays.clone();
             // Named only where files do go there: without such a folder they land elsewhere, and nothing is said.
             let downloads = app.path().download_dir().ok();
             let saving = Mutex::new(HashSet::new()); // macOS does not say at the end where a file went
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Multimodal.cpp")
                 .inner_size(1200.0, 800.0)
+                .min_inner_size(360.0, 480.0) // as narrow as the page goes
                 .disable_drag_drop_handler() // the page takes dropped files itself
+                .on_navigation(stays)
+                .on_new_window(move |url, _| {
+                    also(&url);
+                    NewWindowResponse::Deny
+                })
                 .on_download(move |page, event| {
                     match event {
                         DownloadEvent::Requested { url, destination } => {
@@ -371,4 +438,19 @@ fn main() {
         tauri::RunEvent::Exit => app.state::<Arc<Shared>>().engine.stop(),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_shows_only_the_app_and_its_server() {
+        let inside = |url: &str| super::inside(&tauri::Url::parse(url).unwrap(), 8001);
+        for own in ["http://127.0.0.1:8001/#models", super::OWN_PAGE, "tauri://localhost/", "blob:http://127.0.0.1:8001/1", "about:blank"] {
+            assert!(inside(own), "{own}");
+        }
+        for other in ["https://example.com", "http://127.0.0.1:8000/", "http://127.0.0.1/", "https://127.0.0.1:8001/", "http://localhost:8001/",
+                      "http://127.0.0.1.example.com:8001/", "mailto:me@example.com", "file:///etc/passwd", "javascript:alert(1)"] {
+            assert!(!inside(other), "{other}");
+        }
+    }
 }

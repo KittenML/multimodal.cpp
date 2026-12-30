@@ -14,6 +14,7 @@
 #include <mutex>
 #include <random>
 #include <stdexcept>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -73,6 +74,27 @@ constexpr Family families[] = {
 };
 constexpr std::array<std::string_view, 9> speakers{
     "vivian", "serena", "uncle_fu", "dylan", "eric", "ryan", "aiden", "ono_anna", "sohee"};
+// The presets of KittenTTS 2, the default first; the catalog lists the same names. The GGUF also holds child voices and
+// PreparedBruno, which are not offered: a name that is not here is refused.
+constexpr std::array<std::string_view, 115> kitten_voices{
+    "Bruno", "AirportAnnouncer", "Alfred", "Arabic", "ArabicFalconer", "ArabicMother", "ArabicNews",
+    "AudiobookNarratorFemale", "Bella", "BoredTeenager", "CalmHostageNegotiator", "Chinese", "ChineseLivestreamSeller",
+    "ChineseNewsCctv", "ChineseXianxiaMaster", "Claire", "Dante", "Diana", "Dolores", "DutchBaker", "DutchGrandpaStory",
+    "DutchWeatherPresenter", "Edith", "Eleanor", "Elliot", "FairytaleNarratorWhimsical", "Frank", "French",
+    "FrenchDocumentary", "FrenchGrandmereRecette", "FrenchTeacher", "FrenchWaiter", "German", "GermanKneipe",
+    "GermanProfessor", "GermanTrainAnnouncement", "Grace", "GrandmaBedtimeStory", "GriefEulogy", "Herbert", "Hindi",
+    "HindiBollywoodDrama", "HindiCollegeFriends", "HindiDadiKahani", "HindiYogaTeacher", "Hugo", "IndonesianNewsAnchor",
+    "IndonesianTourGuide", "Iris", "Italian", "ItalianFashionDesigner", "ItalianFootballFan", "ItalianGondolier",
+    "ItalianNonnaKitchen", "ItalianOperaTenor", "JapaneseAnimeHeroine", "JapaneseGrandma", "JapaneseSalarymanApology",
+    "JapaneseTrainConductor", "Jasper", "Julian", "Kiki", "KoreanGrandpaAdvice", "KoreanKdramaConfession",
+    "KoreanNewsAnchor", "Laurence", "Leo", "Luna", "Maeve", "Marcus", "Martha", "Matthew", "Miles", "NervousFirstDate",
+    "NewsAnchorFemale", "Otis", "PilotCabinAnnouncement", "PolishBabciaPierogi", "PolishMountainGuide",
+    "PolishNewsAnchor", "PolishPoetryStudent", "Portuguese", "PortugueseBeach", "PortugueseBusiness", "PortugueseFado",
+    "PortugueseGrandpaFarm", "PortugueseNewsAnchor", "Raven", "Reginald", "Rosie", "Russian", "RussianBabushka",
+    "RussianFairyTale", "RussianHockeyCheer", "RussianLiteratureTeacher", "RussianSpaceControl", "RussianTaxiDriver",
+    "Sable", "Saoirse", "SarcasticCoworker", "Serena", "Spanish", "SpanishAbuela", "SpanishBreakupSad", "SpanishNews",
+    "SpanishTango", "TurkishFisherman", "TurkishGrandmaCooking", "TurkishNewsAnchor", "Victor", "Victoria", "Vincent",
+    "Walter", "WeatherPresenterCheerful", "Willow"};
 
 void check(audiocpp_status status) {
   if (status != AUDIOCPP_OK) throw std::runtime_error(audiocpp_last_error());
@@ -428,8 +450,8 @@ class Instance final : public vc::ModelInstance {
                                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
       request_options_.insert(name);
     }
-    // Added by sdk-drama-long-text.patch, so the option list embedded in a pack does not name it.
-    if (runtime == "fish_drama3") request_options_.insert("max_pause_frames");
+    // Added by sdk-drama-long-text.patch, so the option list embedded in a pack does not name them.
+    if (runtime == "fish_drama3") request_options_.insert({"max_pause_frames", "long_take_retries"});
     std::unique_ptr<audiocpp_options, decltype(&audiocpp_options_free)> session_options(nullptr, audiocpp_options_free);
     const auto set_session_option = [&](const char* key, const char* value) {
       if (!session_options) {
@@ -569,13 +591,12 @@ class Instance final : public vc::ModelInstance {
       *id = 1;
       return Status::Ok();
     }
-    if (family_.custom_voices) {
-      auto speaker = std::find(speakers.begin(), speakers.end(), wanted);
-      if (speaker != speakers.end()) {
-        *id = size_t(speaker - speakers.begin()) + 1;
+    const auto names = presets();
+    for (size_t i = 0; i < names.size(); ++i)
+      if (lower(std::string(names[i])) == wanted) {
+        *id = i + 1;
         return Status::Ok();
       }
-    }
     return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
   }
   Status voice_info(uint64_t id, mm_voice_info* out) override {
@@ -586,9 +607,9 @@ class Instance final : public vc::ModelInstance {
       std::snprintf(out->language, sizeof(out->language), "%s", kokoro_language(voices_[id - 1]));
       return Status::Ok();
     }
-    if (!id || id > (family_.custom_voices ? speakers.size() : 1))
+    if (!id || id > std::max<size_t>(presets().size(), 1))
       return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
-    const char* name = family_.custom_voices ? speakers[id - 1].data() : family_.default_voice;
+    const char* name = presets().empty() ? family_.default_voice : presets()[id - 1].data();
     std::snprintf(out->name, sizeof(out->name), "%s", name ? name : "default");
     if (clone_) std::snprintf(out->language, sizeof(out->language), "en");
     return Status::Ok();
@@ -675,7 +696,7 @@ class Instance final : public vc::ModelInstance {
       std::lock_guard lock(voices_mutex_);
       if (voice > voices_.size()) return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
       kokoro_voice_id = voices_[voice - 1];
-    } else if (voice > (family_.custom_voices ? speakers.size() : 1)) {
+    } else if (voice > std::max<size_t>(presets().size(), 1)) {
       return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
     }
     try {
@@ -731,7 +752,7 @@ class Instance final : public vc::ModelInstance {
         if (!kokoro_voice_id.empty())
           check(audiocpp_request_set_voice_id(request.get(), kokoro_voice_id.c_str()));
         else if (family_.default_voice && reference_.empty())
-          check(audiocpp_request_set_voice_id(request.get(), family_.default_voice));
+          check(audiocpp_request_set_voice_id(request.get(), presets()[voice - 1].data()));
         if (speed) check(audiocpp_request_set_option(request.get(), "speed", std::to_string(params.speed).c_str()));
         for (const auto& [option, value] : sampling) check(audiocpp_request_set_option(request.get(), option, value.c_str()));
         if (clone_) {
@@ -856,8 +877,9 @@ class Instance final : public vc::ModelInstance {
                 field.second.num != std::floor(field.second.num))
               return token_error();
             value = std::to_string(static_cast<int>(field.second.num));
-          } else if (field.first == "max_pause_frames" && field.second.is_number() && field.second.num >= 0 &&
-                     field.second.num <= 100000 && field.second.num == std::floor(field.second.num)) {
+          } else if (((field.first == "max_pause_frames" && field.second.num <= 100000) ||
+                      (field.first == "long_take_retries" && field.second.num <= 10)) && field.second.is_number() &&
+                     field.second.num >= 0 && field.second.num == std::floor(field.second.num)) {
             value = std::to_string(static_cast<int>(field.second.num));
           } else if (field.first == "text_chunk_mode" && std::string_view(family_.runtime_id) == "fish_drama3" &&
                      field.second.is_string() && (field.second.str == "sentence" || field.second.str == "tag_aware")) {
@@ -907,6 +929,12 @@ class Instance final : public vc::ModelInstance {
   }
 
  private:
+  // The named voices of the family, in the order of their ids.
+  std::span<const std::string_view> presets() const {
+    if (family_.custom_voices) return speakers;
+    if (std::string_view(family_.runtime_id) == "kitten_tts2") return kitten_voices;
+    return {};
+  }
   static constexpr size_t kMaxBlends = 256;  // blended voices one loaded model keeps (capacity reserved at load)
   bool kokoro() const { return std::string_view(family_.runtime_id) == "kokoro_tts"; }
   static const char* kokoro_language(const std::string& voice) {

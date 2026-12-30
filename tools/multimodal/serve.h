@@ -12,7 +12,11 @@ struct CliOptions;
 struct Device;
 struct Model;
 
-int serve_main(const CliOptions& args, const Catalog& catalog);
+enum class Playground { off, foreground, background };
+int serve_main(CliOptions args, const Catalog& catalog, Playground playground);
+bool desktop_session();
+void start_playground() noexcept;
+bool open_playground(int port) noexcept;
 // `multimodal ps` and `multimodal stop`: ask the router listening at --host and --port.
 int router_command(const CliOptions& args);
 // The port of a `multimodal serve` on this computer that would give this `run`, of precision `tag` on `device`, the

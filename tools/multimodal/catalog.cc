@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -119,10 +120,12 @@ void add_text_encoders(Model& model, const json& encoders) {
       if (!contains(precision.files, file)) continue;
       std::map<std::string, std::shared_ptr<const Precision>, std::less<>> others;
       precision.default_encoder = own;
+      // An encoder that streams is never whole on the device (FLUX.3), so its size does not move the peak.
+      const bool streamed = precision.server_config.value("options", json::object()).value("stream_text", false);
       for (const auto& [name, theirs] : encoders.items()) {
         if (name == own) continue;
         const auto other = theirs.at("file").get<std::string>();
-        const double more = theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
+        const double more = streamed ? 0 : theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
         auto copy = std::make_shared<Precision>(precision);
         copy->text_encoder = name;
         std::replace(copy->files.begin(), copy->files.end(), file, other);
@@ -204,6 +207,13 @@ Model load_model(const std::filesystem::path& path) {
     precision.tag = tag;
     precision.runner = entry.value("runner", model.runner);
     precision.stream = entry.value("stream", model.outputs.value("stream", false));
+    if (entry.contains("voices")) {
+      precision.voices = entry.at("voices").get<std::vector<std::string>>();
+      const auto voice = model.params.find("voice");
+      if (voice == model.params.end() || voice->second.type != "enum" || precision.voices.empty() ||
+          (!voice->second.def.is_null() && !contains(precision.voices, voice->second.def.get<std::string>())))
+        throw std::runtime_error(tag + " voices must list the presets including the default voice");
+    }
     precision.backends = entry.at("backends").get<std::vector<std::string>>();
     precision.default_on = entry.at("default_on").get<std::vector<std::string>>();
     precision.cpu_platforms = entry.value("cpu_platforms", std::vector<std::string>{});
@@ -547,7 +557,36 @@ std::string numeric_error(const Param& param, double value) {
   return {};
 }
 
-std::string validate_param(const Model& model, const Param& param, const json& value) {
+// The three names nearest to a mistyped one: those that start with it, then the fewest edits, ignoring case.
+std::vector<std::string> closest_names(const std::vector<std::string>& names, const std::string& wanted) {
+  const auto lower = [](std::string text) {
+    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const auto typed = lower(wanted);
+  std::vector<std::pair<std::size_t, std::string>> scored;
+  for (const auto& name : names) {
+    const auto known = lower(name);
+    std::vector<std::size_t> row(known.size() + 1);
+    for (std::size_t j = 0; j < row.size(); ++j) row[j] = j;
+    for (std::size_t i = 1; i <= typed.size(); ++i) {
+      auto diagonal = row[0];
+      row[0] = i;
+      for (std::size_t j = 1; j < row.size(); ++j) {
+        const auto above = row[j];
+        row[j] = std::min({above + 1, row[j - 1] + 1, diagonal + (typed[i - 1] != known[j - 1])});
+        diagonal = above;
+      }
+    }
+    scored.emplace_back(typed.size() > 2 && known.starts_with(typed) ? 0 : row.back(), name);
+  }
+  std::ranges::stable_sort(scored, {}, [](const auto& entry) { return entry.first; });
+  std::vector<std::string> best;
+  for (std::size_t i = 0; i < scored.size() && i < 3; ++i) best.push_back(scored[i].second);
+  return best;
+}
+
+std::string validate_param(const Model& model, const Param& param, const json& value, const Precision* precision) {
   if (param.status == "planned" || param.status == "future")
     return "--set " + param.name + " is " + param.status + " for " + model.id;
   const auto used = "--set " + param.name + "=" +
@@ -577,9 +616,21 @@ std::string validate_param(const Model& model, const Param& param, const json& v
   }
   if (!value.is_string()) return "--set " + param.name + " must be text" + model_name;
   const auto& text = value.get_ref<const std::string&>();
-  if (type == "enum" && !contains(param.values, text))
-    return (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name +
-           ". Valid values: " + join(param.values);
+  if (type == "enum") {
+    const auto& values = param.name == "voice" && precision && !precision->voices.empty() ? precision->voices : param.values;
+    // A model is named as everywhere else, so its precision can follow. The model checks that when it runs.
+    if (!contains(values, param.name == "diarizer" ? text.substr(0, text.find(':')) : text)) {
+      const auto refused = (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name;
+      if (param.name == "voice") {
+        for (const auto& [tag, other] : model.precisions)
+          if (contains(other.voices, text)) return refused + ". The " + tag + " precision has it";
+        // A long list hides the one that was meant.
+        if (values.size() > 12)
+          return refused + ". Closest of " + std::to_string(values.size()) + " voices: " + join(closest_names(values, text));
+      }
+      return refused + ". Valid values: " + join(values);
+    }
+  }
   if (model.id == "kokoro" && param.name == "voice" && !param.values.empty()) {
     // Kokoro also accepts weighted blends such as af_heart(2)+af_bella.
     std::string_view voices = text;
@@ -1027,6 +1078,8 @@ std::string param_name(const Model& model, std::string_view name) {
 }
 
 void set_threads(json& model_config, int threads) {
+  // Only Turbo's ggml plugin takes a thread count. The native CUDA runner rejects unknown options.
+  if (model_config.value("name", "") == "chatterbox-turbo" && !model_config.contains("plugin")) return;
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
@@ -1040,7 +1093,7 @@ json load_options(const Model& model, const json& request) {
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,
-                             std::string_view task) {
+                             std::string_view task, const Precision* precision) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
   if (!task.empty() && !contains(model.tasks, task))
     return "task '" + std::string(task) + "' is unsupported for " + model.id +
@@ -1055,7 +1108,7 @@ std::string validate_request(const Model& model, const json& params, const json&
       return "unknown --set key '" + key + "' for " + model.id +
           ". Valid keys: " + (names.empty() ? "none" : join(names));
     }
-    const auto error = validate_param(model, found->second, value);
+    const auto error = validate_param(model, found->second, value, precision);
     if (!error.empty()) return error;
   }
   for (const auto& [role, value] : inputs.items()) {
@@ -1257,6 +1310,9 @@ std::string render_show(const Model& model) {
            if (streamed.empty()) return std::string("no");
            return streamed.size() == model.precisions.size() ? std::string("yes") : join(streamed) + " only";
          }() << '\n';
+  if (model.features.value("annotations", "") == "now")
+    out << "Details  emotion, pauses, emphasis and accent: multimodal run " << model.id
+        << " speech.wav -o speech.verbose_json\n";
   const auto sample_rate = model.outputs.find("sample_rate");
   if (sample_rate != model.outputs.end() && sample_rate->is_number_integer() && *sample_rate > 0)
     out << "PCM      " << sample_rate->get<double>() / 1000 << " kHz, mono s16le\n";
@@ -1277,6 +1333,14 @@ std::string render_show(const Model& model) {
                        values, param.flag});
     }
     table(out, params);
+    std::map<std::vector<std::string>, std::string> voices;  // a list, and the precisions that have it
+    for (const auto& [tag, precision] : model.precisions) {
+      if (precision.voices.empty()) continue;
+      auto& tags = voices[precision.voices];
+      tags += (tags.empty() ? "" : ", ") + tag;
+    }
+    for (const auto& [names, tags] : voices)
+      out << "\nVOICES (" << tags << "): " << names.size() << '\n' << join(names) << '\n';
   }
   if (!model.features.empty()) {
     out << "\nFEATURES\n";

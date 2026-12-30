@@ -99,7 +99,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Annotations
 
-Use Small Enhanced or Medium Enhanced with verbose JSON to get emotion and delivery annotations.
+Use Small Enhanced or Medium Enhanced with verbose JSON to get emotion, delivery, emphasis, pauses, sounds and the accent. Each segment carries them in `word_level_annotations`, `enrich_text` (the text with markers) and `accent`. `text`, `.txt`, `.srt` and `.vtt` stay plain.
 
 ```sh
 multimodal run kitten-asr-small-enhanced speech.wav -o speech.verbose_json

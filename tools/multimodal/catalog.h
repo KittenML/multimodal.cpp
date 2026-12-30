@@ -42,6 +42,7 @@ struct Precision {
   std::string runner;  // the model's runner unless this precision names its own
   bool stream = false;  // streamed output; the model's outputs.stream unless this precision overrides it
   std::vector<std::string> backends, default_on, files;
+  std::vector<std::string> voices;  // when this runner's presets differ from the model's voice parameter
   double memory_gb = 0;
   json server_config;
   std::string source, convert_command;
@@ -156,7 +157,7 @@ void set_threads(json& model_config, int threads);
 // Of a request's settings those that the catalog marks with "load": options for the runner that it starts.
 json load_options(const Model&, const json& request);
 std::string validate_request(const Model&, const json& params, const json& inputs,
-                             std::string_view task);
+                             std::string_view task, const Precision* precision = nullptr);
 
 // Pulled entries may be model IDs or model:precision pairs.
 std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {}, bool show_all = false,

@@ -18,6 +18,14 @@ if (process.platform !== "win32") for (const text of texts) {
   assert.deepEqual(JSON.parse(json.stdout), {prompt: text}, text);
 }
 
+// A transcript's commands name the speaker model's downloaded precision, also on a device whose list the page has not read.
+{
+  const speakers = {id: "nemotron-3-diarization", default_precision: "f32", pulled_precisions: ["q8_0"], precisions: [{id: "f32", available: true}, {id: "q8_0", available: true}]};
+  const S = {runOn: {}, modelListings: new Map([["", new Map([[speakers.id, speakers]])]])}, asr = {id: "asr", params: {diarizer: {values: [speakers.id]}}};
+  const {diarizerKey} = new Function("S", app.slice(app.indexOf("function diarizers("), app.indexOf("export function speakerProblem(")).replace("export ", "") + "return {diarizerKey};")(S);
+  for (const device of ["", "cpu"]) assert.equal(diarizerKey(asr, speakers.id, device), speakers.id + ":q8_0", device);
+}
+
 // Windows: inside the quotes every quote is doubled, so cmd stays inside them, and no "$" or "`" is left for PowerShell.
 const unquote = arg => arg.slice(1, -1).replace(/`([`$])|(["“”„])\2/g, (_, escaped, quote) => escaped ?? quote);
 for (const text of texts.filter(t => windows.quote(t) !== t)) {

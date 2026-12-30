@@ -26,6 +26,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+To set the random seed, use `--seed 42` or send `"seed": 42` over HTTP. Changing the [expert placement](#precision-and-memory) can change the audio even with the same seed.
+
 ### Expression tags
 
 Put a cue such as `[small laugh]` in the text. The Linux CPU pack accepts expression tags.
@@ -47,6 +49,7 @@ Drama3 can fall silent or stop at the end of a sentence or at a tag, and skip wh
 
 - `text_chunk_mode`: `sentence` (default) ends each generation at the first sentence end past 32 characters. It passes over stops that may be inside a sentence, such as "Mr.", "at 10." or one before a lowercase word, unless the text would then pass 128 characters; that stretch is cut at every stop. `tag_aware` packs sentences up to 128 characters. It is the default with a cloned voice, where it takes less time; with the default voice it skips more sentences in long text.
 - `max_pause_frames`: after this many known silent frames in a row (default `10`, about half a second), the next frame cannot be another one. `0` removes the limit.
+- `long_take_retries`: Drama3 can also fall silent part way and not finish, so a short text answers with a long stretch of silence. A generation longer than 18 seconds, and longer than 10 seconds plus 1.2 seconds a word, is dropped and made again, up to this many times (default `2`). The last try has no such limit, so audio is not cut short by it. `0` turns this off.
 
 ```sh
 multimodal run drama 'A long story.' --set max_pause_frames=20 --set text_chunk_mode=tag_aware -o speech.wav
