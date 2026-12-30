@@ -946,7 +946,27 @@ int main(int argc, char** argv) {
       const auto& mithi = find(catalog, "mithi").precisions.at("f32");
       require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
       std::filesystem::create_directories(root / "fe_assets");
-      require(mm::converted(mithi, "cpu", root), "a Mithi pack with its front-end data should count as converted");
+      const auto ready = [&](const char* backend) { return mm::converted(mithi, backend, root); };
+      require(!mm::converted_any(mithi, root), "Mithi text data alone has no weights");
+      std::ofstream(root / "mithi.vcmp").put('\n');
+      require(ready("cuda") && !ready("cpu") && !ready("rocm"), "CUDA Mithi weights are for CUDA alone");
+      std::ofstream(root / "mithi.json").put('\n');
+      require(!ready("rocm"), "ROCm Mithi still needs weights");
+      std::ofstream(root / "mithi.safetensors").put('\n');
+      require(ready("rocm") && !ready("cpu"), "ROCm Mithi weights cannot run on the CPU");
+      for (const auto* name : {"manifest.json", "mithi_decoder_fp32_arch.json", "mithi-v1-flash-cpu.gguf"})
+        std::ofstream(root / name).put('\n');
+      mm::override_cpu_platform("linux-x86_64");
+      require(ready("cpu"), "the published Mithi CPU pack uses GGUF");
+      mm::override_cpu_platform("android-arm64");
+      require(!ready("cpu"), "Android Mithi cannot read the desktop GGUF");
+      std::filesystem::remove(root / "mithi-v1-flash-cpu.gguf");
+      std::ofstream(root / "mithi_small.msw").put('\n');
+      require(!ready("cpu"), "Mithi still needs its decoder");
+      std::ofstream(root / "mithi_decoder_fp32.bin").put('\n');
+      require(ready("cpu"), "Android reads locally converted Mithi weights");
+      mm::override_cpu_platform("");
+      require(ready("cpu") && mm::converted_any(mithi, root), "locally converted Mithi CPU pack missing");
       std::filesystem::remove_all(root);
     }
     // An entry may start a program from "$file:../../.setup/NAME/bin/python" (no shipped one does since Mithi's

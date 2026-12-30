@@ -906,6 +906,17 @@ bool converted(const Precision& precision, std::string_view backend, const std::
     if (!path.starts_with("..") && !std::filesystem::exists(dir / path, error)) return false;
   for (const auto& extra : conversion_extras(precision, backend))
     if (!std::filesystem::exists(dir / extra, error)) return false;
+  // Mithi shares the text front end across devices, but each engine reads different weights.
+  if (precision.runner == "mithi") {
+    const auto has = [&](const char* name) { return std::filesystem::is_regular_file(dir / name, error); };
+    if (backend == "cuda") return has("mithi.vcmp");
+    if (backend == "rocm") return has("mithi.json") && has("mithi.safetensors");
+    if (backend == "cpu") {
+      if (!has("manifest.json") || !has("mithi_decoder_fp32_arch.json")) return false;
+      if (std::string_view(cpu_platform()) != "android-arm64" && has("mithi-v1-flash-cpu.gguf")) return true;
+      return has("mithi_small.msw") && has("mithi_decoder_fp32.bin");
+    }
+  }
   return true;
 }
 
