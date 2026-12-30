@@ -98,6 +98,8 @@ data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","
 
 For a `pull`, `state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
 
+The server that a model run leaves open for its page first sends `{"type":"temporary"}`: it ends five minutes after its page is closed.
+
 `DELETE /v1/models/{model:precision}` deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409.
 
 These four routes work only while the server listens on a loopback address, and refuse web pages from any other address, including another local port.
