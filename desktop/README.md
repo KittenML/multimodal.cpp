@@ -21,6 +21,22 @@ Installers are artifacts of the [Desktop app workflow](../../../actions/workflow
 
 The microphone asks for permission the first time on macOS.
 
+## Dictation
+
+Hold a key, speak, let go, and the words are typed into the app you are in: an editor, a browser, a chat. It is off until you turn it on under **Tools → Dictation…**, where you can also change the key.
+
+- The key is Ctrl+Shift+Space, on macOS Option+Space. Speak when the sign at the bottom of the screen says "Listening…". Escape cancels. A recording ends after 5 minutes.
+- Choose the speech model in the same window. The list shows the size of each, and its languages if it writes only some. A larger model usually makes fewer mistakes. Until you choose, dictation uses the model you have under Transcribe. The precision, the hardware and the language are always those from there.
+- Everything runs on this computer. The sound and the text are not kept, and your clipboard stays as it was. Long text comes as one line, so that nothing is sent early in a chat.
+- It works while the app is open, also when it is minimised.
+
+| System | What it needs |
+|---|---|
+| macOS | Permission to type into other apps. The app asks when you turn dictation on, and **Open Settings** in the same window leads to the list of apps in System Settings. |
+| Windows | Nothing. Windows does not let an app type into a program that runs as administrator. While you hold Ctrl and Shift, Escape also opens the Task Manager. |
+| Linux with X11 | Nothing |
+| Linux with Wayland | An app cannot take a key or type into another app there. In your desktop's keyboard settings, give a key the command `multimodal-desktop --dictate` (for the AppImage, its path and `--dictate`): once to start, once more to stop. The text is copied and you paste it with Ctrl+V. This needs `wl-clipboard`, and `libnotify-bin` for the sign; the `.deb` brings both. |
+
 ## Usage statistics
 
 The app sends anonymous statistics to PostHog, under a random number made at first start:
@@ -44,7 +60,7 @@ The statistics never include prompts, audio, images, text, file names, paths, vo
 
 ## Build
 
-Needs Rust, Node.js, Python 3 and the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
+Needs Rust, Node.js, Python 3 and the [Tauri prerequisites](https://tauri.app/start/prerequisites/), on Linux also `libasound2-dev`.
 
 ```sh
 python3 desktop/prepare.py

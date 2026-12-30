@@ -26,6 +26,10 @@ pub struct Settings {
     id: String,
     pub notice_seen: bool,
     pub telemetry: bool,
+    pub dictation: bool,
+    pub dictation_key: String,
+    /// The model chosen for it, or empty.
+    pub dictation_model: String,
     path: PathBuf,
 }
 
@@ -36,6 +40,9 @@ impl Settings {
             id: saved["install_id"].as_str().map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string),
             notice_seen: saved["notice_seen"].as_bool().unwrap_or(false),
             telemetry: saved["telemetry"].as_bool().unwrap_or(true),
+            dictation: saved["dictation"].as_bool().unwrap_or(false),
+            dictation_key: saved["dictation_key"].as_str().unwrap_or(crate::dictation::KEY).to_string(),
+            dictation_model: saved["dictation_model"].as_str().unwrap_or_default().to_string(),
             path,
         };
         settings.save();
@@ -50,7 +57,8 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let saved = json!({"install_id": self.id, "notice_seen": self.notice_seen, "telemetry": self.telemetry});
+        let saved = json!({"install_id": self.id, "notice_seen": self.notice_seen, "telemetry": self.telemetry,
+                           "dictation": self.dictation, "dictation_key": self.dictation_key, "dictation_model": self.dictation_model});
         if let Err(error) = std::fs::write(&self.path, saved.to_string()) {
             eprintln!("could not save {}: {error}", self.path.display());
         }
@@ -412,9 +420,13 @@ mod tests {
         }
     }
 
+    fn settings(notice_seen: bool, telemetry: bool) -> Settings {
+        Settings { id: "id".into(), notice_seen, telemetry, dictation: false, dictation_key: String::new(), dictation_model: String::new(), path: PathBuf::new() }
+    }
+
     #[test]
     fn a_report_goes_with_statistics_off_but_not_without_a_token() {
-        let settings = Settings { id: "id".into(), notice_seen: false, telemetry: false, path: PathBuf::new() };
+        let settings = settings(false, false);
         assert!(settings.report(None, &Value::Null, None, None).is_none());
         let system = json!({"device": {"id": "cuda:0", "name": "A card", "memory_gb": 7.99}, "ram_gb": 31.3});
         let report = settings.report(Some("token"), &system, Some("0.1.6".into()), Some("no /home/x/y")).unwrap();
@@ -430,14 +442,14 @@ mod tests {
 
     #[test]
     fn ok_does_not_turn_on_what_the_menu_turned_off() {
-        let mut settings = Settings { id: "id".into(), notice_seen: false, telemetry: false, path: PathBuf::new() };
+        let mut settings = settings(false, false);
         settings.answer(true);
         assert!(settings.notice_seen && !settings.telemetry);
     }
 
     #[test]
     fn nothing_without_a_token_or_when_off_and_no_address() {
-        let mut settings = Settings { id: "id".into(), notice_seen: true, telemetry: true, path: PathBuf::new() };
+        let mut settings = settings(true, true);
         assert!(body(&settings, None, "app_opened", json!({})).is_none());
         let sent = body(&settings, Some("token"), "app_opened", json!({})).unwrap();
         assert_eq!(sent["distinct_id"], "id");
@@ -448,15 +460,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_keep_the_install_id_and_the_switch() {
+    fn settings_keep_the_install_id_and_the_switches() {
         let path = std::env::temp_dir().join(format!("multimodal-desktop-test-{}.json", std::process::id()));
         let mut first = Settings::load(path.clone());
-        assert!(first.telemetry && !first.notice_seen);
-        (first.telemetry, first.notice_seen) = (false, true);
+        assert!(first.telemetry && !first.notice_seen && !first.dictation);
+        (first.telemetry, first.notice_seen, first.dictation) = (false, true, true);
         first.save();
         let second = Settings::load(path.clone());
         assert_eq!(second.id, first.id);
-        assert!(!second.telemetry && second.notice_seen);
+        assert!(!second.telemetry && second.notice_seen && second.dictation);
+        assert_eq!(second.dictation_key, crate::dictation::KEY);
         let _ = std::fs::remove_file(path);
     }
 }

@@ -309,10 +309,10 @@ def check_events(events):
 def report(app, events, arrived, start, name):
     """Help → Report a problem…: what the window shows is what is sent, and only once Send is pressed. `start` is how
     many events there were before the app started."""
-    if not WINDOWS and not MAC:  # the real menu: F10 opens Help, the only menu, and Report a problem comes first
+    if not WINDOWS and not MAC:  # the real menu: F10 opens Tools, Help is next to it, and Report a problem comes first
         subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Multimodal.cpp$", "windowactivate", "--sync"], check=True)
         time.sleep(1)
-        subprocess.run(["xdotool", "key", "--delay", "500", "F10", "Down"], check=True)
+        subprocess.run(["xdotool", "key", "--delay", "500", "F10", "Right", "Down"], check=True)
         screenshot(f"{name}-menu")
         subprocess.run(["xdotool", "key", "Return"], check=True)
     shown = wait("the report window", 60, lambda: app.said("TITLE E2E preview "))
@@ -335,6 +335,18 @@ def report(app, events, arrived, start, name):
     for private in ("xyzzyplugh", "secret", str(HOME), "/home/", "/Users/"):
         assert private not in json.dumps(sent), f"{private!r} is in the report: {sent}"
     return properties
+
+
+def dictate(app, path):
+    """The key is free, and the sign says what is missing: a model for speech, on some of these machines also a microphone."""
+    assert json.loads((DATA / "settings.json").read_text())["dictation"], app.lines[-20:]
+    subprocess.run([path, "--dictate"], check=True, timeout=60)
+    sign = wait("the sign of the dictation", 60, lambda: app.said("bar: problem "))
+    assert sign.removeprefix("bar: problem ") in (
+        "Download a speech model first.", "No microphone was found.", "The microphone cannot be used.",
+        "Allow the microphone in the system's settings first.",
+        "macOS does not let Multimodal type yet."), sign
+    screenshot("dictation")
 
 
 def hooked(path):
@@ -361,7 +373,7 @@ def hooked(path):
     probe = wait("the microphone check", 900, lambda: app.said("TITLE E2E probe "))
     tried = wait("the app's commands tried from the server's page", 60, lambda: app.said("TITLE E2E commands "))
     refused = {command: f"Command {command} not allowed by ACL" for command in
-               ("report_draft", "report_send", "update")}
+               ("report_draft", "report_send", "dictation", "dictation_set", "dictation_model", "dictation_download", "dictation_permit", "update")}
     assert json.loads(tried.removeprefix("TITLE E2E commands ")) == refused, tried
     done = wait("the requests", 600, lambda: app.said("TITLE E2E done") or app.said("TITLE E2E error"))
     assert done == "TITLE E2E done", done
@@ -384,13 +396,14 @@ def hooked(path):
     wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
 
     settings = json.loads((DATA / "settings.json").read_text())
-    (DATA / "settings.json").write_text(json.dumps({**settings, "telemetry": False}))
+    (DATA / "settings.json").write_text(json.dumps({**settings, "telemetry": False, "dictation": True}))
     count = len(events)
     app = App(path, "switched-off", env)
     wait("the requests", 600, lambda: app.said("TITLE E2E done"))
     time.sleep(8)
     if not WINDOWS and not MAC:
         assert len(events) == count, f"sent while switched off: {events[count:]}"
+    dictate(app, path)
     report(app, events, arrived, count, "report-switched-off")
     assert len(events) == count + 1, f"sent while switched off: {events[count:]}"
     app.quit()

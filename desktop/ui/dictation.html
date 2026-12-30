@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dictation</title>
+<link rel="stylesheet" href="style.css">
+<script src="dictation.js" defer></script>
+</head>
+<body>
+<main class="report">
+  <h1>Dictation</h1>
+  <p id="how"></p>
+  <p><label><input type="checkbox" id="on"> Dictation is on</label></p>
+  <p id="problem" role="alert" hidden></p>
+  <dl>
+    <div id="keys"><dt>Key</dt><dd><kbd id="key"></kbd> <button id="change">Change</button></dd></div>
+    <div><dt><label for="model">Speech model</label></dt><dd><select id="model" aria-describedby="larger"></select> <button id="download" class="primary" hidden>Download</button></dd></div>
+    <div id="typing" hidden><dt>Permission</dt><dd><span id="may"></span> <button id="permit">Open Settings</button></dd></div>
+  </dl>
+  <p id="larger">A larger model usually makes fewer mistakes.</p>
+  <p>What you say stays on this computer. Neither the sound nor the text is kept. Dictation works while this app is open, also when it is minimised.</p>
+</main>
+</body>
+</html>
