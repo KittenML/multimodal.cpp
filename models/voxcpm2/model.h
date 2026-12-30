@@ -19,6 +19,8 @@
 
 #include "../cohere_asr/pack_file.h"
 
+#include "text.h"
+
 namespace mm_voxcpm2 {
 
 constexpr int kHidden = 2048;  // the two language models
@@ -195,21 +197,5 @@ class Vae {
 };
 
 // ------------------------------------------------------------------------------------------------------- text
-
-// The publisher's text ids: HF's byte-fallback BPE over "▁" + text (spaces as "▁"), no BOS, with multi-character
-// Chinese tokens split into single characters.
-class Tokenizer {
- public:
-  Tokenizer(const std::vector<std::string>& tokens, const std::vector<std::string>& merges,
-            const std::vector<int32_t>& added);
-  std::vector<int32_t> encode(const std::string& text) const;
-
- private:
-  void bpe(const std::string& text, std::vector<int32_t>& out) const;
-  std::vector<std::string> tokens_;
-  std::unordered_map<std::string, int32_t> vocab_;
-  std::unordered_map<uint64_t, std::pair<int32_t, int32_t>> merges_;  // (left, right) -> (rank, merged id)
-  std::vector<std::pair<std::string, int32_t>> added_;
-};
 
 }  // namespace mm_voxcpm2

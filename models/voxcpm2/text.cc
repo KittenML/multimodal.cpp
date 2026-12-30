@@ -1,12 +1,12 @@
-// VoxCPM2's tokenizer as the publisher runs it: added tokens are cut out first; every other piece becomes "▁" + piece
-// with spaces as "▁" and is one BPE word (unknown characters fall back to their bytes); then the publisher's wrapper
-// splits multi-character Chinese tokens into single characters. No BOS.
+// VoxCPM2's tokenizer as the publisher's locked transformers runs it (Metaspace, prepend "always", no splitting): added
+// tokens are cut out first; every other piece has its spaces turned into "▁", gets a leading "▁" unless it has one, and
+// is one BPE word (unknown characters fall back to their bytes); then multi-character Chinese tokens are split. No BOS.
 #include <algorithm>
 #include <queue>
 #include <stdexcept>
 #include <tuple>
 
-#include "model.h"
+#include "text.h"
 
 namespace mm_voxcpm2 {
 namespace {
@@ -114,11 +114,12 @@ std::vector<int32_t> Tokenizer::encode(const std::string& text) const {
   std::string piece;
   const auto flush = [&] {
     if (piece.empty()) return;
-    std::string word = kSpace;
+    std::string word;
     for (char c : piece) {
       if (c == ' ') word += kSpace;
       else word += c;
     }
+    if (word.rfind(kSpace, 0) != 0) word.insert(0, kSpace);
     bpe(word, raw);
     piece.clear();
   };
