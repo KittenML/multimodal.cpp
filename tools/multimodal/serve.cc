@@ -3230,9 +3230,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   // no page, because the router has no authentication.
   const std::string cloud = cloud_url();
   // Only the invite form can contact this first-party endpoint. No requests are made on page load.
-  std::string waitlist;
-  if (const char* enabled = std::getenv("MULTIMODAL_CLOUD_WAITLIST"); enabled && std::string_view(enabled) == "1")
-    waitlist = "https://cloud.kittenml.com/v1/waitlist";
+  std::string waitlist = "https://api.kittenml.com/v1/waitlist";
+  if (const char* set = std::getenv("MULTIMODAL_CLOUD_WAITLIST"); set && std::string_view(set) == "0") waitlist.clear();
 #ifdef MM_TEST_QUEUE_LIMIT
   if (const char* port = std::getenv("MULTIMODAL_TEST_WAITLIST_PORT"); port && *port &&
       std::string_view(port).find_first_not_of("0123456789") == std::string_view::npos)

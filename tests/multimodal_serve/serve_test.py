@@ -331,7 +331,8 @@ class Router:
             MM_SERVE_TEST_CRASH=crash,
             MM_SERVE_TEST_PRESSURE=pressure,
         )
-        env.pop("MULTIMODAL_CLOUD_URL", None)  # as a user starts it, unless a check gives an address
+        for name in ("MULTIMODAL_CLOUD_URL", "MULTIMODAL_CLOUD_WAITLIST"):
+            env.pop(name, None)  # as a user starts it, unless a check gives an address
         if "MM_SERVE_TEST_CLOUD" in os.environ:
             env["MULTIMODAL_CLOUD_URL"] = os.environ["MM_SERVE_TEST_CLOUD"]
         if queue_limit is not None:
@@ -2723,6 +2724,8 @@ def get(router, path):
         return response.status, response.headers, response.read()
 
 
+INVITES = "https://api.kittenml.com/v1/waitlist"  # no test sends anything there
+
 # nvidia-smi for one card, which has little memory free once the file `held` is there.
 HELD_SMI = """import os, sys
 from pathlib import Path
@@ -2879,7 +2882,8 @@ def page(router):
         assert body == source.read_bytes(), path
         assert "default-src 'self'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff"
         assert "media-src 'self' data: blob:;" in headers["Content-Security-Policy"], headers
-        assert "connect-src 'self' ws://127.0.0.1:* ws://localhost:*;" in headers["Content-Security-Policy"], headers
+        # The invite form for Cloud may reach one address, when the user sends it.
+        assert f"connect-src 'self' ws://127.0.0.1:* ws://localhost:* {INVITES};" in headers["Content-Security-Policy"], headers
         # The page works offline: it loads nothing from another host. The SVG namespace is a name, not an address.
         assert not re.search(rb"https?://", body.replace(b"http://www.w3.org/2000/svg", b"")), path
         assert path == "/" or path.encode() in get(router, "/")[2] + get(router, "/ui/transcribe.js")[2], path
@@ -3217,9 +3221,10 @@ def page_quiet(router):
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
     address = os.environ["MM_SERVE_TEST_CLOUD"]
     headers = get(router, "/")[1]
-    allowed = "connect-src 'self' ws://127.0.0.1:* ws://localhost:*" + (f" {address}" if address else "") + ";"
+    allowed = "connect-src 'self' ws://127.0.0.1:* ws://localhost:*" + (f" {address}" if address else "") + f" {INVITES};"
     assert allowed in headers["Content-Security-Policy"], headers
-    assert expect_ok(router.request("/v1/system")).get("cloud") == (address or None)
+    system = expect_ok(router.request("/v1/system"))
+    assert system.get("cloud") == (address or None) and system["waitlist"] == INVITES, system
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
