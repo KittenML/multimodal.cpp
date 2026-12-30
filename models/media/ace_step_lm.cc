@@ -177,6 +177,20 @@ struct Planner::Impl {
 
   // The KV cache and left-padded token histories of one generation: one sequence, or two for CFG.
   struct Session {
+    struct Step {
+      int count;
+      int window;
+      Rows rows;
+      Context context;
+      ggml_tensor* ids;
+      ggml_tensor* at;
+      ggml_tensor* cosine;
+      ggml_tensor* sine;
+      ggml_tensor* mask;
+      ggml_cgraph* graph;
+      ggml_tensor* output;
+    };
+
     Impl& lm;
     std::vector<std::vector<int32_t>> tokens;
     std::vector<int> padding;
@@ -184,6 +198,7 @@ struct Planner::Impl {
     Context cache;
     dit::Buffer buffer{nullptr, &ggml_backend_buffer_free};
     std::vector<ggml_tensor*> keys, values;
+    std::optional<Step> step;
 
     Session(Impl& lm, std::vector<std::vector<int32_t>> prompts, int more)
         : lm(lm), tokens(std::move(prompts)), cache(context(2 * kLayers)) {
@@ -206,11 +221,8 @@ struct Planner::Impl {
       for (auto& sequence : tokens) sequence.push_back(token);
     }
 
-    // Runs the tokens not yet in the cache and returns the logits after each sequence's last one.
-    std::vector<std::vector<float>> logits(Rows rows) {
-      const int sequences = int(tokens.size()), end = int(tokens[0].size()), count = end - evaluated;
-      if (count <= 0 || end > capacity) throw std::logic_error("ACE-Step planner step out of range");
-      const int window = std::min(capacity, (end + 255) / 256 * 256);
+    Step build_step(int count, int window, Rows rows) {
+      const int sequences = int(tokens.size());
       auto owned = context(4096);
       auto* c = owned.get();
       auto* ids = input(c, GGML_TYPE_I32, int64_t(count) * sequences);
@@ -253,20 +265,32 @@ struct Planner::Impl {
       auto* built = graph(c);
       output(built, out);
       lm.runner.allocate(built);
+      return {count, window, rows, std::move(owned), ids, at, cosine, sine, mask, built, out};
+    }
 
+    // Runs the tokens not yet in the cache and returns the logits after each sequence's last one.
+    std::vector<std::vector<float>> logits(Rows rows) {
+      const int sequences = int(tokens.size()), end = int(tokens[0].size()), count = end - evaluated;
+      if (count <= 0 || end > capacity) throw std::logic_error("ACE-Step planner step out of range");
+      const int window = std::min(capacity, (end + 255) / 256 * 256);
+      // A decode token can reuse the allocated graph until the attention window or output rows change.
+      // The positions, token IDs and attention mask are still uploaded for every step.
+      if (!step || step->count != count || step->window != window || step->rows != rows)
+        step = build_step(count, window, rows);
+      const auto& work = *step;
       std::vector<int32_t> values_ids, positions;
       for (int s = 0; s < sequences; ++s)
         for (int t = 0; t < count; ++t) {
           values_ids.push_back(tokens[size_t(s)][size_t(evaluated + t)]);
           positions.push_back(s * capacity + evaluated + t);
         }
-      set(ids, values_ids);
-      set(at, positions);
+      set(work.ids, values_ids);
+      set(work.at, positions);
       // Positions count from the padded start: rotary attention only sees their differences.
       std::vector<float> cos_values, sin_values;
       rotary_table(count, evaluated, cos_values, sin_values);
-      set(cosine, cos_values);
-      set(sine, sin_values);
+      set(work.cosine, cos_values);
+      set(work.sine, sin_values);
       std::vector<float> seen(size_t(window) * count * sequences, kBanned);
       for (int s = 0; s < sequences; ++s)
         for (int t = 0; t < count; ++t) {
@@ -275,10 +299,10 @@ struct Planner::Impl {
           for (int key = padding[size_t(s)]; key <= position; ++key) row[key] = 0;
           row[position] = 0;  // a padding token sees itself, so that no row is empty
         }
-      set_mask(mask, seen);
-      lm.runner.compute(built);
+      set_mask(work.mask, seen);
+      lm.runner.compute(work.graph);
       evaluated = end;
-      const auto all = get(out);
+      const auto all = get(work.output);
       std::vector<std::vector<float>> result;
       const size_t width = all.size() / size_t(sequences);
       for (int s = 0; s < sequences; ++s) result.emplace_back(all.begin() + s * width, all.begin() + (s + 1) * width);
