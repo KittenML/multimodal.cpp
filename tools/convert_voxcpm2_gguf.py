@@ -126,7 +126,9 @@ def convert_model(release, out, kind):
 def fused(sd, key):
     """torch.nn.utils.weight_norm: w = g * v / ||v||, the norm over every dimension but the first."""
     g, v = sd[key + ".weight_g"].double(), sd[key + ".weight_v"].double()
-    return g * v / v.flatten(1).norm(dim=1).reshape(g.shape)
+    # an exact sum: torch's norm changes in its last bits with the thread count, and the file's hash with it
+    norm = torch.tensor([math.sqrt(math.fsum((row * row).tolist())) for row in v.flatten(1)], dtype=torch.float64)
+    return g * v / norm.reshape(g.shape)
 
 
 def taps(w):
