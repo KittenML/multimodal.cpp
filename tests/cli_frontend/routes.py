@@ -266,6 +266,9 @@ def fixtures(root):
     whisper["precisions"]["f16"] = dict(backends=["cpu"], default_on=[], files=[half],
                                         server_config={"backend": "multimodal", "pack": "$file:" + half,
                                                        "revision": "pinned", "dtype": "fp16w+fp32acc", "quant": "none"})
+    # The fake runner needs little memory. Keep the real download sizes from triggering host-dependent warnings.
+    for precision in whisper["precisions"].values():
+        precision["memory_gb"] = 0.1
     (catalog / "whisper-turbo.json").write_text(json.dumps(whisper))
     kokoro = json.loads((catalog / "voice.json").read_text())
     kokoro.update(id="kokoro", aliases=["tts-1"], precisions=whisper["precisions"])
