@@ -203,6 +203,23 @@ assert.deepEqual(Object.keys(S.image.refs), ["image"]);
 assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
 for (const role of ["image", "mask"]) if (S.image.refs[role]) unref("image", role, 0);
 
+// A slow first picture cannot replace the newer choice or come back after that choice is removed.
+for (const remove of [false, true]) {
+  const decode = globalThis.createImageBitmap;
+  const first = new File(["a"], "first.png", {type: "image/png"});
+  let finishFirst;
+  globalThis.createImageBitmap = file => file === first ? new Promise(resolve => { finishFirst = resolve; }) : decode(file);
+  const pending = addRefs([first], "image");
+  await addRefs([new File(["b"], "second.png", {type: "image/png"})], "image");
+  assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
+  if (remove) unref("image", "image", 0);
+  finishFirst({width: 100, height: 1600, close() {}});
+  await pending;
+  globalThis.createImageBitmap = decode;
+  assert.deepEqual((S.image.refs.image ?? []).map(ref => ref.name), remove ? [] : ["second.png"]);
+  if (!remove) unref("image", "image", 0);
+}
+
 // A model that takes its size from the picture is not given one.
 const edits = manifest("flux-2-klein-4b");
 S.manifests[edits.id] = edits;

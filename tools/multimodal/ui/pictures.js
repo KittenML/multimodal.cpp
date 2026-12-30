@@ -102,9 +102,13 @@ export function drawRefs(m) {
   }).join("");
 }
 const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: "That file could not be read as a picture.", hint: "Try a PNG, JPEG or WebP file."}; });
+// In a single-file slot the last choice wins, even if an older file finishes decoding later.
+const latest = new WeakMap();
+let selection = 0;
 // With no role, the first free place takes the file.
-export async function addRefs(files, role) {
+export async function addRefs(files, role, order = ++selection) {
   const {kind} = S, at = S[kind], m = S.manifests[at.model];
+  let stale = () => false;
   at.problem = null;
   resetPreview(kind);
   try {
@@ -114,23 +118,32 @@ export async function addRefs(files, role) {
       const to = role ?? (fits.find(([name, input]) => name !== "mask" && (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
       if (!to) throw {message: "This model cannot use that file.", hint: "Choose another model, or continue without it."};
       const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || "Picture", blob: file};
-      if (isSound(m.inputs[to])) await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
-      else {
-        const {width, height} = await drawn(file);
-        if (!pictured(kind)) takeShape(m, width / height);
+      const list = at.refs[to] ??= [];
+      if (most === 1 && latest.get(list) > order) continue;
+      if (most === 1) latest.set(list, order);
+      stale = () => at.refs[to] !== list || (most === 1 && latest.get(list) !== order);
+      if (isSound(m.inputs[to])) {
+        await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
+        if (stale()) continue;
+      } else {
+        const image = await drawn(file), ratio = image.width / image.height;
+        image.close?.();
+        if (stale()) continue;
         // A picture made here, worked from with the seed that made it, comes out almost unchanged.
         const seed = S.values[m.id]?.seed; // text when typed, a number when restored
-        if (kind === "image" && seed >= 0 && seed !== "" && (await settingsIn(file).catch(() => null))?.settings?.seed === Number(seed)) {
+        const saved = kind === "image" && seed >= 0 && seed !== "" && await settingsIn(file).catch(() => null);
+        if (stale()) continue;
+        if (!pictured(kind)) takeShape(m, ratio);
+        if (saved?.settings?.seed === Number(seed) && S.values[m.id]?.seed === seed) {
           delete S.values[m.id].seed;
           note("Seed cleared, so that the picture can change.");
         }
         ref.url = URL.createObjectURL(file);
       }
-      const list = at.refs[to] ??= [];
       if (list.length >= most) unref(kind, to, most - 1);
       list.push(ref);
     }
-  } catch (error) { at.problem = error.message ? error : {message: String(error), hint: ""}; }
+  } catch (error) { if (!stale()) at.problem = error.message ? error : {message: String(error), hint: ""}; }
   if (S.kind === kind) drawBox();
 }
 // A picture made here carries its model, prompt and settings: a PNG text chunk named multimodal.
@@ -143,9 +156,10 @@ async function settingsIn(file) {
 // Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
 // With either there, it is a picture to work from, as any other.
 export async function takeFiles(files, role) {
+  const order = ++selection;
   const empty = S.kind === "image" && files.length === 1 && !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
   const saved = empty && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
-  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role);
+  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role, order);
   await choose(saved.model);
   const m = S.manifests[saved.model], set = {};
   if (!m) return drawBox(); // choose() says why
