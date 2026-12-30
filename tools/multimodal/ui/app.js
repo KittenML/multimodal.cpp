@@ -182,6 +182,8 @@ const refresh = () => refreshing ??= (async () => {
   refreshing = null;
 })();
 const changingDevice = id => !!id && S.deviceChange?.id === id;
+// A saved result can name hardware that has gone since. It is then made again on Automatic.
+const sentDevice = take => S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {};
 async function useDevice(id, device, wanted = () => true) {
   S.deviceChange?.controller.abort();
   if (device && !S.models.get(id).devices.includes(device)) device = ""; // a saved result can name hardware that has gone since
@@ -546,10 +548,10 @@ function command(take, m) {
   if (S.view === "Command") {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
-    if (take.device) options.push(`--device ${take.device}`);
+    if (sentDevice(take).device) options.push(`--device ${take.device}`);
     return ["multimodal run", take.key, ...said(take.text, [...options, "-o", "speech." + take.format])].join(" ");
   }
-  const body = {model: take.key, ...take.device && {device: take.device}, input: take.text, response_format: take.format, ...fields(m, take.set)};
+  const body = {model: take.key, ...sentDevice(take), input: take.text, response_format: take.format, ...fields(m, take.set)};
   if (take.ref) body.reference_audio_b64 = "...";
   return `${curlJson("/v1/audio/speech", body)} -o speech.${take.format}`;
 }
@@ -999,7 +1001,7 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   isCold(at.job);
   try {
     const inputs = take.ref ? await speechInputs(m, reference, referenceText) : undefined;
-    const body = {model: take.key, ...take.device && {device: take.device}, params: {...all, response_format: "wav"}, inputs};
+    const body = {model: take.key, ...sentDevice(take), params: {...all, response_format: "wav"}, inputs};
     for (const [index, line] of lines.entries()) {
       at.job.doing = t("Making line {0} of {1}", index + 1, lines.length);
       clips.set(line.id, await makeLine(m, body, line, take.rate, stop.signal));
@@ -1094,7 +1096,7 @@ async function remakeLine(take, line, signal) {
   let set = take.lineEdit.params;
   if (take.lineEdit.reference && !take.ref && take.set.voice) set = lineSet(m, set, take.set.voice);
   const inputs = !line.voice && take.ref ? await speechInputs(m, S.ref, S.refText) : undefined;
-  const body = {model: take.key, ...take.device && {device: take.device}, params: {...set, response_format: "wav"}, inputs};
+  const body = {model: take.key, ...sentDevice(take), params: {...set, response_format: "wav"}, inputs};
   return makeLine(m, body, line, take.rate, signal);
 }
 
@@ -2610,7 +2612,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

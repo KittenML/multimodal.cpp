@@ -67,3 +67,19 @@ for (const [hash,kind] of [['','speech'], ['#images','image'], ['#video','video'
   assert.deepEqual(S.runOn, {});
 }
 console.log("PASS a saved device that is gone falls back to Automatic");
+
+// A result made on a device that has gone since is made again without naming it: the server would answer 400.
+{
+  const helper = source.slice(source.indexOf("const sentDevice = "), source.indexOf("\n", source.indexOf("const sentDevice = ")));
+  const remake = source.slice(source.indexOf("async function remakeLine("), source.indexOf("function editedScript("));
+  const S = {models: new Map([["kokoro", {devices: ["cpu"]}]])};
+  const run = new AsyncFunction("S", "manifest", "refRole", "makeLine", "take", `${helper}\n${remake}\nreturn remakeLine(take, {voice: ""}, null);`);
+  for (const [device, sent] of [["cuda:7", undefined], ["cpu", "cpu"], [undefined, undefined]]) {
+    const take = {model: "kokoro", key: "kokoro:f32", device, set: {}, lineEdit: {params: {}}};
+    const body = await run(S, async () => ({}), () => null, (m, body) => body, take);
+    assert.equal(body.device, sent, String(device));
+  }
+  for (const name of ["app.js", "pictures.js"]) // every other request goes through the same helper
+    assert.doesNotMatch(readFileSync(new URL(`../../tools/multimodal/ui/${name}`, import.meta.url), "utf8"), /\{device: take\.device\}(?! : \{\})/, name);
+}
+console.log("PASS a result from a device that is gone is made again without it");

@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -272,7 +272,7 @@ async function work() {
   try {
     const m = replay && !take.cloud ? null : await manifest(take.model); // Cloud's request is built from the model each time
     const fields = replay ? null
-      : {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}};
+      : {model: take.key, ...sentDevice(take), prompt: take.text, params: {...take.set, stream: true}};
     const roles = replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
       ({role, multiple: m.inputs[role].max_items > 1, blobs: list.map(ref => ref.blob)}));
     if (!replay && (take.kind === "image" || !take.cloud)) snapshot = {settings: JSON.stringify(fields), roles};
@@ -753,8 +753,8 @@ async function edit(take) {
 }
 export function pictureCommand(take, m, view) {
   const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
-  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...take.device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
-  const body = {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
+  const body = {model: take.key, ...sentDevice(take), prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
   return curlJson("/v1/generate", body);
 }
