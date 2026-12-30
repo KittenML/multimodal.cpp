@@ -3131,6 +3131,11 @@ def page_destination(router):
         click('#go[data-act="record"]')
         until("!!document.querySelector('#go[data-act=stop]')")
         time.sleep(1.5)
+        click("#to-models")
+        until("document.querySelector('#recording')?.offsetWidth > 0")
+        click("#recording")
+        until("document.querySelector('#go[data-act=stop]')?.offsetWidth > 0 && document.querySelector('#recording').hidden")
+        assert not sent(), "leaving Transcribe sent the recording"
         pick(cloud=False)
         click('#go[data-act="stop"]')
         time.sleep(4)
