@@ -1,0 +1,99 @@
+For opted-in Q4_K and Q8_0 matrix products on M6, halve the tensor
+tile width when one or two tiles leave at least half of the last tile
+unused. Keep the reduction order and weight conversion unchanged.
+Apply after ggml_metal_bf16_linear.patch.
+
+diff --git a/include/ggml.h b/include/ggml.h
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -503,6 +503,8 @@
+         GGML_TENSOR_FLAG_METAL_ENCODER = 1 << 30,
+         // ...and, with it, MUL_MAT_TAIL also for F32, BF16 and quantized weights and the exact GELU (AST AudioSet opts in)
+         GGML_TENSOR_FLAG_METAL_TAIL_WIDE = 1 << 29,
++        // ...may use a half-width tensor tile for a short quantized matrix product on Metal
++        GGML_TENSOR_FLAG_METAL_HALF_TILE = 1 << 28,
+     };
+
+     enum ggml_tri_type {
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -990,7 +990,7 @@
+     const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+
+     constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
+-    constexpr int NRB = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X;
++    constexpr int full_cols = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X;
+
+     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
+
+@@ -1001,6 +1001,15 @@
+         (has_tensor ? tsrc0 == GGML_TYPE_F32 : tsrc0 != GGML_TYPE_BF16);
+
+     const bool prec_f32 = ggml_prec_get_src(op, 1) == GGML_PREC_F32 && tsrc1 == GGML_TYPE_F32;
++
++    // For one or two tiles, a half-empty last tile wastes at least a quarter of the work.
++    // Keep the usual width for long products to amortize dequantizing each weight tile.
++    const auto cols = op->ne[1];
++    const bool half_tile = (op->flags & GGML_TENSOR_FLAG_METAL_HALF_TILE) &&
++        props_dev->is_m6 && has_tensor && !prec_f32 && !prec_bf16 && !tail && !bc_inp &&
++        (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q8_0) && tsrc1 == GGML_TYPE_F32 &&
++        ggml_is_matrix(op) && cols > 32 && cols <= 2*full_cols && (cols - 1) % full_cols < full_cols/2;
++    const int NRB = half_tile ? full_cols/2 : full_cols;
+
+     const bool bc_out = has_tensor
+         ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
+@@ -1015,7 +1024,8 @@
+     const bool use_tensor = has_tensor && !prec_f32;
+
+     const char * infix = use_tensor ? "_tensor" : "";
+-    const char * suffix = bf16_linear ? "_from_bf16" : prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
++    const char * suffix = half_tile ? "_half_tile" : bf16_linear ? "_from_bf16" :
++                          prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_tail=%d",
+              base, bc_inp, bc_out, ne12, ne13, r2, r3, tail);
+diff --git a/src/ggml-metal/kernels/mul_mm_tensor.metal b/src/ggml-metal/kernels/mul_mm_tensor.metal
+--- a/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -16,7 +16,7 @@
+ template<
+     typename SA, typename SB,
+     typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<SA>::type &),
+-    typename T0, typename T1>
++    typename T0, typename T1, bool half_tile = false>
+ kernel void kernel_mul_mm_tensor(
+         constant ggml_metal_kargs_mul_mm & args,
+         device const char * srcA,
+@@ -51,7 +51,7 @@
+     const uint64_t offset0 = (i12/FC_mul_mm_r2)*args.nb02 + (i13/FC_mul_mm_r3)*args.nb03;
+
+     // Tile dimensions
+-    constexpr int NRB = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X;
++    constexpr int NRB = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X / (half_tile ? 2 : 1);
+     constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
+
+     // Tile offsets in output matrix
+@@ -83,7 +83,7 @@
+             mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
+         execution_simdgroups<N_MM_SIMD_GROUP_X * N_MM_SIMD_GROUP_Y>> mm;
+
+-    auto cT = mm.get_destination_cooperative_tensor<decltype(tB), decltype(tA), float>();
++    auto cT = mm.template get_destination_cooperative_tensor<decltype(tB), decltype(tA), float>();
+
+     // Accumulate partial results over K dimension
+     for (int loop_k = 0; loop_k < K; loop_k += N_MM_NK_TOTAL) {
+@@ -435,11 +435,13 @@
+ template [[host_name("kernel_mul_mm_tensor_q5_0_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q5_0,    2,     dequantize_q5_0,    float, float>;
+ template [[host_name("kernel_mul_mm_tensor_q5_1_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q5_1,    2,     dequantize_q5_1,    float, float>;
+ template [[host_name("kernel_mul_mm_tensor_q8_0_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q8_0,    2,     dequantize_q8_0,    float, float>;
++template [[host_name("kernel_mul_mm_tensor_q8_0_f32_half_tile")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q8_0,    2,     dequantize_q8_0,    float, float, true>;
+ template [[host_name("kernel_mul_mm_tensor_mxfp4_f32")]]   kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_mxfp4,   2,     dequantize_mxfp4,   float, float>;
+ template [[host_name("kernel_mul_mm_tensor_nvfp4_f32")]]   kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_nvfp4,   4,     dequantize_nvfp4,   float, float>;
+ template [[host_name("kernel_mul_mm_tensor_q2_K_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q2_K,    QK_NL, dequantize_q2_K,    float, float>;
+ template [[host_name("kernel_mul_mm_tensor_q3_K_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q3_K,    QK_NL, dequantize_q3_K,    float, float>;
+ template [[host_name("kernel_mul_mm_tensor_q4_K_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q4_K,    QK_NL, dequantize_q4_K,    float, float>;
++template [[host_name("kernel_mul_mm_tensor_q4_K_f32_half_tile")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q4_K,    QK_NL, dequantize_q4_K,    float, float, true>;
+ template [[host_name("kernel_mul_mm_tensor_q5_K_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q5_K,    QK_NL, dequantize_q5_K,    float, float>;
+ template [[host_name("kernel_mul_mm_tensor_q6_K_f32")]]    kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_q6_K,    QK_NL, dequantize_q6_K,    float, float>;
+ template [[host_name("kernel_mul_mm_tensor_iq2_xxs_f32")]] kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq2_xxs, QK_NL, dequantize_iq2_xxs, float, float>;
