@@ -128,6 +128,11 @@ GAPS = {
 
     ("ios-arm64", "drama", "iq3_xxs"),  # not enough memory or address space to map or read the 10.46 GB file
 
+    ("ios-arm64", "ideogram-4.6-dev", "bf16"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "fp8"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "q8_0"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "q4_k"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+
     ("ios-arm64", "cohere-transcribe-2.0", "bf16"),  # cannot allocate Cohere weights
 
     ("ios-arm64", "flux-2-klein-4b", "f32"),  # CLI: is not available on iPhone CPU

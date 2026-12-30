@@ -37,6 +37,15 @@ Pass the path to a compatible Whisper Turbo GGUF and select its precision. The C
 multimodal run whisper-turbo:f16 speech.wav --set "weights=Local Models/turbo-f16.gguf"
 ```
 
+For a whisper.cpp large-v3-turbo F16 `.bin` file, run the [converter](../../models/whisper/ggml/tools/whisper_gguf.py) from the repository root. The default CPU backend can use the result.
+
+```sh
+python -m pip install gguf==0.17.1 numpy==1.26.4
+python models/whisper/ggml/tools/whisper_gguf.py convert ggml-model.bin turbo-f16.gguf
+python models/whisper/ggml/tools/whisper_gguf.py verify turbo-f16.gguf ggml-model.bin
+multimodal run whisper-turbo:f16 speech.wav --device cpu --set weights=turbo-f16.gguf
+```
+
 ### Languages
 
 Set a language hint, such as `en` for English.

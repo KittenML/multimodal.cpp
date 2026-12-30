@@ -103,8 +103,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
             # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
-            # The graph trim qwen-tts had in its own ggml copy. Windows keeps that copy, so Linux only.
-            patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
+        # The graph trim qwen-tts had in its own ggml copy.
+        patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
@@ -123,6 +123,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_mul_mat_tail.patch")
         # Likewise: the F16 copy after its layer norms is written by the norm kernel itself.
         patches.append(ROOT / "tools" / "ggml_metal_norm_f16.patch")
+        # The flash attention and matmul tail above on the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
+        # (AST AudioSet opts in).
+        patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
@@ -138,6 +141,13 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     else:
         # A refused compute buffer leaves no layout behind. ggml_cuda_report_failure.patch does this for CUDA and ROCm.
         patches.append(ROOT / "tools" / "ggml_failed_buffer_layout.patch")
+    if variables["platform"] == "linux-x64" and variables["backend"] in ("cuda", "rocm"):
+        # Kitten ASR's weight types and kernels: its Linux GPU runner links this ggml. The ggml half of its llama.cpp
+        # patches applies as it is, except for the files that the ggml_kitten_asr*.patch files carry.
+        kasr = ROOT / "models" / "kitten_asr" / "kasr"
+        gpu = "cuda" if variables["backend"] == "cuda" else "hip"
+        patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
+                    ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -171,7 +181,12 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
         run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
         for patch in patches:
-            run(["git", "-C", source, "apply", patch], env, log)
+            part = []
+            if patch.parent.name == "kasr":  # a llama.cpp patch: only its ggml/include and ggml/src files
+                part = ["-p2", *(f"--exclude=src/{name}" for name in (
+                    "CMakeLists.txt", "ggml-cpu/ggml-cpu.c", "ggml-cpu/ggml-cpu.cpp", "ggml-cpu/ops.cpp", "gguf.cpp", "ggml-cuda/ggml-cuda.cu")),
+                    "--include=include/*", "--include=src/*"]
+            run(["git", "-C", source, "apply", *part, patch], env, log)
         run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
              "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
              "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",

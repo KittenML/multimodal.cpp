@@ -3,7 +3,7 @@
 # (-DMM_GGML_TTS_SDK=PREFIX). The deployed SDK patches are applied by default.
 set -euo pipefail
 
-destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock] [MODELS]}
+destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock|test] [MODELS]}
 backend=${2:?select a backend}
 arch=${3:-}
 variant=${4:-patched}
@@ -23,6 +23,8 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
 # OmniVoice: short sentences without a voice need at least 2.5 s of audio tokens, or they often come out as noise.
 if [[ ";$models;" == *";omnivoice;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-short-text.patch")
+  # OmniVoice drew its position noise in an order that followed the thread count, so a seed's audio did too.
+  patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-thread-order.patch")
 fi
 # Drama 3: about a sentence per generation and a limit on runs of known silent frames, so long text loses fewer
 # sentences.
@@ -43,6 +45,8 @@ case "$backend" in
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON)
     # Multi-threads the f32 repeat, conv_transpose_1d and im2col prep that ran on one thread (PCM unchanged).
     patches+=("$tool_dir/../models/ggml_tts/sdk-cpu-kernels.patch")
+    # The same seed gave different audio with another thread count: attention split its keys once per thread.
+    patches+=("$tool_dir/../models/ggml_tts/sdk-cpu-attention-chunks.patch")
     ;;
   cuda)
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON -DENGINE_ENABLE_CUDA=ON -DENGINE_ENABLE_CUDA_GRAPHS=ON)
@@ -67,9 +71,11 @@ case "$backend" in
     if [[ ";$models;" == *";kokoro_tts;"* ]]; then
       patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-metal-fusion.patch")
     fi
+    patches+=("$tool_dir/../models/ggml_tts/sdk-cpu-attention-chunks.patch")  # --device cpu runs ggml-cpu here too
     ;;
   android)
     ndk=${ANDROID_NDK:?set ANDROID_NDK}
+    patches+=("$tool_dir/../models/ggml_tts/sdk-cpu-attention-chunks.patch")
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared
             -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384
@@ -82,7 +88,8 @@ if [[ -n ${MM_GGML_TTS_ARM_ARCH:-} ]]; then
   flags+=(-DENGINE_ENABLE_NATIVE_CPU=OFF "-DGGML_CPU_ARM_ARCH=$MM_GGML_TTS_ARM_ARCH")
 fi
 
-# The patched tests of Drama 3's chunking and pause limit run in the x86-64 Linux CPU build.
+# The patched tests of Drama 3's chunking and pause limit, and of attention across thread counts, run in the x86-64 Linux
+# CPU build.
 run_tests=
 if [[ $variant == patched && $backend == cpu && ";$models;" == *";fish_drama3;"* && $(uname -sm) == "Linux x86_64" ]]; then
   run_tests=1
@@ -100,7 +107,7 @@ git -C "$source" remote add origin https://github.com/0xShug0/audio.cpp.git
 git -C "$source" -c http.version=HTTP/1.1 fetch --depth=1 origin "$revision"
 git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update --init --recursive --depth=1
-if [[ $variant == patched ]]; then
+if [[ $variant != stock ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
   if [[ $backend == cpu || $backend == android || $backend == metal ]]; then
     # BF16 matmuls on 64-bit Arm; no effect on other CPUs. --ignore-whitespace: this ggml copy has CRLF line endings.
@@ -122,12 +129,25 @@ if [[ $variant == patched ]]; then
       "$tool_dir/ggml_cuda_report_failure.patch"
   fi
 fi
+# "test" (PR CI, cpu, models "omnivoice;fish_drama3"): only the tests that a seed's audio does not follow the thread
+# count. They need the patched ggml and one header, not the engine.
+if [[ $variant == test ]]; then
+  cmake -S "$source/external/ggml" -B "$source/build-ggml" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+    -DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+  cmake --build "$source/build-ggml" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+  for name in cpu_attention_threads omnivoice_noise_order; do
+    g++ -O2 -std=c++17 -I"$source/include" -I"$source/external/ggml/include" "$source/tests/unittests/test_$name.cpp" \
+      "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/$name"
+    "$source/build-ggml/$name"
+  done
+  exit 0
+fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
 if [[ -n $run_tests ]]; then
-  cmake --build "$source/build" --target text_chunking_test fish_drama3_sampler_test \
+  cmake --build "$source/build" --target text_chunking_test fish_drama3_sampler_test cpu_attention_threads_test \
     --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-  ctest --test-dir "$source/build" -R '^(text_chunking|fish_drama3_sampler)_test$' --no-tests=error --output-on-failure
+  ctest --test-dir "$source/build" -R '^(text_chunking|fish_drama3_sampler|cpu_attention_threads)_test$' --no-tests=error --output-on-failure
 fi
 if [[ $backend != android ]]; then
   # The GGUF writer tools/get_model.py --precision runs on the publisher checkpoints of Chatterbox Turbo and BreezeTTS 2.

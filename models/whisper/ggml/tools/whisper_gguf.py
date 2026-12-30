@@ -74,6 +74,14 @@ def read_legacy(path):
     return hparams, mel, vocab, tensors
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def convert(source, output, native=None):
     import gguf
     from pathlib import Path
@@ -83,7 +91,7 @@ def convert(source, output, native=None):
     writer.add_name("whisper-large-v3-turbo")
     for key in HPARAMS:
         writer.add_int32(f"whisper.{key}", hparams[key])
-    writer.add_string("whisper.source_sha256", hashlib.sha256(open(source, "rb").read()).hexdigest())
+    writer.add_string("whisper.source_sha256", file_sha256(source))
     writer.add_tensor("whisper.mel_filters", np.ascontiguousarray(mel))
     writer.add_tensor("whisper.vocab", np.ascontiguousarray(vocab))
     if native:
@@ -100,21 +108,21 @@ def convert(source, output, native=None):
     writer.close()
 
 
-def legacy_stream(path, widen=False):
+def legacy_chunks(path, widen=False):
     import gguf
 
     reader = gguf.GGUFReader(path)
     fields = reader.fields
-    out = [struct.pack("<I", MAGIC)]
+    yield struct.pack("<I", MAGIC)
     hparams = [int(fields[f"whisper.{k}"].parts[-1][0]) for k in HPARAMS]
     if widen:
         hparams[-1] = 0
-    out.append(struct.pack("<11i", *hparams))
+    yield struct.pack("<11i", *hparams)
     by_name = {t.name: t for t in reader.tensors}
     mel = by_name["whisper.mel_filters"]
-    out.append(struct.pack("<2i", int(mel.shape[1]), int(mel.shape[0])))
-    out.append(np.asarray(mel.data).tobytes())
-    out.append(np.asarray(by_name["whisper.vocab"].data).tobytes())
+    yield struct.pack("<2i", int(mel.shape[1]), int(mel.shape[0]))
+    yield np.ascontiguousarray(mel.data)
+    yield np.ascontiguousarray(by_name["whisper.vocab"].data)
     for tensor in reader.tensors:
         if tensor.name.startswith("whisper."):
             continue
@@ -124,17 +132,23 @@ def legacy_stream(path, widen=False):
         ttype = int(tensor.tensor_type)
         if widen and ttype == 1:
             data, ttype = data.astype("<f4"), 0
-        out.append(struct.pack(f"<3i{len(ne)}i", len(ne), len(name), ttype, *ne) + name)
-        out.append(data.tobytes())
-    return b"".join(out)
+        yield struct.pack(f"<3i{len(ne)}i", len(ne), len(name), ttype, *ne) + name
+        yield np.ascontiguousarray(data)
+
+
+def legacy_stream(path, widen=False):
+    return b"".join(legacy_chunks(path, widen))
 
 
 def main(argv):
     if len(argv) in (3, 4) and argv[0] == "convert":
         convert(*argv[1:])
     elif len(argv) == 3 and argv[0] in ("verify", "verify-f32"):
-        rebuilt = hashlib.sha256(legacy_stream(argv[1], argv[0] == "verify-f32")).hexdigest()
-        source = hashlib.sha256(open(argv[2], "rb").read()).hexdigest()
+        digest = hashlib.sha256()
+        for chunk in legacy_chunks(argv[1], argv[0] == "verify-f32"):
+            digest.update(chunk)
+        rebuilt = digest.hexdigest()
+        source = file_sha256(argv[2])
         print({"rebuilt_sha256": rebuilt, "source_sha256": source, "identical": rebuilt == source})
         return 0 if rebuilt == source else 1
     else:

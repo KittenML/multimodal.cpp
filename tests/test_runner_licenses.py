@@ -40,6 +40,15 @@ with TemporaryDirectory(prefix="mm-runner-notices-") as tmp:
         for component, name, _ in licenses:
             notice = Path(component) / name
             assert (asr / "licenses" / notice).read_bytes() == (sdk / "share/licenses" / notice).read_bytes()
+        kitten = root / "kitten-asr"
+        kitten.mkdir()
+        (sdk / "bin").mkdir()
+        for backend in ("blas", "cpu-haswell", "cpu-skylakex", "cuda"):
+            (sdk / "bin" / f"libggml-{backend}.so").touch()
+            (sdk / "bin" / f"ggml-{backend}.dll").touch()  # the Windows names
+        install_sdk(kitten, root, [sdk])
+        assert sorted(path.name for path in kitten.glob("*ggml*")) == [
+            "ggml-cpu-haswell.dll", "ggml-cuda.dll", "libggml-cpu-haswell.so", "libggml-cuda.so"]
         (asr / "licenses/speech.cpp/LICENSE").unlink()
         try:
             install_sdk(asr, root, [])
