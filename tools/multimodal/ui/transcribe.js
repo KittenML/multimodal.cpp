@@ -27,6 +27,7 @@ function begin(name, doing, there) {
 async function end(take, sound, error) {
   const at = S.transcription;
   if (error?.name === "AbortError") error = {message: t("It was stopped before the text was ready."), hint: ""};
+  else if (error?.param === "file") error = {...error, hint: ""}; // a recording has no request field to check
   take.failed = error && {message: error.message ?? String(error), hint: error.hint ?? ""};
   take.took = performance.now() - at.job.began;
   take.done = true;
