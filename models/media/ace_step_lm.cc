@@ -91,25 +91,29 @@ struct Sampler {
 
   // The smallest logit that stays in the nucleus: the highest-probability set whose mass exceeds p.
   float nucleus(const std::vector<float>& logits, float highest) {
-    scratch_.clear();
+    masses_.clear();
     double total = 0;
-    for (float value : logits)
-      if (value != kBanned) scratch_.push_back(value), total += std::exp(double(value - highest));
+    for (float value : logits) {
+      if (value == kBanned) continue;
+      const double mass = std::exp(double(value - highest));
+      masses_.push_back({value, mass});
+      total += mass;
+    }
     const double wanted = top_p * total;
     double kept = 0;
-    auto first = scratch_.begin(), last = scratch_.end();
+    auto first = masses_.begin(), last = masses_.end();
     while (first != last) {
-      const float pivot = *(first + (last - first) / 2);
-      auto above = std::partition(first, last, [&](float v) { return v > pivot; });
-      auto equal = std::partition(above, last, [&](float v) { return v == pivot; });
+      const auto pivot = *(first + (last - first) / 2);
+      auto above = std::partition(first, last, [&](const LogMass& entry) { return entry.logit > pivot.logit; });
+      auto equal = std::partition(above, last, [&](const LogMass& entry) { return entry.logit == pivot.logit; });
       double mass = 0;
-      for (auto it = first; it != above; ++it) mass += std::exp(double(*it - highest));
+      for (auto it = first; it != above; ++it) mass += it->mass;
       if (kept + mass > wanted) {
         last = above;
         continue;
       }
-      mass += double(equal - above) * std::exp(double(pivot - highest));
-      if (kept + mass > wanted) return pivot;
+      mass += double(equal - above) * pivot.mass;
+      if (kept + mass > wanted) return pivot.logit;
       kept += mass, first = equal;
     }
     return kBanned;
@@ -144,6 +148,11 @@ struct Sampler {
   }
 
  private:
+  struct LogMass {
+    float logit;
+    double mass;
+  };
+  std::vector<LogMass> masses_;
   std::vector<float> scratch_;
   std::vector<double> probability_;
 };
