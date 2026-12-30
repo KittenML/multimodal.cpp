@@ -1,3 +1,4 @@
+import {t} from "./i18n.js";
 // KittenML Cloud: a model runs there instead of on this computer. The page sends it nothing until the user opens it or
 // saves a key. Every call carries the user's own key, and a request holds only the fields the service accepts.
 export const cloud = {url: "", opened: false, key: "", models: new Set(), status: null, problem: null, since: 0, changed() {}, allows: () => false};
@@ -25,10 +26,10 @@ export function cloudRequest(m, {prompt, params, inputs = {}}) {
   const body = {model: m.id, [m.kind === "speech" ? "input" : "prompt"]: prompt};
   for (const [name, v] of Object.entries(cloudSet(m, params))) body[apiName(m, name)] = v;
   const copies = Object.values(m.inputs).some(input => input.server === "reference_audio_b64");
-  if (copies && body.voice && !m.params.voice?.values?.includes(body.voice)) throw {message: `The voice ${body.voice} is saved on this computer only.`, hint: "Choose a built-in voice, or record the voice again."};
+  if (copies && body.voice && !m.params.voice?.values?.includes(body.voice)) throw {message: t("The voice {0} is saved on this computer only.", body.voice), hint: t("Choose a built-in voice, or record the voice again.")};
   for (const [role, data] of Object.entries(inputs)) {
     const name = m.inputs[role].server || role;
-    if (!takes(m.kind, name)) throw {message: `Cloud does not take a ${role.replaceAll("_", " ")}.`, hint: "Remove it, or run on this computer."};
+    if (!takes(m.kind, name)) throw {message: t("Cloud does not take a {0}.", role.replaceAll("_", " ")), hint: t("Remove it, or run on this computer.")};
     body[name] = name === "reference_text" ? new TextDecoder().decode(Uint8Array.from(atob(data), c => c.charCodeAt(0))) : data;
   }
   const path = m.kind === "speech" ? "/v1/audio/speech" : m.kind === "video" ? "/v1/videos" : body.image ? "/v1/images/edits" : "/v1/images/generations";
@@ -43,9 +44,9 @@ const wait = (seconds, signal) => new Promise((done, stop) => {
 });
 
 async function send(path, body, signal, take) {
-  if (!cloud.key) throw {message: "There is no KittenML key.", hint: "Add your key again to use Cloud."}; // nothing goes without one
+  if (!cloud.key) throw {message: t("There is no KittenML key."), hint: t("Add your key again to use Cloud.")}; // nothing goes without one
   // A prompt, sound or picture goes only for a job started for Cloud, and only while its screen is still there.
-  if (body && path !== "/v1/deploy" && !cloud.allows(take)) throw {message: "It was not sent to Cloud.", hint: "This screen now runs on your computer."};
+  if (body && path !== "/v1/deploy" && !cloud.allows(take)) throw {message: t("It was not sent to Cloud."), hint: t("This screen now runs on your computer.")};
   const form = body instanceof FormData;
   try {
     return await fetch(cloud.url + path, {
@@ -55,7 +56,7 @@ async function send(path, body, signal, take) {
     });
   } catch (error) {
     if (error.name === "AbortError") throw error;
-    throw {message: "Cloud is not answering.", hint: "Check the connection to the internet, and try again."};
+    throw {message: t("Cloud is not answering."), hint: t("Check the connection to the internet, and try again.")};
   }
 }
 
@@ -85,16 +86,16 @@ async function started(signal) {
 }
 
 const HINTS = {
-  insufficient_credit: "Add credit under Billing at platform.kittenml.com.",
-  daily_limit_reached: "The limit starts again at 00:00 UTC.",
-  timeout: "Try a shorter text, a smaller size or fewer steps.",
+  insufficient_credit: t("Add credit under Billing at platform.kittenml.com."),
+  daily_limit_reached: t("The limit starts again at 00:00 UTC."),
+  timeout: t("Try a shorter text, a smaller size or fewer steps."),
 };
 // One call. It waits out what passes by itself: a GPU that is starting or busy, and the limit on the rate.
 export async function cloudFetch(path, {body, signal, take} = {}) {
   for (let tries = 0;;) {
     const response = await send(path, body, signal, take);
     if (response.ok) return response;
-    const {error = {message: `Cloud answered HTTP ${response.status}.`}} = await response.json().catch(() => ({}));
+    const {error = {message: t("Cloud answered HTTP {0}.", response.status)}} = await response.json().catch(() => ({}));
     if (error.code === "starting") { await wait(1, signal); await started(signal); continue; }
     if (["busy", "rate_limited", "too_many_requests"].includes(error.code) && ++tries <= 3) {
       await wait(Number(response.headers.get("Retry-After")) || 5, signal);
@@ -104,7 +105,7 @@ export async function cloudFetch(path, {body, signal, take} = {}) {
     if (error.code === "not_deployed") cloud.status = {...cloud.status, deployed: false};
     if (error.code === "model_not_found" && path !== "/v1/models") loadCloud();
     const id = response.headers.get("X-Request-Id");
-    const failure = {code: error.code, message: error.message, hint: [HINTS[error.code] ?? error.hint, id && `Request ${id}.`].filter(Boolean).join(" ")};
+    const failure = {code: error.code, message: error.message, hint: [HINTS[error.code] ?? error.hint, id && t("Request {0}.", id)].filter(Boolean).join(" ")};
     if (response.status === 401) cloud.problem = failure;
     cloud.changed();
     throw failure;
@@ -136,7 +137,7 @@ export function forgetKey() {
 export async function saveKey(typed) {
   forgetKey();
   const key = typed.trim();
-  if (!/^[!-~]+$/.test(key)) { cloud.problem = {message: "That is not a KittenML API key.", hint: "Copy it again, with no spaces."}; return cloud.changed(); }
+  if (!/^[!-~]+$/.test(key)) { cloud.problem = {message: t("That is not a KittenML API key."), hint: t("Copy it again, with no spaces.")}; return cloud.changed(); }
   cloud.opened = true;
   cloud.key = key;
   stored.set(key);

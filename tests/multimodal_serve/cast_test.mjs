@@ -1,7 +1,8 @@
 // Which lines of a text are read by which voice, and the pauses between them (tools/multimodal/ui/cast.js).
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-const source = readFileSync(new URL("../../tools/multimodal/ui/cast.js", import.meta.url), "utf8");
+import {englishSource} from "./english_test.mjs";
+const source = englishSource("cast");
 const {assembleLines, cast, clipPCM, editLine, editableLines, joined, lineWav, wavHeader} = await import("data:text/javascript," + encodeURIComponent(source));
 const voices = new Map([["bella", "af_bella"], ["af_bella", "af_bella"], ["uncle fu", "uncle_fu"]]);
 const read = text => cast(text, voices).map(({voice, text}) => [voice, text]);

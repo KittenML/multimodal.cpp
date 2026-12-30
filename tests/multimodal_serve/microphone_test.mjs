@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-const src = await readFile(new URL('../../tools/multimodal/ui/microphone.js', import.meta.url),'utf8');
+import {englishSource} from './english_test.mjs';
+const src = englishSource('microphone');
 const listeners = {}, values = new Map(); let focused = false, nodes = [], calls = [], stopped = 0;
 globalThis.localStorage = {getItem:k=>values.get(k) ?? null,setItem:(k,v)=>values.set(k,v)};
 globalThis.document = {addEventListener:(type,fn)=>listeners[type]=fn,querySelectorAll:s=>s === ".mic-choice" ? nodes : [{getClientRects:()=>[1],focus:()=>focused=true}]};
