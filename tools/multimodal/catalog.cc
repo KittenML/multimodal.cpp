@@ -119,10 +119,12 @@ void add_text_encoders(Model& model, const json& encoders) {
       if (!contains(precision.files, file)) continue;
       std::map<std::string, std::shared_ptr<const Precision>, std::less<>> others;
       precision.default_encoder = own;
+      // An encoder that streams is never whole on the device (FLUX.3), so its size does not move the peak.
+      const bool streamed = precision.server_config.value("options", json::object()).value("stream_text", false);
       for (const auto& [name, theirs] : encoders.items()) {
         if (name == own) continue;
         const auto other = theirs.at("file").get<std::string>();
-        const double more = theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
+        const double more = streamed ? 0 : theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
         auto copy = std::make_shared<Precision>(precision);
         copy->text_encoder = name;
         std::replace(copy->files.begin(), copy->files.end(), file, other);
