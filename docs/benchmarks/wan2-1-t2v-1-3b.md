@@ -10,9 +10,10 @@
 - Mac CPU, stable-diffusion.cpp BF16 returned `sd-server job timeout`. The retry measured cold start only.
 - Windows CPU, PyTorch FP16 was interrupted by a Windows Update restart. The retry measured cold start only.
 - Galaxy S25, the benchmark recorded request latency only.
-- RX 9070 XT, the native mixed warm request returned `a single model ID is required`. The retry reached the 25-minute deadline and returned `runner_unavailable`.
-- RX 9070 XT, the resident peer hit the 25-minute deadline after a device-memory precheck. The measured peer run uses VAE tiling.
-- RX 7900 XTX, both resident-weight samples decoded 81 frames at 832x480. Walking fidelity remains unverified.
+- RX 9070 XT, the 10-step native warm request returned `a single model ID is required`. The retry reached the 25-minute deadline and returned `runner_unavailable`.
+- RX 9070 XT, the 10-step resident peer hit the 25-minute deadline after a device-memory precheck. The measured peer runs use VAE tiling.
+
+The 10-step Radeon diagnostics leave walking fidelity unverified. At 50 steps both RX 9070 XT engines produced samples of a cat walking through grass. The Radeon reruns report peak device memory above idle.
 
 ## All results
 
@@ -24,6 +25,7 @@
 | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1347 s<br>1676 s<br>**1180 s** | **17.8 GiB**<br>23.4 GiB<br>22.0 GiB | 0<br>0<br>0 | 1341 s<br>1698 s<br>**1182 s** |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** | **13.6 GiB**<br>21.1 GiB | 0<br>0 | 266 s<br>**251 s** |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** | **10.8 GiB**<br>18.1 GiB | 0<br>0 | 269 s<br>**250 s** |
+| AMD Radeon RX 9070 XT | 832x480, 81 frames, 50 steps, mixed, peer VAE tiling | Multimodal.cpp<br>stable-⁠diffusion.cpp | 811 s<br>767 s | 8.69 GiB<br>11.3 GiB | 0<br>0 | 2326 s<br>2385 s |
 | AMD Radeon RX 9070 XT | 832x480, 81 frames, 10 steps, mixed, peer VAE tiling | Multimodal.cpp<br>stable-⁠diffusion.cpp | NOT RUN<br>217 s | 8.20 GiB<br>11.3 GiB | NOT RUN<br>0 | 286 s<br>566 s |
 | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>232 s | **9.60 GiB**<br>13.4 GiB | 0<br>0 | **171 s**<br>234 s |
 | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **181 s**<br>280 s<br>507 s | **13.7 GiB**<br>18.4 GiB<br>32.1 GiB | 0<br>0<br>0 | **181 s**<br>301 s<br>533 s |
