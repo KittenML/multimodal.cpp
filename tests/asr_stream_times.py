@@ -23,12 +23,12 @@ def wav(samples, rate=16000):
             (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + len(data).to_bytes(4, "little") + data)
 
 
-def post(port, sizes, rate=16000, status=200, **fields):
+def post(port, sizes, rate=16000, status=200, timeout=10, **fields):
     body = b"".join(f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
                     for name, value in {"model": "stub-asr", **fields}.items())
     for size in sizes:
         body += b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n' + wav(size, rate) + b"\r\n"
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     client.request("POST", "/v1/audio/transcriptions", body + b"--b--\r\n", {"Content-Type": "multipart/form-data; boundary=b"})
     response = client.getresponse()
     raw = response.read().decode()
@@ -187,7 +187,8 @@ def check_speech_only(port):
     assert json.loads(post(port, [recording], vad="false"))["text"] == "stub transcript: 208000 samples at 16000 Hz"
     # A pause of less than two seconds stays in, and more speech than the model takes at once is still cut.
     assert len(ask(speech + [0] * 24000 + speech)["segments"]) == 1
-    assert len(ask([0] * 160000 + speech * 12)["segments"]) == 2
+    # Checking all 34 seconds for speech can take over 10 seconds under ThreadSanitizer.
+    assert len(ask([0] * 160000 + speech * 12, timeout=30)["segments"]) == 2
     nothing = ask(160000)
     assert (nothing["text"], nothing["segments"], nothing["duration"]) == ("", [], 10), nothing
     assert (ask(160000, "text").strip(), ask(160000, "srt").strip()) == ("", "")
