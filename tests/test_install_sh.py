@@ -194,6 +194,10 @@ esac"""
         }
         free = "/proc/meminfo:MemTotal:       16000000 kB\n/proc/meminfo:MemAvailable:    9000000 kB"
         group, older = "\n/sys/fs/cgroup/a/memory.max:", "\n/sys/fs/cgroup/memory/memory.limit_in_bytes:"
+        # On macOS, a mock Linux package would send xz through the FIFO that the Mac installer avoids.
+        mac = sys.platform == "darwin"
+        package = "macos-arm64-metal" if mac else "linux-arm64-cpu"
+        system = {"SYSTEM": "Darwin", "ARCH": "arm64"} if mac else {}
         for memory, limit in (
                 (free, 6591),
                 (free + group + "402653184", 288),
@@ -205,8 +209,8 @@ esac"""
                 ("", None)):
             with self.subTest(memory=memory), tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, stubs):
                 root = Path(temporary)
-                result = self.install(root, "v1", "echo v1", form="xz",
-                                      system={"MEMORY": memory, "XZ_DEFAULTS": "--memlimit-compress=1GiB"})
+                result = self.install(root, "v1", "echo v1", package, form="xz",
+                                      system={**system, "MEMORY": memory, "XZ_DEFAULTS": "--memlimit-compress=1GiB"})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 ours = f"-T0 --memlimit={limit}MiB" if limit else ""  # Unknown memory: xz's own default stays.
                 self.assertEqual((root / "v1/xz.options").read_text(), f"{ours} --memlimit-compress=1GiB\n")

@@ -127,6 +127,9 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
+    require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
+            "show should list the local weights option for Whisper Turbo only");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
@@ -643,10 +646,27 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
-      // NVIDIA cloning ships in the Linux x86-64 package only, at the same F32 default as its CPU.
+      // NVIDIA cloning ships for x86-64, at the same F32 default as its CPU; Arm64 has none.
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cuda") ==
                   (std::string(platform) == "linux-x86_64" ? "f32" : ""),
               std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
+    }
+    // Turbo on an NVIDIA card under Windows: the ggml plugin where Linux has a runner of its own, and the CPU when the
+    // card has too little free memory.
+    for (const std::string platform : {"linux-x86_64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      for (const std::string id : {"chatterbox-turbo", "chatterbox-turbo-clone"}) {
+        const auto& turbo = find(there, id);
+        for (const auto& [tag, precision] : turbo.precisions) {
+          const bool plugin = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0).contains("plugin");
+          require(precision.cpu_if_gpu_memory_short == (platform == "windows") &&
+                      plugin == (platform == "windows" || id == "chatterbox-turbo-clone") &&
+                      (platform != "windows" || precision.memory_by_backend.contains("cuda")),
+                  "Wrong NVIDIA settings for " + id + ":" + tag + " on " + platform);
+        }
+      }
+      mm::override_cpu_platform("");
     }
     // The image models' BF16 needs more than a 16 GB Arm board has at 1024x1024, so Arm64 Linux defaults lower.
     for (const auto& [id, arm] : {std::pair{"z-image-turbo", "q4_k"}, std::pair{"flux-2-klein-4b", "q8_0"},
@@ -946,7 +966,27 @@ int main(int argc, char** argv) {
       const auto& mithi = find(catalog, "mithi").precisions.at("f32");
       require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
       std::filesystem::create_directories(root / "fe_assets");
-      require(mm::converted(mithi, "cpu", root), "a Mithi pack with its front-end data should count as converted");
+      const auto ready = [&](const char* backend) { return mm::converted(mithi, backend, root); };
+      require(!mm::converted_any(mithi, root), "Mithi text data alone has no weights");
+      std::ofstream(root / "mithi.vcmp").put('\n');
+      require(ready("cuda") && !ready("cpu") && !ready("rocm"), "CUDA Mithi weights are for CUDA alone");
+      std::ofstream(root / "mithi.json").put('\n');
+      require(!ready("rocm"), "ROCm Mithi still needs weights");
+      std::ofstream(root / "mithi.safetensors").put('\n');
+      require(ready("rocm") && !ready("cpu"), "ROCm Mithi weights cannot run on the CPU");
+      for (const auto* name : {"manifest.json", "mithi_decoder_fp32_arch.json", "mithi-v1-flash-cpu.gguf"})
+        std::ofstream(root / name).put('\n');
+      mm::override_cpu_platform("linux-x86_64");
+      require(ready("cpu"), "the published Mithi CPU pack uses GGUF");
+      mm::override_cpu_platform("android-arm64");
+      require(!ready("cpu"), "Android Mithi cannot read the desktop GGUF");
+      std::filesystem::remove(root / "mithi-v1-flash-cpu.gguf");
+      std::ofstream(root / "mithi_small.msw").put('\n');
+      require(!ready("cpu"), "Mithi still needs its decoder");
+      std::ofstream(root / "mithi_decoder_fp32.bin").put('\n');
+      require(ready("cpu"), "Android reads locally converted Mithi weights");
+      mm::override_cpu_platform("");
+      require(ready("cpu") && mm::converted_any(mithi, root), "locally converted Mithi CPU pack missing");
       std::filesystem::remove_all(root);
     }
     // An entry may start a program from "$file:../../.setup/NAME/bin/python" (no shipped one does since Mithi's

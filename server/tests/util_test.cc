@@ -33,6 +33,20 @@ static int fails = 0;
     }                                                               \
   } while (0)
 
+// Different builds can run server_util at the same time under the same temporary directory.
+static const std::filesystem::path& test_directory() {
+  static const auto directory = [] {
+    const auto root = std::filesystem::temp_directory_path();
+    std::random_device random;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+      auto path = root / ("mm-server-util-" + std::to_string(random()));
+      if (std::filesystem::create_directory(path)) return path;
+    }
+    throw std::runtime_error("could not create a directory for server_util");
+  }();
+  return directory;
+}
+
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
 #include <cerrno>
@@ -70,7 +84,7 @@ static void edge_mp4_colour_test() {
   const auto encoded = vc::encode_edge_mp4({&image, 1, nullptr, 0, 0, 0}, side, side, 24, false);
   std::vector<uint8_t> bytes(encoded.size());
   const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
-  const auto path = std::filesystem::temp_directory_path() / "mm_edge_mp4_colour_test.mp4";
+  const auto path = test_directory() / "mm_edge_mp4_colour_test.mp4";
   std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), size);
   AVFormatContext* file = nullptr;
   CHECK(avformat_open_input(&file, path.string().c_str(), nullptr, nullptr) == 0);
@@ -162,8 +176,8 @@ struct Remux {
 };
 
 static std::string remux(const std::string& mp4, const Remux& change) {
-  const auto from = std::filesystem::temp_directory_path() / "mm_video_input_from.mp4";
-  const auto to = std::filesystem::temp_directory_path() / "mm_video_input_to.mp4";
+  const auto from = test_directory() / "mm_video_input_from.mp4";
+  const auto to = test_directory() / "mm_video_input_to.mp4";
   std::ofstream(from, std::ios::binary).write(mp4.data(), mp4.size());
   AVFormatContext* in = nullptr;
   AVFormatContext* out = nullptr;
@@ -936,7 +950,7 @@ static void cpu_gemm_tests() {
 static void ltx_weights_test() {
   using namespace vc;
   using ltx_weights_detail::Row;
-  const auto path = (std::filesystem::temp_directory_path() / "mm_ltx_weights_test.gguf").string();
+  const auto path = (test_directory() / "mm_ltx_weights_test.gguf").string();
   const auto identify = [&](const Row& row, uint32_t type, const std::string& prefix, bool cut = false) {
     std::string file = "GGUF";
     const auto put = [&](auto value) { file.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
@@ -1191,7 +1205,7 @@ static size_t open_files() {
 
 // A program that stands in for a decoder that hangs, fails or crashes.
 static std::string stand_in(const char* name, const char* script) {
-  const auto path = std::filesystem::temp_directory_path() / name;
+  const auto path = test_directory() / name;
   std::ofstream(path) << "#!/bin/sh\n" << script << "\n";
   std::filesystem::permissions(path, std::filesystem::perms::owner_all);
   return path.string();
@@ -1476,6 +1490,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
 #ifdef MM_TEST_CPU_GEMM
   cpu_gemm_tests();
 #endif
+  std::error_code cleanup_error;
+  std::filesystem::remove_all(test_directory(), cleanup_error);
+  CHECK(!cleanup_error);
   std::cout << (fails ? "FAIL" : "PASS") << " util_test (" << fails << " failures)\n";
   return fails ? 1 : 0;
 }

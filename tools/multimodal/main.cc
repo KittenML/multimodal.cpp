@@ -631,7 +631,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     // setting is parsed, so no spelling of the key gets past it.
     if (std::getenv("MULTIMODAL_MCP_CALL"))
       throw CliError(1, "an assistant cannot set weights", "the user can use multimodal run --set weights=FILE");
-    if (options.command != "run" || model->id != "whisper-turbo")
+    if (options.command != "run" || !model->accepts_local_weights())
       throw CliError(1, "--set weights is only supported by multimodal run whisper-turbo", "choose Whisper and run a recording");
     if (local_weights) throw CliError(1, "--set weights was given more than once", "give one local weights file");
     local_weights = it->value;
@@ -646,6 +646,20 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     return 0;
   }
   auto device = select_device(options.device, model, tag, options.text_encoder);
+  // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
+  // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
+  const bool started_before = kept && kept->port != 0;
+  std::optional<int> server;
+  std::string alone;  // why a server on this computer does not take it
+#ifdef MM_HAVE_SERVE
+  if (options.command == "run" && !local_weights && !started_before && !options.verbose && device.phone.empty()) {
+    if (options.device.empty()) {
+      const auto served = select_device("", model, tag, options.text_encoder, true);
+      if ((server = local_server(options, home, *model, tag, served, alone))) device = served;
+    }
+    if (!server) server = local_server(options, home, *model, tag, device, alone);
+  }
+#endif
   // rm names what was published as the default, not what this card would be given. A given file has its own precision.
   device.keep_default = options.command == "rm" || local_weights || (!options.offload.empty() && options.offload != "none");
   // rm with an explicit precision removes it whichever device it was pulled for.
@@ -709,18 +723,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
   }
   if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
-  // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
-  // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
-  const bool started_before = kept && kept->port != 0;
-  std::optional<int> server;
-#ifdef MM_HAVE_SERVE
-  if (options.command == "run" && !local_weights && !started_before && !options.verbose && device.phone.empty()) {
-    std::string why;
-    server = local_server(options, home, *model, precision.tag, device, why);
-    if (!server && !why.empty() && show_stages)
-      std::cerr << "note     " << why << ", so this run loads the model itself\n";
-  }
-#endif
+  if (!server && !alone.empty() && show_stages)
+    std::cerr << "note     " << alone << ", so this run loads the model itself\n";
   const auto address = server ? "127.0.0.1:" + std::to_string(*server) : std::string();
   PhoneScratch scratch;
   json params = json::object();
@@ -987,7 +991,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   RunnerHandle& runner = kept ? *kept : own;
   if (show_stages && !started_before && !local_weights) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
-  const auto device_detail = label + " on " + device.label;
+  auto device_detail = label + " on " + device.label;
   // The runner has stopped by the time a hint is written, so what it held is free again.
   const auto smaller_precision = [&] {
     const auto named = smaller_precision_hint(*model, precision, device, false);
@@ -1075,7 +1079,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     stop_runner(runner);
     return 0;
   }
-  const ServeTarget target{label, device.name};
+  const ServeTarget target{label, options.device.empty() ? "" : device.name};  // a server chooses its own
   Clock::time_point generating;
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
@@ -1215,6 +1219,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (show_stages)
         std::cerr << "note     multimodal serve did not take it (" << refused.what() << "), so this run loads the model itself\n";
       server.reset();
+      if (options.device.empty()) {  // on its own, this command judges the card's free memory after all
+        device = select_device("", model, tag, options.text_encoder);
+        device_detail = label + " on " + device.label;
+        if (show_stages && !device.cpu_reason.empty())
+          std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
+      }
       if (card) warn_low_memory(*model, precision, device, options.offload, id, true);
     } catch (const std::exception& ex) {
       const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;

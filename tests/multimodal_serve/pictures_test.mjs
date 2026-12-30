@@ -265,6 +265,15 @@ globalThis.OffscreenCanvas = class {
   getContext() { return {drawImage() {}}; }
   async convertToBlob() { return new Blob(["x"], {type: "image/png"}); }
 };
+// A last frame added while preparing the first belongs to the next video.
+S.video = {model: distilled.id, refs: {image: [{name: "first.png", blob: new Blob(["a"])}]}};
+Object.assign(S, {kind: "video", takes: []});
+element.value = "first frame only";
+const preparing = create();
+S.video.refs.end_image = [{name: "next.png", blob: new Blob(["b"])}];
+await preparing;
+assert.deepEqual(Object.keys(S.takes.at(-1).refs), ["image"]);
+
 S.models.set(klein.id, klein);
 S.takes = [];
 await attach();

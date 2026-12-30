@@ -769,6 +769,15 @@ bool gpu_too_old(const Model& model, const std::string& backend) {
   });
 }
 
+// Whether the catalog gives this precision to the CPU because the GPU has less memory free than it needs.
+// shortcut: looks at the first GPU only; a roomier second card takes --device.
+bool gpu_memory_short(const Model& model, std::string_view tag, const std::string& backend) {
+  const auto found = model.precisions.find(std::string(tag));
+  if (found == model.precisions.end() || !found->second.cpu_if_gpu_memory_short) return false;
+  const auto memory = first_memory({backend, device_name(backend), backend + ":0", 0});
+  return memory && memory->free < minimum_memory_gb(found->second, backend);
+}
+
 // Whether the model fits this computer's main memory on the CPU. Without an estimate, the size of its files counts.
 bool fits_main_memory(const Precision& precision) {
   static const double ram = static_cast<double>(total_ram()) / (1 << 30);
@@ -780,7 +789,7 @@ bool fits_main_memory(const Precision& precision) {
 }  // namespace
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag,
-                     std::string_view text_encoder) {
+                     std::string_view text_encoder, bool served) {
   const std::string build = build_backend();
   Device result;
   if (iphone::requested(requested)) {
@@ -806,16 +815,21 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
-    // The CPU takes what this GPU cannot run, a precision that has no version for it or a model that it is too old for, if
-    // main memory holds it. The download checks the disk space.
+    // The CPU takes what this GPU cannot run, a precision that has no version for it or a model that it is too old for, and
+    // what the catalog keeps off a GPU that is short of memory, if main memory holds it. The download checks the disk space.
     if (model && result.backend != "cpu") {
       const auto asked = model->precisions.find(tag.empty() ? default_precision(*model, "cpu") : std::string(tag));
       if (asked != model->precisions.end() && contains(asked->second.backends, "cpu")) {
         const bool missing = !tag.empty() && !contains(asked->second.backends, build);
         const auto* selected = with_text_encoder(asked->second, text_encoder);
-        if ((missing || gpu_too_old(*model, build)) && fits_main_memory(selected ? *selected : asked->second)) {
+        const bool too_old = !missing && gpu_too_old(*model, build);
+        const bool no_memory = !served && !missing && !too_old &&
+                               gpu_memory_short(*model, tag.empty() ? default_precision(*model, build) : std::string(tag), build);
+        if ((missing || too_old || no_memory) && fits_main_memory(selected ? *selected : asked->second)) {
           result.backend = "cpu";
-          result.cpu_reason = missing ? "it has no " + device_name(build) + " version" : "this GPU cannot run it";
+          result.cpu_reason = missing   ? "it has no " + device_name(build) + " version"
+                              : too_old ? "this GPU cannot run it"
+                                        : "this GPU does not have enough free memory for it";
         }
       }
     }

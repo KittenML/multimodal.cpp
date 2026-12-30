@@ -62,3 +62,20 @@ delete unsized.precisions[0].download_bytes;
 const listing = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, inCloud: () => false, cloud: {models: new Set(), url: ""}, S: {...S, kind: "speech", models: new Map([["unsized", unsized], ["sized", sized]])}});
 assert.match(listing, /<b>sized<\/b><small>1\.2 GB<\/small>/);
 assert.match(listing, /<b>unsized<\/b><small><\/small>/);
+
+// Only an uninterrupted key setup can switch the current model to Cloud.
+for (const action of ["save", "not now", "switch model", "choose local"]) {
+  const state = {model: "one", kind: "video", page: "video", video: {cloud: false},
+    models: new Map([["one", {kind: "video"}], ["two", {kind: "video"}]])};
+  const ctx = {S: state, cloud: {models: new Set(state.models.keys()), key: "test"}, asking: true,
+    async saveKey() {}, async pickModel() {}, drawBox() {}, drawEmpty() {}};
+  const where = source.slice(source.indexOf("const where ="), source.indexOf("// Models and precisions"));
+  const save = source.slice(source.indexOf("async function useKey("), source.indexOf("function drawVoices()"));
+  const menu = runInNewContext(where + save + "\n({where, useKey})", ctx);
+  const pending = menu.useKey("test");
+  if (action === "not now") ctx.asking = false;
+  if (action === "switch model") state.model = "two";
+  if (action === "choose local") menu.where("one", false);
+  await pending;
+  assert.equal(state.video.cloud, action === "save", action);
+}

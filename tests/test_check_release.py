@@ -365,12 +365,35 @@ class RowChecks(unittest.TestCase):
 
         checker = made_checker(self.folder, {"m": {"kind": "asr"}})
         with mock.patch.object(check.Checker, "asr_case", asr_case), \
+                mock.patch.object(check.os, "cpu_count", return_value=255), \
+                mock.patch.object(check.os, "sched_getaffinity", create=True, return_value={2, 3, 16, 17}), \
                 mock.patch.object(check.subprocess, "Popen", lambda *args: events.append("spin") or mock.Mock()):
             row = quiet(checker.run_case, "busy-cpu", "m", "q8", "cpu")
         self.assertEqual(row["result"], "FAIL")
         self.assertIn("stalled", row["detail"])
-        self.assertEqual(events[:2], ["request", "spin"])  # the idle time is measured on an idle processor
+        self.assertEqual(events, ["request", "spin", "spin", "spin", "spin", "busy-cpu"])
 
+    def test_busy_workers_without_affinity(self):
+        with mock.patch.object(check.os, "sched_getaffinity", create=True, side_effect=OSError), \
+                mock.patch.object(check.os, "cpu_count", side_effect=[3, None]):
+            self.assertEqual(check.busy_workers(), 3)
+            self.assertEqual(check.busy_workers(), 1)
+
+    def test_busy_cpu_reaps_workers_if_another_worker_fails_to_start(self):
+        checker = made_checker(self.folder, {"m": {}})
+        first, second, request = mock.Mock(), mock.Mock(), mock.Mock()
+        starts = [first, second, OSError("cannot start worker")]
+        with mock.patch.object(check, "busy_workers", return_value=3), \
+                mock.patch.object(check.subprocess, "Popen", side_effect=starts):
+            row = quiet(checker.attempt, "busy-cpu", "m", "q8", "cpu", request)
+        self.assertEqual(row["result"], "FAIL")
+        self.assertIn("cannot start worker", row["detail"])
+        self.assertIn("wall_s", row)
+        request.assert_not_called()
+        for worker in (first, second):
+            worker.kill.assert_called_once_with()
+            worker.wait.assert_called_once_with()
+        self.assertEqual(checker.load, [])
 
     def test_the_load_stops_when_the_request_ends_and_before_the_judge(self):
         events = []
@@ -391,7 +414,7 @@ class RowChecks(unittest.TestCase):
             return "heard", {"wall_s": 1.0}
 
         checker.done[("request", "m", "q8", "cpu")] = {"wall_s": 1.0}
-        with mock.patch.object(check.os, "cpu_count", lambda: 1), \
+        with mock.patch.object(check, "busy_workers", return_value=1), \
                 mock.patch.object(check.subprocess, "Popen", lambda *args: load):
             row = quiet(checker.attempt, "busy-cpu", "m", "q8", "cpu", judged)
         self.assertEqual(row["result"], "PASS", row["detail"])
@@ -520,6 +543,13 @@ class WholeRuns(unittest.TestCase):
     def cache(self):
         root = self.home / "models/org/repo/rev"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_plan_preserves_previous_results(self):
+        models = {"mine": listed_model(q8=["G/mine-q8.gguf"])}
+        code, rows = self.run_check(models, "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertTrue(rows)
+        self.assertEqual(self.run_check(models, "--plan"), (0, rows))
 
     def test_unknown_names_fail_before_overwriting_results(self):
         results = self.work / "results.jsonl"
