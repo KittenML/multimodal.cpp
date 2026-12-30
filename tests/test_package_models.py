@@ -186,6 +186,13 @@ GAPS = {
     ("ios-arm64", "qwen3-tts-base-1.7b", "f32"),  # its 7.72 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
     ("ios-arm64", "qwen3-tts-design-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
 
+    ("ios-arm64", "wan2.1-t2v-1.3b", "mixed"),  # NOT RUN: no iPhone route for the wan runner
+    ("ios-arm64", "wan2.1-t2v-1.3b", "bf16"),  # NOT RUN: no iPhone route for the wan runner
+    ("ios-arm64", "wan2.1-t2v-1.3b", "f16"),  # NOT RUN: no iPhone route for the wan runner
+    ("ios-arm64", "wan2.1-t2v-1.3b", "f32"),  # NOT RUN: no iPhone route for the wan runner
+    ("ios-arm64", "wan2.1-t2v-1.3b", "q8_0"),  # NOT RUN: no iPhone route for the wan runner
+    ("ios-arm64", "wan2.1-t2v-1.3b", "q4_k"),  # NOT RUN: no iPhone route for the wan runner
+
     ("ios-arm64", "wan2.2-ti2v-5b", "mixed"),  # CLI: does not run on the iPhone
     ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free
     ("ios-arm64", "wan2.2-ti2v-5b", "f16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free
