@@ -1898,12 +1898,17 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         if (id.is_string()) {
             const auto& name = id.get_ref<const std::string&>();
             const auto& preset = model.params.at("voice").def;
-            // The original GGUF runner accepts its default name and "default" in any case.
-            // Keep the client's spelling on this route. Ternary preset names are exact.
-            const bool use_default = precision.voices.empty() && (wire::case_ignore::equal(name, "default") ||
+            // The GGUF runner accepts "default" and its preset names in any case. Keep the client's spelling
+            // on this route. Ternary preset names are exact.
+            const bool any_case = precision.tag != "ternary";
+            auto known = name;
+            if (any_case)
+                for (const auto& listed : precision.voices)
+                    if (wire::case_ignore::equal(name, listed)) known = listed;
+            const bool use_default = any_case && (wire::case_ignore::equal(name, "default") ||
                 (preset.is_string() && wire::case_ignore::equal(name, preset.get_ref<const std::string&>())));
             if (!name.empty() && !use_default && !vc::openai_voice(name)) {
-                if (const auto error = validate_request(model, json{{"voice", id}}, nullptr, {}, &precision); !error.empty())
+                if (const auto error = validate_request(model, json{{"voice", known}}, nullptr, {}, &precision); !error.empty())
                     invalid_proxy_input(error, "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag);
             }
         }

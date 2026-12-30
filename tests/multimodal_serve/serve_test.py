@@ -275,7 +275,7 @@ class Router:
             usual = manifest["precisions"]["q8_0"]
             manifest["params"]["voice"].update(values=["Bruno"], default="Bruno")
             manifest["precisions"] = {
-                "q8_0": {**usual, "backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]},
+                "q8_0": {**usual, "backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"], "voices": ["Bruno", "Otis"]},
                 "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
                             "voices": ["Bruno", "Willow"], "cuda_min_compute_capability": [7, 5],
                             "backend_platforms": {"cuda": ["linux-x86_64"]}}}
@@ -2760,9 +2760,9 @@ def devices_late(router):
         return [v["id"] for v in expect_ok(router.request("/v1/audio/voices?model=" + selector))["voices"]]
 
     assert voices(VOICE) == voices("test-voice:ternary") == ["Bruno", "Willow"]
-    assert [v["id"] for v in expect_ok(router.request("/v1/audio/voices"))["voices"]] == voices(VOICE)
-    assert voices(VOICE + "&device=cpu") == voices(VOICE + "-old") == voices(VOICE + ":q8_0") == ["Bruno"]
-    for voice in ("bruno", "BRUNO", "DEFAULT", {"id": "bruno"}, "alloy"):
+    assert [v["id"] for v in expect_ok(router.request("/v1/audio/voices"))["voices"]] == ["Bruno", "Otis", "Willow"]  # of both packs
+    assert voices(VOICE + "&device=cpu") == voices(VOICE + "-old") == voices(VOICE + ":q8_0") == ["Bruno", "Otis"]
+    for voice in ("bruno", "BRUNO", "DEFAULT", {"id": "bruno"}, "alloy", "Otis", "otis"):
         sent = expect_ok(router.request(SPEECH, {"model": VOICE + ":q8_0", "input": "hello", "voice": voice}))["request"]
         assert sent["voice"] == voice, sent
     expect_error(router.request("/v1/generate", {

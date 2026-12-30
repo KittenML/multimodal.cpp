@@ -372,7 +372,9 @@ int main(int argc, char** argv) {
                   names.contains("Willow") && model.params.at("voice").def == "Bruno",
               "KittenTTS 2 ternary should offer its 115 public presets and default to Bruno");
       for (const auto& name : names)
-        require(accepts(ternary, name) && accepts(q8, name) == (name == "Bruno"), "wrong KittenTTS 2 pack for " + name);
+        require(accepts(ternary, name) && accepts(q8, name), "both KittenTTS 2 precisions should offer " + name);
+      for (const auto* name : {"LittleGirlExplaining", "SchoolboyPresentation", "SpanishChildCuento", "PreparedBruno"})
+        require(!accepts(ternary, name) && !accepts(q8, name), std::string("KittenTTS 2 should refuse ") + name);
       require(!accepts(ternary, "unlisted") && !accepts(q8, "unlisted") &&
                   mm::render_show(model).find("Willow") != std::string::npos,
               "KittenTTS 2 should list its voices and refuse unknown ones");
