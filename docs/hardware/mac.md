@@ -133,6 +133,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 4.42 s<br>**2.69 s** |
 | Z-Image Turbo | Apple M6 Mac GPU | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **25.6 s**<br>29.2 s<br>34.3 s |
 | Z-Image Turbo | Apple M6 Mac CPU | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 50.9 s<br>58.9 s<br>**45.6 s** |
+| FLUX.2 Klein | Apple M6 Mac GPU | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.67 s**<br>5.86 s<br>25.7 s |
+| FLUX.2 Klein | Apple M6 Mac CPU | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **23.3 s**<br>109 s<br>35.6 s |
 | Ideogram 4.6 dev | Apple M6 Mac CPU | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **166 s**<br>385 s |
 | Ideogram 4.6 dev | Apple M6 Mac GPU | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **39.2 s**<br>44.3 s |
 | Ideogram 4.6 dev | Apple M6 Mac GPU | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **26.8 s**<br>31.4 s |

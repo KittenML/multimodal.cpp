@@ -83,7 +83,7 @@ Open a model for its chart and exact numbers on every device.
 | [Qwen Image 2.1](benchmarks/qwen-image-2-1.md) | RTX 5090, RTX 4090 | RX 7900 XTX, RX 9070 XT | Xeon 8573C, EPYC 9V45 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
 | [FLUX.3 Klein](benchmarks/flux-3-klein.md) | RTX 5090, RTX 4090 | RX 7900 XTX, RX 9070 XT | EPYC 9V45 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
 | [Z-Image Turbo](benchmarks/z-image-turbo.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74 | M6 Mac GPU, M6 Mac CPU | Galaxy S25 |
-| [FLUX.2 Klein](benchmarks/flux-2-klein.md) | L4 | RX 7900 XTX | R9 7945HX | – | Galaxy S25 |
+| [FLUX.2 Klein](benchmarks/flux-2-klein.md) | L4 | RX 7900 XTX | R9 7945HX | M6 Mac GPU, M6 Mac CPU | Galaxy S25 |
 | [Qwen Image 2.1 Turbo](benchmarks/qwen-image-2-1-turbo.md) | RTX 4090 | RX 7900 XTX | EPYC 9654 | – | Galaxy S25 |
 | [Ideogram 4.6 dev](benchmarks/ideogram-4-6-dev.md) | RTX 4090, RTX 3060 | RX 7900 XTX | EPYC 7742, GB10 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
 
