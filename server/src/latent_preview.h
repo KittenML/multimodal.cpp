@@ -1,6 +1,6 @@
 #pragma once
 
-// Each latent pixel becomes scale x scale RGB pixels. FLUX and Wan also use neighbouring cells to reduce
+// Each latent pixel becomes scale x scale RGB pixels. A nonzero radius includes neighbouring cells to reduce
 // checkerboard patterns. The coefficients in latent_preview_factors.h are fitted to each model's own VAE.
 
 #include <algorithm>
