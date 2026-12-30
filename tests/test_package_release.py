@@ -548,10 +548,10 @@ for platform, runners in platforms.items():
         scripts = [ROOT / "tools" / script for script in re.findall(r"build_\w+\.(?:sh|ps1)", steps)]
         steps += "".join(script.read_text(encoding="utf-8") for script in scripts if script.is_file())
         assert not any(flag in steps for flag in gpu_ggml) or "ggml_cuda_report_failure" in steps \
-            or "-DAUDIOCPP_GGML_SOURCE_DIR=" in steps, \
+            or recipe.get("shared_ggml"), \
             f"{platform} {name} builds a GPU ggml without the out-of-memory patch"
         assert "ENGINE_ENABLE_CUDA=ON" not in steps or "audiocpp_ggml_cuda_flash_f32_sums" in steps \
-            or "-DAUDIOCPP_GGML_SOURCE_DIR=" in steps, \
+            or recipe.get("shared_ggml"), \
             f"{platform} {name} builds audio.cpp for CUDA without the long-attention patch"
 
 # The out-of-memory patch fails a graph on CUDA's own message, so a patch that raises any other one ends the runner again.
