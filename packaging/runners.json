@@ -1374,12 +1374,9 @@
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-short-text.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-thread-order.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-omnivoice-speed.patch"],
-          ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/ggml_cuda_report_failure.patch"],
-          ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "--directory=external/ggml", "${root}/tools/audiocpp_ggml_cuda_flash_f32_sums.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-drama-long-text.patch"],
-          ["git", "-C", "${downloads}/audio.cpp", "apply", "${root}/models/ggml_tts/sdk-cpu-attention-chunks.patch"],
           ["git", "-C", "${downloads}/audio.cpp", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/audiocpp_windows_no_cufft.patch"],
-          ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+          ["cmake", "-S", "${downloads}/audio.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DAUDIOCPP_BUILD_C_API=ON", "-DAUDIOCPP_MODEL_SET=custom", "-DAUDIOCPP_MODELS=chatterbox_turbo;breeze_tts;omnivoice;fish_drama3;kitten_tts2", "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF", "-DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF", "-DENGINE_BUILD_TESTS=OFF", "-DENGINE_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DENGINE_ENABLE_HIP=OFF", "-DENGINE_ENABLE_VULKAN=OFF", "-DENGINE_ENABLE_OPENMP=OFF", "-DENGINE_ENABLE_NATIVE_CPU=OFF", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DENGINE_ENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DAUDIOCPP_GGML_SOURCE_DIR=${root}/models/ggml_tts/shared_ggml", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "audiocpp"],
           ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
           ["cmake", "-E", "copy", "${downloads}/audio.cpp/include/audiocpp.h", "${sdk}/include/audiocpp.h"],
@@ -1399,13 +1396,17 @@
           ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/esaxx/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/esaxx"],
           ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/sentencepiece/third_party/protobuf-lite/LICENSE", "${sdk}/share/licenses/audio.cpp/sentencepiece/third_party/protobuf-lite"],
           ["cmake", "-E", "copy", "${downloads}/audio.cpp/external/ggml/LICENSE", "${sdk}/share/licenses/audio.cpp/llama_tokenizer"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "turbo": {
         "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk_owner": "ggml-tts"
+        "sdk_owner": "ggml-tts",
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],

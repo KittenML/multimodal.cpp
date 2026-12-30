@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import {englishSource} from "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const S = {transcription: {model: "asr", job: null, on: null, problem: null}, takes: [], values: {}, runOn: {}, files: [], manifests: {asr: {id: "asr", name: "ASR"}}};
 const element = {innerHTML: "", textContent: ""}, microphone = {innerHTML: "", firstElementChild: null, hidden: false};
 // Load the real chooser in this data-URL harness; only the browser environment stands in.
 globalThis.document = {addEventListener() {}};
 globalThis.localStorage = {getItem() { return null; }};
-const microphoneSource = readFileSync(new URL("../../tools/multimodal/ui/microphone.js", import.meta.url), "utf8");
+const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
 let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, {

@@ -1,3 +1,4 @@
+import {t} from "./i18n.js";
 // Earlier results: search, favourites, and saving or deleting several at once.
 import {$, $$, S, amend, current, discard, download, drawPlayer, drawTake, drawTakes, drawVoices, esc, fileName, icon, note, soundOf, who} from "./app.js";
 import {drawTiles, retile} from "./pictures.js";
@@ -15,15 +16,15 @@ export const star = take => take.star ? icon("star", true) : "";
 
 function drawTools() {
   const n = look.chosen?.size, go = n ? leaving().length : 0, chip = (act, text, more = "") => `<button type="button" class="chip" id="l-${act}" data-library="${act}" ${more}>${text}</button>`;
-  $("#library").innerHTML = (look.asking ? `<b>Delete ${go} for good?${n > go ? ` ${n - go === 1 ? "The favourite stays" : `${n - go} favourites stay`}.` : ""}</b><button type="button" class="chip danger" data-library="delete">Delete</button>${chip("keep", "Keep")}`
-    : look.chosen ? `<b role="status">${n} selected</b>${chip("all", "Select all")}${chip("save", "Save", n ? "" : "disabled")}${chip("ask", "Delete", go ? "" : "disabled")}${chip("done", "Done")}`
-    : `<input type="search" id="look" placeholder="Search results" aria-label="Search results" value="${esc(look.text)}">${chip("star", icon("star", look.star), `aria-pressed="${look.star}" aria-label="Favourites only" title="Favourites only"`)}${chip("choose", "Select")}`) + `<p role="status"></p>`;
+  $("#library").innerHTML = (look.asking ? `<b>${t("Delete {0} for good?", go)}${n > go ? " " + (n - go === 1 ? t("The favourite stays.") : t("{0} favourites stay.", n - go)) : ""}</b><button type="button" class="chip danger" data-library="delete">${t("Delete")}</button>${chip("keep", t("Keep"))}`
+    : look.chosen ? `<b role="status">${t("{0} selected", n)}</b>${chip("all", t("Select all"))}${chip("save", t("Save"), n ? "" : "disabled")}${chip("ask", t("Delete"), go ? "" : "disabled")}${chip("done", t("Done"))}`
+    : `<input type="search" id="look" placeholder="${t("Search results")}" aria-label="${t("Search results")}" value="${esc(look.text)}">${chip("star", icon("star", look.star), `aria-pressed="${look.star}" aria-label="${t("Favourites only")}" title="${t("Favourites only")}"`)}${chip("choose", t("Select"))}`) + `<p role="status"></p>`;
   showTools();
 }
 export function showTools() {
   if (look.chosen) mark(); // the list was drawn anew
   $("#library").hidden = !busy() && all().length < FEW;
-  if ($("#library p")) $("#library p").textContent = busy() && !listed(S.kind).length ? "Nothing matches." : look.saving ? "Saving\u2026" : "";
+  if ($("#library p")) $("#library p").textContent = busy() && !listed(S.kind).length ? t("Nothing matches.") : look.saving ? t("Saving…") : "";
 }
 export function openLibrary() { // on another screen, or back on this one
   if (busy()) { look = clean(); drawTakes(); } // the other lists are drawn anew anyway
@@ -89,10 +90,10 @@ async function saveChosen() { // oldest first; transcripts as text, and as subti
     else { const sound = await soundOf(take).catch(() => null); if (sound) add(take, take.text.slice(0, 40), sound, take.format); else lost++; }
   }
   // shortcut: a plain ZIP file ends at 4 GB, ZIP64 when somebody keeps more than that.
-  if (files.reduce((sum, [, blob]) => sum + blob.size, 0) > 4e9) note("These are more than 4 GB together. Save fewer at once.");
+  if (files.reduce((sum, [, blob]) => sum + blob.size, 0) > 4e9) note(t("These are more than 4 GB together. Save fewer at once."));
   else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos"}[kind]} ${takes.length - lost - empty}`, "zip");
-  if (lost) note(`${lost} of them ${lost === 1 ? "is" : "are"} no longer in the browser.`);
-  else if (empty) note(`${empty} ${empty === 1 ? "recording has" : "recordings have"} no speech lines to save.`);
+  if (lost) note(lost === 1 ? t("1 of them is no longer in the browser.") : t("{0} of them are no longer in the browser.", lost));
+  else if (empty) note(empty === 1 ? t("1 recording has no speech lines to save.") : t("{0} recordings have no speech lines to save.", empty));
   look.saving = false;
   const back = document.activeElement?.id;
   drawTools();
