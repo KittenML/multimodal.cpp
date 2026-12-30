@@ -360,6 +360,36 @@ int main(int argc, char** argv) {
                 "only the Linux x86-64 CPU should get a KittenTTS thread count");
       }
     }
+    {
+      const auto& model = find(catalog, "kitten-tts-2-gguf");
+      const auto& ternary = model.precisions.at("ternary");
+      const auto& q8 = model.precisions.at("q8_0");
+      const auto accepts = [&](const mm::Precision& pack, const std::string& name) {
+        return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack).empty();
+      };
+      const std::set<std::string> names(ternary.voices.begin(), ternary.voices.end());
+      require(names.size() == 115 && names.size() == ternary.voices.size() && names.contains("AirportAnnouncer") &&
+                  names.contains("Willow") && model.params.at("voice").def == "Bruno",
+              "KittenTTS 2 ternary should offer its 115 public presets and default to Bruno");
+      for (const auto& name : names)
+        require(accepts(ternary, name) && accepts(q8, name), "both KittenTTS 2 precisions should offer " + name);
+      for (const auto* name : {"LittleGirlExplaining", "SchoolboyPresentation", "SpanishChildCuento", "PreparedBruno"})
+        require(!accepts(ternary, name) && !accepts(q8, name), std::string("KittenTTS 2 should refuse ") + name);
+      require(!accepts(ternary, "unlisted") && !accepts(q8, "unlisted") &&
+                  mm::render_show(model).find("\nVOICES (q8_0, ternary): 115\nAirportAnnouncer, ") != std::string::npos,
+              "KittenTTS 2 should list its voices once, with their number, and refuse unknown ones");
+      const auto refusal = [&](const mm::Precision& pack, const std::string& name) {
+        return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack);
+      };
+      require(refusal(q8, "Wilow").find(". Closest of 115 voices: Willow, ") != std::string::npos &&
+                  refusal(ternary, "chinesenews").find("voices: ChineseNewsCctv, ") != std::string::npos &&
+                  refusal(q8, "Wilow").find("Alfred") == std::string::npos,
+              "a mistyped voice should get the closest names, not all 115");
+      auto only = q8;
+      only.voices = {"Bruno"};
+      require(refusal(only, "Willow").ends_with(". The q8_0 precision has it"),
+              "a voice of another precision should name that precision");
+    }
     // KittenTTS 2 GGUF on a Linux x86-64 CPU: the same count as the compact KittenTTS models above.
     {
       const auto& gguf = find(catalog, "kitten-tts-2-gguf");

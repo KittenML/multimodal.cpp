@@ -686,11 +686,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     offload = offload_value(options.offload);
     if (params.contains("diarizer") && options.stream)
       throw CliError(1, "speaker labels need the whole recording", "leave out --stream");
-    if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
+    if (auto error = validate_request(*model, params, inputs, task, &precision); !error.empty()) {
       const auto name = error.rfind(model->id);
       if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);
       if (error.starts_with("unknown voice '"))
         throw CliError(1, error, "see voices in multimodal show " + model->id);
+      if (const auto other = error.find(". The "); other != std::string::npos && error.ends_with(" precision has it"))
+        throw CliError(1, error.substr(0, other), "use " + model->id + ":" +
+                       error.substr(other + 6, error.find(' ', other + 6) - other - 6));
+      if (const auto near = error.find(". Closest of "); near != std::string::npos)
+        throw CliError(1, error.substr(0, near), "closest " + error.substr(near + 10) + "; multimodal show " +
+                       model->id + " lists all");
       if (const auto values = error.find(". Valid values: "); values != std::string::npos)
         throw CliError(1, error.substr(0, values), "use one of: " + error.substr(values + 16));
       const auto hint = error.starts_with("input '") || error.starts_with("missing input '") ||

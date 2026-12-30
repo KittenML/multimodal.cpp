@@ -17,6 +17,7 @@
 #include "../../server/src/speech_input.h"
 #include "../../server/src/util.h"
 #include "vc/audio.h"
+#include "vc/voice_alias.h"
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #ifdef _WIN32
 #include "vc/windows_process.h"
@@ -1542,6 +1543,11 @@ bool named_page(const httplib::Request& request) {
 // neither does it for a page named with --allow-origin.
 bool saved_voices_on = true;
 
+bool precision_voices(const Model& model) {
+    return std::any_of(model.precisions.begin(), model.precisions.end(),
+                       [](const auto& entry) { return !entry.second.voices.empty(); });
+}
+
 // The recording and the words of the saved voice that `fields` names, for a model that copies voices.
 std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Request& request, const Model& model,
                                                              const json& fields) {
@@ -1676,7 +1682,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         if (!present.contains(role) && std::find(required_on.begin(), required_on.end(), task) != required_on.end())
             invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL");
     }
-    if (const auto error = validate_request(model, params, present, task); !error.empty())
+    if (const auto error = validate_request(model, params, present, task, &precision); !error.empty())
         invalid_proxy_input(error, "see accepted tasks, inputs and params at GET /v1/models/" + model.id);
     for (const auto& [key, value] : params.items()) {
         const auto& param = model.params.at(key);
@@ -1889,6 +1895,27 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             else if (voice->second.empty() && !copied.sound_only.empty() && !body.contains("reference_text") &&
                      body.value("control", json::object()).is_object())
                 body["control"].emplace("x_vector_only_mode", true);
+        }
+    }
+    if (speech && precision_voices(model) && body.contains("voice")) {
+        const auto& voice = body.at("voice");
+        const auto& id = voice.is_object() && voice.contains("id") ? voice.at("id") : voice;
+        if (id.is_string()) {
+            const auto& name = id.get_ref<const std::string&>();
+            const auto& preset = model.params.at("voice").def;
+            // The GGUF runner accepts "default" and its preset names in any case. Keep the client's spelling
+            // on this route. Ternary preset names are exact.
+            const bool any_case = precision.tag != "ternary";
+            auto known = name;
+            if (any_case)
+                for (const auto& listed : precision.voices)
+                    if (wire::case_ignore::equal(name, listed)) known = listed;
+            const bool use_default = any_case && (wire::case_ignore::equal(name, "default") ||
+                (preset.is_string() && wire::case_ignore::equal(name, preset.get_ref<const std::string&>())));
+            if (!name.empty() && !use_default && !vc::openai_voice(name)) {
+                if (const auto error = validate_request(model, json{{"voice", known}}, nullptr, {}, &precision); !error.empty())
+                    invalid_proxy_input(error, "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag);
+            }
         }
     }
     if (speech)
@@ -3313,7 +3340,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     return own ? *own : listed;
   };
   const auto pulled_precisions = [&](const Model& model) {
-    json pulled = json::array();
+    std::vector<std::string> pulled;
     for (const auto& [tag, listed] : model.precisions) {
       const auto& precision = served(listed);
       if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
@@ -3424,9 +3451,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
   }); });
   // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
-  server.Get("/v1/audio/voices", [&](const auto& req, auto& res) {
+  server.Get("/v1/audio/voices", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto wanted = req.get_param_value("model");
     const Model* only = nullptr;
+    std::string tag;
     if (!wanted.empty()) {
       request_log.model = wanted;
       const auto colon = wanted.find(':');
@@ -3437,17 +3465,29 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         return error_response(res, 404, "model '" + only->id + "' is unavailable on this router",
                               "ask the operator to include it in --models", "model_disabled");
       }
-      if (colon != wanted.npos && !only->precisions.contains(wanted.substr(colon + 1))) {
+      tag = colon == wanted.npos ? std::string(catalog.alias_precision(id)) : wanted.substr(colon + 1);
+      if (colon != wanted.npos && !only->precisions.contains(tag)) {
         return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
+      }
+      if (tag.empty() && precision_voices(*only)) {
+        const auto device = device_for(device_value(req.get_param_value("device")), only);
+        tag = select_precision(*only, "", device).tag;
       }
     }
     std::set<std::string> names;
     bool copies = only && !voice_fields(*only).audio.empty();
     for (const auto* model : catalog.all()) {
-      if (only ? model != only : (!allowed.empty() && !allowed.contains(model->id)) || pulled_precisions(*model).empty())
-        continue;
-      if (const auto voice = model->params.find("voice"); model->kind == "speech" && voice != model->params.end())
-        names.insert(voice->second.values.begin(), voice->second.values.end());
+      if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
+      // A named model can be inspected before download. Without a selector, combine installed packs only.
+      const auto tags = only ? std::vector{tag} : pulled_precisions(*model);
+      if (tags.empty()) continue;
+      if (const auto voice = model->params.find("voice"); voice != model->params.end()) {
+        for (const auto& key : tags) {
+          const auto* pack = key.empty() ? nullptr : &model->precisions.at(key);
+          const auto& values = pack && !pack->voices.empty() ? pack->voices : voice->second.values;
+          names.insert(values.begin(), values.end());
+        }
+      }
       copies |= !voice_fields(*model).audio.empty();
     }
     json voices = json::array();
@@ -3456,7 +3496,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       for (const auto& name : saved_voices())
         if (!names.contains(name)) voices.push_back({{"id", name}, {"name", name}, {"saved", true}});
     json_response(res, 200, {{"voices", std::move(voices)}});
-  });
+  }); });
   server.Get("/v1/models/loaded", [&](const auto&, auto& res) {
     json_response(res, 200, {{"object", "list"}, {"data", runners.loaded()}});
   });
