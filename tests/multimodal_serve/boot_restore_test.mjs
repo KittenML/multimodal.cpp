@@ -54,3 +54,16 @@ for (const [hash,kind] of [['','speech'], ['#images','image'], ['#video','video'
     assert.equal(box.value, expected);
   }
 }
+
+// A result keeps the device that made it. On a computer without that device, it opens on Automatic.
+{
+  const code = source.slice(source.indexOf("async function useDevice("), source.indexOf("async function choose("));
+  const asked = [], notes = [], S = {models: new Map([["kokoro", {id: "kokoro", name: "Kokoro", devices: ["cpu"]}]]), runOn: {}};
+  const useDevice = new Function("S", "location", "drawPulls", "api", "note", "t", "changingDevice", code + "return useDevice;")(
+    S, {hash: "#create"}, () => {}, async path => { asked.push(path); throw Error("no such device"); }, text => notes.push(text), text => text, () => false);
+  assert.notEqual(await useDevice("kokoro", "cuda:0"), false);
+  assert.deepEqual([asked, notes, S.runOn], [[], [], {}]);
+  assert.equal(await useDevice("kokoro", "cpu"), false); // a real switch that fails still keeps the previous choice
+  assert.deepEqual(S.runOn, {});
+}
+console.log("PASS a saved device that is gone falls back to Automatic");

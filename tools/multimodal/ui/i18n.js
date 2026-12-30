@@ -17,6 +17,7 @@ const translations = {
   "Add your key again to use Cloud.": ["Vuelve a añadir tu clave para usar Cloud.", "请重新添加密钥以使用云端服务。", "أضِف مفتاحك مجددًا لاستخدام السحابة."],
   "Add {0} again first.": ["Primero vuelve a añadir {0}.", "请先重新添加 {0}。", "أعِد إضافة {0} أولًا."],
   "Advanced": ["avanzados", "高级", "متقدمة"],
+  "Advanced settings": ["Ajustes avanzados", "高级设置", "إعدادات متقدمة"],
   "Align text": ["Alinear texto", "对齐文本", "محاذاة النص"],
   "All": ["Todos", "全部", "الكل"],
   "Allow microphone access for this page, then try again.": ["Permite que esta página use el micrófono y vuelve a intentarlo.", "请允许此页面使用麦克风，然后重试。", "اسمح لهذه الصفحة باستخدام الميكروفون، ثم حاول مرة أخرى."],
@@ -617,7 +618,6 @@ const translations = {
   "Start each line with a name, like “{0}: Hello.”": ["Empieza cada línea con un nombre, por ejemplo «{0}: Hola.»", "每行以名字开头，例如“{0}: 你好。”", "ابدأ كل سطر باسم، مثل «{0}: مرحبًا»."],
   "Undo clear": ["Deshacer borrado", "撤销清空", "التراجع عن المسح"],
   "Video preview": ["Vista previa del vídeo", "视频预览", "معاينة الفيديو"],
-  "Waiting for audio": ["Esperando el audio", "正在等待音频", "في انتظار الصوت"],
   "We couldn’t confirm your request. Please try again.": ["No pudimos confirmar tu solicitud. Inténtalo de nuevo.", "无法确认你的申请，请重试。", "تعذّر تأكيد طلبك. يُرجى المحاولة مرة أخرى."],
   "We’ll email you when a KittenML Cloud invitation is available.": ["Te enviaremos un correo cuando haya una invitación disponible para KittenML Cloud.", "有 KittenML Cloud 邀请名额时，我们会通过电子邮件通知你。", "سنراسلك عبر البريد الإلكتروني عندما تتوفر دعوة إلى KittenML Cloud."],
   "You’re on the waitlist": ["Estás en la lista de espera", "你已加入候补名单", "أنت في قائمة الانتظار"],
@@ -852,7 +852,7 @@ const translations = {
   "Playing live": ["Reproduciendo en directo", "正在实时播放", "جارٍ التشغيل المباشر"],
   "Speech ready in History.": ["La grabación ya está en el historial.", "语音已生成，可在历史记录中查看。", "التسجيل الصوتي جاهز في السجل."],
   "Speech stopped.": ["Se detuvo la generación de voz.", "已停止生成语音。", "توقف إنشاء الصوت."],
-  "{0} of audio generated": ["Audio generado durante {0}", "已生成 {0} 音频", "مدة الصوت المُنشأ {0}"],
+  "{0} of audio generated": ["{0} de audio generado", "已生成 {0} 音频", "مدة الصوت المُنشأ {0}"],
   "{0} queued": ["En cola ({0})", "排队中（{0}）", "في قائمة الانتظار ({0})"],
 };
 

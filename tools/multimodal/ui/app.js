@@ -184,6 +184,7 @@ const refresh = () => refreshing ??= (async () => {
 const changingDevice = id => !!id && S.deviceChange?.id === id;
 async function useDevice(id, device, wanted = () => true) {
   S.deviceChange?.controller.abort();
+  if (device && !S.models.get(id).devices.includes(device)) device = ""; // a saved result can name hardware that has gone since
   if (S.runOn[id] === (device || undefined)) return;
   const controller = new AbortController(), {signal} = controller, hash = location.hash, model = S.model;
   S.deviceChange = {id, controller};
@@ -278,8 +279,8 @@ function follow() {
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
     else if (!S[S.kind].cloud) {
       if (S.kind === "speech") speak();
-      else if (S.kind in PICTURES && S.page === pageOf(S.kind) && ready(S.model, false) && request.sameDraft) {
-        if (request.sameDraft()) create();
+      else if (S.kind in PICTURES && ready(S.model, false) && request.sameDraft) {
+        if (S.page === pageOf(S.kind) && request.sameDraft()) create();
         else note(t("Download complete. Review your changes and press Generate."));
       }
     }
@@ -469,7 +470,7 @@ function field(m, name) {
     const option = x => `<option value="${esc(x)}" ${x === v ? "selected" : ""}>${esc(typeof x === "string" && name !== "voice" ? t(x) : x)}</option>`;
     return `<label>${esc(label(name))}<select ${at}>${v === "" ? `<option value="">${t("Automatic")}</option>` : ""}${p.values.map(option).join("")}</select></label>`;
   }
-  if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} min="${p.min}" max="${p.max}" step="0.05" value="${v}"></label>`;
+  if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} aria-label="${esc(label(name))}" min="${p.min}" max="${p.max}" step="0.05" value="${v}"></label>`;
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" && m.id !== "kokoro" ? t("A new one every time") : t("Automatic")}"></label>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
@@ -1799,7 +1800,7 @@ function speechControls(m, order, format, device, set) {
   const main = show(order.filter(name => common.includes(name))) + format;
   const more = show(order.filter(name => !common.includes(name))) + device;
   const open = $("#speech-advanced")?.open;
-  const advanced = more ? `<details id="speech-advanced" ${open ? "open" : ""}><summary>${t("Advanced")}${icon("down")}</summary><div>${more}</div></details>` : "";
+  const advanced = more ? `<details id="speech-advanced" ${open ? "open" : ""}><summary>${t("Advanced settings")}${icon("down")}</summary><div>${more}</div></details>` : "";
   const reset = `<button type="button" class="chip" id="speech-reset" data-act="defaults" title="${t("Reset speech parameters except the voice")}" ${set ? "" : "disabled"}>${t("Reset")}</button>`;
   return main + `<div class="speech-options">${advanced}${reset}</div>`;
 }
@@ -1809,7 +1810,7 @@ function modelFields(m, order) {
     if (m.kind === "transcription" && ["max_chunk_sec", "parallel_chunks", "chunk_length", "vad", "vad_threshold"].includes(name)) more += field(m, name);
     else main += field(m, name);
   }
-  return main + (more ? `<details id="asr-options" ${$("#asr-options")?.open ? "open" : ""}><summary>${t("Advanced")}${icon("down")}</summary><div>${more}</div></details>` : "");
+  return main + (more ? `<details id="asr-options" ${$("#asr-options")?.open ? "open" : ""}><summary>${t("Advanced settings")}${icon("down")}</summary><div>${more}</div></details>` : "");
 }
 function settingsHTML(m) {
   const entry = S.models.get(m.id), remote = inCloud(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames" && (!remote || cloudTakes(m, name)));

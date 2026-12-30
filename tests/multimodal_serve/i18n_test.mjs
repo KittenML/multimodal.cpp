@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {readFileSync, readdirSync} from "node:fs";
 
 const source = readFileSync(new URL("../../tools/multimodal/ui/i18n.js", import.meta.url), "utf8");
 const moduleURL = "data:text/javascript;base64," + Buffer.from(source + "\nexport {translations};").toString("base64");
@@ -28,6 +28,11 @@ for (const [key, values] of Object.entries(translations)) {
     assert.ok(value.trim().length, key);
     assert.deepEqual(slots(value), slots(key), key);
   }
+}
+const ui = new URL("../../tools/multimodal/ui/", import.meta.url);
+for (const file of readdirSync(ui).filter(name => name.endsWith(".js"))) {
+  for (const [, key] of readFileSync(new URL(file, ui), "utf8").matchAll(/\bt\("([^"\\]+)"/g))
+    assert.ok(key in translations || ["KittenML Cloud"].includes(key), `${file}: ${key}`);
 }
 picker.value = "ar";
 change();
