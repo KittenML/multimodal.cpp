@@ -65,6 +65,8 @@ endif()
 
 find_program(MM_NODE node)
 if(MM_NODE)
+  add_test(NAME mm_serve_page_invite COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/invite_test.mjs")
+  set_tests_properties(mm_serve_page_invite PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_commands COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/commands_test.mjs")
   set_tests_properties(mm_serve_page_commands PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_i18n COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/i18n_test.mjs")
