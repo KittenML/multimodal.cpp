@@ -637,7 +637,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto& listed = cached != model->precisions.end() ? cached->second
                      : runs ? precision_to_run(*model, tag, device, options.text_encoder, id, &picked)
                             : select_precision(*model, tag, device, id, &picked);
-  const auto& precision = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
+  const auto& chosen = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
+  const auto& precision = options.command == "rm" ? chosen : installed_form(home, *model, chosen, device.backend);
   const auto label = model->id + ":" + precision.tag;
   const auto key = model->id + "--" + precision.tag;
   const bool show_stages = !options.json && !options.quiet;
@@ -896,10 +897,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
   if (needs_conversion(*model, precision)) {
-    const auto command = convert_command(precision, device.backend);
-    if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
+      const auto& command = precision.convert_command;
+      if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
       if (options.command == "run" || listening) {
         throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }

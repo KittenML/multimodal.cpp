@@ -169,7 +169,7 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
                  short_card=False, whisper_weights=False,
-                 converted_voice=None, without_runners=(), several=False):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -193,7 +193,7 @@ class Router:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"].update(
-                source="convert", convert_command="prepare --backend $backend",
+                source="convert", convert_command="prepare",
                 backends=converted_voice, default_on=converted_voice,
                 server_config={"pack": "$file:gpu.bin", "$backend": {"cpu": {"pack": "$file:cpu.bin"}}})
             path.write_text(json.dumps(manifest))
@@ -202,6 +202,16 @@ class Router:
             (pack / "gpu.bin").write_bytes(b"weights")
             if "cpu" not in converted_voice:
                 (pack / "cpu.bin").write_bytes(b"weights")
+        if earlier_voice:  # its files are published, and a pack that was converted before that is here
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            manifest["precisions"] = {"q8_0": {**usual, "default_on": [], "converted_config": {"pack": "$file:earlier.bin"}},
+                                      "f32": {**usual, "aliases": [], "files": [WHISPER_FILE.format("f32")]}}  # larger, not downloaded
+            path.write_text(json.dumps(manifest))
+            pack = self.home / "converted" / VOICE / "q8_0"
+            pack.mkdir(parents=True)
+            (pack / "earlier.bin").write_bytes(b"weights")
         if sized:  # the page reads dimensions for both pictures and clips
             for name in ("flux", "ltx"):
                 path = self.catalog / f"{name}.json"
@@ -3549,6 +3559,26 @@ def page_prepared(router):
     check(True)
 
 
+def earlier_pack(router):
+    """A pack converted before its model's files were published runs, counts as downloaded and can be deleted."""
+    def listed():
+        voice = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+        entry = next(p for p in voice["precisions"] if p["id"] == "q8_0")
+        return voice["pulled_precisions"], entry, (voice["default_precision"], voice["precision"])
+    pulled, entry, taken = listed()
+    assert taken == ("f32", "q8_0"), taken  # the model's name alone means it too
+    assert pulled == ["q8_0"] and entry["missing_bytes"] == 0 < entry["download_bytes"], entry
+    assert "needs_conversion" not in entry, entry
+    speech(router)
+    config = json.loads(next((router.home / "runners").glob(f"*{VOICE}*.json")).read_text())["models"][0]
+    pack = router.home / "converted" / VOICE / "q8_0"
+    assert Path(config["pack"]) == pack / "earlier.bin", config
+    expect_ok(router.request("/v1/models/unload", {"model": VOICE}))
+    expect_ok(router.send("DELETE", f"/v1/models/{VOICE}:q8_0"))
+    pulled, entry, taken = listed()
+    assert not pack.exists() and pulled == [] and taken == ("f32", "f32") and entry["missing_bytes"] == entry["download_bytes"], entry
+
+
 def page_quiet(router):
     """Loading the page asks nothing of anyone but its own server, with a Cloud address set or not. With one set the page
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
@@ -4237,6 +4267,7 @@ def main():
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
+        "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
         "page_missing_runner": (page_missing_runner, ["--device", "cpu"],
                                 {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],

@@ -1063,37 +1063,49 @@ int main(int argc, char** argv) {
     for (const auto* id : {"kitten-tts-nano-0.8", "kitten-tts-micro-0.8", "kitten-tts-mini-0.8"})
       require(find(catalog, id).precisions.contains("int8") && mm::default_precision(find(catalog, id), "cpu") == "f32",
               std::string(id) + " should offer int8 and default to f32");
-    // Each backend's Mithi runner reads its own pack, so the printed command must build that one.
+    // Mithi runs from published files. The folder is written with the host's separator.
     {
-      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
-#ifdef _WIN32
-      require(mithi.convert_command.starts_with("python tools/"), "Windows has python, not python3");
-#endif
+      const auto& mithi = find(catalog, "mithi");
+      const auto& precision = mithi.precisions.at("f32");
+      require(!mm::needs_conversion(mithi, precision) && precision.files.size() == 2, "Mithi should need no conversion");
       for (const std::string backend : {"cpu", "cuda", "rocm"}) {
-        const auto hint = mm::conversion_hint(mithi, backend, "converted");
-        require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&
-                    hint.find(".setup") == std::string::npos,  // nothing but the pack: it runs without Python
-                "Mithi's setup command does not match " + backend);
+        const auto entry = mm::runner_config(mithi, precision, backend, "files").at("models").at(0);
+        require(entry.at("pack").get<std::string>().ends_with("mithi-v1-flash-f32.gguf") && !entry.at("options").contains("assets") &&
+                    entry.at("options").at("text").get<std::string>().ends_with("mithi-v1-flash-text.tar"),
+                "Mithi's config on " + backend + " does not name its two files");
       }
-      require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
-              "Mithi show printed a placeholder");
     }
-    // Android's Mithi reads its own pack: the printed command builds that one.
+    // A Mithi pack converted for one device before the files were published still runs there, without a download.
     {
-      mm::override_cpu_platform("android-arm64");
-      const auto there = mm::Catalog::load(argv[1]);
-      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
-      mm::override_cpu_platform("");
-      require(hint.find("get_model.py mithi --backend android;") != std::string::npos,
-              "Mithi's setup command does not match Android");
+      const auto home = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_home";
+      std::filesystem::remove_all(home);
+      const auto& mithi = find(catalog, "mithi");
+      const auto& precision = mithi.precisions.at("f32");
+      const auto form = [&](const char* backend) -> const mm::Precision& {
+        return mm::installed_form(home, mithi, precision, backend);
+      };
+      require(&form("cuda") == &precision, "no pack is here yet");
+      const auto dir = mm::converted_dir(home, mithi, precision);
+      std::filesystem::create_directories(dir / "fe_assets");
+      std::ofstream(dir / "mithi.vcmp").put('\n');
+      const auto& earlier = form("cuda");
+      require(&earlier != &precision && mm::needs_conversion(mithi, earlier) && earlier.files.empty(),
+              "the converted CUDA pack should be used");
+      const auto entry = mm::runner_config(mithi, earlier, "cuda", dir).at("models").at(0);
+      require(std::filesystem::path(entry.at("pack").get<std::string>()).lexically_normal() == dir.lexically_normal() / "" ||
+                  std::filesystem::path(entry.at("pack").get<std::string>()).lexically_normal() == dir.lexically_normal(),
+              "the converted pack runs from its folder, not " + entry.at("pack").dump());
+      require(entry.at("options").contains("assets") && !entry.at("options").contains("text"), "and with its own text data");
+      require(&form("cpu") == &precision && &form("rocm") == &precision, "a CUDA pack is for CUDA alone");
+      std::filesystem::remove_all(home);
     }
-    // A pack from before the native text front end (a Python helper under frontend/) is not converted: pull prints the
-    // preparation command and the folder the CLI reads.
+    // A pack from before the native text front end (a Python helper under frontend/) does not count as converted: pull
+    // gets the published files.
     {
       const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_pack";
       std::filesystem::remove_all(root);
       std::filesystem::create_directories(root / "frontend" / "assets");
-      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
+      const auto& mithi = *find(catalog, "mithi").precisions.at("f32").earlier;
       require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
       std::filesystem::create_directories(root / "fe_assets");
       const auto ready = [&](const char* backend) { return mm::converted(mithi, backend, root); };

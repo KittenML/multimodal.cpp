@@ -69,6 +69,9 @@ struct Precision {
   // text_encoder is set on such a copy only.
   std::string default_encoder, text_encoder;
   std::map<std::string, std::shared_ptr<const Precision>, std::less<>> other_encoders;
+  // Itself as it ran from a pack converted on this computer, before the files it lists were published
+  // ("converted_config" in the catalog). Null without one.
+  std::shared_ptr<const Precision> earlier;
 };
 
 struct Model {
@@ -128,13 +131,13 @@ json runner_config(const Model&, const Precision&, std::string_view backend,
 // that folder's contents to converted_dir lets the CLI run them there, including on phones, which have no Python.
 bool needs_conversion(const Model&, const Precision&);
 std::filesystem::path converted_dir(const std::filesystem::path& home, const Model&, const Precision&);
-// The preparation command, with "$backend" filled in where each backend needs its own files.
-std::string convert_command(const Precision&, std::string_view backend);
 // Folders a converted pack uses outside itself ("$file:../..." in the config for `backend`, e.g. a frontend runtime
 // the converter prepares beside the pack), relative to the pack: they are copied too, to the same place beside dir.
 std::vector<std::filesystem::path> conversion_extras(const Precision&, std::string_view backend);
 // Whether dir holds a converted pack: not empty, with every "$file:" path of the config for `backend`.
 bool converted(const Precision&, std::string_view backend, const std::filesystem::path& dir);
+// The precision to run on `backend`: its earlier form while that pack is on this computer, so nothing is downloaded again.
+const Precision& installed_form(const std::filesystem::path& home, const Model&, const Precision&, std::string_view backend);
 // Installed for listing: converted for at least one of the precision's backends.
 bool converted_any(const Precision&, const std::filesystem::path& dir);
 std::string conversion_hint(const Precision&, std::string_view backend, const std::filesystem::path& dir);

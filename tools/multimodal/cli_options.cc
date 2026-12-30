@@ -1268,6 +1268,7 @@ const Precision& precision_to_run(const Model& model, std::string_view tag, cons
   const auto downloaded = [&](const Precision& listed) {
     const auto* precision = model.text_encoders.empty() ? &listed : with_text_encoder(listed, text_encoder);
     if (!precision) return false;
+    if (device.phone.empty()) precision = &installed_form(home, model, *precision, device.backend);
     if (needs_conversion(model, *precision))  // a phone takes release files only
       return device.phone.empty() && converted(*precision, device.backend, converted_dir(home, model, *precision));
     return cached(*precision, release_files_dir(home));
