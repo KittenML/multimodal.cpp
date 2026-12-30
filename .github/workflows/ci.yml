@@ -2,7 +2,7 @@ name: Build and test
 
 # Jobs that compile the programs, the C++ tests and the ggml speech and image models. A change to only the files below
 # does not start them, because they compile none of these. A job that starts to compile one must take it off the list.
-# tests.yml has the test suite and builds.yml the jobs that compile less.
+# tests.yml has the test suite, sanitizers.yml the same tests under the sanitizers, and builds.yml jobs that compile less.
 on:
   push:
     branches: [main]
@@ -21,7 +21,6 @@ on:
       - models/catalog/**
       - models/kyutai/**
       - models/mithi/**
-      # Python and JavaScript tests. The sanitizers run them too, but look for faults in the C++.
       - tests/cli_frontend/*.py
       - tests/multimodal_serve/*.mjs
       - tests/multimodal_serve/*.py
@@ -43,39 +42,6 @@ permissions:
   contents: read
 
 jobs:
-  sanitizers:
-    # AddressSanitizer with UBSan, and ThreadSanitizer, over the tests that need no model files: the command line,
-    # multimodal serve and the shared core.
-    name: sanitizers (${{ matrix.preset }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [cpu-asan, cpu-tsan]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {fetch-depth: 2}  # for kernel-tests
-      - uses: ./.github/actions/kernel-tests
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
-      - uses: ./.github/actions/ccache
-        with:
-          name: ${{ matrix.preset }}
-      # ThreadSanitizer cannot place its shadow memory with the runner kernel's default address randomisation.
-      - run: sudo sysctl vm.mmap_rnd_bits=28
-      - run: cmake --preset ${{ matrix.preset }}
-      - run: cmake --build build/${{ matrix.preset }} --parallel 4
-      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4 -E "$SKIP_TESTS"
-        env:
-          ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
-          TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
-          UBSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report:print_stacktrace=1
-      # A sanitizer only changes the exit code of the process it is in, and tests do not check the exit code of the
-      # servers they stop, so any report file fails the job.
-      - if: ${{ !cancelled() }}
-        run: |
-          if compgen -G 'sanitizer-report.*' >/dev/null; then cat sanitizer-report.* | head -2000; exit 1; fi
-
   cohere:
     # Cohere Transcribe 2.0: the runner, multimodal-cli and vc-gguf-quantize against the shared ggml SDK on
     # every CPU platform with a published lane, then the tests that need no weights. The CPU, Windows and GPU jobs

@@ -1,7 +1,7 @@
 name: Tests
 
 # The whole test suite on Linux and Windows. It reads nearly every file, so only the documentation and the desktop app
-# do not start it. docs.yml has the tests that read the documentation.
+# do not start it. docs.yml has the four tests that depend on the documentation.
 on:
   push:
     branches: [main]
