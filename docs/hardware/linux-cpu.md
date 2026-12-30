@@ -156,10 +156,14 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **21.8 s**<br>51.4 s<br>78.9 s |
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.5 s**<br>51.7 s<br>16.5 s |
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.8 s**<br>16.5 s<br>21.7 s |
-| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **50.3 s**<br>192 s<br>2,783 s |
-| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **110 s**<br>225 s<br>2,705 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **50.3 s**<br>130 s<br>2,574 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **110 s**<br>131 s<br>2,705 s |
 | Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **54.8 s**<br>128 s |
 | Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **60.0 s**<br>71.0 s |
+| Ideogram 4.6 dev | GB10 Arm CPU, 20 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **34.4 s**<br>150 s<br>94.3 s |
+| Ideogram 4.6 dev | GB10 Arm CPU, 20 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 155 s<br>155 s<br>**112 s** |
+| Ideogram 4.6 dev | GB10 Arm CPU, 20 cores | 256x256, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **39.5 s**<br>110 s |
+| Ideogram 4.6 dev | GB10 Arm CPU, 20 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **41.2 s**<br>105 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |
