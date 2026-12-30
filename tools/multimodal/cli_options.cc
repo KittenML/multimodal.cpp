@@ -1408,7 +1408,8 @@ bool offload_auto_applies(json config, const Device& device) {
   const auto runner = entry.value("backend", std::string());
   if (!reads_offload(runner)) return false;
   // Each runner's other settings can already do what "auto" would.
-  if (runner == "qwen-image-21") return !options.value("stream_denoise_blocks", false);
+  if (runner == "qwen-image-21")  // on NVIDIA it streams by itself when short (flash_attention: a part of the blocks)
+    return !options.value("stream_denoise_blocks", false) && !(device.backend == "cuda" && options.value("flash_attention", false));
   if ((runner == "flux2-klein" || runner == "z-image") && streams_by_itself(device)) return false;
   if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
   // No resident layers is its default: every denoising layer streams already.
@@ -1425,10 +1426,13 @@ bool streams_on_a_full_card(const Model& model, const Precision& precision, cons
   const auto config = runner_config(model, precision, device.backend, ".");
   const auto& entry = config.at("models").at(0);
   const auto& runner = entry.at("backend");
-  // FLUX.2, Z-Image and, on a Radeon, FLUX.3 stream their weights when short of memory, and Drama on NVIDIA puts experts
-  // on the CPU: they start slower.
+  const auto options = entry.value("options", json::object());
+  // FLUX.2, Z-Image, Qwen Image and, on a Radeon, FLUX.3 stream their weights when short of memory, and Drama on NVIDIA
+  // puts experts on the CPU: they start slower.
   if (runner != "flux2-klein" && runner != "z-image" && !(runner == "flux-image-3" && device.backend == "rocm") &&
-      !(entry.value("name", std::string()) == "drama" && device.backend == "cuda"))
+      !(entry.value("name", std::string()) == "drama" && device.backend == "cuda") &&
+      !(runner == "qwen-image-21" && device.backend == "cuda" && !options.contains("offload") &&
+        options.value("flash_attention", false)))
     return false;
   const auto memory = gpu_memory(device);
   return memory && memory->free < memory_gb(precision, device.backend) + runner_context_gib;

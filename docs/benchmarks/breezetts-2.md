@@ -15,4 +15,6 @@
 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp | 5.70 s<br>5.79 s | 6.72 GiB<br>6.63 GiB | 0<br>0 |
 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 19.7 s<br>20.3 s | 4.80 GiB<br>4.87 GiB | 0<br>0 |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | 11.1 s<br>– | 2.24 GiB<br>– | – |
+| Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.98 s**<br>30.5 s<br>10.1 s | 8.98 GiB<br>8.95 GiB<br>**6.78 GiB** | 0<br>0<br>0 |
 | Apple M4 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 2.84 s<br>2.84 s | – | 0<br>0 |
+| Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 6.11 s<br>**5.95 s**<br>13.7 s | 10.0 GiB<br>**9.79 GiB**<br>10.3 GiB | 0<br>0<br>0 |

@@ -154,7 +154,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-On AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`q4_k`: one at a time). Send them in parallel; there is nothing to set. Each request beside the first takes about 0.3 GB more GPU memory, and more for a text of several minutes. That memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. AMD cards need about 8 GB free for all 8, and about 10 GB with 1.7B Base in `f32`. NVIDIA GPUs, CPUs and Macs speak one request at a time.
+On NVIDIA GPUs under Linux and on AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`q4_k`, and the 1.7B models on NVIDIA GPUs: one at a time). Send them in parallel; there is nothing to set (for the 0.6B models, `multimodal serve --set max_batch=4` takes fewer at once, down to 1). Each request beside the first takes about 0.3 GB more GPU memory, and more for a long text. Most of that memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. If another program fills the card while requests are being spoken, the newest ones wait until there is room. A text that no longer fits on the card even alone fails, and the server stays up. NVIDIA cards need about 6.5 GB free for all 8, AMD cards about 8 GB, and about 10 GB with 1.7B Base in `f32`. NVIDIA GPUs under Windows, CPUs and Macs speak one request at a time.
 
 The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
 
@@ -187,6 +187,6 @@ Windows is not verified for the 1.7B models.
 
 ## Precisions and memory
 
-All models default to `q8_0`, which uses about 3.3 GB of memory for the 0.6B models and 1.7B Base, and 3.9 GB for 1.7B VoiceDesign. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some 0.6B requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+All models default to `q8_0`, which uses about 3.3 GB of memory for the 0.6B models and 1.7B Base, and 3.9 GB for 1.7B VoiceDesign. With 8 requests at once on an NVIDIA GPU under Linux, allow about 4.7 GB for 0.6B Base and 4.3 GB for 0.6B CustomVoice. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some 0.6B requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
 
 [Build from source](../build.md#development-builds).

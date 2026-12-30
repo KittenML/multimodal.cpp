@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import "./english_test.mjs";
 
 const ui = new URL("../../tools/multimodal/ui/", import.meta.url);
 const source = readFileSync(new URL("voices.js", ui), "utf8").replace(/^import .*$/gm, "");

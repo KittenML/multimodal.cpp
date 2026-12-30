@@ -1,26 +1,22 @@
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
-@@ -3085,6 +3085,19 @@
+@@ -3085,6 +3085,15 @@
      delete backend;
  }
- 
-+// Gives back the captured CUDA graphs and the scratch pool of an idle backend; both come back with the next graph.
+
++// Gives back the captured CUDA graphs of an idle backend; they come back with the next graph. The scratch pool stays:
++// if another program has filled the card meanwhile, a graph that needs it again would end the program.
 +static void ggml_backend_cuda_trim(ggml_backend_t backend) {
-+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
-+
 +    ggml_backend_synchronize(backend);
 +#ifdef USE_CUDA_GRAPH
-+    cuda_ctx->cuda_graphs.clear();  // before the pool: they use its buffers
++    ((ggml_backend_cuda_context *)backend->context)->cuda_graphs.clear();
 +#endif
-+    for (auto & pool : cuda_ctx->pools[cuda_ctx->device]) {
-+        pool.reset();
-+    }
 +}
 +
  static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
      ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
-@@ -5415,6 +5428,14 @@
+@@ -5415,6 +5424,14 @@
  }
  #endif // USE_CUDA_GRAPH
  
@@ -35,7 +31,7 @@
  static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
  
-@@ -5430,7 +5451,7 @@
+@@ -5430,7 +5447,7 @@
      ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
  
      ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
@@ -44,7 +40,7 @@
          // graph->uid is set only for a compatible graph (see ggml_cuda_graph_update_required), so a reused graph needs no new check
          const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
          const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);
-@@ -6873,6 +6894,12 @@
+@@ -6873,6 +6890,12 @@
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }

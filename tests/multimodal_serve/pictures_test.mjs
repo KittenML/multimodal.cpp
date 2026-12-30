@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/pictures.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const manifest = id => JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
 const distilled = manifest("ltx-2.5-distilled");
@@ -198,10 +199,17 @@ assert.ok(S.values[unsized.id].height > 64);
 const zimage = manifest("z-image-turbo");
 S.manifests[zimage.id] = zimage;
 Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: zimage.id, refs: {}}});
+assert.match(drawShapes(zimage), /id="image-preview"/);
+assert.doesNotMatch(drawShapes(zimage), /id="image-preview" checked/);
+globalThis.inCloud = () => true;
+assert.doesNotMatch(drawShapes(zimage), /id="image-preview"/);
+globalThis.inCloud = () => false;
 for (const name of ["first.png", "second.png"]) await addRefs([new File(["x"], name, {type: "image/png"})]);
+assert.doesNotMatch(drawShapes(zimage), /id="image-preview"/);
 assert.deepEqual(Object.keys(S.image.refs), ["image"]);
 assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
 for (const role of ["image", "mask"]) if (S.image.refs[role]) unref("image", role, 0);
+assert.match(drawShapes(zimage), /id="image-preview"/);
 
 // A slow first picture cannot replace the newer choice or come back after that choice is removed.
 for (const remove of [false, true]) {

@@ -1,0 +1,106 @@
+diff --git a/src/quantizer-encode.h b/src/quantizer-encode.h
+--- a/src/quantizer-encode.h
++++ b/src/quantizer-encode.h
+@@ -30,10 +30,14 @@
+ #include "qt-error.h"
+ #include "weight-ctx.h"
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <string>
+ #include <string_view>
++#include <system_error>
++#include <thread>
++#include <vector>
+ 
+ #ifdef MM_QWEN_RVQ_BLAS
+ #include <cblas.h>
+@@ -201,6 +205,7 @@
+     int E = h->codebook_size;
+ 
+     std::vector<int32_t> layer_codes((size_t) T);
++    const int n_threads = std::max(1, std::min(8, (int) std::thread::hardware_concurrency()));
+ #ifdef MM_QWEN_RVQ_BLAS
+     const char * blas_mode = std::getenv("MM_QWEN_RVQ_BLAS");
+     const bool use_blas = blas_mode && std::string_view(blas_mode) == "1";
+@@ -219,37 +224,56 @@
+         }
+ #endif
+ 
++        // Frames are independent within a codebook, so they are searched in parallel: the same arithmetic in the same
++        // order for each frame, hence the same codes. This runs on the thread that also computes the running requests.
+         // For each frame t: idx = argmin_e (||c_e||^2 - 2 <res_t, c_e>)
+-        for (int t = 0; t < T; t++) {
+-            const float * r       = res.data() + (size_t) t * (size_t) D;
+-            int           best_e  = 0;
+-            float         best_sc = INFINITY;
+-            for (int e = 0; e < E; e++) {
+-                float sc;
++        const auto search = [&](int from, int to) {
++            for (int t = from; t < to; t++) {
++                const float * r       = res.data() + (size_t) t * (size_t) D;
++                int           best_e  = 0;
++                float         best_sc = INFINITY;
++                for (int e = 0; e < E; e++) {
++                    float sc;
+ #ifdef MM_QWEN_RVQ_BLAS
+-                if (use_blas) {
+-                    sc = cb_sqsum[e] + scores[(size_t) t * (size_t) E + (size_t) e];
+-                } else
++                    if (use_blas) {
++                        sc = cb_sqsum[e] + scores[(size_t) t * (size_t) E + (size_t) e];
++                    } else
+ #endif
+-                {
+-                    const float * c = codebook + (size_t) e * (size_t) D;
+-                    float dot = 0.0f;
+-                    for (int d = 0; d < D; d++) {
+-                        dot += r[d] * c[d];
++                    {
++                        const float * c = codebook + (size_t) e * (size_t) D;
++                        float dot = 0.0f;
++                        for (int d = 0; d < D; d++) {
++                            dot += r[d] * c[d];
++                        }
++                        sc = cb_sqsum[e] - 2.0f * dot;
++                    }
++                    if (sc < best_sc) {
++                        best_sc = sc;
++                        best_e  = e;
+                     }
+-                    sc = cb_sqsum[e] - 2.0f * dot;
+                 }
+-                if (sc < best_sc) {
+-                    best_sc = sc;
+-                    best_e  = e;
++                layer_codes[t]  = best_e;
++                // Subtract centroid from residual in place
++                const float * c = codebook + (size_t) best_e * (size_t) D;
++                for (int d = 0; d < D; d++) {
++                    res[(size_t) t * (size_t) D + (size_t) d] -= c[d];
+                 }
+             }
+-            layer_codes[t]  = best_e;
+-            // Subtract centroid from residual in place
+-            const float * c = codebook + (size_t) best_e * (size_t) D;
+-            for (int d = 0; d < D; d++) {
+-                res[(size_t) t * (size_t) D + (size_t) d] -= c[d];
++        };
++        std::vector<std::thread> helpers;
++        helpers.reserve((size_t) n_threads);
++        int started = 1;
++        try {
++            for (; started < n_threads; started++) {
++                helpers.emplace_back(search, T * started / n_threads, T * (started + 1) / n_threads);
+             }
++        } catch (const std::system_error &) {
++            // No thread to be had: this one searches the slices that have none.
++        }
++        search(0, T / n_threads);
++        search(T * started / n_threads, T);
++        for (std::thread & helper : helpers) {
++            helper.join();
+         }
+         codes_out.insert(codes_out.end(), layer_codes.begin(), layer_codes.end());
+     }

@@ -1,7 +1,8 @@
 // What the page sends to KittenML Cloud, and how it waits and fails there (tools/multimodal/ui/cloud.js).
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-const source = readFileSync(new URL("../../tools/multimodal/ui/cloud.js", import.meta.url), "utf8");
+import {englishSource} from "./english_test.mjs";
+const source = englishSource("cloud");
 const {cloud, cloudFetch, cloudReady, cloudRequest, openCloud, saveKey} = await import("data:text/javascript," + encodeURIComponent(source));
 const model = (id, kind) => ({...JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8")), id, kind});
 const b64 = text => Buffer.from(text).toString("base64");

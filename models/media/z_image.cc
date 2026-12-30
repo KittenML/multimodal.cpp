@@ -1182,7 +1182,8 @@ struct ZImage::Impl {
             throw std::runtime_error("Z-Image graph does not fit on the device");
     });
 
-    std::vector<float> patches(size_t(kPatch * image_tokens)), prediction(latent.size());
+    std::vector<float> patches(size_t(kPatch * image_tokens)), prediction;
+    if (r.preview) prediction.resize(latent.size());
     const auto each_value = [&](const auto& visit) {  // patch vector order: (row in patch, column in patch, channel)
       for (int64_t y = 0; y < ph; ++y)
         for (int64_t x = 0; x < pw; ++x)
@@ -1240,6 +1241,11 @@ struct ZImage::Impl {
         const double limit = std::sqrt(positive) * r.cfg_normalization;
         if (r.cfg_normalization > 0 && std::sqrt(combined) > limit)
           for (auto& value : output[0]) value *= float(limit / std::sqrt(combined));
+      }
+      if (r.preview) {
+        // The model predicts negative velocity. Extrapolate to zero noise without changing the sampler.
+        each_value([&](size_t patch, size_t at) { prediction[at] = latent[at] + sigmas[step] * output[0][patch]; });
+        r.preview(prediction);
       }
       const float delta = sigmas[step + 1] - sigmas[step];
       each_value([&](size_t patch, size_t at) { latent[at] -= delta * output[0][patch]; });  // the model predicts -velocity

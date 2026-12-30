@@ -112,7 +112,7 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
 void set_offload(json& entry, const json& offload, const Device& device);
 // Whether a load would stream beside what the card already holds instead of failing: a runner that streams by itself
 // (FLUX.2, Z-Image) on an NVIDIA card, or one of those and FLUX.3 on a Radeon RX 7000 or 9000 with up to 24 GB, with
-// less free memory than it needs.
+// less free memory than it needs. Qwen Image does so on NVIDIA.
 bool streams_on_a_full_card(const Model&, const Precision&, const Device&);
 // Whether --offload auto would add offload to this configuration: its runner reads the option on this device and does
 // not offload already.

@@ -27,6 +27,11 @@ REFERENCE_HINT = "use a reference between 5 and 60 seconds"
 
 def fake_runner():
     mode = os.environ["MM_TEST_RUNNER_MODE"]
+    if mode == "scratch":
+        print("[error] cannot write the converted weights to the temporary folder "
+              "(ED_MAPPED_SCRATCH_DIR, default /var/tmp): No space left on device", file=sys.stderr)
+        print(json.dumps({"event": "start_failed", "error": "could not load model components"}), file=sys.stderr)
+        return 1
     if mode == "vram":  # the load runs out of device memory; the reason stands only in the log
         print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
         print(json.dumps({"event": "start_failed", "error": "pipeline load failed"}), file=sys.stderr, flush=True)
@@ -215,6 +220,8 @@ def test(executable, backend="cpu"):
                                   env=dict(env, MM_TEST_RUNNER_MODE=mode, **extra), timeout=15, check=False)
 
         for mode, code, error, hint in [
+            ("scratch", 4, "kokoro could not load: not enough disk space for temporary model weights",
+             "free disk space or set ED_MAPPED_SCRATCH_DIR"),
             ("pack", 4, "kokoro could not load: " + PACK_ERROR, "catalog revision with multimodal pull kokoro"),
             ("library", 4, "kokoro could not load: multimodal-server: error while loading shared libraries: libsoxr.so.0",
              "missing runtime library libsoxr.so.0"),
@@ -249,13 +256,13 @@ def test(executable, backend="cpu"):
             "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
         ]
-        for model in ("qwen-f32", "ltx", "flux3"):
+        for model in ("ltx", "flux3"):
             assert hints(model) == offload_hints, (model, hints(model))
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
         # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and Z-Image
-        # on NVIDIA (Metal never names --offload auto).
-        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0")):
+        # and Qwen Image on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
+        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0"), ("qwen-f32", "cuda:0")):
             assert hints(model, device=device) == [
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",

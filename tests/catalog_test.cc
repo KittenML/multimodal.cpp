@@ -360,6 +360,31 @@ int main(int argc, char** argv) {
                 "only the Linux x86-64 CPU should get a KittenTTS thread count");
       }
     }
+    // KittenTTS 2 GGUF on a Linux x86-64 CPU: the same count as the compact KittenTTS models above.
+    {
+      const auto& gguf = find(catalog, "kitten-tts-2-gguf");
+      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, unsigned cores = 0,
+                              const char* backend = "cpu") {
+        mm::set_target_platform(platform, cpus, quota, cores);
+        auto entry = mm::runner_config(gguf, gguf.precisions.at("q8_0"), backend, path).at("models").at(0);
+        mm::set_target_platform("", 0);
+        return entry;
+      };
+      require(config("linux-x86_64", 20).at("options").at("threads") == 4 &&
+                  config("linux-x86_64", 6, 0, 3).at("options").at("threads") == 3 &&
+                  config("linux-x86_64", 4, 0, 2).at("options").at("threads") == 2,
+              "KittenTTS 2 GGUF should use one thread per physical core, from 2 to 4");
+      // A quota of 1.5 or 1.9 CPUs reads as one whole CPU.
+      require(config("linux-x86_64", 8, 1).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 1).at("options").at("threads") == 1,
+              "KittenTTS 2 GGUF should keep two threads under a small CPU quota");
+      require(!config("linux-arm64", 20).contains("options") &&
+                  !config("linux-x86_64", 20, 0, 0, "cuda").contains("options"),
+              "only the Linux x86-64 CPU should get a KittenTTS 2 GGUF thread count");
+      auto entry = config("linux-x86_64", 20);
+      mm::set_threads(entry, 3);
+      require(entry.at("options").at("threads") == 3, "--threads should win over the KittenTTS 2 GGUF default");
+    }
     // Nemotron F16 and BF16 take 32 requests at once only on the cards where a batch gave each the words it gets alone.
     const auto& nemotron = find(catalog, "nemotron-3.5-asr-streaming");
     for (const char* tag : {"f16", "bf16"}) {
@@ -511,6 +536,27 @@ int main(int argc, char** argv) {
       require(mm::default_precision(base, backend) == "q8_0",
               "Qwen3-TTS Base should use the Q8_0 default on " + std::string(backend));
     }
+    // Batching has not been built or tested on Windows NVIDIA, so it keeps one request at a time there.
+    for (const auto* model : {&base, &custom}) {
+      for (const std::string tag : {"f32", "bf16", "q8_0"}) {
+        for (const auto& [platform, seats] : {std::pair{std::string("linux-x86_64"), 8}, std::pair{std::string("windows"), 1}}) {
+          mm::override_cpu_platform(platform);
+          const auto entry = mm::runner_config(*model, model->precisions.at(tag), "cuda", path).at("models").at(0);
+          mm::override_cpu_platform("");
+          require(entry.at("max_inflight") == seats && entry.at("options").at("max_batch") == seats,
+                  "Qwen3-TTS " + tag + " CUDA seats on " + platform);
+        }
+      }
+    }
+    // Both named, so the comparison also holds when the test itself runs on Windows.
+    const auto q8_0_gb = [&](const char* platform) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      return mm::memory_gb(find(there, "qwen3-tts-base").precisions.at("q8_0"), "cuda");
+    };
+    require(q8_0_gb("windows") < q8_0_gb("linux-x86_64"),
+            "Qwen3-TTS on Windows NVIDIA should reserve the memory of one request");
     require(custom.features.value("voice_design", "") == "planned" && !catalog.find("qwen3-tts-design"),
             "Qwen3-TTS VoiceDesign should be a planned feature until its pack exists");
     require(mm::validate_request(custom, {{"voice", "vivian"}, {"seed", 7}},
@@ -755,6 +801,13 @@ int main(int argc, char** argv) {
       if (platform == "darwin-arm64")
         require(mm::default_precision(z_image, "cpu") == "q8_0",
                 "Z-Image should still default to q8_0 on a Mac's CPU");
+    }
+    // FLUX.2 holds its encoder, so a smaller one lowers the figure.
+    for (const auto& [id, delta] : {std::pair{"flux-2-klein-4b", -3.7}}) {
+      const auto& base = find(catalog, id).precisions.at("q4_k");
+      const auto* small = mm::with_text_encoder(base, "q4_k");
+      require(small && std::abs(mm::memory_gb(*small, "cuda") - (mm::memory_gb(base, "cuda") + delta)) < 1e-9,
+              std::string("Wrong memory figure with a 4-bit text encoder for ") + id);
     }
     // Simulate iPhone manifest entries without opening a device or reading any weights.
     {

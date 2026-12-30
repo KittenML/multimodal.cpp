@@ -1,3 +1,4 @@
+import {t} from "./i18n.js";
 // A text for several voices, written like a play: a line that starts with the name of a voice is read by that voice, up to
 // the next such line. It takes two of them, so that a text with a colon in it stays one. `voices` has `plain` names.
 // The server makes the pauses inside a part; those at its ends are the seconds of `pause` before the next one.
@@ -75,7 +76,7 @@ export function clipPCM(pcm, rate) {
 function linePCM(sound, line) {
   const start = wavHeaderBytes + line.start * 2, end = start + line.frames * 2;
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < wavHeaderBytes || end <= start || end > (sound?.size ?? 0))
-    throw Error("This line's audio is missing from the recording.");
+    throw Error(t("This line's audio is missing from the recording."));
   return sound.slice(start, end);
 }
 
@@ -89,7 +90,7 @@ export function assembleLines(rate, lines, tail, source, replacements) {
   let frames = 0;
   for (const line of lines) {
     const clip = replacements?.get(line.id) ?? linePCM(source, line);
-    if (clip.size === 0 || clip.size % 2) throw Error("The model returned no complete sound for this line.");
+    if (clip.size === 0 || clip.size % 2) throw Error(t("The model returned no complete sound for this line."));
     const pause = Math.round(rate * line.pause) + (placed.length ? Math.round(rate * .4) : 0);
     if (pause) parts.push(new Int16Array(pause));
     frames += pause;
@@ -102,7 +103,7 @@ export function assembleLines(rate, lines, tail, source, replacements) {
     parts.push(new Int16Array(pause));
     frames += pause;
   }
-  if (frames * 2 + 36 > 0xffffffff) throw Error("This recording is too large for one WAV file.");
+  if (frames * 2 + 36 > 0xffffffff) throw Error(t("This recording is too large for one WAV file."));
   return {sound: new Blob([wavHeader(frames * 2, rate), ...parts], {type: "audio/wav"}), lines: placed, frames};
 }
 
