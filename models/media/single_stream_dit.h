@@ -133,7 +133,7 @@ class Weights {
   size_t bytes() const { return buffer_ ? ggml_backend_buffer_get_size(buffer_.get()) : 0; }
 
   // A buffer of their own for some of the listed tensors, filled from the file. Null when the card has no room. The
-  // page-locked staging stays for the next call, until unstage(): allocating it for every layer is slow.
+  // page-locked staging stays for the next call, until unstage(): without it 10 GB of layers took 6 s on an RX 9070 XT.
   Buffer load_own(std::span<ggml_tensor* const> some) {
     auto* type = ggml_backend_get_default_buffer_type(backend_);
     size_t bytes = 0;

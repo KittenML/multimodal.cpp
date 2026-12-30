@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu_queue.h"
+#include "radeon.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -20,7 +21,7 @@
 
 namespace vc::media {
 
-// Transformer blocks whose room on an NVIDIA card a request that does not fit can borrow. A lent block's weights wait in
+// Transformer blocks whose room on an NVIDIA or Radeon card a request that does not fit can borrow. A lent block's weights wait in
 // system memory. While a graph runs, the lent blocks take turns in two places on the card, and a second queue copies the
 // next one in while the blocks before it compute. The graph runs in parts (tools/ggml_cuda_graph_part.patch) with the same
 // kernels on the same numbers, so results do not change. Until a graph finds no room, the blocks share one buffer and
@@ -36,9 +37,11 @@ class LentBlocks {
     std::function<Buffer(size_t)> load;
   };
 
-  // NVIDIA cards, with a ggml that can compute a graph in parts.
+  // NVIDIA cards, and the Radeon cards of radeon.h, with a ggml that can compute a graph in parts.
   static bool supported(ggml_backend* backend) {
-    return std::string_view(ggml_backend_name(backend)).starts_with("CUDA") && part_of(backend) != nullptr;
+    const bool card = std::string_view(ggml_backend_name(backend)).starts_with("CUDA") ||
+                      is_recent_radeon(ggml_backend_get_device(backend));
+    return card && part_of(backend) != nullptr;
   }
 
   // told: the caller has already said that this run is slower, so lend() keeps quiet.
@@ -55,6 +58,17 @@ class LentBlocks {
   LentBlocks& operator=(const LentBlocks&) = delete;
 
   size_t lent() const { return lent_; }
+
+  // On a Radeon a shortage cannot be left to a refused allocation: under WSL the driver grants memory it cannot hold and
+  // then hangs or crashes (RX 9070 XT: refused above the free memory, hung within 0.75 GiB of it). The caller hold()s the
+  // blocks to what is free before it takes more.
+  bool radeon() const { return is_rocm(ggml_backend_get_device(backend_)); }
+  // The most to hold() so that `more` bytes still fit in the free memory, 1 GiB to spare. No limit on other cards.
+  size_t free_limit(size_t more) const {
+    if (!radeon()) return SIZE_MAX;
+    const size_t free = room(), keep = more + (size_t(1) << 30);
+    return free > keep ? free - keep : 0;
+  }
 
   // Moves three more blocks off the card. False when none is left.
   bool lend() {
@@ -73,6 +87,16 @@ class LentBlocks {
                            "copied in while it runs, which is slower\n");
     }
     return lent_ != before;
+  }
+
+  // For --offload auto on a Radeon, which gives card memory back before any graph is short of it: at least `count` blocks
+  // wait in system memory from now on. Two places take their turns, so this frees the memory of count - 2 blocks.
+  void keep_out(size_t count) {
+    drain();
+    floor_ = std::min(count, blocks_.size());
+    if (!divided_) divide();  // moves them out as it loads them
+    else place_all();
+    if (lent_ < floor_) move_out(floor_ - lent_);
   }
 
   // For a caller with a memory budget: from now on the blocks on the card, with the places when the next graph reads the
@@ -96,11 +120,12 @@ class LentBlocks {
     return bytes;
   }
 
-  // Brings lent blocks back, the last lent first, until `keep` are left, the card has no room or the hold() is reached.
+  // Brings lent blocks back, the last lent first, until `keep` or those of keep_out() are left, the card has no room or the
+  // hold() is reached.
   void restore(size_t keep) {
     drain();
     place_all();
-    for (size_t i = blocks_.size(); i-- > 0 && lent_ > keep;) {
+    for (size_t i = blocks_.size(); i-- > 0 && lent_ > std::max(keep, floor_);) {
       auto& block = blocks_[i];
       if (block.card) continue;
       if (held(on_card() + block.bytes, lent_ - 1) > limit_) break;
@@ -152,18 +177,20 @@ class LentBlocks {
     if (places_.empty()) return false;
     drain();
     for (auto& block : blocks_)
-      if (!block.card && block.host) point(block, block.host.get(), block.host_offsets);
+      if (!block.card && block.host_buffer) point(block, block.host_buffer, block.host_offsets);
     places_.clear();
     return true;
   }
 
-  // Drops the copies in system memory once every block is on the card again and none was lent since the last call: the
-  // shortage is over. For the end of a request.
+  // Drops the copies in system memory once every block is on the card again, but for those of keep_out(), and none was
+  // lent since the last call: the shortage is over. For the end of a request.
   void trim() {
-    if (lent_ == 0 && !shortage_) {
+    if (lent_ <= floor_ && !shortage_) {
       free_places();
       for (auto& block : blocks_)
-        if (block.card) block.host.reset(), block.host_context.reset(), block.host_tensors.clear();
+        if (block.card)
+          block.host_buffer = nullptr, block.host.reset(), block.registered.reset(), block.host_context.reset(),
+          block.host_tensors.clear();
     }
     shortage_ = false;
   }
@@ -245,6 +272,8 @@ class LentBlocks {
     Buffer host{nullptr, &ggml_backend_buffer_free};
     std::unique_ptr<ggml_context, decltype(&ggml_free)> host_context{nullptr, &ggml_free};
     std::vector<ggml_tensor*> host_tensors{};
+    std::unique_ptr<RegisteredMemory> registered{};  // the host copy instead of `host`; after host_context, so it goes first
+    ggml_backend_buffer* host_buffer = nullptr;      // where the host copy is, or none
   };
   struct Free {
     void operator()(ggml_backend* backend) const { ggml_backend_free(backend); }
@@ -281,17 +310,24 @@ class LentBlocks {
     if (!block.host_context) return false;
     block.host_tensors.clear();
     for (auto* tensor : block.tensors) block.host_tensors.push_back(ggml_dup_tensor(block.host_context.get(), tensor));
-    auto* pinned = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_));
-    if (pinned) block.host.reset(ggml_backend_alloc_ctx_tensors_from_buft(block.host_context.get(), pinned));
-    if (!block.host)  // no page-locked memory left: copies from pageable memory work, only slower
-      block.host.reset(ggml_backend_alloc_ctx_tensors_from_buft(block.host_context.get(), ggml_backend_cpu_buffer_type()));
-    if (!block.host) return false;
-    auto* base = static_cast<char*>(ggml_backend_buffer_get_base(block.host.get()));
+    auto* device = ggml_backend_get_device(backend_);
+    // On a Radeon the driver's own page-locked allocator is slow under WSL (registered_memory.h).
+    if (radeon()) block.registered = RegisteredMemory::create(block.host_context.get(), device, true);
+    if (!block.registered) {
+      auto* pinned = ggml_backend_dev_host_buffer_type(device);
+      if (pinned) block.host.reset(ggml_backend_alloc_ctx_tensors_from_buft(block.host_context.get(), pinned));
+      if (!block.host)  // no page-locked memory left: copies from pageable memory work, only slower
+        block.host.reset(ggml_backend_alloc_ctx_tensors_from_buft(block.host_context.get(), ggml_backend_cpu_buffer_type()));
+      if (!block.host) return false;
+    }
+    block.host_buffer = block.registered ? block.host_tensors.front()->buffer : block.host.get();
+    auto* base = static_cast<char*>(ggml_backend_buffer_get_base(block.host_buffer));
     block.host_offsets.clear();
     for (size_t t = 0; t < block.tensors.size(); ++t) {
       block.host_offsets.push_back(size_t(static_cast<char*>(block.host_tensors[t]->data) - base));
       ggml_backend_tensor_get(block.tensors[t], block.host_tensors[t]->data, 0, ggml_nbytes(block.tensors[t]));
     }
+    if (block.registered) block.registered->lock();  // without the lock the copies to the card still work, only slower
     return true;
   }
 
@@ -300,9 +336,9 @@ class LentBlocks {
     for (auto& block : blocks_) {
       if (count == 0) break;
       if (!block.card) continue;
-      if (!block.host && !copy_to_host(block)) break;
+      if (!block.host_buffer && !copy_to_host(block)) break;
       block.card.reset();
-      point(block, block.host.get(), block.host_offsets);
+      point(block, block.host_buffer, block.host_offsets);
       ++lent_;
       --count;
     }
@@ -321,7 +357,7 @@ class LentBlocks {
     if (!divided_) return;
     for (size_t b = 0; b < blocks_.size(); ++b) {
       auto& block = blocks_[b];
-      if (block.card || block.host) continue;
+      if (block.card || block.host_buffer) continue;
       // under a hold(), make the room before the block takes it
       while (held(on_card() + block.bytes, lent_) > limit_) {
         const auto before = lent_;
@@ -340,7 +376,7 @@ class LentBlocks {
         block.offsets.push_back(size_t(static_cast<const char*>(tensor->data) - base));
       block.bytes = ggml_backend_buffer_get_size(block.card.get());
       place_bytes_ = std::max(place_bytes_, block.bytes);
-      if (lent_ < kStep) move_out(1);
+      if (lent_ < std::max(kStep, floor_)) move_out(1);
     }
   }
 
@@ -372,6 +408,7 @@ class LentBlocks {
   std::unique_ptr<ggml_backend, Free> copies_;
   size_t place_bytes_ = 0, lent_ = 0, turn_ = 0;
   size_t limit_ = SIZE_MAX;  // hold()
+  size_t floor_ = 0;         // keep_out()
   bool told_;              // lend() keeps quiet
   bool divided_ = false;
   bool shortage_ = false;  // lend() was called since the last trim()

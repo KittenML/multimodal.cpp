@@ -93,7 +93,7 @@ Q8_0 is the default denoiser precision. The text encoder and VAE use BF16; `--te
 
 On Apple silicon, Metal runs Q8_0 and Q4_K. A 512×512 picture or edit peaked at about 6.5 GB and 4 GB of process footprint, respectively. Mapped weight files add to resident memory, so use a Mac with at least 16 GB. On a 16 GB Mac, editing with a 1024×1024 output runs out of memory in Q8_0. Use Q4_K or a smaller size. See `multimodal show flux` for other precisions.
 
-When an NVIDIA card has too little memory for a request, part of the denoiser waits in system memory and is copied to the card while it runs. A tested RTX 3060 12 GB ran BF16 at 1024×1024 and a ten-reference Q8_0 edit at 512×512. A tested RTX 3070 8 GB ran Q8_0 at 1024×1024. Lent blocks need system memory, up to about 11 GB of weights in BF16 or 6 GB in Q8_0. The tested pictures matched and lending took longer.
+When an NVIDIA card, or a Radeon RX 7000 or 9000 with up to 24 GB, has too little memory for a request (on a Radeon: less than 1 GiB to spare), part of the denoiser waits in system memory and is copied to the card while it runs (on a Radeon, `--offload none` turns this off). A tested RTX 3060 12 GB ran BF16 at 1024×1024 and a ten-reference Q8_0 edit at 512×512. A tested RTX 3070 8 GB ran Q8_0 at 1024×1024. Lent blocks need system memory, up to about 11 GB of weights in BF16 or 6 GB in Q8_0. The tested pictures matched and lending took longer.
 
 ### More memory for faster new prompts
 
@@ -126,17 +126,9 @@ On NVIDIA GPUs, `--offload auto` and a size such as `12GB` both keep the default
 
 ### Less graphics memory on AMD
 
-On Radeon RX 7000 and 9000 cards with up to 24 GB, `--offload auto` or a size such as `12GB` also lets six of the denoiser's 28 joint blocks take turns in the memory of one. The images are the same. On an RX 9070 XT at 1024×1024:
+On Radeon RX 7000 and 9000 cards with up to 24 GB, `--offload auto` or a size such as `12GB` (and no option, when the free memory cannot hold the denoiser) also keeps eight of the denoiser's 28 joint blocks in system memory, where they take turns in the memory of two. The images are the same. On an RX 9070 XT at 1024×1024, BF16 peaks at about 11 GiB of GPU memory instead of 12 GiB.
 
-| | Default | `--offload auto` |
-| --- | --- | --- |
-| Peak GPU memory, BF16 | 11.9 GiB | **10.8 GiB** |
-| Peak GPU memory, Q8_0 | 7.3 GiB | **6.7 GiB** |
-| Peak system memory, BF16 | **6.8 GiB** | 8.2 GiB |
-| BF16, new prompt | 7.8 s | 7.8 s |
-| BF16, repeated prompt at 512×512 | **1.92 s** | 1.97 s |
-
-With a repeated prompt at 512×512, an RX 7900 XTX needs 2.54 s instead of 2.35 s. The blocks cross the PCIe link at every step. At 3.5 GB/s, that card takes 7.3 s with a repeated prompt at 512×512 and 11.9 s instead of 11.0 s with a new prompt at 1024×1024.
+The blocks cross the PCIe link at every step, so a picture takes slightly longer: 2.36 s instead of 2.28 s for a repeated prompt at 512×512, and longer still on a slow link.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 

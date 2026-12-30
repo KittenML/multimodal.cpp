@@ -397,12 +397,12 @@ struct ZImage::Impl {
     cache_captions = hip && cache_option && std::string_view(cache_option) == "1";
     // Offload: the text encoder's layers stay in host memory and pass over the card one at a time when the three parts
     // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
-    // Transformer layers: on an NVIDIA card they move to host memory as far as a request needs (lent_blocks.h).
+    // Transformer layers: on an NVIDIA or Radeon card they move to host memory as far as a request needs (lent_blocks.h).
     // Elsewhere the last layers are copied in for the denoising steps, or some take turns.
     // Metal has no host buffers, as its memory is the host's: there each text layer is copied straight from the mapped
     // file, and the transformer stays as it is, because moving its layers within one memory would free nothing.
     auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
-    const bool streams = memory.lend && LentBlocks::supported(device);  // NVIDIA, unless "none"
+    const bool streams = memory.lend && LentBlocks::supported(device);  // NVIDIA and recent Radeon, unless "none"
     // FP32 layers keep taking turns (shared_layers.h): on an RTX 3090 that started 6 s sooner than lending and drew no slower.
     lendable = streams && denoiser.source("layers.0.attention.to_q.weight").type != GGML_TYPE_F32;
     budget = memory.offload_budget_mib > 0 ? size_t(memory.offload_budget_mib) << 20 : 0;
@@ -560,10 +560,16 @@ struct ZImage::Impl {
       vae_bytes = std::filesystem::file_size(vae_path);
     };
     if (lendable) load_vae();  // before the layers: they may take every byte that is left
+    // --offload auto, or no option on a model that does not fit, on a Radeon: gives back the card memory of
+    // kSharedLayers - 1 layers, as layers that take turns do, also when no request is short of it.
+    if (lendable && streamed_text && offload_budget_mib == 0 && is_rocm(ggml_backend_get_device(device)))
+      kept_out = kSharedLayers + 1;
     if (offloaded || !turns.empty()) tail.load(host);
-    if (lendable) {
+    if (lendable && !kept_out) {
       size_t free = 0, total = 0;
       ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
+      const size_t spare = is_rocm(ggml_backend_get_device(device)) ? size_t(1) << 30 : 0;  // lent_blocks.h
+      free -= std::min(free, spare);
       tail.load_together(budget ? std::min(free, budget - std::min(budget, fixed())) : free, size_t(256) << 20);
     }
     if (mapped_blocks) {
@@ -654,7 +660,8 @@ struct ZImage::Impl {
     lender = std::make_unique<LentBlocks>(backend, std::move(source), told);
     if (tail.loaded()) return;
     // The layers have no memory yet: load them one by one. Those the card or the budget has no room for wait outside.
-    lender->hold(budget ? budget - std::min(budget, fixed()) : SIZE_MAX, false);
+    lender->hold(std::min(budget ? budget - std::min(budget, fixed()) : SIZE_MAX, lender->free_limit(0)), false);
+    if (kept_out) lender->keep_out(kept_out);
     if (!lender->lent()) lender->lend();
     tail.unstage();
   }
@@ -674,9 +681,10 @@ struct ZImage::Impl {
     }
   }
 
-  // --offload SIZE: moves layers off the card until these graphs, run one after another, and `extra` bytes fit beside them.
+  // --offload SIZE, and always on a Radeon (lent_blocks.h): moves layers off the card until these graphs, run one after
+  // another, and `extra` bytes fit beside them.
   void hold(std::initializer_list<ggml_cgraph*> graphs, size_t extra, bool reads) {
-    if (!lender || !budget) return;
+    if (!lender || (!budget && !lender->radeon())) return;
     size_t workspace = 0;
     for (auto* graph : graphs) {
       auto sizer = allocator();
@@ -685,9 +693,9 @@ struct ZImage::Impl {
       workspace = std::max(workspace, bytes + scratch.bytes(graph));
     }
     const size_t need = fixed() + extra + workspace;
-    lender->hold(budget > need ? budget - need : 0, reads);
+    lender->hold(std::min(!budget ? SIZE_MAX : budget > need ? budget - need : 0, lender->free_limit(extra + workspace)), reads);
     const size_t takes = need + lender->held(lender->on_card(), reads ? lender->lent() : 0);
-    if (takes > budget && !warned) {
+    if (budget && takes > budget && !warned) {
       warned = true;
       std::fprintf(stderr, "note: --offload %zuMiB is less than this request needs: it takes about %zu MiB of GPU memory\n",
                    budget >> 20, takes >> 20);
@@ -864,7 +872,8 @@ struct ZImage::Impl {
       for (auto* tensor : tensors_of(text_layers[layer])) result.push_back(tensor->data);
       return result;
     };
-    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get(), hip && !turns.empty());
+    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get(),
+                                is_recent_radeon(ggml_backend_get_device(backend)) || (hip && !turns.empty()));
     if (mapped_text) stream.drop_staging();  // one memory: a second copy of the layer would gain nothing
     stream.prefetch(sources(0));
     for (size_t layer = 0; layer < text_layers.size(); ++layer) {
@@ -1017,7 +1026,8 @@ struct ZImage::Impl {
     double start = now();
     std::array<int64_t, 2> captions{};
     std::array<std::vector<float>, 2> encoded;
-    if (streamed_text) hold({}, kTextRoom, false);
+    // A text encoder that stays on a Radeon also needs its room made first (lent_blocks.h).
+    if (streamed_text || (lender && lender->radeon())) hold({}, kTextRoom, false);
     encoded[0] = with_room(false, [&] { return encode(r.prompt, r.max_sequence_length, exact, &captions[0]); });
     if (guided)
       encoded[1] = with_room(false, [&] { return encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]); });
@@ -1148,7 +1158,7 @@ struct ZImage::Impl {
     Buffer tail_buffer{nullptr, &ggml_backend_buffer_free};
     if (offloaded) load_tail(tail_tensors, tail_buffer);
     const int64_t size = image_padded + captions[0];
-    if (lender && !budget && lender->lent()) {  // bring back what a picture of this size did not need
+    if (lender && !budget && !lender->radeon() && lender->lent()) {  // bring back what a picture of this size did not need
       lender->free_places();
       auto& before = lent_for[size];
       const size_t room = lender->room();
@@ -1162,7 +1172,7 @@ struct ZImage::Impl {
     auto shared = allocator();  // the graphs run one after another, so they share their memory
     // Sized for the largest graph before any is placed: growing the buffer later frees the one that the earlier graphs'
     // tensors are in (a guided request whose negative prompt is longer than its prompt).
-    if (lender && budget) hold({denoisers.front().graph, denoisers.back().graph}, 0, true);
+    hold({denoisers.front().graph, denoisers.back().graph}, 0, true);  // on a Radeon this also brings layers back
     with_room(true, [&] {
       if (lender && !lender->reserve_places()) throw std::runtime_error("Z-Image graph does not fit on the device");
       shared = allocator();
@@ -1284,6 +1294,7 @@ struct ZImage::Impl {
   bool told = false;      // the note that this run is slower has been printed
   bool warned = false;    // --offload SIZE is too small for a graph
   size_t budget = 0, vae_bytes = 0;
+  size_t kept_out = 0;  // LentBlocks::keep_out()
   size_t refiner_weights = 0;  // of bf16_weights, those of the noise refiner, which stay on the card
   std::unique_ptr<LentBlocks> lender;
   struct Lent {

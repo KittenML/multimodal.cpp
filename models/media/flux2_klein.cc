@@ -655,7 +655,7 @@ class Graph {
       // (48 against 63 TFLOPS on the block matrices, 1024 px 3.66 s against 3.20 s).
       if (float16_sums && node->op == GGML_OP_FLASH_ATTN_EXT) allow_float16_sums(node);
     }
-    if (room_.lent && room_.budget) hold_budget(data);
+    if (room_.lent && (room_.budget || room_.lent->radeon())) hold_budget(data);
     for (;;) {
       const char* failed = allocate(data);
       if (!failed) return;
@@ -672,17 +672,18 @@ class Graph {
   }
 
  private:
-  // Moves blocks until this graph fits in the budget beside them.
+  // Moves blocks until this graph fits beside them: in the budget, and on a Radeon in the free memory (lent_blocks.h).
   void hold_budget(ggml_context* data) {
     const std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> sizer(
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), &ggml_gallocr_free);
     size_t workspace = 0;
     ggml_gallocr_reserve_n_size(sizer.get(), graph_, nullptr, nullptr, &workspace);
-    const size_t need = room_.fixed + workspace + scratch_.bytes(graph_) +
+    const size_t more = workspace + scratch_.bytes(graph_) +
                         ggml_backend_alloc_ctx_tensors_from_buft_size(data, ggml_backend_get_default_buffer_type(backend_));
-    room_.lent->hold(room_.budget > need ? room_.budget - need : 0, blocks_);
+    const size_t need = room_.fixed + more, budget = room_.budget;
+    room_.lent->hold(std::min(!budget ? SIZE_MAX : budget > need ? budget - need : 0, room_.lent->free_limit(more)), blocks_);
     const size_t takes = need + room_.lent->held(room_.lent->on_card(), blocks_ ? room_.lent->lent() : 0);
-    if (takes > room_.budget && !room_.warned) {
+    if (budget && takes > budget && !room_.warned) {
       room_.warned = true;
       std::fprintf(stderr, "note: --offload %zuMiB is less than this request needs: it takes about %zu MiB of GPU memory\n",
                    room_.budget >> 20, takes >> 20);
@@ -830,8 +831,13 @@ struct Flux2Klein::Model {
         loading(std::async(std::launch::async, [&] {
           const size_t after = bytes_of(vae_path);  // loads once this has its memory
           const size_t budget = options.budget_bytes, other = after + kCudaRoom;
-          return Checkpoint(diffusion, device, lendable, budget ? budget - std::min(budget, other) : SIZE_MAX,
-                            after + (size_t(256) << 20));
+          size_t room = budget ? budget - std::min(budget, other) : SIZE_MAX;
+          if (is_rocm(ggml_backend_get_device(device))) {  // never near a full Radeon (lent_blocks.h)
+            size_t free = 0, total = 0;
+            ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
+            room = std::min(room, free - std::min(free, size_t(1) << 30));
+          }
+          return Checkpoint(diffusion, device, lendable, room, after + (size_t(256) << 20));
         })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false,
@@ -858,13 +864,16 @@ struct Flux2Klein::Model {
             ggml_backend_buffer_get_size(denoiser.buffer.get()) + bytes_of(vae_path) + kCudaRoom};
     if (denoiser.blocks_buffer) return;
     // The blocks have no memory yet. Load them one by one: those the card or the budget has no room for wait outside.
-    lender->hold(room.budget ? room.budget - std::min(room.budget, room.fixed) : SIZE_MAX, false);
+    lender->hold(std::min(room.budget ? room.budget - std::min(room.budget, room.fixed) : SIZE_MAX, lender->free_limit(0)),
+                 false);
     if (!lender->lent()) lender->lend();
   }
 
   FluxImage3Prompt encode_text(std::string_view prompt, const std::function<void()>& check_cancel, size_t max_tokens) {
-    if (room.lent && room.budget)
-      room.lent->hold(room.budget - std::min(room.budget, room.fixed + kTextRoom), false);
+    if (room.lent && (room.budget || room.lent->radeon()))
+      room.lent->hold(std::min(room.budget ? room.budget - std::min(room.budget, room.fixed + kTextRoom) : SIZE_MAX,
+                               room.lent->free_limit(kTextRoom)),
+                      false);
     return room.with([&] { return text.encode(prompt, check_cancel, max_tokens); });
   }
 
@@ -937,7 +946,7 @@ struct Flux2Klein::Model {
     auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning, ends, velocity);
     if (request.preview) ggml_set_output(velocity);
     if (is_metal(backend)) narrow_matmul_inputs(backend, operations.get(), next);
-    if (lender && !room.budget && lender->lent()) {  // bring back what a graph of this size did not need
+    if (lender && !room.budget && !lender->radeon() && lender->lent()) {  // bring back what a graph of this size did not need
       lender->free_places();
       auto& before = lent_for[tokens];
       const size_t card = lender->room();
