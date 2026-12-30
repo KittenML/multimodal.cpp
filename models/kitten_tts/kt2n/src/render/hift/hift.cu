@@ -2106,6 +2106,9 @@ std::vector<size_t> compact_scratch_floats(size_t B, size_t FR, bool fuse_snake)
 // touches them (~150 KiB per frame-row).
 template <class A>
 void ordinary_buffers(Hift& h, size_t B, size_t FR, bool fuse_snake, A&& alloc) {
+#if defined(KT2N_HIP)
+  fuse_snake = true;  // ROCm allocates them as before, until the saving is measured on an AMD card
+#endif
   const size_t BF = 120 * FR + B;          // sum over rows of F = 120 T + 1
   const size_t big = std::max<size_t>(64 * BF + 64 * B, 512 * FR);
   const size_t st_len[3] = {256 * 8 * FR, 128 * 40 * FR, 64 * BF};

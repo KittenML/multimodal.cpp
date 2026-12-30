@@ -3322,10 +3322,11 @@ KT2N_API const char* kt2n_build_info(void) {
 static int text_threads(const kt2n_engine_config* cfg) { return cfg->threads_text > 0 ? cfg->threads_text : 4; }
 
 // KT2N_MEMORY_PROFILE_AUTO (kt2n_engine_create below): the first attempt is a low-profile create run with this probe
-// set. When the low profile's fit finds that its standard sizes fit and the free memory covers its estimate of them, the
-// create stops there (before any model memory is allocated, *out stays NULL, status OK) and reports it here, so the
-// caller tries the default profile: its measured need (6.4 GiB) stays under that estimate (8.6 GiB), and its own create
-// still refuses when less than the free-memory floor would be left. Otherwise that create carries on as the low profile.
+// set. When the low profile's fit finds that its standard sizes fit and the free memory reaches the default profile's
+// smallest possible need (see kAutoDefaultMargin), the default profile may fit too: the create stops there (before any
+// model memory is allocated, *out stays NULL, status OK) and reports it here, so the caller can try the default
+// profile. Otherwise the default profile cannot fit (when the fit has to shrink the sizes, its buffers are at least the
+// standard low ones), so that create carries on as the low profile.
 struct AutoProbe {
   bool reached = false;   // the fit decision ran
   bool stopped = false;   // stopped there (or before it, with no decoder to fit): the default profile may fit
@@ -3351,6 +3352,18 @@ struct CreateHandoff {
   std::optional<kt2n::voice::VoicesBlob> vblob;
 };
 thread_local CreateHandoff* g_create_handoff = nullptr;
+// The default profile's smaller footprint: the vocoder's run scratch in the flow workspaces, the text embedding on the
+// host, graphs prewarmed only for the rows served. CUDA only: ROCm keeps the previous sizes and AUTO rule until they
+// are measured on an AMD card.
+#if defined(KT2N_HIP)
+constexpr bool kSmallDefault = false;
+#else
+constexpr bool kSmallDefault = true;
+#endif
+// What the default profile needs on top of the low profile's standard-size estimate. With kSmallDefault nothing: its
+// measured need (6.4 GiB) is under that estimate (8.6 GiB). Without it, 3.9 GB more was measured on an RTX 5060 Ti
+// (default 12,736 MiB with one voice vs an estimate of 8,827 MiB), so AUTO asks for 2 GiB more at least.
+constexpr uint64_t kAutoDefaultMargin = kSmallDefault ? 0 : uint64_t(2) << 30;
 // An explicit DEFAULT create checks its memory before allocating only below this much free memory: the default
 // profile with every built-in voice prepared and one stream took 21,180 MiB on an RTX 4090, so on GPUs with more free
 // memory it fits and the check (which reads the tokenizer and the voices file once more) is skipped.
@@ -3983,10 +3996,12 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       g_auto_probe->fitted = fit.fitted;
       g_auto_probe->free_bytes = free_before;
       g_auto_probe->floor_bytes = fit.floor;
-      // The standard low sizes fit: stop here so that the caller tries the default profile first, when the free memory
-      // covers their estimate (see AutoProbe). The floor a default create would keep (min_free_device_bytes, or 10% for
-      // an engine of bounded capacity) is noted for DEFAULT's own check. "Free" is what the fit used: the measured free
-      // memory, or less with the test knob KT2N_LOW_FIT_FREE_MB (so a test on a large GPU can take this branch).
+      // The standard low sizes fit: stop here so that the caller tries the default profile first. Without kSmallDefault,
+      // not when even its smallest possible need (the standard estimate + kAutoDefaultMargin + the free-memory floor a
+      // default create would keep: min_free_device_bytes, or 10% for an engine of bounded capacity) is more than is
+      // free. (With it, sizes that are not fitted already mean the free memory covers the estimate, and the default
+      // create still refuses below its floor.) "Free" is what the fit used: the measured free memory, or less with the
+      // test knob KT2N_LOW_FIT_FREE_MB (so a test on a large GPU can take this branch).
       const uint64_t default_floor = mem_fields && cfg->min_free_device_bytes > 0 ? cfg->min_free_device_bytes
                                      : bounded_capacity                           ? device_total / 10
                                                                                   : 0;
@@ -3998,8 +4013,8 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
         return KT2N_OK;
       }
       const bool default_may_fit =
-          g_auto_probe->std_need_bytes == 0 ||
-          g_auto_probe->fit_free_bytes >= g_auto_probe->std_need_bytes;
+          kSmallDefault || g_auto_probe->std_need_bytes == 0 ||
+          g_auto_probe->fit_free_bytes >= g_auto_probe->std_need_bytes + kAutoDefaultMargin + default_floor;
       if (!fit.fitted && default_may_fit) {
         g_auto_probe->stopped = true;
         return KT2N_OK;
@@ -4008,7 +4023,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     }
     // Only prefill reads the text embedding, and only the rows of its new tokens: they stay in the mapped engine file
     // (-592 MiB of GPU memory, same results); decode's audio slice stays on the GPU.
-    lc.host_embedding = true;
+    if (kSmallDefault) lc.host_embedding = true;
     // Lab knobs (A/B and tests): KT2N_LM_HOST_EMBED=0|1 overrides the embedding placement, KT2N_LM_PREFILL_TOKENS
     // the prefill call size (64..4096).
     if (const char* v = std::getenv("KT2N_LM_HOST_EMBED"); v && *v) lc.host_embedding = std::atoi(v) != 0;
@@ -4212,10 +4227,11 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
           cfg->custom_voice_max_prefix_ids > 0)
         e->custom_prefix_limit = cfg->custom_voice_max_prefix_ids <= 1024 ? cfg->custom_voice_max_prefix_ids : 0;
     }
-    // Graphs are memory too (~200 MiB per row bucket set): prewarm the rows of max_streams (row_cap before any burst);
-    // more rows (overlapping requests of elastic seats) are captured when first used.
+    // Graphs are memory too (~200 MiB per row bucket set): with kSmallDefault, prewarm the rows of max_streams (row_cap
+    // before any burst); more rows (overlapping requests of elastic seats) are captured when first used.
     // The low-memory profile keeps every row bucket, so that serving captures nothing.
-    ro.prewarm_rows = env_int("KT2N_L7_PREWARM_ROWS", low_mem ? 0 : std::min(20, std::max(1, e->row_cap)));
+    ro.prewarm_rows = env_int("KT2N_L7_PREWARM_ROWS",
+                              kSmallDefault && !low_mem ? std::min(20, std::max(1, e->row_cap)) : 0);
     ro.prewarm_tokens = env_int("KT2N_L7_PREWARM_TOKENS", ro.prewarm_tokens);
     ro.reserve_pages = env_int("KT2N_L7_RESERVE", 1) != 0;
     const bool cache_pool = low_mem || cached_voices;
@@ -4273,7 +4289,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     // more launches. Conductor experiment switches that send finals to S_urgent keep the default.
     const bool urgent_routing = std::getenv("KT2N_HOLD_URGENT") || std::getenv("KT2N_BUFFER_URGENT_MS") ||
                                 std::getenv("KT2N_BUFFER_ROLE");
-    if (!ro.hift_share && !urgent_routing && ro.hift_max_frame_rows == 0) {
+    if ((kSmallDefault || low_mem) && !ro.hift_share && !urgent_routing && ro.hift_max_frame_rows == 0) {
       int widest = e->lv.preview_tokens;
       for (const auto* sched : {&e->lv.helper_schedule, &e->lv.alone_schedule})
         for (int w : *sched) widest = std::max(widest, w);
@@ -4283,8 +4299,9 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
         ro.hift_max_frame_rows = std::min(2048, t * std::min((burst ? burst : e->row_cap) + 1, 32));
       }
     }
-    // The default profile keeps a handle per role; their run scratch lives in the roles' flow workspaces.
-    ro.hift_in_workspace = !low_mem && env_int("KT2N_L7_HIFT_IN_WS", 1) != 0;
+    // The default profile keeps a handle per role; with kSmallDefault their run scratch lives in the roles' flow
+    // workspaces.
+    ro.hift_in_workspace = kSmallDefault && !low_mem && env_int("KT2N_L7_HIFT_IN_WS", 1) != 0;
 #if KT2N_ENGINE_WITH_L7
     e->render = make_l7_render(ro, &msg);
 #else
@@ -4602,7 +4619,7 @@ static int32_t engine_create_impl(const kt2n_engine_config* cfg, kt2n_engine** o
 // memory is allocated, instead of an allocation error from whichever part runs out first. Below kDefaultCheckBelow of
 // free memory, the low profile's fit runs first without allocating (as AUTO's first step does) and the default profile
 // is refused when that fit has to shrink its sizes, refuses itself, or the free memory is below the default profile's
-// smallest possible need: the low profile's standard estimate + (voice cache ALL) the pages of
+// smallest possible need: the low profile's standard estimate + kAutoDefaultMargin + (voice cache ALL) the pages of
 // every voice prefix the default pool holds + the default profile's free-memory floor. Otherwise the create runs as
 // before. Lab switch: KT2N_DEFAULT_CHECK=0 skips the check.
 // Lab switches that change the default profile's sizes (KT2N_L7_*, KT2N_LM_*: pool pages, context, workspaces,
@@ -4662,7 +4679,7 @@ static int32_t default_create_checked(const kt2n_engine_config* cfg, kt2n_engine
   }
   if (rc == KT2N_OK && probe.reached) {
     const uint64_t need =
-        probe.std_need_bytes + probe.default_pool_extra_bytes + probe.default_floor_bytes;
+        probe.std_need_bytes + kAutoDefaultMargin + probe.default_pool_extra_bytes + probe.default_floor_bytes;
     if (probe.fitted || probe.fit_free_bytes < need) {
       set_err(err, KT2N_ERR_TOO_SMALL,
               "the default memory profile needs about " + std::to_string(need >> 20) +
@@ -4739,7 +4756,8 @@ KT2N_API int32_t kt2n_engine_create(const kt2n_engine_config* cfg, kt2n_engine**
   if (!probe.stopped) {  // the default profile cannot fit: the low profile carried on
     (*out)->auto_profile = "low";
     say_low(*out, std::to_string(free_mib) + " MiB free after the CUDA context; the default profile needs about " +
-                      std::to_string(probe.std_need_bytes >> 20) +
+                      std::to_string((probe.std_need_bytes +
+                                      (kSmallDefault ? 0 : kAutoDefaultMargin + probe.default_floor_bytes)) >> 20) +
                       " MiB or more");
     return KT2N_OK;
   }
