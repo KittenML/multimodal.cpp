@@ -17,15 +17,16 @@ Object.assign(globalThis, {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   speakerProblem: () => labels,
-  diarizerKey: (m, id, device) => id + (device ? ":f32" : ":q8_0"),
+  diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
+  sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
   drawBox: () => drawDrop(), drawDock() {}, manifest: async () => S.manifests.asr, tagOf: () => "f32", textInPieces: (_, __, on) => on, transcriptOptions: on => on ? {stream: "true"} : {},
   api: async (_, {body, signal}) => { posted = body; sent.push(body.get("file")); const reply = await answer(signal); return {json: async () => reply}; },
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, hear, markerTools, paperHeading, paperLine, copyText} =
-  await import("data:text/javascript," + encodeURIComponent(source + "\nexport {hear, markerTools, paperHeading, paperLine};"));
+const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText} =
+  await import("data:text/javascript," + encodeURIComponent(source + "\nexport {form, hear, markerTools, paperHeading, paperLine};"));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
   {line: 0, start: 4, end: 9},
@@ -134,6 +135,9 @@ await useFiles(files.slice(0, 1));
 assert.equal(posted.get("diarizer"), "nemotron-3-diarization:q8_0"); // the precision that is downloaded
 assert.equal(posted.get("response_format"), "verbose_json");
 assert.equal(posted.has("stream"), false);
+// A device that has gone since: the commands name the precision that Automatic takes.
+for (const [device, tag] of [["cpu", "f32"], ["cuda:7", "q8_0"], [undefined, "q8_0"]])
+  assert.deepEqual(form({}, {device, set: settings}), [["diarizer", "nemotron-3-diarization:" + tag]]);
 const labelled = S.takes[0];
 assert.equal(labelled.text, "Hello again. Yes.");
 assert.deepEqual(labelled.lines[0].words, [[0, .2, "Hello "], [.2, 1, "again."]]);

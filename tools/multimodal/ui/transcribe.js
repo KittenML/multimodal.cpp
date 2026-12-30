@@ -38,7 +38,7 @@ async function end(take, sound, error) {
   drawBox();
 }
 
-const speakersFrom = (m, take) => take.cloud ? take.set.diarizer : diarizerKey(m, take.set.diarizer, take.device);
+const speakersFrom = (m, take) => take.cloud ? take.set.diarizer : diarizerKey(m, take.set.diarizer, sentDevice(take).device ?? "");
 const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) =>
   [name, typeof v === "object" ? JSON.stringify(v) : name === "diarizer" ? speakersFrom(m, take) : v]);
 const asTheyCome = (m, take) => !take.set.diarizer && textInPieces(m, tagOf(m.id), S.transcription.stream);
