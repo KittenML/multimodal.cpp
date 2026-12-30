@@ -1,5 +1,6 @@
 #include "vocos_graph.h"
 
+#include "graph_weights.h"
 #include "vocos_istft.h"
 
 #include <ggml.h>
@@ -12,6 +13,11 @@
 namespace mm_pokka {
 namespace {
 
+using detail::linear;
+using detail::norm;
+using detail::project;
+using detail::tensor;
+
 constexpr int64_t kLatentWidth = 32;
 constexpr int64_t kWidth = 640;
 constexpr int64_t kIntermediateWidth = 3 * kWidth;
@@ -19,34 +25,6 @@ constexpr int64_t kUpsample = 8;
 constexpr int kPreKernelSize = 3;
 constexpr int kDepthwiseKernelSize = 7;
 constexpr std::array kRightPadding{1, 1, 1, 1, 1, 1, 0, 0, 0, 0};
-
-ggml_tensor* tensor(ggml_context* weights, const std::string& name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
-  auto* value = ggml_get_tensor(weights, name.c_str());
-  if (!value || value->type != GGML_TYPE_F32 || value->ne[0] != ne0 || value->ne[1] != ne1
-      || value->ne[2] != ne2 || value->ne[3] != 1) {
-    throw std::runtime_error("Pokka Vocos needs a float32 tensor with the expected shape: " + name);
-  }
-  return value;
-}
-
-ggml_tensor* project(ggml_context* graph, ggml_tensor* weight, ggml_tensor* input) {
-  auto* result = ggml_mul_mat(graph, weight, input);
-  ggml_prec_set_acc(result, GGML_PREC_F32);
-  return result;
-}
-
-ggml_tensor* linear(ggml_context* graph, ggml_context* weights, ggml_tensor* x, const std::string& name,
-                    int64_t width) {
-  auto* weight = tensor(weights, name + ".weight", x->ne[0], width);
-  auto* bias = tensor(weights, name + ".bias", width);
-  return ggml_add(graph, project(graph, weight, x), bias);
-}
-
-ggml_tensor* norm(ggml_context* graph, ggml_context* weights, ggml_tensor* x, const std::string& name) {
-  auto* scale = tensor(weights, name + ".weight", x->ne[0]);
-  auto* bias = tensor(weights, name + ".bias", x->ne[0]);
-  return ggml_add(graph, ggml_mul(graph, ggml_norm(graph, x, 1.0e-6f), scale), bias);
-}
 
 ggml_tensor* pre_convolve(ggml_context* graph, ggml_context* weights, ggml_tensor* latents) {
   auto* kernel = tensor(weights, "vocos.pre_conv.conv.weight", kPreKernelSize, kLatentWidth, kWidth);
