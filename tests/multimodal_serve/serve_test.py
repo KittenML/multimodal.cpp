@@ -1253,6 +1253,14 @@ def run_playground(router):
                    "os.execv(sys.argv[1], sys.argv[1:])")
         out.unlink(missing_ok=True)
         master, slave = os.openpty()
+
+        def drain():  # macOS keeps a process from exiting until its terminal output is read.
+            with suppress(OSError):
+                while os.read(master, 4096):
+                    pass
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
         try:
             result = subprocess.run([sys.executable, "-c", session, *command, *args], stdin=slave, stdout=slave,
                                     stderr=slave, env={**env, **changes}, timeout=15)
@@ -1262,6 +1270,7 @@ def run_playground(router):
                 assert result.returncode == 0 and json.loads(out.read_text())["port"], result
         finally:
             os.close(slave)
+            reader.join(5)
             os.close(master)
 
     terminal("--no-ui")
