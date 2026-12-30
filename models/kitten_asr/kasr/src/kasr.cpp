@@ -1513,8 +1513,9 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
     }
     const int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->adaptive_ctx ? c->params.n_ctx : c->n_ctx));
     // The encoder's and ggml's own buffers still grow during the call (0.2 GB measured), and ggml ends the process when
-    // the card is full. Leave them room: where that or the context itself does not fit, decode half as many together.
-    for (;; n_slots /= 2) {
+    // the card is full. Leave them room: where that or the context itself does not fit, decode four together, then
+    // half as many (halving 5 to 7 slots would leave fewer than four).
+    for (;; n_slots = n_slots > 4 ? 4 : n_slots / 2) {
         c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
         size_t mem_free = 0, mem_total = 0;
         if (ggml_backend_dev_t gpu = c->params.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr) {
