@@ -276,6 +276,8 @@ function follow() {
     if (event.state !== "done" || !asked && S.after?.key !== event.model) return;
     const request = asked || S.after;
     if (S.after?.key === event.model) S.after = null;
+    // Asked for on Images or Video, and another task is open now: nothing starts there, and it is said.
+    if (request.sameDraft && S.kind !== request.kind) return note(t("Download complete. Review your changes and press Generate."));
     if (S.job || !S.model || changingDevice(S.model) || keyOf(S.model) !== event.model) return;
     // What was asked for with the download was asked of this computer: it never starts in Cloud.
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
@@ -2356,7 +2358,7 @@ document.addEventListener("click", async event => {
     S.problem = null;
     const key = keyOf(S.model);
     S.after = {key};
-    if (S.kind in PICTURES) S.after = box.value.trim() && $("#after-download:not([hidden])") ? {key, sameDraft: sameDraftAfterDownload()} : null;
+    if (S.kind in PICTURES) S.after = box.value.trim() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
     if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate);
     pull(key);
   }
