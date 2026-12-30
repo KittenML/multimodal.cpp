@@ -415,7 +415,7 @@ image)
   args=("-DCMAKE_PREFIX_PATH=$P" "-DICU_INCLUDE_DIR=$P/include" "-DICU_I18N_LIBRARY=$P/lib/libicui18n.a"
         "-DICU_UC_LIBRARY=$P/lib/libicuuc.a" "-DICU_DATA_LIBRARY=$P/lib/libicudata.a"
         "-DPNG_PNG_INCLUDE_DIR=$P/include" "-DPNG_LIBRARY=$P/lib/libpng.a"
-        -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON)
+        -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON -DMM_SERVER_WITH_ACE_STEP=ON)
   L="$P/lib"; libs=("$L/libicui18n.a" "$L/libicuuc.a" "$L/libicudata.a" "$L/libpng.a" -lz) ;;
 video)
   # Wan2.2 TI2V-5B and LTX-2.5 (edge-dit, static iOS build with Metal) + libpng + a minimal static FFmpeg for the MP4

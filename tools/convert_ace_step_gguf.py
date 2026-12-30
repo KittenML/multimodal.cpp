@@ -194,6 +194,9 @@ if __name__ == "__main__":
     for name, component in NAMES.items():
         if args.only and name not in args.only:
             continue
+        if args.dtype == "f16" and name.endswith("-lm"):
+            print(f"{name}: kept BF16, its activations reach 9e5 and FP16 ends at 65504")
+            continue
         destination = args.out / f"{name}-{args.dtype}.gguf"
         count = convert(args.model / component, destination, component, args.dtype.upper())
         print(destination, count, destination.stat().st_size)

@@ -2068,8 +2068,9 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     const bool asr = path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" ||
                      path == "/v1/audio/transcriptions/stream" || path == "/v1/realtime";
     const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
-    if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
-        (image && model.kind != "image") || (!speech && !asr && !image && model.kind != "video"))
+    const bool music = path == "/v1/audio/music";
+    if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") || (image && model.kind != "image") ||
+        (music && model.kind != "music") || (!speech && !asr && !image && !music && model.kind != "video"))
         invalid_proxy_input("model '" + model.id + "' cannot serve this route", "see the model's route at GET /v1/models/" + model.id,
                             "model");
 

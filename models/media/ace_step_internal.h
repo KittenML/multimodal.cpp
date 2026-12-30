@@ -144,6 +144,11 @@ class Runner {
   Runner(const Runner&) = delete;
   Runner& operator=(const Runner&) = delete;
   void allocate(ggml_cgraph* graph) {
+    // The transformer's partial sums pass the FP16 range (65504) with F16 weights: accumulate those matmuls in FP32.
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+      auto* node = ggml_graph_node(graph, i);
+      if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F16) ggml_prec_set_acc(node, GGML_PREC_F32);
+    }
     if (!ggml_gallocr_alloc_graph(allocator_, graph)) throw std::runtime_error("ACE-Step does not fit in the device memory");
   }
   void compute(ggml_cgraph* graph) {

@@ -696,7 +696,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         }
         if (media.size() != static_cast<size_t>(count))
             throw std::runtime_error("runner returned " + std::to_string(media.size()) + " of " + std::to_string(count) + " images");
-        const char* key = media_events || count > 1 ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64";
+        const char* key = media_events || count > 1 ? "b64_json" : model.kind == "image" ? "image_b64" : model.kind == "music" ? "audio_b64" : "video_b64";
         for (int index = 0; index < count; ++index) {
             const auto& item = media[static_cast<size_t>(index)];
             if (index == 0) {
