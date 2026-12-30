@@ -789,7 +789,7 @@ bool fits_main_memory(const Precision& precision) {
 }  // namespace
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag,
-                     std::string_view text_encoder) {
+                     std::string_view text_encoder, bool served) {
   const std::string build = build_backend();
   Device result;
   if (iphone::requested(requested)) {
@@ -823,7 +823,7 @@ Device select_device(const std::string& requested, const Model* model, std::stri
         const bool missing = !tag.empty() && !contains(asked->second.backends, build);
         const auto* selected = with_text_encoder(asked->second, text_encoder);
         const bool too_old = !missing && gpu_too_old(*model, build);
-        const bool no_memory = !missing && !too_old &&
+        const bool no_memory = !served && !missing && !too_old &&
                                gpu_memory_short(*model, tag.empty() ? default_precision(*model, build) : std::string(tag), build);
         if ((missing || too_old || no_memory) && fits_main_memory(selected ? *selected : asked->second)) {
           result.backend = "cpu";

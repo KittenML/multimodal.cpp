@@ -65,8 +65,9 @@ std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
 // tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
 // no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU if main memory holds it.
+// served: a running `multimodal serve` takes the job. Its loaded models hold the card, so free memory is not judged.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {},
-                     std::string_view text_encoder = {});
+                     std::string_view text_encoder = {}, bool served = false);
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
 std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().

@@ -269,7 +269,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     request.path = model.route;
     auto fields = server_params(model, params);
     fields["model"] = server ? server->model : model.server_model;
-    if (server) fields["device"] = server->device;
+    if (server && !server->device.empty()) fields["device"] = server->device;
     const auto main = main_input(model, inputs);
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";
