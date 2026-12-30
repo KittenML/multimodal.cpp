@@ -766,3 +766,11 @@ sup.asr-mark[data-level="3"]{background:light-dark(#16613e,#a3eabb);color:light-
   #speech-progress::before{animation:speech-spin .85s linear infinite}
   @keyframes speech-spin{to{transform:rotate(1turn)}}
 }
+/* While something is being made, Stop itself says so: a ring, which breathes, and a passing light. */
+#bar #go[data-act=stop]{position:relative;overflow:hidden;box-shadow:0 0 0 3px var(--wave)}
+@media(prefers-reduced-motion:no-preference){
+  #bar #go[data-act=stop]{animation:breathe 1.8s ease-in-out infinite}
+  #bar #go[data-act=stop]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 30%,color-mix(in srgb,var(--on) 28%,transparent),transparent 70%);animation:sweep 1.8s ease-in-out infinite}
+  @keyframes breathe{50%{box-shadow:0 0 0 6px transparent}}
+  @keyframes sweep{from{translate:-100%}to{translate:100%}}
+}
