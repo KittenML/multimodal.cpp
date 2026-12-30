@@ -1000,6 +1000,11 @@ int main(int argc, char** argv) {
                     std::string::npos,
             "a pulled precision without a runner should say that it cannot run");
     const auto list = mm::render_list(catalog, {}, true);
+    require(mm::render_show(find(catalog, "kitten-asr-medium-enhanced"))
+                    .find("Details  emotion, pauses, emphasis and accent: multimodal run kitten-asr-medium-enhanced ") !=
+                std::string::npos &&
+                mm::render_show(find(catalog, "kitten-asr-tiny")).find("Details  ") == std::string::npos,
+            "show should say how to get the details from an Enhanced model only");
     const auto show = mm::render_show(ltx);
     require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");
     require(show.find(ltx.id) != std::string::npos && show.find("q8_0") != std::string::npos,

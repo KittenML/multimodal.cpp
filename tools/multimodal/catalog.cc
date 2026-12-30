@@ -1303,6 +1303,9 @@ std::string render_show(const Model& model) {
            if (streamed.empty()) return std::string("no");
            return streamed.size() == model.precisions.size() ? std::string("yes") : join(streamed) + " only";
          }() << '\n';
+  if (model.features.value("annotations", "") == "now")
+    out << "Details  emotion, pauses, emphasis and accent: multimodal run " << model.id
+        << " speech.wav -o speech.verbose_json\n";
   const auto sample_rate = model.outputs.find("sample_rate");
   if (sample_rate != model.outputs.end() && sample_rate->is_number_integer() && *sample_rate > 0)
     out << "PCM      " << sample_rate->get<double>() / 1000 << " kHz, mono s16le\n";
