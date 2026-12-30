@@ -1427,14 +1427,18 @@ bool pulled(const fs::path& home, const fs::path& files_dir, const Model& model,
   return cached_variant(files_dir, precision) != nullptr;  // with any of its text encoders
 }
 
+// These files are here, whole, and unchanged since their check.
+bool verified(const fs::path& files_dir, const std::vector<std::string>& files) {
+  return std::all_of(files.begin(), files.end(), [&](const auto& file) {
+    return regular_file(files_dir / file) &&
+           cache_file_matches(files_dir / ".verified" / file, verification_stamp(files_dir / file, pinned_hash(file)));
+  });
+}
+
 // True when an earlier pull finished this model and its files have not changed since.
 bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
            const std::vector<std::string>& sidecars) {
-  if (marker.empty() || !cache_file_matches(marker, names)) return false;
-  for (const auto& file : files) {
-    if (!regular_file(files_dir / file)) return false;
-    if (!cache_file_matches(files_dir / ".verified" / file, verification_stamp(files_dir / file, pinned_hash(file)))) return false;
-  }
+  if (marker.empty() || !cache_file_matches(marker, names) || !verified(files_dir, files)) return false;
   return std::all_of(sidecars.begin(), sidecars.end(), [&](const auto& file) {
     return cache_file_matches(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
   });
@@ -1577,6 +1581,41 @@ bool remove_cached(const fs::path& files_dir, const std::string& file, const std
   return removed;
 }
 
+// All files are here: writes what goes beside them, and that this model has them.
+void record_pull(const fs::path& files_dir, const fs::path& marker, const std::string& names,
+                 const std::vector<std::string>& files, const DownloadOptions& options) {
+  CacheLock refs(refs_lock_path(files_dir), options);  // also: Windows refuses to replace a reference that `rm` is reading
+  for (const auto& file : options.sha256_sidecars) {
+    if (std::find(files.begin(), files.end(), file) == files.end()) {
+      throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
+                          "use a catalog from the same Multimodal.cpp release");
+    }
+    if (std::find(files.begin(), files.end(), file + ".sha256") == files.end()) {
+      write_cache_file(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
+    }
+  }
+  if (!marker.empty()) {
+    // The files this model no longer lists: after this write nothing would name them.
+    auto before = reference_files(marker);
+    std::erase_if(before, [&](const auto& file) { return std::ranges::find(files, file) != files.end(); });
+    // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
+    // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
+    try {
+      const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker, true);
+      for (const auto& file : before) {
+        if (kept.contains(file)) continue;
+        try {
+          remove_cached(files_dir, file, kept);
+        } catch (const std::exception&) {  // this one stays; the others can still go
+        }
+      }
+    } catch (const std::exception&) {
+    }
+    write_cache_file(marker, names);
+    fs::remove(unfinished_path(marker));
+  }
+}
+
 }  // namespace
 
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
@@ -1587,6 +1626,16 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     const auto names = json(files).dump() + '\n';
     // `run` of a model that is ready does not wait for the download of another one.
     if (options.reuse_verification && ready(files_dir, marker, names, files, options.sha256_sidecars)) return {};
+    // Nor does one whose files all came with other models: it only has to be recorded.
+    if (options.reuse_verification && verified(files_dir, files)) {
+      std::optional<CacheLock> model_lock;
+      if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+      const Claim claim(files_dir, marker, names, options);
+      if (verified(files_dir, files)) {  // `rm` of the other model could take them until they were claimed
+        record_pull(files_dir, marker, names, files, options);
+        return {};
+      }
+    }
     // The cache lock comes first: a pull waiting for its turn must not hold up `rm` of its model.
     CacheLock lock(files_dir / ".lock", options);
     std::optional<CacheLock> model_lock;
@@ -1631,37 +1680,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     }
     for (const auto& file : files)  // the files are out, so their GGUF goes (also one an interrupted pull left)
       if (const auto pack = packed_in(file); !pack.empty()) fs::remove(files_dir / pack);
-    for (const auto& file : options.sha256_sidecars) {
-      if (std::find(files.begin(), files.end(), file) == files.end()) {
-        throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
-                            "use a catalog from the same Multimodal.cpp release");
-      }
-      if (std::find(files.begin(), files.end(), file + ".sha256") == files.end()) {
-        write_cache_file(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
-      }
-    }
-    if (!marker.empty()) {
-      // Windows refuses to replace a reference that `rm` is reading.
-      CacheLock refs(refs_lock_path(files_dir), options);
-      // The files this model no longer lists: after this write nothing would name them.
-      auto before = reference_files(marker);
-      std::erase_if(before, [&](const auto& file) { return std::ranges::find(files, file) != files.end(); });
-      // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
-      // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
-      try {
-        const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker, true);
-        for (const auto& file : before) {
-          if (kept.contains(file)) continue;
-          try {
-            remove_cached(files_dir, file, kept);
-          } catch (const std::exception&) {  // this one stays; the others can still go
-          }
-        }
-      } catch (const std::exception&) {
-      }
-      write_cache_file(marker, names);
-      fs::remove(unfinished_path(marker));
-    }
+    record_pull(files_dir, marker, names, files, options);
     return result;
   } catch (const std::system_error& error) {
     throw DownloadError(error.what(), cache_hint);

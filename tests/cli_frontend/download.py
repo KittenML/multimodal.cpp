@@ -428,6 +428,9 @@ def main(executable):
                 try:
                     assert held.wait(10), "the pull did not start"
                     assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4, timeout=8).stderr
+                    record.unlink()  # As when its files came with another model: it only has to be recorded.
+                    assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4, timeout=8).stderr
+                    assert json.loads(record.read_text(encoding="utf-8")) == [asset]
                     dest.write_bytes(payload)  # A new time: the file is checked again, so this one waits.
                     waiting = subprocess.Popen([executable, "run", "fixture-one", "Hello"], env={**env, "HF_TOKEN": token},
                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
