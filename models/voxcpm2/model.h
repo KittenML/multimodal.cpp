@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -35,6 +36,13 @@ constexpr int kEncodePatchSamples = 2560;  // 16 kHz samples encoded into one pa
 constexpr int kAudioStart = 101, kRefStart = 103, kRefEnd = 104;
 
 // One GGUF file with its tensors on one backend.
+// Copies between two views of state tensors. A view made in a graph context has no buffer until it is initialised.
+inline void copy_view(ggml_tensor* from, ggml_tensor* to) {
+  if (ggml_backend_view_init(from) != GGML_STATUS_SUCCESS || ggml_backend_view_init(to) != GGML_STATUS_SUCCESS)
+    throw std::runtime_error("VoxCPM2: cannot move a stream's state");
+  ggml_backend_tensor_copy(from, to);
+}
+
 class Pack {
  public:
   Pack(const std::filesystem::path& path, const char* arch, ggml_backend_t backend);

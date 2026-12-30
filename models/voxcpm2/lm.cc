@@ -139,7 +139,7 @@ void Model::reserve(int streams, int rows) {
       for (int h = 0; h < kKvHeads; ++h) {
         ggml_tensor* a = ggml_view_2d(c, from, kHeadDim, rows_, from->nb[1], h * from->nb[2] + s * from->nb[3]);
         ggml_tensor* b = ggml_view_2d(c, to, kHeadDim, rows_, to->nb[1], h * to->nb[2] + s * to->nb[3]);
-        ggml_backend_tensor_copy(a, b);
+        copy_view(a, b);
       }
     }
   };
@@ -161,7 +161,7 @@ void Model::move(int from, int to) {
     for (int h = 0; h < kKvHeads; ++h) {
       ggml_tensor* a = ggml_view_2d(c, t, kHeadDim, rows_, t->nb[1], h * t->nb[2] + from * t->nb[3]);
       ggml_tensor* b = ggml_view_2d(c, t, kHeadDim, rows_, t->nb[1], h * t->nb[2] + to * t->nb[3]);
-      ggml_backend_tensor_copy(a, b);
+      copy_view(a, b);
     }
   };
   for (const auto& cache : base_cache_) copy(cache.k), copy(cache.v);

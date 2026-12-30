@@ -183,7 +183,7 @@ void Vae::move(int from, int to) {
   for (const auto& h : impl_->histories) {
     ggml_tensor* a = ggml_view_2d(c, h.t, h.t->ne[0], h.t->ne[1], h.t->nb[1], from * h.t->nb[2]);
     ggml_tensor* b = ggml_view_2d(c, h.t, h.t->ne[0], h.t->ne[1], h.t->nb[1], to * h.t->nb[2]);
-    ggml_backend_tensor_copy(a, b);
+    copy_view(a, b);
   }
 }
 
