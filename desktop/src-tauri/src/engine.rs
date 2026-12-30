@@ -117,12 +117,13 @@ pub fn watch(mut args: impl Iterator<Item = OsString>) -> ! {
     }
 }
 
-/// `program` without the folders an AppImage adds: the engine and the installer must not load its libraries.
+/// `program` without the folders an AppImage adds to the environment: the engine, the installer and the browser must not
+/// load its libraries.
 fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    if let Some(appdir) = env::var_os("APPDIR") {
-        for name in ["PATH", "LD_LIBRARY_PATH"] {
-            if let Some(value) = env::var_os(name) {
+    if let Some(appdir) = env::var_os("APPDIR").filter(|folder| !folder.is_empty()) {
+        for (name, value) in env::vars_os() {
+            if env::split_paths(&value).any(|path| path.starts_with(&appdir)) {
                 match outside(&value, Path::new(&appdir)) {
                     Some(kept) => command.env(name, kept),
                     None => command.env_remove(name),
@@ -131,6 +132,24 @@ fn command(program: impl AsRef<OsStr>) -> Command {
         }
     }
     command
+}
+
+/// Opens a link in the person's browser.
+pub fn browse(link: &str) {
+    let mut run = if cfg!(target_os = "macos") {
+        command("/usr/bin/open")
+    } else if cfg!(windows) {
+        let mut run = command("rundll32.exe");
+        run.arg("url.dll,FileProtocolHandler");
+        run
+    } else {
+        command("xdg-open")
+    };
+    let started = run.arg(link).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    match started {
+        Ok(mut child) => drop(thread::spawn(move || child.wait())),
+        Err(error) => eprintln!("could not open the browser: {error}"),
+    }
 }
 
 /// The entries of a search path that are not under `folder`. An empty entry means the current folder, so it goes too.

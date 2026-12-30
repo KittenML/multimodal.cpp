@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuItem};
-use tauri::webview::{DownloadEvent, PermissionKind, PermissionResponse};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 /// What the app's own page shows until the server's page takes its place.
@@ -312,6 +312,14 @@ fn main() {
                 }
             });
 
+            // The window is for the app and its server's page. Links to other sites open in the person's browser.
+            let elsewhere = |url: &tauri::Url| {
+                let site = matches!(url.scheme(), "http" | "https") && !matches!(url.host_str(), Some("127.0.0.1" | "tauri.localhost"));
+                if site {
+                    engine::browse(url.as_str());
+                }
+                site
+            };
             // Named only where files do go there: without such a folder they land elsewhere, and nothing is said.
             let downloads = app.path().download_dir().ok();
             let saving = Mutex::new(HashSet::new()); // macOS does not say at the end where a file went
@@ -319,6 +327,11 @@ fn main() {
                 .title("Multimodal.cpp")
                 .inner_size(1200.0, 800.0)
                 .disable_drag_drop_handler() // the page takes dropped files itself
+                .on_navigation(move |url| !elsewhere(url))
+                .on_new_window(move |url, _| {
+                    elsewhere(&url);
+                    NewWindowResponse::Deny
+                })
                 .on_download(move |page, event| {
                     match event {
                         DownloadEvent::Requested { url, destination } => {
