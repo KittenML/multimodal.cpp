@@ -81,7 +81,7 @@ struct Model {
   bool gated = false;
   json manifest;
 
-  bool accepts_local_weights() const { return id == "whisper-turbo"; }
+  bool accepts_local_weights() const { return id == "whisper-turbo" || id == "kokoro"; }
 };
 
 struct Catalog {

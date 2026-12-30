@@ -103,6 +103,9 @@ class Runner(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         try:
+            if os.environ.get("TEST_WEIGHTS_RECEIPT"):
+                assert self.config_path.is_file(), "runner config was removed while the runner was live"
+                assert os.environ["TEST_LOCAL_WEIGHT"].encode() not in body, "local weights path leaked into request"
             if self.path in ("/v1/audio/transcriptions", "/v1/audio/translations"):
                 self.transcribe(body)
             elif self.path == "/v1/audio/speech":
@@ -117,7 +120,7 @@ class Runner(BaseHTTPRequestHandler):
             assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes() and "voice" not in body, body
             assert body.get("reference_text", "own recording") == body["input"], body
             return self.reply(wav_bytes(), "audio/wav")
-        assert body["model"] == "fake-voice", body
+        assert body["model"] == "fake-voice" and "weights" not in body, body
         if body["input"] in ("say this", "say it slowly", "say it in a second"):
             if body["input"] != "say this":
                 Path("speaking").touch()
@@ -141,9 +144,6 @@ class Runner(BaseHTTPRequestHandler):
             self.reply(wav_bytes(), "audio/wav")
 
     def transcribe(self, body):
-        if os.environ.get("TEST_WEIGHTS_RECEIPT"):
-            assert self.config_path.is_file(), "runner config was removed while the runner was live"
-            assert os.environ["TEST_LOCAL_WEIGHT"].encode() not in body, "local weights path leaked into request"
         mime = ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode()
         form = BytesParser(policy=policy.default).parsebytes(mime + body)
         parts = {}
@@ -267,6 +267,9 @@ def fixtures(root):
                                         server_config={"backend": "multimodal", "pack": "$file:" + half,
                                                        "revision": "pinned", "dtype": "fp16w+fp32acc", "quant": "none"})
     (catalog / "whisper-turbo.json").write_text(json.dumps(whisper))
+    kokoro = json.loads((catalog / "voice.json").read_text())
+    kokoro.update(id="kokoro", aliases=["tts-1"], precisions=whisper["precisions"])
+    (catalog / "kokoro.json").write_text(json.dumps(kokoro))
     manifest(catalog, "diar", "transcription", "/v1/audio/transcriptions", ["transcribe"],
              {"audio": dict(audio, main=True)}, {}, ["verbose_json"])
     manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
@@ -505,18 +508,55 @@ def test(executable, root):
         assert cli("whisper-turbo:f32", *args).stdout.strip() == b"hello world"
     weights.write_bytes(b"local fixture")
     print("PASS explicit Whisper precision tags are checked against local GGUF metadata")
+    receipt.unlink()
+    for model in ("whisper-turbo", "whisper-local-test:f16"):
+        weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=1, architecture_last=True))
+        denied = cli(model, *args, code=1)
+        assert b"for Kokoro" in denied.stderr and b"Whisper Turbo GGUF" in denied.stderr and not receipt.exists()
+    weights.write_bytes(f16)
+    for model in ("kokoro", "tts-1:f16"):
+        denied = cli(model, "say this", "--set", "weights=" + str(weights), "-o", "local.wav", code=1)
+        assert b"for Whisper" in denied.stderr and b"Kokoro GGUF" in denied.stderr and not receipt.exists()
+    for kind, tag in ((1, b"f16"), (32, b"bf16"), (14, b"q4_k"), (None, b"f16")):
+        weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=kind))
+        denied = cli("tts-1:f32", "say this", "--set", "weights=" + str(weights), "-o", "local.wav", code=1)
+        assert b"kokoro:" + tag in denied.stderr and not receipt.exists(), denied.stderr
+    # The multilingual pack has 38 MB of embedded language files before its tensor headers.
+    data = whisper_gguf(architecture=b"kokoro_tts")
+    name = b"audiocpp.embedded_files.data"
+    size = 38_543_468  # Keep the added field aligned to 32 bytes.
+    with weights.open("wb") as out:
+        out.write(data[:16] + struct.pack("<QQ", 2, len(name)) + name + struct.pack("<IIQ", 9, 0, size))
+        out.seek(size, 1)
+        out.write(data[24:])
+    denied = cli("kokoro:f32", "say this", "--set", "weights=" + str(weights), "-o", "local.wav", code=1)
+    assert b"kokoro:f16" in denied.stderr and not receipt.exists(), denied.stderr
+    # Whisper's Q8_0 is not a Kokoro tag. Leave an unknown declaration to the runner.
+    weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=7))
+    cli("tts-1:f32", "say this", "--set", "weights=" + str(weights), "-o", "local.wav")
+    # With no explicit tag the runner remains responsible for the supplied file.
+    weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=1))
+    local = cli("tts-1", "say this", "--set", "weights=" + str(weights), "--json", "-o", "local.wav")
+    result = json.loads(local.stdout)
+    assert result["cache_hit"] is None and result["precision"] is None and (root / "local.wav").read_bytes() == wav_bytes()
+    saved = json.loads(receipt.read_text())
+    loaded = saved["config"]["models"][0]
+    assert loaded["pack"] == str(weights) and not {"revision", "dtype", "quant"} & loaded.keys(), saved
+    assert not Path(saved["directory"]).exists(), saved
+    assert loaded["options"]["verify_sha256"] is True, loaded
     if old_tmp is None:
         del env["TMPDIR"]
     else:
         env["TMPDIR"] = old_tmp
     assert not list((root / "cache" / "models").rglob("*.gguf"))
+    assert b"cannot read local Kokoro weights" in cli("kokoro", "hello", "--set", "weights=missing", code=1).stderr
     assert b"cannot read local Whisper weights" in cli("whisper-turbo", "ref.wav", "--set", "weights=missing", code=1).stderr
     assert b"only supported" in cli("voice", "hello", "--set", "weights=" + str(weights), code=1).stderr
     assert b"more than once" in cli("whisper-turbo", "ref.wav", "--set", "weights=" + str(weights),
                                     "--set", "weights=" + str(weights), code=1).stderr
     del env["TEST_WEIGHTS_RECEIPT"]
     del env["TEST_LOCAL_WEIGHT"]
-    print("PASS local Whisper weights stay in the private runner config")
+    print("PASS local Whisper and Kokoro weights stay in the private runner config")
 
     # A part that a manifest names, with speaker labels: the part's turns go to the speech model as they are, and the
     # result's times are the whole file's. The name is a Windows device's, so it gets a leading _.
@@ -643,6 +683,7 @@ def test(executable, root):
         assert (root / "steps.mp4").read_bytes() == MP4, shown
         assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
         print("PASS a terminal shows the steps of a video")
+        weights.write_bytes(whisper_gguf(ftype=0))
         shown = on_a_terminal("whisper-turbo:f32", "ref.wav", "--set", "weights=" + str(weights), "-o", "given.txt")
         assert b"download " not in shown, shown
         print("PASS a given weights file is not announced as a download")

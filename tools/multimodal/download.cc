@@ -1350,6 +1350,24 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
 
 }  // namespace
 
+bool prepare_local_kokoro(nlohmann::json& entry, const fs::path& pack) {
+  if (entry.value("plugin", "") != "kokoro-ggml") {
+    entry["options"]["verify_sha256"] = true;
+    return true;
+  }
+  auto sidecar = pack;
+  sidecar += ".sha256";
+  std::error_code error;
+  if (!fs::is_regular_file(sidecar, error)) return false;
+  std::string expected(64, ' ');
+  if (!std::ifstream(sidecar, std::ios::binary).read(expected.data(), 64)) return false;
+  try {
+    return sha256(pack, {}) == expected;
+  } catch (const DownloadError&) {
+    return false;
+  }
+}
+
 void download_url(const std::string& address, const fs::path& dest, const std::string& sha256_hex,
                   const DownloadOptions& options) {
   CacheLock lock(dest.parent_path() / ".lock", options);

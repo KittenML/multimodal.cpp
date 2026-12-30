@@ -137,8 +137,10 @@ int main(int argc, char** argv) {
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
     require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "tts-1")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "kokoro")).find("FILE.sha256") != std::string::npos &&
                 mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
-            "show should list the local weights option for Whisper Turbo only");
+            "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),

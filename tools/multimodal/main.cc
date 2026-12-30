@@ -575,7 +575,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (std::getenv("MULTIMODAL_MCP_CALL"))
       throw CliError(1, "an assistant cannot set weights", "the user can use multimodal run --set weights=FILE");
     if (options.command != "run" || !model->accepts_local_weights())
-      throw CliError(1, "--set weights is only supported by multimodal run whisper-turbo", "choose Whisper and run a recording");
+      throw CliError(1, "--set weights is only supported by multimodal run for whisper-turbo and kokoro",
+                     "see local weights in multimodal show whisper-turbo or multimodal show kokoro");
     if (local_weights) throw CliError(1, "--set weights was given more than once", "give one local weights file");
     local_weights = it->value;
     it = request_options.params.erase(it);
@@ -650,19 +651,26 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   fs::path weights_path;
   if (local_weights) {
-    if (!device.phone.empty()) throw CliError(1, "local Whisper weights cannot be used on a phone", "choose a local device");
+    const std::string weights = model->id == "kokoro" ? "local Kokoro weights" : "local Whisper weights";
+    if (!device.phone.empty()) throw CliError(1, weights + " cannot be used on a phone", "choose a local device");
     std::error_code error;
     weights_path = fs::absolute(utf8_path(*local_weights), error);
     std::ifstream file;
     if (!local_weights->empty() && !error && fs::is_regular_file(weights_path, error) && !error)
       file.open(weights_path, std::ios::binary);
     if (!file.is_open())
-      throw CliError(1, "cannot read local Whisper weights '" + *local_weights + "'", "provide a readable regular file");
-    if (explicit_precision && model->id == "whisper-turbo") {
-      const auto declared = local_whisper_metadata(file).precision;
-      if (!declared.empty() && declared != precision.tag)
-        throw CliError(1, "local Whisper weights declare " + declared + ", but you selected " + precision.tag,
-                       "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
+      throw CliError(1, "cannot read " + weights + " '" + *local_weights + "'", "provide a readable regular file");
+    const bool kokoro = model->id == "kokoro";
+    const auto metadata = local_metadata(file, kokoro ? "kokoro_tts" : "whisper");
+    // Leave unfamiliar converter names to the runner.
+    if (metadata.other_architecture == (kokoro ? "whisper" : "kokoro_tts"))
+      throw CliError(1, kokoro ? "these weights are for Whisper" : "these weights are for Kokoro",
+                     kokoro ? "choose a Kokoro GGUF" : "choose a Whisper Turbo GGUF");
+    if (explicit_precision) {
+      const auto& declared = metadata.precision;
+      if (!declared.empty() && declared != precision.tag && !(declared == "f32" && precision.tag == "f32-multilingual"))
+        throw CliError(1, weights + " declare " + declared + ", but you selected " + precision.tag,
+                       "use " + model->id + ":" + declared + " or provide a " + precision.tag + " file");
     }
   }
   if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
@@ -955,6 +963,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     select_gpu(config, device.backend, device.index);
     auto& model_config = config["models"].at(0);
     if (local_weights) {  // the catalog's revision and precision describe its own file, not this one
+      if (model->id == "kokoro" && !prepare_local_kokoro(model_config, weights_path))
+        throw CliError(4, "could not verify local Kokoro weights", "provide the matching .gguf.sha256 file beside the GGUF");
       model_config["pack"] = utf8(weights_path);
       for (const char* key : {"revision", "dtype", "quant"}) model_config.erase(key);
     }
@@ -975,6 +985,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     run.cancelled = interrupted;
     run.backend = device.backend;
     run.model = id;
+    run.local_weights = local_weights.has_value();
     run.environment = runner_environment(precision, device.backend, model_files);
     run.phone = device.phone;
     run.files_dir = files_dir;
