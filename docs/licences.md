@@ -18,13 +18,13 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Moonshine Streaming | [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/tree/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a) | Open download |
 | Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
-| IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |
+| IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Open download |
 | KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download |
 | KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | No listed weight licence. |
 | Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
 | Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
-| BreezeTTS 2 | [BreezeBlue model terms](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Open download |
+| BreezeTTS 2 | [BreezeBlue Research and Non-Commercial License](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Research and non-commercial use only, also for the speech you make with it |
 | Drama3 | [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3) | Check the release terms for the selected pack |
 | MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/LICENSE) | Publisher download subject to territorial restrictions |
 | Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE) | Non-commercial research and evaluation under the published terms |
@@ -37,25 +37,31 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 
 ## Ideogram 4.6
 
-The Ideogram 4.6 weights, and the GGUF files converted from them, are under the [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) (last updated 9 December 2026). It is not an open-source licence.
+The weights, and the GGUF files converted from them, are under the [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) (last updated 9 December 2026). It is not an open-source licence.
 
-- Use is allowed for non-commercial purposes, and for commercial use only while the user's annual revenue, with affiliates, is under US$1 million.
-- Do not offer it as a hosted service (API, web access or any other remote means). The agreement forbids a commercial model service, and this project does not offer the model as a hosted service at all.
-- A copy of the weights or of a converted file may be passed on only under terms at least as strict as the agreement, with a copy of the agreement, its `Notice` text file, a prominent statement that the files were modified, and the same warranty disclaimer and liability limits. Do not imply that Ideogram made or endorses a converted file. `tools/convert_ideogram46_gguf.py` writes the agreement and the `Notice` next to the files it makes.
-- Follow Ideogram's [usage policy](https://ideogram.ai/legal/usage-policy), and do not remove or bypass safety measures in the model.
+- **Use:** non-commercial purposes. Commercial use is allowed only while your annual revenue, with affiliates, is under US$1 million.
+- **Hosting:** do not offer the model as a hosted service (API, web access or any other remote means).
+- **Safety:** follow Ideogram's [usage policy](https://ideogram.ai/legal/usage-policy), and do not remove or bypass safety measures in the model.
+- **Passing on the weights or a converted file:** only under terms at least as strict as the agreement, and without implying that Ideogram made or endorses the file. Include:
+  - a copy of the agreement and its `Notice` text file
+  - a prominent statement that the files were modified
+  - the same warranty disclaimer and liability limits
 
-The text encoder is Qwen3-VL (Apache-2.0). The publisher's inference code, which the engine follows, is Apache-2.0.
+`tools/convert_ideogram46_gguf.py` writes the agreement and the `Notice` next to the files it makes. The text encoder, Qwen3-VL, and the publisher's inference code are Apache-2.0.
 
 ## Bundled runtimes
 
-The KittenTTS and KittenASR engines are KittenML code (Apache-2.0) in `models/kitten_tts` and `models/kitten_asr`. Their third-party notices are in the [Lite](../models/kitten_tts/lite/NOTICE), [kt2n](../models/kitten_tts/kt2n/NOTICE) and [KittenASR](../models/kitten_asr/kasr/NOTICE) engine folders. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream commit with KittenML's patch.
+The CLI, the server and the runners are Apache-2.0, except for the parts below. Licence notices and source references are in `share/licenses` of each download.
 
-Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE). Licence notices and source references are in `share/licenses`. Kokoro and Mithi load eSpeak NG in separate helper programs, and the bundled Sano runner uses it too. Those helpers and Sano are distributed under GPL-3.0-or-later; their source is in this repository. The rest of Multimodal.cpp, including the CLI, the server and the other runners, is Apache-2.0.
+- **KittenTTS and KittenASR** are KittenML code (Apache-2.0). Their third-party notices are in the [Lite](../models/kitten_tts/lite/NOTICE), [kt2n](../models/kitten_tts/kt2n/NOTICE) and [KittenASR](../models/kitten_asr/kasr/NOTICE) engine folders.
+- **KittenASR** builds llama.cpp and ggml (MIT) from a pinned upstream commit with KittenML's patch.
+- **Kokoro and Mithi** load eSpeak NG in separate helper programs, and the bundled **Sano** runner uses it too. Those helpers and Sano are under GPL-3.0-or-later. Their source is in this repository.
 
 | Component | Licence |
 |---|---|
 | eSpeak NG and data | GPL-3.0-or-later. [Licence and source](https://github.com/espeak-ng/espeak-ng/tree/1.52.0) |
 | FFmpeg | LGPL build. [FFmpeg licence](https://ffmpeg.org/legal.html) |
+| OpenH264 codec | BSD-2-Clause. [Licence](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE) |
 | LAME | LGPL-2.0-or-later. [Licence and source](https://lame.sourceforge.io) |
 | Opus | BSD-3-Clause. [Licence and source](https://opus-codec.org/license/) |
 | PulseAudio client and ALSA libraries, with the libraries they load (Linux archives) | LGPL-2.1-or-later for these two; the others have their notices in `share/licenses`. [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/) · [ALSA](https://www.alsa-project.org) |
