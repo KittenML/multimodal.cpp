@@ -150,3 +150,5 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |
 | LTX-2.5 | AMD Instinct MI350X | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | 16.0 s<br>**11.4 s** |
 | LTX-2.5 | AMD Radeon RX 9070 XT | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **43.9 s**<br>60.9 s |
+| LTX-2.5 distilled | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>252 s |
+| LTX-2.5 distilled | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **38.8 s**<br>76.1 s |

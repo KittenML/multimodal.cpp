@@ -149,3 +149,4 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **233 s**<br>338 s |
+| LTX-2.5 distilled | Ryzen 9 9950X CPU | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **290 s**<br>531 s |
