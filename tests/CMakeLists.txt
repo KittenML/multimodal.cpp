@@ -118,7 +118,7 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
     LIBS ggml::ggml mm_platform LABELS cpu)
   # tools/ggml_alloc_topology.patch; on a ggml without it the test fails.
   mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
-  # The speech engines' kernels (tools/ggml_round_bf16.patch), which only the Linux CUDA ggml has.
+  # The speech engines' kernels (tools/ggml_round_bf16.patch), which only the release CUDA ggml has.
   include(CheckCXXSymbolExists)
   set(CMAKE_REQUIRED_LIBRARIES ggml::ggml)
   check_cxx_symbol_exists(ggml_round_bf16 ggml.h MM_GGML_HAS_ROUND_BF16)

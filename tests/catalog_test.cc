@@ -815,6 +815,13 @@ int main(int argc, char** argv) {
         require(mm::default_precision(z_image, "cpu") == "q8_0",
                 "Z-Image should still default to q8_0 on a Mac's CPU");
     }
+    // FLUX.2 holds its encoder, so a smaller one lowers the figure.
+    for (const auto& [id, delta] : {std::pair{"flux-2-klein-4b", -3.7}}) {
+      const auto& base = find(catalog, id).precisions.at("q4_k");
+      const auto* small = mm::with_text_encoder(base, "q4_k");
+      require(small && std::abs(mm::memory_gb(*small, "cuda") - (mm::memory_gb(base, "cuda") + delta)) < 1e-9,
+              std::string("Wrong memory figure with a 4-bit text encoder for ") + id);
+    }
     // Simulate iPhone manifest entries without opening a device or reading any weights.
     {
       mm::override_cpu_platform("ios-arm64");

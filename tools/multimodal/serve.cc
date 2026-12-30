@@ -3250,6 +3250,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/", page(embedded(mm_ui_html), "text/html; charset=utf-8"));
     server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
+    server.Get("/ui/i18n.js", page(embedded(mm_ui_i18n), "text/javascript; charset=utf-8"));
     server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
     server.Get("/ui/voices.js", page(embedded(mm_ui_voices), "text/javascript; charset=utf-8"));
     server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));

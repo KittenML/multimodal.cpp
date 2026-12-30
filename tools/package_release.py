@@ -155,7 +155,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         gpu = "cuda" if variables["backend"] == "cuda" else "hip"
         patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
                     ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
-    if sys.platform.startswith("linux") and variables["backend"] == "cuda":
+    if variables["backend"] == "cuda":
         # Graph slices and CUDA graph/stream procs that audio.cpp calls (models/ggml_tts/shared_ggml).
         patches.append(ROOT / "tools" / "ggml_graph_slice.patch")
         # NVML only when a matmul asks for the card's brand: loading it at every start delayed first requests.
@@ -286,7 +286,7 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
         steps = json.dumps(sdk_recipe)
         inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.(?:sh|cmake)", steps)}
-        if "build_ggml_tts_sdk.sh" in steps:
+        if "build_ggml_tts_sdk.sh" in steps or "models/ggml_tts/" in steps:
             inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
             inputs.update((ROOT / "models" / "ggml_tts" / "shared_ggml").glob("*"))
         for source in sorted(path for path in inputs if path.is_file()):

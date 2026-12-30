@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
+import {t} from "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 const start = source.indexOf("const list = kind =>"), end = source.indexOf("function advice(m)", start);
 assert.ok(start >= 0 && end > start);
@@ -9,7 +10,7 @@ const values = new Map(), store = {get: key => values.get(key) ?? null};
 const model = (id, kind, memory, extra = {}) => ({id, name: id, kind, device: "cpu", pulled: false, pulled_precisions: [], default_precision: "q8", precisions: [{id: "q8", available: true, memory_gb: memory, download_bytes: 1e9, missing_bytes: 1e9}], ...extra});
 const large = model("large", "image", 20), small = model("small", "image", 3), smaller = model("smaller", "image", 2), other = model("other", "speech", 1);
 const S = {models: new Map([large, small, smaller, other].map(m => [m.id, m])), computer: {device: {id: "cpu"}, ram_gb: 8, disk_free_gb: 100}, pulls: {}, picked: {}, runOn: {}, image: {model: "large"}, speech: {model: "other"}, transcription: {}, video: {}};
-const context = {S, store, WORDLESS: [], console};
+const context = {S, store, WORDLESS: [], console, t};
 const suggest = runInNewContext(source.slice(start, end) + "\nmodelSuggestion", context);
 const before = JSON.stringify({image: S.image, saved: [...values]});
 assert.equal(suggest("image")?.id, "smaller");

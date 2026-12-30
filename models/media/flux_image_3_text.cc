@@ -112,7 +112,12 @@ struct FluxImage3Text::Model {
         // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
-        embedding(weights.at(shape.prefix + "embed_tokens.weight")), parameters(context(1 << 20)),
+        embedding([&]() -> const MiniMaxH3Weight& {
+          // Z-Image Turbo's pack, which FLUX.2 may load, has the same Qwen3-4B under names without "model.".
+          if (shape.prefix == "model." && weights.contains("embed_tokens.weight")) shape.prefix.clear();
+          return weights.at(shape.prefix + "embed_tokens.weight");
+        }()),
+        parameters(context(1 << 20)),
         buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
         scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {

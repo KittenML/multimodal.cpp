@@ -1320,6 +1320,8 @@ def report(rows, head, previous):
 
 
 def parse(argv=None):
+    cases = ("request", "silence", "noise", "silence-vad", "noise-vad", "long", "hour", "live",
+             "long-text", "clone", "busy-cpu", "two-models")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", help="the installed multimodal program")
     parser.add_argument("--work", type=Path, default=Path("release-check"), help="outputs and the report go here")
@@ -1328,8 +1330,7 @@ def parse(argv=None):
     parser.add_argument("--skip", default="", help="not these, separated by commas; they are reported as not run")
     parser.add_argument("--device", action="append", help="cpu, cuda:0, rocm:0 or metal (default: all of this computer)")
     parser.add_argument("--default-precision-only", action="store_true")
-    parser.add_argument("--cases", help="only these: request, silence, noise, silence-vad, noise-vad, long, hour, live, "
-                        "long-text, clone, busy-cpu, two-models")
+    parser.add_argument("--cases", help="only these: " + ", ".join(cases))
     parser.add_argument("--judge", default="whisper-turbo", help="the model that transcribes generated speech back")
     parser.add_argument("--image-args", help="options for image requests (default on a CPU: --size 512x512)")
     parser.add_argument("--video-args", help="options for video requests (default on a CPU: 9 frames at 512x320, Wan at its own size)")
@@ -1339,7 +1340,15 @@ def parse(argv=None):
     parser.add_argument("--baseline", type=Path, help="results.jsonl of the previous release on this computer")
     parser.add_argument("--resume", action="store_true", help="reuse WORK/results.jsonl from the same build")
     parser.add_argument("--plan", action="store_true", help="only list what would run and what it downloads")
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    # An empty shell variable must not turn a filtered run into a full download.
+    if options.models is not None and not any(name.strip() for name in options.models.split(",")):
+        parser.error("--models needs at least one model")
+    if options.cases is not None:
+        for case in options.cases.split(","):
+            if case not in cases:
+                parser.error(f"unknown case {case!r} for --cases. Choose from: {', '.join(cases)}")
+    return options
 
 
 def main():
@@ -1354,8 +1363,15 @@ def main():
     if code != 0:
         raise SystemExit(f"{package.binary} does not start: {failure(code, err)}")
     found, devices, models = discover(package, options.device)
-    only = set(options.models.split(",")) if options.models else None
-    skip = set(filter(None, options.skip.split(",")))
+    def model_names(flag, value):
+        names = {s.strip() for s in value.split(",") if s.strip()}
+        unknown = names.difference(models)
+        if unknown:
+            raise SystemExit(f"Unknown model for {flag}: {', '.join(sorted(unknown))}. See multimodal list --all.")
+        return names
+
+    only = model_names("--models", options.models) if options.models is not None else None
+    skip = model_names("--skip", options.skip)
     cases = set(options.cases.split(",")) if options.cases else None
     kept = {options.judge, *FIXTURE_VOICES}
     kept_files = {f for m in kept & set(models) for p in models[m]["manifest"].get("precisions", {}).values()

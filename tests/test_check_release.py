@@ -516,6 +516,16 @@ class LiveSocket(unittest.TestCase):
         self.assertIsInstance(stopped[0], check.CheckFailed)
 
 
+class Filters(unittest.TestCase):
+    def test_bad_selection_fails_at_argument_parsing(self):
+        for flag, value in (("--models", ""), ("--models", " , "), ("--cases", ""), ("--cases", "request,hours")):
+            with self.subTest(flag=flag, value=value), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as error:
+                    check.parse(["multimodal", flag, value])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(flag, errors.getvalue().splitlines()[-1])
+
+
 class Program:
     """A package whose pull and rm write and remove files in the model cache as the program does."""
 
@@ -612,6 +622,23 @@ class WholeRuns(unittest.TestCase):
         self.assertTrue(rows)
         self.assertEqual(self.run_check(models, "--plan"), (0, rows))
 
+    def test_unknown_names_fail_before_overwriting_results(self):
+        results = self.work / "results.jsonl"
+        results.write_text("previous run")
+        for flag in ("--models", "--skip"):
+            for mode in ([], ["--plan"]):
+                with self.subTest(flag=flag, mode=mode):
+                    with self.assertRaisesRegex(SystemExit, f"{flag}: typo"):
+                        self.run_check({"mine": listed_model(q8=[])}, flag, "mine,typo", *mode)
+                    self.assertEqual(results.read_text(), "previous run")
+
+    def test_spaces_between_names_and_unavailable_models_are_allowed(self):
+        models = {name: listed_model(q8=[]) for name in ("a", "b", "c", "d")}
+        models["d"].update(offered={}, status="other platforms")
+        code, rows = self.run_check(models, "--models", "a, b, c, d", "--skip", "a, c", "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["model"]: r["result"] for r in rows}, {"a": "NOT RUN", "b": "PASS", "c": "NOT RUN"})
+
     def test_delete_weights_removes_only_what_the_run_downloaded(self):
         models = {"mine": listed_model(q8=["G/mine-q8.gguf", "G/tokens.json"], f32=["G/mine-f32.gguf", "G/tokens.json"]),
                   "whisper-turbo": listed_model(q8=["W/judge.gguf"])}
@@ -620,7 +647,7 @@ class WholeRuns(unittest.TestCase):
         before = self.cache()
         judge = {"W/judge.gguf", ".verified/W/judge.gguf", ".refs/whisper-turbo--q8.json"}
 
-        self.run_check(models, "--delete-weights", "--cases", "no-such-case")
+        self.run_check(models, "--delete-weights", "--cases", "long-text")  # not offered for transcription
         self.assertEqual(self.cache(), before)
         self.run_check(models, "--delete-weights", "--default-precision-only")
         self.assertEqual(self.cache(), before | judge)  # its own q8 weights are gone, the shared and older files are not
