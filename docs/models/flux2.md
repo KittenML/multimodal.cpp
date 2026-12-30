@@ -111,7 +111,8 @@ The same seed gives a different picture than diffusers or stable-diffusion.cpp: 
 
 ## Precision
 
-Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default, except on an ARM64 CPU (`q8_0`, above). Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
+Every precision changes the image transformer only; the VAE stays BF16, and so does the text encoder unless
+`--text-encoder` asks for a smaller one (below). `bf16`, the publisher's precision, is the default, except on an ARM64 CPU (`q8_0`, above). Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
 
 | Precision | On an NVIDIA L4 |
 | --- | --- |
@@ -126,6 +127,15 @@ Every precision changes the image transformer only; the text encoder and VAE sta
 
 Every precision also runs on AMD gfx1100 cards such as the Radeon RX 7900 XTX and on x86-64 and ARM64 Linux CPUs. There `fp8` and `nvfp4` are unpacked to BF16 in memory, so they save neither memory nor time over `bf16`. On the 7900 XTX a repeated 1024x1024 picture takes 2.7 to 3.5 s (`q6_k`, `q2_k` and `f32` about 5.7 s; `f32` streams the text encoder there and peaks at about 18 GiB); on a CPU a 512x512 picture takes from under a minute to 9 minutes, by precision and processor. Windows CPUs run every precision too. On a 4-core Xeon 8573C the first 512x512 picture, load included, took 1.2 to 1.5 minutes with `bf16`, `fp8`, `nvfp4` and the K-quantized precisions, about 2 to 2.5 minutes with `f32`, `f16` and `q8_0`, and 2.5 to 4 minutes with `q4_0`, `q4_1`, `q5_0` and `q5_1`.
 Android phones run `q8_0` down to `q2_k`, and `f16`.
+
+The text encoder is `bf16` whatever the transformer's precision. `--text-encoder q8_0` or `q4_k` loads a smaller one
+(`run`, `pull` and `serve`; over HTTP, the `text_encoder` field of a picture request or a download). This is supported but
+not the optimal path: it is a lower precision, and pictures differ from those of the `bf16` encoder in layout and
+detail. Use it when `bf16` does not fit. With the
+`q4_k` transformer and the `q4_k` encoder, peak GPU memory at 1024x1024 on an RTX 3090 is 5.9 GiB instead of 9.5 and
+peak memory at 256x256 on an x86-64 CPU 4.2 GiB instead of 7.9. An 8 GB RTX 3070 then holds the whole model, so a first
+1024x1024 picture takes 8 s instead of 13. The download is 5.5 GB instead of 10.7; the two smaller encoders are Z-Image
+Turbo's files (the same Qwen3-4B), stored once for both models.
 
 ## Benchmarks
 
