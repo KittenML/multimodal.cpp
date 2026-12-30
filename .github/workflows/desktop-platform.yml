@@ -37,11 +37,46 @@ jobs:
       - name: Tests
         working-directory: desktop/src-tauri
         run: cargo test --locked
+      # Signed when the repository has the secrets, and not in a pull request. Else as the configuration says: ad hoc on
+      # macOS, not at all on Windows.
       - name: Installers
-        run: npx --yes @tauri-apps/cli@2.13.1 build --bundles ${{ inputs.bundles }}
+        run: |
+          set --
+          case "$RUNNER_OS:$SIGN" in
+            macOS:true)
+              if [ -n "$APPLE_CERTIFICATE" ]; then
+                : "${APPLE_CERTIFICATE_PASSWORD:?is missing}" "${APPLE_API_ISSUER:?is missing}" "${APPLE_API_KEY:?is missing}"
+                printf '%s\n' "${APPLE_API_KEY_P8:?is missing}" > "$RUNNER_TEMP/notary.p8"
+                export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8" APPLE_SIGNING_IDENTITY="Developer ID Application"
+              fi ;;
+            Windows:true)
+              if [ -n "$AZURE_CLIENT_SECRET" ]; then
+                : "${AZURE_CLIENT_ID:?is missing}" "${AZURE_TENANT_ID:?is missing}" "${AZURE_SIGNING_ENDPOINT:?is missing}"
+                : "${AZURE_SIGNING_ACCOUNT:?is missing}" "${AZURE_SIGNING_PROFILE:?is missing}"
+                cargo install --locked artifact-signing-cli@0.12.0
+                command="artifact-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Multimodal %1"
+                echo "{\"bundle\": {\"windows\": {\"signCommand\": \"$command\"}}}" > "$RUNNER_TEMP/sign.json"
+                set -- --config "$RUNNER_TEMP/sign.json"
+              fi ;;
+          esac
+          # An empty certificate is not the same as none to the Tauri tool.
+          [ -n "$APPLE_SIGNING_IDENTITY" ] || unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
+          npx --yes @tauri-apps/cli@2.13.1 build --bundles ${{ inputs.bundles }} "$@"
         env:
           # A repository variable. Without it the app sends nothing.
           POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
+          SIGN: ${{ github.event_name != 'pull_request' }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
       - name: Collect the installers
         run: |
           mkdir out
@@ -129,14 +164,24 @@ jobs:
           hdiutil detach /tmp/dmg
           codesign --verify --deep --strict --verbose=2 /Applications/Multimodal.app
           codesign -d --verbose=2 --entitlements - /Applications/Multimodal.app
-          spctl -a -vv /Applications/Multimodal.app || true
+          # Signed for real, macOS must also accept it. Ad hoc, it does not.
+          if codesign -d --verbose=2 /Applications/Multimodal.app 2>&1 | grep -q '^Authority=Developer ID Application'; then
+            xcrun stapler validate /Applications/Multimodal.app
+            spctl -a -vv /Applications/Multimodal.app
+          else
+            spctl -a -vv /Applications/Multimodal.app || true
+          fi
           python e2e.py installed /Applications/Multimodal.app/Contents/MacOS/multimodal-desktop
           python e2e.py hooked "$PWD/hooked/Multimodal.app/Contents/MacOS/multimodal-desktop"
       - name: Check the installed app (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Start-Process (Get-ChildItem out\*-setup.exe).FullName -ArgumentList '/S' -Wait
+          $setup = (Get-ChildItem out\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $signed = Get-AuthenticodeSignature $setup, "$env:LOCALAPPDATA\Multimodal Desktop\multimodal-desktop.exe"
+          $signed | Format-List Path, Status, SignerCertificate
+          if ($signed[0].Status -ne 'NotSigned' -and ($signed.Status -ne 'Valid')) { throw 'a signature is not valid' }
           python e2e.py installed "$env:LOCALAPPDATA\Multimodal Desktop\multimodal-desktop.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python e2e.py hooked "$PWD\hooked\multimodal-desktop.exe"

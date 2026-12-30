@@ -1,6 +1,8 @@
 # Multimodal desktop app
 
-The [web page of `multimodal serve`](../docs/ui.md) as an app. Open it: it installs the engine with [`install.sh`](../install.sh) or [`install.ps1`](../install.ps1) if it is not there, starts `multimodal serve` on `127.0.0.1` and shows the page. If your own `multimodal serve` already runs, it uses that one; a server of another user of the computer is left alone. Closing the app, or ending it by force, stops only the server it started. Download models from the page.
+The [web page of `multimodal serve`](../docs/ui.md) as an app. Open it: it installs the engine with [`install.sh`](../install.sh) or [`install.ps1`](../install.ps1) if it is not there, starts `multimodal serve` on `127.0.0.1` and shows the page. If your own `multimodal serve` already runs, it uses that one; a server of another user of the computer is left alone. Closing the app, or ending it by force, stops only the server it started. Download models from the page. Links to other sites open in your browser, and saved files go to your Downloads folder.
+
+When a newer engine is released, the app offers it at the next start and changes nothing before you choose **Update**. Your models, voices and history stay. The app offers no update for an engine that a package manager installed, that is in another folder or, on macOS and Linux, that was built from source.
 
 The engine's requirements apply ([install](../docs/install.md)): macOS 15 on Apple silicon, 64-bit Windows, or x86-64 Linux with glibc 2.36 (Ubuntu 24.04, Debian 12) or newer.
 
@@ -47,5 +49,19 @@ cd desktop/src-tauri
 npx @tauri-apps/cli@2 icon ../ui/icon.svg
 npx @tauri-apps/cli@2 build
 ```
+
+### Sign the installers
+
+The workflow signs the installers once the repository has these secrets (Settings → Secrets and variables → Actions), except in pull requests. Without them it builds as described under [Install](#install). It stops if a set is not complete.
+
+| System | Secret | What it is |
+|---|---|---|
+| macOS | `APPLE_CERTIFICATE` | A "Developer ID Application" certificate with its key, exported as `.p12`: `openssl base64 -A -in certificate.p12` |
+| | `APPLE_CERTIFICATE_PASSWORD` | The password of that export |
+| | `APPLE_API_ISSUER`, `APPLE_API_KEY` | For the notarization: the issuer ID and the key ID of an App Store Connect API key |
+| | `APPLE_API_KEY_P8` | The text of that key's `.p8` file |
+| Windows | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | An Azure app registration with the role Artifact Signing Certificate Profile Signer |
+| | `AZURE_SIGNING_ENDPOINT` | The endpoint of the Azure Artifact Signing account's region, such as `https://weu.codesigning.azure.net` |
+| | `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | The names of the account and its certificate profile |
 
 The statistics and problem reports go to the PostHog project of `POSTHOG_PROJECT_TOKEN` at build time (`POSTHOG_HOST` for another region). A build without it sends nothing, shows no notice and has no Report a problem.
