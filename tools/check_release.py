@@ -680,6 +680,22 @@ def discover(package, wanted_devices):
     return found, devices, models
 
 
+def resolve_judge(models, selector):
+    """Resolve model and precision aliases as the CLI does. An explicit tag wins."""
+    name, colon, tag = selector.partition(":")
+    if not name or (colon and not tag) or ":" in tag:
+        raise SystemExit(f"invalid model selector '{selector}' for --judge")
+    if name not in models:
+        for model, info in models.items():
+            manifest = info["manifest"]
+            if name in manifest.get("aliases", []):
+                return model, tag
+            for precision, entry in manifest.get("precisions", {}).items():
+                if name in entry.get("aliases", []):
+                    return model, tag or precision
+    return name, tag
+
+
 # --- the model cache -------------------------------------------------------------------------------------------
 
 def store_files(home):
@@ -891,7 +907,8 @@ class Checker:
 
     def judge(self, wav, device, language="en"):
         """What the judge model hears in generated speech."""
-        heard, _ = self.transcript(self.options.judge, "", device, wav, ["--language", language], name="judge.txt")
+        model, tag = resolve_judge(self.models, self.options.judge)
+        heard, _ = self.transcript(model, tag, device, wav, ["--language", language], name="judge.txt")
         return heard
 
     def make_fixtures(self, device):
@@ -1373,7 +1390,8 @@ def main():
     only = model_names("--models", options.models) if options.models is not None else None
     skip = model_names("--skip", options.skip)
     cases = set(options.cases.split(",")) if options.cases else None
-    kept = {options.judge, *FIXTURE_VOICES}
+    judge, tag = resolve_judge(models, options.judge)
+    kept = {judge, *FIXTURE_VOICES}
     kept_files = {f for m in kept & set(models) for p in models[m]["manifest"].get("precisions", {}).values()
                   for f in p.get("files", [])}
     wanted = lambda case: cases is None or case in cases
@@ -1392,7 +1410,6 @@ def main():
 
     if options.plan:
         total = 0
-        judge, _, tag = options.judge.partition(":")
         saved = work / "fixtures" / "done"
         speaker = saved.read_text() if saved.is_file() else None
         for device in devices:
@@ -1403,8 +1420,7 @@ def main():
                               and selected(name, info, precision, device))
                     # Filtered runs can still need test recordings and a transcription model.
                     default = info["default"].get(device)
-                    judges = judge == name or judge in info["manifest"].get("aliases", [])
-                    setup = (name == maker and precision == default) or (judges and precision == (tag or default))
+                    setup = (name == maker and precision == default) or (name == judge and precision == (tag or default))
                     if not direct and not setup:
                         continue
                     size = info["bytes"].get(precision, 0)
@@ -1471,15 +1487,19 @@ def main():
                 files = info["manifest"].get("precisions", {}).get(precision, {}).get("files", [])
                 remove_downloaded(home, before, name, precision, files, kept_files)
 
-    if fixtures and wanted("two-models") and (only is None or options.judge in only):
+    if fixtures and wanted("two-models") and (only is None or judge in only or options.judge in only):
         for device in devices:
             speaker = (checker.fixtures / "done").read_text()
-            listener = options.judge
+            listener = f"{judge}:{tag}" if tag else judge
             key = ("two-models", f"{speaker}+{listener}", "default", device)
             if key not in checker.done and \
-                    all(models.get(m, {}).get("offered", {}).get(device) for m in (speaker, listener)):
-                for name in (speaker, listener):
-                    code, err = pull(name, models[name]["default"][device], device)
+                    all(models.get(m, {}).get("offered", {}).get(device) for m in (speaker, judge)):
+                if tag and tag not in models[judge]["offered"][device]:
+                    checker.record(*key, "NOT RUN", f"{listener} is not offered on {device}")
+                    continue
+                for name, precision in ((speaker, models[speaker]["default"][device]),
+                                        (judge, tag or models[judge]["default"][device])):
+                    code, err = pull(name, precision, device)
                     if code != 0:
                         checker.record(*key, "FAIL", f"pull of {name} failed: " + failure(code, err))
                         break

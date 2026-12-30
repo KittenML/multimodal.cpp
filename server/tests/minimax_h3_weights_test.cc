@@ -235,6 +235,14 @@ int main(int argc, char** argv) {
       perms(mapped.at("block.0.mapped").data) != "r--p")
     return std::puts("FAIL: the file's mapping is not what was asked for"), 1;
 #endif
+  // Over the limit nothing is locked, and every tensor still comes from the file.
+  vc::media::MiniMaxH3Weights limited(argv[1]);
+  try {
+    limited.pin(ggml_backend_cpu_buffer_type(), selected, false, false, {}, 1);
+    return std::puts("FAIL: more than the limit was locked"), 1;
+  } catch (const vc::media::CannotPageLock&) {
+  }
+  if (!limited.mapped(limited.at("last.kept"))) return std::puts("FAIL: a tensor moved although the limit refused"), 1;
   if (narrowing(std::string(argv[1]) + ".narrow.gguf") || packing(std::string(argv[1]) + ".packed.gguf") ||
       long_names(std::string(argv[1]) + ".long.gguf"))
     return 1;

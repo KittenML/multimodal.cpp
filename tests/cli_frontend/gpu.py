@@ -517,7 +517,7 @@ def default_precision_fits_the_card(root, catalog, env, check, binary):
     """A card too small for the default takes q8_0 and says so. Nobody who worked before gets another model."""
     fetching = "could not download '"
     picked = ("picked qwen-image-2.1:q8_0: bf16 needs about 18 GB and this GPU has {} free "
-              "(to use it anyway: qwen-image-2.1:bf16 --offload auto)")
+              "(to use it anyway: qwen-image-2.1:bf16)")
     release = json.loads((catalog.parents[1] / "tools/gguf-release.json").read_text())
     files = root / "cache/models" / release["repository"] / release["revision"]
     precisions = json.loads((catalog / "qwen-image-2.1.json").read_text())["precisions"]

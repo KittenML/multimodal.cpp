@@ -449,6 +449,34 @@ for (const [answer, said] of [
   assert.equal(S.image.problem.message, said);
 }
 
+// Qwen previews are opt-in for one local text-to-image request.
+const success = () => [{b64_json: "eA=="}];
+for (const id of ["qwen-image-2.1", "qwen-image-2.1-turbo"]) {
+  const m = manifest(id);
+  S.manifests[id] = m;
+  globalThis.manifest = async () => m;
+  S.image = {model: id, refs: {}};
+  assert.match(page.drawShapes(m), /id="image-preview"/);
+  assert.doesNotMatch(page.drawShapes(m), /id="image-preview" checked/);
+  page.setPreview(true);
+  await make(success);
+  const body = JSON.parse(bodies.at(-1));
+  assert.equal(body.model, id);
+  assert.equal(body.preview, true);
+  assert.equal(body.params.stream, true);
+  await make(success);
+  assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+  globalThis.inCloud = () => true;
+  assert.doesNotMatch(page.drawShapes(m), /id="image-preview"/);
+  globalThis.inCloud = () => false;
+  page.setPreview(true);
+  S.image.refs.image = [{name: "kite.png", blob: new Blob(["x"])}];
+  assert.doesNotMatch(page.drawShapes(m), /id="image-preview"/);
+  await make(success);
+  assert.ok(JSON.parse(bodies.at(-1)).inputs.image);
+  assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+}
+
 // FLUX.2 uses a square preview at automatic size. A retry or a repeat needs no preview.
 S.models.set(unsized.id, unsized);
 S.image = {model: unsized.id, refs: {}};
@@ -460,7 +488,6 @@ const failedPreview = await make(() => { running = panel.innerHTML; return failu
 assert.match(running, /canvas width="1024" height="1024"/);
 assert.equal(JSON.parse(bodies.at(-1)).preview, true);
 assert.doesNotMatch(page.drawShapes(unsized), /id="image-preview" checked/);
-const success = () => [{b64_json: "eA=="}];
 answers.push(success);
 page.usePicture(failedPreview, "retry");
 await settle();

@@ -138,8 +138,10 @@ int main(int argc, char** argv) {
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
     require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "tts-1")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "kokoro")).find("FILE.sha256") != std::string::npos &&
                 mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
-            "show should list the local weights option for Whisper Turbo only");
+            "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
@@ -459,6 +461,10 @@ int main(int argc, char** argv) {
       require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       require(!mm::runner_config(h3, h3.precisions.at(tag), "cuda", path).at("models").at(0).at("options").contains("threads"),
               "MiniMax-H3 on CUDA should keep the runner's own thread count");
+      require(mm::runner_config(h3, h3.precisions.at(tag), "rocm", path).at("models").at(0).at("options").at("offload") == "auto",
+              "MiniMax-H3 on AMD GPUs should stream the layers that do not fit");
+      require(h3.precisions.at(tag).memory_by_backend.contains("rocm"),
+              "serve should not budget MiniMax-H3 on AMD GPUs as an unmeasured runner");
     }
     mm::set_target_platform("", 0);
 #endif

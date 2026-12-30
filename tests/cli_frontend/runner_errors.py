@@ -41,6 +41,10 @@ def fake_runner():
         print(json.dumps({"event": "start_failed", "error": {"pack": description, "gpu": GPU_ERROR, "driver": DRIVER_ERROR}[mode]}),
               file=sys.stderr, flush=True)
         return 1
+    if mode in ("checksum", "wrong-model"):
+        error = "kokoro GGUF: SHA-256 mismatch for my.gguf" if mode == "checksum" else "GGUF lacks int32 whisper.n_vocab"
+        print(json.dumps({"event": "start_failed", "error": error}), file=sys.stderr, flush=True)
+        return 1
     if mode == "library":
         print("multimodal-server: error while loading shared libraries: libsoxr.so.0: cannot open shared object file",
               file=sys.stderr, flush=True)
@@ -149,6 +153,8 @@ def test(executable, backend="cpu"):
             manifest(catalog, model, "speech", "/v1/audio/speech", ["tts"],
                      {"text": {"main": True, "types": ["txt"]}},
                      {"instructions": {"type": "string", "flag": "--instructions"}}, ["wav"])
+        manifest(catalog, "whisper-turbo", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+                 {"audio": {"main": True, "types": ["wav"]}}, {}, ["text"])
         manifest(catalog, "clone", "speech", "/v1/audio/speech", ["clone"],
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
@@ -240,6 +246,17 @@ def test(executable, backend="cpu"):
             assert "check the request" not in result.stderr and "[0x1000]" not in result.stderr, result.stderr
             assert lines[-1].startswith("runner log: "), result.stderr
 
+        (root / "my.gguf").write_bytes(b"fixture")
+        for mode, model, source, hint in [
+            ("checksum", "kokoro", "hello", ".gguf.sha256"),
+            ("wrong-model", "whisper-turbo", "input.wav", "Whisper Turbo GGUF"),
+            ("library", "kokoro", "hello", "missing runtime library libsoxr.so.0"),
+            ("vram", "kokoro", "hello", "free device memory"),
+        ]:
+            result = cli(mode, model, source, "--device", "cpu", "--set", "weights=my.gguf")
+            assert result.returncode == 4 and hint in result.stderr.splitlines()[1], result
+            assert "multimodal pull" not in result.stderr, result
+
         # --offload auto is named only where it would add offload, and only when the command did not set --offload.
         def hints(model, *args, device="cuda:0"):
             found = []
@@ -256,13 +273,13 @@ def test(executable, backend="cpu"):
             "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
         ]
-        for model in ("qwen-f32", "ltx", "flux3", "wan"):
+        for model in ("ltx", "flux3", "wan"):
             assert hints(model) == offload_hints, (model, hints(model))
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
         # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and Z-Image
-        # on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
-        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0")):
+        # and Qwen Image on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
+        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0"), ("qwen-f32", "cuda:0")):
             assert hints(model, device=device) == [
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",

@@ -606,10 +606,12 @@ class WholeRuns(unittest.TestCase):
     def test_plan_counts_the_saved_speaker_and_the_selected_judge_precision(self):
         models = {m: listed_model(q8=[], f32=[]) for m in ("kokoro", "kitten-tts-mini-0.8", "whisper-turbo")}
         models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        models["whisper-turbo"]["manifest"]["precisions"]["f32"]["aliases"] = ["full"]
         saved = self.work / "fixtures" / "done"
         saved.parent.mkdir()
         saved.write_text("kitten-tts-mini-0.8")
-        for judge, tag in (("whisper", "q8"), ("whisper-turbo:f32", "f32"), ("whisper:f32", "f32")):
+        for judge, tag in (("whisper", "q8"), ("whisper-turbo:f32", "f32"), ("whisper:f32", "f32"),
+                           ("full", "f32"), ("full:q8", "q8")):
             with self.subTest(judge=judge):
                 self.run_check(models, "--plan", "--cases", "two-models", "--judge", judge)
                 self.assertEqual([line.split()[:2] for line in self.output.getvalue().splitlines()[:-1]],
@@ -654,6 +656,12 @@ class WholeRuns(unittest.TestCase):
         shutil.rmtree(self.home)
         self.run_check(models, "--delete-weights")
         self.assertEqual(self.cache(), judge)
+
+    def test_delete_weights_keeps_the_judge_selected_by_alias_and_tag(self):
+        models = {"a": listed_model(q8=["A/a.gguf"]), "whisper-turbo": listed_model(f16=["W/w.gguf"])}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        self.run_check(models, "--delete-weights", "--cases", "request", "--judge", "whisper:f16")
+        self.assertEqual(self.cache(), {"W/w.gguf", ".verified/W/w.gguf", ".refs/whisper-turbo--f16.json"})
 
     def test_delete_weights_keeps_what_the_user_pulled_during_the_run(self):
         models = {"a": listed_model(q8=["G/a.gguf"]), "b": listed_model(q8=["G/b.gguf"])}
@@ -783,6 +791,42 @@ class WholeRuns(unittest.TestCase):
         results.unlink()
         results.mkdir()
         self.assert_resume_refused(models)
+
+    def test_speech_judge_uses_the_catalog_id_and_requested_precision(self):
+        models = {"whisper-turbo": listed_model(q8=[], f16=[])}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        checker = made_checker(self.work, models)
+        checker.options.judge = "whisper:f16"
+        checker.transcript = mock.Mock(return_value=("heard", {}))
+        checker.judge("answer.wav", "cpu")
+        self.assertEqual(checker.transcript.call_args.args[:3], ("whisper-turbo", "f16", "cpu"))
+
+    def test_malformed_judge_never_falls_back_to_a_default(self):
+        models = {"whisper-turbo": listed_model(q8=[])}
+        for selector in ("whisper-turbo:", ":q8", "whisper-turbo:q8:f32", ""):
+            with self.subTest(selector=selector), self.assertRaisesRegex(SystemExit, "invalid model selector"):
+                self.run_check(models, "--judge", selector, "--plan")
+
+    def test_two_models_pulls_and_requests_the_selected_judge(self):
+        models = {"kokoro": listed_model(q8=[]), "whisper-turbo": listed_model(q8=[], f16=[])}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        for selector, listener, tag in (("whisper", "whisper-turbo", "q8"),
+                                        ("whisper-turbo:f16", "whisper-turbo:f16", "f16"),
+                                        ("whisper:f16", "whisper-turbo:f16", "f16")):
+            with self.subTest(selector=selector), \
+                    mock.patch.object(check.Checker, "two_models_case", return_value=("ok", {"wall_s": 1})) as run:
+                code, rows = self.run_check(models, "--cases", "two-models", "--models", "whisper-turbo",
+                                            "--judge", selector)
+                self.assertEqual((code, [row["result"] for row in rows]), (0, ["PASS"]))
+                run.assert_called_once_with("kokoro", listener, "cpu")
+                self.assertEqual(self.cache(), {".refs/kokoro--q8.json", f".refs/whisper-turbo--{tag}.json"})
+                shutil.rmtree(self.home)
+
+    def test_two_models_does_not_substitute_an_unavailable_judge_precision(self):
+        models = {"kokoro": listed_model(q8=[]), "whisper-turbo": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "two-models", "--judge", "whisper-turbo:f16")
+        self.assertEqual([row["result"] for row in rows], ["NOT RUN"])
+        self.assertEqual(self.cache(), set())
 
     def test_a_broken_download_before_the_two_models_check_is_recorded(self):
         models = {"kokoro": listed_model(q8=["K/k.gguf"]), "whisper-turbo": listed_model(q8=["W/w.gguf"])}

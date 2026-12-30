@@ -249,13 +249,25 @@ fn downloading(since: SystemTime) -> Option<(String, u64)> {
         .flat_map(|folder| fs::read_dir(folder.path()).into_iter().flatten().flatten())
         .filter_map(|file| {
             let name = file.file_name().into_string().ok()?;
+            if !download_name(&name) {
+                return None;
+            }
             // Asked of the file itself: Windows updates a folder's listing late while a file grows.
             let about = fs::metadata(file.path()).ok()?;
             let changed = about.modified().ok()?;
-            (name.starts_with("multimodal-") && changed >= since).then_some((changed, name, about.len()))
+            (about.is_file() && changed >= since).then_some((changed, name, about.len()))
         })
         .max()
         .map(|(_, name, bytes)| (name, bytes))
+}
+
+// The installer also creates a pipe, checksum and completion marker with the same prefix.
+fn download_name(name: &str) -> bool {
+    let archive = match name.rsplit_once(".part") {
+        Some((base, part)) if part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => name,
+    };
+    archive.starts_with("multimodal-") && [".tar.gz", ".tar.xz", ".zip"].iter().any(|ext| archive.ends_with(ext))
 }
 
 /// The sizes of the newest release's files, to show a download as a share. Empty when GitHub does not answer.
@@ -394,6 +406,22 @@ pub fn serve(owned: &Owned, engine: &Path, port: u16, log: &Path) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_counts_only_archives_and_their_parts() {
+        for archive in [
+            "multimodal-v1-macos-arm64-metal.tar.xz",
+            "multimodal-v1-linux-x64-cpu.tar.gz",
+            "multimodal-v1-windows-x64-cuda.zip",
+        ] {
+            assert!(download_name(archive));
+            assert!(download_name(&format!("{archive}.part001")));
+            for suffix in [".pipe", ".sha256", ".done", ".part001.done"] {
+                assert!(!download_name(&format!("{archive}{suffix}")));
+            }
+        }
+        assert!(!download_name("other.tar.gz"));
+    }
 
     #[test]
     fn appimage_folders_leave_the_search_path() {

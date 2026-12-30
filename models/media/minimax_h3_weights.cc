@@ -332,7 +332,7 @@ class MiniMaxH3Weights::Mapping {
   // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
   // or the page cache.
   void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
-           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}) {
+           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}, size_t limit = SIZE_MAX) {
     struct Part {
       const Shard* shard;
       size_t offset, target, bytes;
@@ -363,6 +363,7 @@ class MiniMaxH3Weights::Mapping {
       total += GGML_PAD(form.bytes / (halve ? 2 : 1), alignment);
     }
     if (places.empty()) return;
+    if (total > limit) throw CannotPageLock("out of memory: page-locking " + std::to_string(total >> 20) + " MiB would leave too little main memory");
     const auto fill = [&](void* base) {
       std::atomic<bool> good{true};
       std::atomic<const std::string*> inexact{nullptr}, large{nullptr};
@@ -420,8 +421,8 @@ class MiniMaxH3Weights::Mapping {
         ggml_backend_dev_props gpu;
         ggml_backend_dev_get_props(ggml_backend_buft_get_device(type), &gpu);
         const size_t free = std::min(gpu.memory_total ? gpu.memory_free : SIZE_MAX, nvml_free_memory(gpu.device_id));
-        throw std::runtime_error("out of memory: could not page-lock " + std::to_string(total >> 20) + " MiB of main memory" +
-                                 (free == SIZE_MAX ? "" : std::string("; ") + gpu.description + " has " + std::to_string(free >> 20) + " MiB free"));
+        throw CannotPageLock("out of memory: could not page-lock " + std::to_string(total >> 20) + " MiB of main memory" +
+                             (free == SIZE_MAX ? "" : std::string("; ") + gpu.description + " has " + std::to_string(free >> 20) + " MiB free"));
       }
       base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
       fill(base);
@@ -570,8 +571,8 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
 void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected,
-                           bool huge_pages, bool narrow, const std::function<bool(std::string_view)>& pack) {
-  mapping_->pin(pinned_host, selected, huge_pages, narrow, pack);
+                           bool huge_pages, bool narrow, const std::function<bool(std::string_view)>& pack, size_t limit) {
+  mapping_->pin(pinned_host, selected, huge_pages, narrow, pack, limit);
 }
 void MiniMaxH3Weights::unpin() { mapping_->unpin(); }
 bool MiniMaxH3Weights::shared() const { return mapping_->shared(); }

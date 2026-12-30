@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nlohmann/json.hpp>
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -31,6 +33,9 @@ struct DownloadOptions {
   std::function<bool()> interrupted;
   std::function<void(std::uint64_t)> on_bytes;  // bytes of this pull present so far, over all its files
 };
+
+// Native Kokoro checks the sidecar itself. Check here for the GGML runner, once per local pack load.
+bool prepare_local_kokoro(nlohmann::json& entry, const std::filesystem::path& pack);
 
 struct PullResult {
   bool downloaded = false;
