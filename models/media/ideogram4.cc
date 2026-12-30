@@ -637,18 +637,19 @@ struct Ideogram4::Impl {
       auto* image = product(input, input_bias, noisy);
       image = ggml_add(c.get(), image, indicator(c.get(), image_indicator, 1));
       image = ggml_add(c.get(), image, indicator(c.get(), reference_indicator, 0));
+      auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
       auto* hidden = ggml_concat(c.get(), condition, image, 1);
       for (auto b : layers) {
         for (auto member : {&Block::q, &Block::k, &Block::v, &Block::out, &Block::w13, &Block::w2, &Block::modulation})
           b.*member = dense(c.get(), b.*member, rows);
-        hidden = run_block(c.get(), kernel, b, hidden, cosine, sine, modulation, hip, nullptr, {}, metal, places);
+        hidden = run_block(c.get(), kernel, b, hidden, cosine, sine, modulation, hip, nullptr, {}, metal, places,
+                           cuda ? graph : nullptr);
       }
       auto* last = ggml_view_2d(c.get(), hidden, kWidth, image_tokens, hidden->nb[1], conditioning * hidden->nb[1]);
       auto* final_scale = product(final_modulation, final_modulation_bias, ggml_silu(c.get(), modulation));
       auto* normed = ggml_mul(c.get(), ggml_norm(c.get(), last, 1e-6f), ggml_scale_bias(c.get(), final_scale, 1.0f, 1.0f));
       auto* velocity = product(final_out, final_bias, normed);
       ggml_set_output(velocity);
-      auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
       ggml_build_forward_expand(graph, velocity);
       // Ask for F16 sums on the products of F16 weights: the converted BF16 ones and, with FP8, the expanded rows.
       for (int i = 0; sums16 && i < ggml_graph_n_nodes(graph); ++i)
