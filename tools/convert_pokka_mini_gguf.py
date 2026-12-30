@@ -6,6 +6,7 @@ The converter reads parameter bytes in their source precision and layout.
 """
 
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -160,7 +161,7 @@ def pack_sidecars(snapshot):
         relative = f"frontend/assets/{name}"
         path = snapshot / relative
         verify_file(path, expected)
-        files[relative] = path.read_bytes()
+        files[relative.removesuffix(".gz")] = gzip.decompress(path.read_bytes())
     offsets = [0]
     for data in files.values():
         offsets.append(offsets[-1] + len(data))
