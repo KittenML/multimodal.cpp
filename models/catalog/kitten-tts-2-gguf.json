@@ -37,7 +37,8 @@
         "revision": "680397a54fcb7164b8bbcbb6c124b15f225f0806",
         "dtype": "q8_0",
         "quant": "q8_0",
-        "default_voice": "Bruno"
+        "default_voice": "Bruno",
+        "$cpu_platform": {"linux-x86_64": {"options": {"threads": "$cpu_limit:quota:4"}}}
       }
     },
     "ternary": {

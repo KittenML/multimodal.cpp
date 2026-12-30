@@ -38,6 +38,12 @@ inline std::string preview_png(const float* latent, size_t plane, int columns, i
       float* input = around.data();
       for (int dy = -radius; dy <= radius; ++dy)
         for (int dx = -radius; dx <= radius; ++dx) {
+          // Moving right reuses every column except the last. The first pixel of each row starts fresh.
+          if (x && dx < radius) {
+            std::copy_n(input + factors.channels, factors.channels, input);
+            input += factors.channels;
+            continue;
+          }
           const size_t at = size_t(std::clamp(y + dy, 0, rows - 1)) * columns + std::clamp(x + dx, 0, columns - 1);
           for (int c = 0; c < factors.channels; ++c) *input++ = latent[c * plane + at];
         }

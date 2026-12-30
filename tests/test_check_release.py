@@ -544,7 +544,9 @@ class WholeRuns(unittest.TestCase):
                 mock.patch.object(check, "discover", lambda *args: (["cpu"], ["cpu"], models)), \
                 mock.patch.object(check.Checker, "make_fixtures", fixtures), \
                 mock.patch.object(check.Checker, "run_case", run_case), mock.patch.object(sys, "argv", argv):
-            code = quiet(check.main)
+            self.output = io.StringIO()
+            with contextlib.redirect_stdout(self.output):
+                code = check.main()
         results = self.work / "results.jsonl"
         rows = [json.loads(line) for line in results.read_text().splitlines()] if results.exists() else []
         return code, rows
@@ -552,6 +554,31 @@ class WholeRuns(unittest.TestCase):
     def cache(self):
         root = self.home / "models/org/repo/rev"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_plan_filters_models_and_precisions_but_includes_test_recordings(self):
+        models = {m: listed_model(q8=[], f32=[]) for m in ("mine", "skip", "other", "kokoro", "whisper-turbo")}
+        for model in models.values():
+            model["bytes"] = {"q8": 100_000_000, "f32": 400_000_000}
+        for filters in (["--default-precision-only"], ["--cases", "busy-cpu"]):
+            with self.subTest(filters=filters):
+                code, rows = self.run_check(models, "--plan", "--models", "mine,skip", "--skip", "skip", *filters)
+                self.assertEqual((code, rows), (0, []))
+                lines = self.output.getvalue().splitlines()
+                self.assertEqual(lines[:-1], ["mine q8 cpu 0.1 GB", "kokoro q8 cpu 0.1 GB (test recordings)",
+                                              "whisper-turbo q8 cpu 0.1 GB (test recordings)"])
+                self.assertTrue(lines[-1].startswith("0.3 GB"))
+
+    def test_plan_counts_the_saved_speaker_and_the_selected_judge_precision(self):
+        models = {m: listed_model(q8=[], f32=[]) for m in ("kokoro", "kitten-tts-mini-0.8", "whisper-turbo")}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        saved = self.work / "fixtures" / "done"
+        saved.parent.mkdir()
+        saved.write_text("kitten-tts-mini-0.8")
+        for judge, tag in (("whisper", "q8"), ("whisper-turbo:f32", "f32"), ("whisper:f32", "f32")):
+            with self.subTest(judge=judge):
+                self.run_check(models, "--plan", "--cases", "two-models", "--judge", judge)
+                self.assertEqual([line.split()[:2] for line in self.output.getvalue().splitlines()[:-1]],
+                                 [["kitten-tts-mini-0.8", "q8"], ["whisper-turbo", tag]])
 
     def test_plan_preserves_previous_results(self):
         models = {"mine": listed_model(q8=["G/mine-q8.gguf"])}

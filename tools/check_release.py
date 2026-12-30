@@ -1133,8 +1133,8 @@ class Checker:
             self.run_case("request", model, precision, device)
         return self.attempt(case, model, precision, device, function, case, model, precision, device)
 
-    def hard_cases(self, model, device):
-        info = self.models[model]
+    @staticmethod
+    def hard_cases(model, info, device):
         manifest, kind = info["manifest"], info["kind"]
         cpu = ["busy-cpu"] if device == "cpu" else []
         if kind == "asr":
@@ -1265,14 +1265,40 @@ def main():
                   for f in p.get("files", [])}
     wanted = lambda case: cases is None or case in cases
 
+    def unavailable(name, info, precision):
+        return "skipped with --skip" if name in skip else \
+            "gated: its licence has to be accepted by the user" if info["gated"] else \
+            "needs a conversion step before it can run" if precision in info["convert"] else None
+
+    def selected(name, info, precision, device):
+        is_default = info["default"].get(device) == precision
+        if options.default_precision_only and not is_default:
+            return []
+        todo = ["request"] + (Checker.hard_cases(name, info, device) if is_default else [])
+        return [case for case in todo if wanted(case)]
+
     if options.plan:
         total = 0
-        for name, info in models.items():
-            for device in devices:
+        judge, _, tag = options.judge.partition(":")
+        saved = work / "fixtures" / "done"
+        speaker = saved.read_text() if saved.is_file() else None
+        for device in devices:
+            maker = speaker or next((m for m in FIXTURE_VOICES if models.get(m, {}).get("offered", {}).get(device)), None)
+            for name, info in models.items():
                 for precision in info["offered"].get(device, []):
-                    total += info["bytes"].get(precision, 0)
-                    print(name, precision, device, f"{info['bytes'].get(precision, 0) / 1e9:.1f} GB")
-        print(f"{total / 1e9:.0f} GB at most; files shared between precisions are counted each time")
+                    direct = ((only is None or name in only) and not unavailable(name, info, precision)
+                              and selected(name, info, precision, device))
+                    # Filtered runs can still need test recordings and a transcription model.
+                    default = info["default"].get(device)
+                    judges = judge == name or judge in info["manifest"].get("aliases", [])
+                    setup = (name == maker and precision == default) or (judges and precision == (tag or default))
+                    if not direct and not setup:
+                        continue
+                    size = info["bytes"].get(precision, 0)
+                    total += size
+                    suffix = "" if direct else " (test recordings)"
+                    print(name, precision, device, f"{size / 1e9:.1f} GB{suffix}")
+        print(f"{total / 1e9:.1f} GB estimated; shared files are counted each time")
         return 0
 
     checker = Checker(package, models, options)
@@ -1309,16 +1335,11 @@ def main():
         precisions = sorted({p for d in devices for p in info["offered"].get(d, [])})
         for precision in precisions:
             here = [d for d in devices if precision in info["offered"].get(d, [])]
-            reason = "skipped with --skip" if name in skip else \
-                "gated: its licence has to be accepted by the user" if info["gated"] else \
-                "needs a conversion step before it can run" if precision in info["convert"] else None
+            reason = unavailable(name, info, precision)
             before = None  # the cache just before this run pulls the precision: none of it is removed
             for device in here:
-                is_default = info["default"].get(device) == precision
-                if options.default_precision_only and not is_default:
-                    continue
-                todo = ["request"] + (checker.hard_cases(name, device) if is_default else [])
-                todo = [c for c in todo if wanted(c) and (c, name, precision, device) not in checker.done]
+                todo = [c for c in selected(name, info, precision, device)
+                        if (c, name, precision, device) not in checker.done]
                 if not todo:
                     continue
                 if reason:
