@@ -607,6 +607,7 @@ const translations = {
   "Create with models": ["Crear con modelos", "使用模型创作", "الإنشاء باستخدام النماذج"],
   "Describe a short clip, or start from a frame.": ["Describe un clip corto o empieza con un fotograma.", "描述一段短视频，或从一帧画面开始。", "صِف مقطعًا قصيرًا أو ابدأ بإطار."],
   "Device unavailable.": ["Dispositivo no disponible.", "设备不可用。", "الجهاز غير متاح."],
+  "Download complete. Open Transcribe to continue.": ["Descarga completada. Abre «Transcribir» para continuar.", "下载完成。请打开“转写”继续。", "اكتمل التنزيل. افتح «نسخ صوتي» للمتابعة."],
   "Download complete. Review your changes and press Generate.": ["Descarga completada. Revisa los cambios y pulsa «Generar».", "下载完成。请检查所做的更改，然后点击“生成”。", "اكتمل التنزيل. راجع تعديلاتك واضغط على «إنشاء»."],
   "Download {0} in Models, then try Say it again. Your draft is unchanged.": ["Descarga {0} en «Modelos» y pulsa «Volver a decirlo». Tu borrador sigue intacto.", "请在“模型”中下载 {0}，然后点击“再说一遍”。草稿未更改。", "نزّل {0} من «النماذج»، ثم جرّب «نطق النص مجددًا». بقيت مسودتك كما هي."],
   "Enter a language code…": ["Introducir un código de idioma…", "输入语言代码…", "أدخِل رمز اللغة…"],

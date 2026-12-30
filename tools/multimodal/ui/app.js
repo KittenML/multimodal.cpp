@@ -276,8 +276,8 @@ function follow() {
     if (event.state !== "done" || !asked && S.after?.key !== event.model) return;
     const request = asked || S.after;
     if (S.after?.key === event.model) S.after = null;
-    // Asked for on Images or Video, and another task is open now: nothing starts there, and it is said.
-    if (request.sameDraft && S.kind !== request.kind) return note(t("Download complete. Review your changes and press Generate."));
+    // Another task is open now than the one it was asked for on: nothing starts there, and it is said.
+    if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : t("Download complete. Review your changes and press Generate."));
     if (S.job || !S.model || changingDevice(S.model) || keyOf(S.model) !== event.model) return;
     // What was asked for with the download was asked of this computer: it never starts in Cloud.
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
@@ -1025,9 +1025,9 @@ async function speakEditable(text = box.value.trim(), previous = null) {
 }
 
 const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.json()).then(({data}) => {
-  const {key, model, device} = job.take, m = S.models.get(model);
+  const {key, model} = job.take, m = S.models.get(model);
   if (!m) return;
-  const place = device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
+  const place = sentDevice(job.take).device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
   job.cold = !data.some(x => x.id === key && x.device === place && x.state !== "loading");
 }, () => {});
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
@@ -1395,7 +1395,7 @@ function renderSpeechProgress() {
   const {take, began, stop} = job;
   // Match this request, even if the user has already chosen a different model for the next one.
   const model = S.models.get(take.model);
-  const device = take.device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
+  const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
   const loaded = !take.cloud && S.loaded?.models?.find(m => m.id === take.key && m.device === device);
   const loading = !take.seconds && (loaded ? loaded.state === "loading" : job.cold);
   const streaming = live.take === take && take.first != null;
@@ -2357,7 +2357,7 @@ document.addEventListener("click", async event => {
   else if (d.act === "pull-go") {
     S.problem = null;
     const key = keyOf(S.model);
-    S.after = {key};
+    S.after = {key, kind: S.kind};
     if (S.kind in PICTURES) S.after = box.value.trim() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
     if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate);
     pull(key);

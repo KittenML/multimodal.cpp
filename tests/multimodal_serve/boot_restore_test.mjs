@@ -81,21 +81,23 @@ console.log("PASS a saved device that is gone falls back to Automatic");
   }
   for (const name of ["app.js", "pictures.js"]) // every other request goes through the same helper
     assert.doesNotMatch(readFileSync(new URL(`../../tools/multimodal/ui/${name}`, import.meta.url), "utf8"), /\{device: take\.device\}(?! : \{\})/, name);
+  assert.doesNotMatch(readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8"), /take\.device \? \[`-/); // nor in the command that is shown
 }
 console.log("PASS a result from a device that is gone is made again without it");
 
 // Download and generate: with another task open when the download ends, nothing starts and the page says why.
 {
   const code = source.slice(source.indexOf("let events = null;"), source.indexOf("const active = pull =>"));
-  for (const [kind, told] of [["speech", true], ["video", true], ["image", false]]) {
+  for (const [kind, told, from = "image"] of [["speech", true], ["video", true], ["image", false], ["image", true, "speech"], ["speech", true, "transcription"]]) {
     const notes = [], created = [], stream = {};
     const S = {pulls: {"klein:q2_k": {state: "downloading"}}, kind, page: kind === "image" ? "images" : kind, model: kind === "image" ? "klein" : "other",
-      job: null, after: {key: "klein:q2_k", kind: "image", sameDraft: () => true}, image: {cloud: false}};
+      job: null, after: {key: "klein:q2_k", kind: from, ...from === "image" && {sameDraft: () => true}}, image: {cloud: false}};
     new Function("EventSource", "S", "active", "refresh", "refreshing", "drawPulls", "note", "t", "changingDevice", "keyOf", "PICTURES", "ready", "pageOf", "create",
       `${code}\nfollow();`)(function () { return stream; }, S, p => p?.state === "downloading", async () => {}, null, () => {}, text => notes.push(text), text => text,
       () => false, id => `${id}:q2_k`, {image: "", video: ""}, () => true, () => "images", () => created.push(1));
     await stream.onmessage({data: JSON.stringify({type: "pull", model: "klein:q2_k", state: "done"})});
-    assert.deepEqual([notes.length === 1, created.length], [told, told ? 0 : 1], kind);
+    assert.deepEqual([notes.length === 1, created.length], [told, told ? 0 : 1], `${from}, now ${kind}`);
+    if (told) assert.match(notes[0], from === "transcription" ? /Open Transcribe/ : /press Generate/);
   }
 }
 console.log("PASS a finished download says so on another task");
@@ -114,6 +116,8 @@ console.log("PASS a finished download says so on another task");
       (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1});
     return {box, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
   };
+  // Firefox would put the text of the screen that was open last into the box.
+  assert.match(readFileSync(new URL("../../tools/multimodal/ui/index.html", import.meta.url), "utf8"), /<textarea id="text"[^>]*autocomplete="off"/);
   let page = await open();
   assert.match(page.show("speech"), /^The kettle/);
   page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.leave();
