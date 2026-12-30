@@ -126,8 +126,8 @@ struct FluxImage3Text::Model {
     // Prompt upsampling reads every layer per token, so it keeps the pages until the caption is done.
     mapped_layers = stream_device && ggml_backend_dev_type(ggml_backend_get_device(stream_device)) == GGML_BACKEND_DEVICE_TYPE_CPU;
 #if defined(__APPLE__) && TARGET_OS_OSX
-    // On macOS, Metal uses host memory: each streamed layer is copied
-    // straight from the file's pages. The prompt upsampler reads the layers on `device`, which needs its own copy.
+    // Metal can read a layer from the GGUF, or copy it straight from the file's pages. The prompt upsampler reads
+    // the layers on `device`, which needs its own copy.
     if (stream_device && !pin_weights && !upsampler && gguf(checkpoint)) {
       auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(stream_device));
       file_layers = registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL";
@@ -243,6 +243,7 @@ struct FluxImage3Text::Model {
       return;
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
+    else if (file_layers && float32_compute && !float32 && !q8 && !prequantized) map_on_encode = true;
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     auto* gpu = ggml_backend_get_device(backend);
     if (shape.ring_upload && buffer && is_cuda(gpu) && WeightRing::available(gpu) &&
@@ -264,6 +265,34 @@ struct FluxImage3Text::Model {
         weights.upload(tensor, *from, true);
       };
     });
+  }
+
+  ggml_backend_buffer* wrap_file_layers(size_t first, size_t& next) const {
+    auto* device = ggml_backend_get_device(stream_device);
+    ggml_backend_dev_props props{};
+    ggml_backend_dev_get_props(device, &props);
+    if (!props.caps.buffer_from_host_ptr) return nullptr;
+
+    // Metal counts the whole view against its working set. With the denoiser and graph scratch already
+    // allocated, halve the group until it fits. Tensors from different layers can interleave in the GGUF.
+    for (size_t count = layers.size() - first; count; count /= 2) {
+      auto* low = static_cast<uint8_t*>(layers[first].query->data);
+      auto* high = low;
+      size_t largest = 0;
+      for (size_t i = first; i < first + count; ++i)
+        for (auto member : layer_fields) {
+          auto* tensor = layers[i].*member;
+          auto* at = static_cast<uint8_t*>(tensor->data);
+          const auto bytes = ggml_nbytes(tensor);
+          low = std::min(low, at);
+          high = std::max(high, at + bytes);
+          largest = std::max(largest, bytes);
+        }
+      if (size_t(high - low) > props.memory_free) continue;
+      next = first + count;
+      return ggml_backend_dev_buffer_from_host_ptr(device, low, size_t(high - low), largest);
+    }
+    return nullptr;
   }
 
   bool tapped(size_t layer) const { return std::binary_search(shape.taps.begin(), shape.taps.end(), int(layer) + 1); }
@@ -302,9 +331,11 @@ struct FluxImage3Text::Model {
     Qwen3VLTextWeights working_weights{};
     if (stream_device || mapped_layers) {
       for (auto member : layer_fields) {
-        working_weights.*member = ggml_dup_tensor(data.get(), layers.front().*member);
-        // Already placed: the graph allocator and the input buffer skip it; each layer swaps in its own pages.
-        if (mapped_layers) (working_weights.*member)->data = (layers.front().*member)->data;
+        auto* first = layers.front().*member;
+        auto* working = ggml_dup_tensor(data.get(), first);
+        working_weights.*member = working;
+        // Keep the allocator from reserving a second copy of the weights we read from the file.
+        if (mapped_layers || map_on_encode) working->data = first->data;
       }
       features = qwen3_vl_text_layer(operations.get(), input, cosines, sines, mask, working_weights, float32_compute, false, publisher_rounding);
     } else {
@@ -337,11 +368,34 @@ struct FluxImage3Text::Model {
     std::vector<float> output(count * width * shape.taps.size());
     if (stream_device || mapped_layers) {
       std::vector<float> layer_output(count * width);
+      Buffer view(nullptr, &ggml_backend_buffer_free);
+      Buffer staging(nullptr, &ggml_backend_buffer_free);
+      size_t next = 0;
       for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
         if (check_cancel) check_cancel();
+        if (map_on_encode && i == next) {
+          // Each layer completes synchronously, so its view can be released before binding the next group.
+          for (auto member : layer_fields) {
+            auto* working = working_weights.*member;
+            working->buffer = nullptr;
+            working->data = nullptr;
+          }
+          view.reset();
+          view.reset(wrap_file_layers(i, next));
+          if (view) {
+            ggml_backend_buffer_set_usage(view.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            for (auto member : layer_fields)
+              if (ggml_backend_tensor_alloc(view.get(), working_weights.*member, (layers[i].*member)->data) != GGML_STATUS_SUCCESS)
+                throw std::runtime_error("FLUX text weights are misaligned in the file");
+          } else {
+            // Only the layer weights are unallocated. Copy one layer at a time for the rest of the prompt.
+            staging = allocate(data.get(), device);
+            next = layers.size();
+          }
+        }
         for (auto member : layer_fields) {
           auto* weight = layers[i].*member;
-          if (mapped_layers) (working_weights.*member)->data = weight->data;
+          if (mapped_layers || view) (working_weights.*member)->data = weight->data;
           else if (file_layers && !weight->buffer)
             ggml_backend_tensor_set(working_weights.*member, weight->data, 0, ggml_nbytes(weight));
           else ggml_backend_tensor_copy(weight, working_weights.*member);
@@ -491,7 +545,8 @@ struct FluxImage3Text::Model {
   mutable GpuScratch scratch;  // of the backend that runs the layers
   bool float32_compute;
   bool mapped_layers = false;
-  bool file_layers = false;  // Metal: streamed layers stay in the mapped file, without a buffer
+  bool file_layers = false;  // Metal: streamed layers stay in the mapped file
+  bool map_on_encode = false;  // Metal: all layers have their original BF16 storage
   bool publisher_rounding = false;  // BF16 on a CPU: round RoPE and attention where the published encoder does
   bool prequantized = false;
   static constexpr std::array layer_fields{
