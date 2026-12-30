@@ -129,6 +129,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         # The flash attention and matmul tail above on the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
         # (AST AudioSet opts in).
         patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
+        # A norm with a second reader is not fused away from it (a diffusion transformer's modulation).
+        patches.append(ROOT / "tools" / "ggml_metal_norm_fusion.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
