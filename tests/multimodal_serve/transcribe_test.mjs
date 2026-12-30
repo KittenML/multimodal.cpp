@@ -14,7 +14,7 @@ const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
 let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, {
-  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: String, icon: () => "", clock: String, listed: () => [], note() {},
+  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   speakerProblem: () => labels,
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
@@ -166,7 +166,11 @@ reset();
   assert.equal(html.match(/asr-styled/g).length, 2); // one underline on each side of the pause, not one for each word
   assert.match(html, /aria-label="Chuckle"/);
   assert.match(html, /<strong>will<\/strong><sup .*data-level="2"/);
-  for (const tip of [/tone of the words/, /breaks in speech/, /sounds heard/, /emphasis from 1/]) assert.match(html, new RegExp(`tabindex="0"[^>]*data-tip="[^"]*${tip.source}`));
+  for (const tip of [/tone of the words/, /breaks in speech/, /sounds heard/, /emphasis from 1/]) assert.match(html, new RegExp(`data-tip="[^"]*${tip.source}`));
+  assert.doesNotMatch(html, /tabindex/); // a long transcript has hundreds of markers
+  assert.match(markerTools(), /tone of the words.*sounds heard.*breaks in speech.*emphasis from 1/);
+  const named = paperLine({text: "a", word_level_annotations: [{word: null, "nv-event": '<b>"'}, {word: "a", emotion: '<i>"'}]}, 0, false, false);
+  assert.match(named, /aria-label="&#60;b&#62;&#34;".*aria-label="&#60;i&#62;&#34;"/); // a name from the model stays text
   assert.match(paperHeading(take, true, false), /tabindex="0" data-tip="The accent heard/);
   assert.equal(html.split("<p ")[1].replace(/^[^>]*>/, "").replace(/<[^>]*>/g, ""), text);
   assert.doesNotMatch(paperLine(line, 0, true, true), /asr-mark/);

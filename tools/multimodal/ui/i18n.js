@@ -665,7 +665,7 @@ const translations = {
   "Happy": ["Alegría", "开心", "سعيد"],
   "Hesitant": ["Vacilación", "犹豫", "تردّد"],
   "Hmm": ["Mmm", "嗯", "همهمة"],
-  "Labels describe the tone of the words that follow. Pause markers show breaks in speech. Numbers show emphasis from 1 (light) to 3 (strong).": ["Las etiquetas indican el tono de las palabras que siguen. Las pausas marcan interrupciones del habla. Los números indican el énfasis de 1 (leve) a 3 (fuerte).", "标签描述后面词语的语气。停顿标记表示说话时的间歇。数字表示重读程度，从 1（轻）到 3（强）。", "تصف التسميات نبرة الكلمات التالية. وتُظهر علامات الوقف فترات الصمت بين الكلمات. وتدل الأرقام على درجة التشديد من 1 (خفيف) إلى 3 (قوي)."],
+  "Labels describe the tone of the words that follow. Labels mark sounds heard in the recording. Pause markers show breaks in speech. Numbers show emphasis from 1 (light) to 3 (strong).": ["Las etiquetas indican el tono de las palabras que siguen. Las etiquetas señalan sonidos que se oyen en la grabación. Las pausas marcan interrupciones del habla. Los números indican el énfasis de 1 (leve) a 3 (fuerte).", "标签描述后面词语的语气。标签标出录音中听到的声音。停顿标记表示说话时的间歇。数字表示重读程度，从 1（轻）到 3（强）。", "تصف التسميات نبرة الكلمات التالية. تشير التسميات إلى الأصوات المسموعة في التسجيل. وتُظهر علامات الوقف فترات الصمت بين الكلمات. وتدل الأرقام على درجة التشديد من 1 (خفيف) إلى 3 (قوي)."],
   "Laugh": ["Risa", "笑声", "ضحك"],
   "Laughing": ["Riendo", "笑着说", "ضاحك"],
   "Laughing Voice": ["Voz risueña", "带笑声", "صوت ضاحك"],

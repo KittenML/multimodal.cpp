@@ -2606,7 +2606,10 @@ matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme
 // A reload keeps what was typed on each screen, in this tab. A box left empty stays empty.
 addEventListener("pagehide", () => {
   const texts = Object.fromEntries(Object.keys(ASK).map(kind => [kind, S.typing === kind ? box.value : S[kind].text]));
-  try { sessionStorage.setItem("drafts", JSON.stringify(texts)); } catch { /* private window */ }
+  try {
+    sessionStorage.removeItem("drafts"); // a text too long to keep does not leave an older one
+    sessionStorage.setItem("drafts", JSON.stringify(texts));
+  } catch { /* private window */ }
 });
 try {
   const texts = JSON.parse(sessionStorage.getItem("drafts"));

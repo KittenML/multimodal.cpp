@@ -104,7 +104,9 @@ console.log("PASS a finished download says so on another task");
 {
   const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const texts'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
   const editor = source.slice(source.indexOf("function claimDraft("), source.indexOf("function show(kind)"));
-  const session = new Map(), sessionStorage = {getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value)};
+  let full = false;
+  const session = new Map(), sessionStorage = {getItem: key => session.get(key) ?? null, removeItem: key => session.delete(key),
+    setItem(key, value) { if (full) throw new Error("full"); session.set(key, value); }};
   const open = async () => {
     const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
     const {switchDraft} = new Function("S", "box", "location", "PAGES", "ASK", editor + "\nreturn {switchDraft}")(S, box, {hash: ""}, {}, ASK);
@@ -117,6 +119,9 @@ console.log("PASS a finished download says so on another task");
   page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.leave();
   page = await open();
   assert.deepEqual(["speech", "image", "video"].map(page.show), ["", "a red kite", "waves"]);
+  full = true;
+  page.leave();
+  assert.equal(session.has("drafts"), false); // no older text comes back when the new one does not fit
   session.set("drafts", "not JSON");
   assert.match((await open()).show("speech"), /^The kettle/);
 }

@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -466,7 +466,7 @@ function findInPaper(paper, query, active) {
 }
 
 // The visible badges use generated content. The text nodes stay exactly the words the user can search and copy.
-const badge = (type, label, tip) => `<span class="asr-mark ${type}" role="img" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(tip)}"></span>`;
+const badge = (type, label, tip) => `<span class="asr-mark ${type}" role="img" aria-label="${esc(label)}" data-tip="${esc(tip)}"></span>`;
 const toneColor = emotion => /^(Happ|Amusement|Excitement|Tenderness)/.test(emotion) ? "warm" :
   /^(Sad|Ang|Frustration|Fear|Disgust|Contempt|Annoyed)/.test(emotion) ? "tense" :
   /^(Surpris|Embarrassment|Anxiety)/.test(emotion) ? "alert" : "plain";
@@ -496,7 +496,7 @@ function expression(text, annotations) {
     if (tone && previous !== tone) html += badge("asr-tone asr-" + color, tone, t("Labels describe the tone of the words that follow."));
     previous = tone;
     const level = [1, 2, 3].includes(entry.emphasis) ? entry.emphasis : 0;
-    const spoken = level ? `<strong>${esc(word)}</strong><sup class="asr-mark" role="img" tabindex="0" aria-label="${esc(t("Emphasis level {0} of 3", level))}" data-tip="${esc(t("Numbers show emphasis from 1 (light) to 3 (strong)."))}" data-level="${level}"></sup>` : esc(word);
+    const spoken = level ? `<strong>${esc(word)}</strong><sup class="asr-mark" role="img" aria-label="${esc(t("Emphasis level {0} of 3", level))}" data-tip="${esc(t("Numbers show emphasis from 1 (light) to 3 (strong)."))}" data-level="${level}"></sup>` : esc(word);
     if (tone && !open) html += `<span class="asr-styled asr-${color}">`;
     open = tone;
     html += spoken;
@@ -506,7 +506,7 @@ function expression(text, annotations) {
   return html + esc(text.slice(offset)) + events;
 }
 
-// What a badge means: on hover, on keyboard focus and on a tap.
+// What a badge means: on hover and on a tap. The markers are no Tab stops, a long transcript has hundreds: "What do the markers mean?" has the same text.
 function explain(badge) {
   const box = $("#asr-tip");
   $("[aria-describedby=asr-tip]")?.removeAttribute("aria-describedby");
@@ -532,7 +532,7 @@ function markerTools() {
   return `<div class="asr-tools"><div class="paper-view" role="group" aria-label="${esc(t("Transcript markers"))}">
     <button type="button" aria-pressed="${expressive}" data-expressive="true">${t("Emotion-aware")}</button>
     <button type="button" aria-pressed="${!expressive}" data-expressive="false">${t("Clean text")}</button></div>
-    <details><summary aria-label="${esc(explain)}" title="${esc(explain)}">${icon("info")}<span>${explain}</span></summary><p>${t("Labels describe the tone of the words that follow. Pause markers show breaks in speech. Numbers show emphasis from 1 (light) to 3 (strong).")}</p></details></div>`;
+    <details><summary aria-label="${esc(explain)}" title="${esc(explain)}">${icon("info")}<span>${explain}</span></summary><p>${t("Labels describe the tone of the words that follow. Labels mark sounds heard in the recording. Pause markers show breaks in speech. Numbers show emphasis from 1 (light) to 3 (strong).")}</p></details></div>`;
 }
 
 const hasMarkers = take => take.lines.some(line => !line.words && line.word_level_annotations?.length);
@@ -675,9 +675,9 @@ export async function save(take, kind) {
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
   const set = timed && take.set.timestamps === "word" ? {...take.set, timestamps: "segment"} : take.set; // word times would put one word in each subtitle
-  if (view === "Command") return ["multimodal run", take.key, ...said(file, [...take.device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
   const upload = quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`);
   const curl = navigator.userAgent.includes("Windows") ? "curl.exe" : "curl"; // in Windows PowerShell "curl" is something else
-  return [`${curl} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...take.device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
+  return [`${curl} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
 }
