@@ -28,7 +28,7 @@ diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-de
 
      const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
 
-@@ -1001,6 +1001,19 @@
+@@ -1001,6 +1001,20 @@
          (has_tensor ? tsrc0 == GGML_TYPE_F32 : tsrc0 != GGML_TYPE_BF16);
 
      const bool prec_f32 = ggml_prec_get_src(op, 1) == GGML_PREC_F32 && tsrc1 == GGML_TYPE_F32;
@@ -36,9 +36,10 @@ diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-de
 +    // For one or two tiles, a half-empty last tile wastes at least a quarter of the work.
 +    // Keep the usual width for long products to amortize dequantizing each weight tile.
 +    const auto cols = op->ne[1];
++    const auto acc = ggml_prec_get_acc(op);
 +    const bool half_tile = (op->flags & GGML_TENSOR_FLAG_METAL_HALF_TILE) &&
 +        props_dev->is_m6 && has_tensor && !tail && op->src[0]->ne[0] % 128 == 0 &&
-+        ggml_prec_get_src(op, 1) == GGML_PREC_UNDEFINED && ggml_prec_get_acc(op) == GGML_PREC_UNDEFINED &&
++        ggml_prec_get_src(op, 1) == GGML_PREC_UNDEFINED && (acc == GGML_PREC_UNDEFINED || acc == GGML_PREC_F32) &&
 +        (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q8_0) && tsrc1 == GGML_TYPE_F32 &&
 +        ggml_is_matrix(op) && cols > 32 && cols <= 2*full_cols && (cols - 1) % full_cols < full_cols/2;
 +    const int NRB = half_tile ? full_cols/2 : full_cols;
@@ -48,7 +49,7 @@ diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-de
 
      const bool bc_out = has_tensor
          ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
-@@ -1015,7 +1028,8 @@
+@@ -1015,7 +1029,8 @@
      const bool use_tensor = has_tensor && !prec_f32;
 
      const char * infix = use_tensor ? "_tensor" : "";
@@ -58,7 +59,7 @@ diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-de
      snprintf(base, 256, "kernel_mul_mm%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_tail=%d",
               base, bc_inp, bc_out, ne12, ne13, r2, r3, tail);
-@@ -1041,7 +1055,7 @@
+@@ -1041,7 +1056,7 @@
          res.nr0 = NRA;
          res.nr1 = NRB;
 
