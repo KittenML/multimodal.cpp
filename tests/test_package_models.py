@@ -131,7 +131,7 @@ GAPS = {
     ("ios-arm64", "ideogram-4.6-dev", "bf16"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
     ("ios-arm64", "ideogram-4.6-dev", "fp8"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
     ("ios-arm64", "ideogram-4.6-dev", "q8_0"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
-    ("ios-arm64", "ideogram-4.6-dev", "q4_k"),  # the 15.15 GB text encoder is above the 7.3 GB an app can map
+    ("ios-arm64", "ideogram-4.6-dev", "q4_k"),  # could not map the q4_k text encoder (5.16 GB) beside the transformer (5.65 GB)
 
     ("ios-arm64", "cohere-transcribe-2.0", "bf16"),  # cannot allocate Cohere weights
 

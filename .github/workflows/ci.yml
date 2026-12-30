@@ -363,12 +363,12 @@ jobs:
           name: ${{ matrix.preset }}
       - run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=OFF
       - run: cmake --build --preset ${{ matrix.preset }} --parallel 4
-      - name: Configure host server fixture
+      - name: Configure server and GPU tests
         if: github.event_name == 'pull_request'
         run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=ON
-      - name: Build host server fixture
+      - name: Build the host fixture and GPU kernel tests
         if: github.event_name == 'pull_request'
-        run: cmake --build --preset ${{ matrix.preset }} --parallel 4 --target mm_util_test
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 4 --target mm_util_test vck_test vck_contig_wide_test
       - name: Test host server fixture
         if: github.event_name == 'pull_request'
         run: ctest --test-dir build/${{ matrix.preset }} -R '^server_util$' --no-tests=error --output-on-failure

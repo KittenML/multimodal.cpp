@@ -8,10 +8,19 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
 |---|---|---|---|---|---|---|
-| EPYC 7742 CPU, 16 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **50.3 s**<br>192 s<br>2783 s | **30.9 GiB**<br>32.3 GiB<br>57.1 GiB | **0**<br>**0**<br>**0** | **93.3 s**<br>196 s<br>2894 s |
-| EPYC 7742 CPU, 16 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **110 s**<br>225 s<br>2705 s | **23.0 GiB**<br>23.7 GiB<br>35.8 GiB | **0**<br>**0**<br>**0** | **115 s**<br>241 s<br>3058 s |
+| EPYC 7742 CPU, 16 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **50.3 s**<br>130 s<br>2574 s | **30.9 GiB**<br>34.6 GiB<br>57.1 GiB | **0**<br>**0**<br>**0** | **93.3 s**<br>150 s<br>2894 s |
+| EPYC 7742 CPU, 16 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **110 s**<br>131 s<br>2705 s | **23.0 GiB**<br>34.6 GiB<br>35.8 GiB | **0**<br>**0**<br>**0** | **115 s**<br>147 s<br>3058 s |
 | EPYC 7742 CPU, 16 cores | 256x256, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **54.8 s**<br>128 s<br>– | **23.0 GiB**<br>24.4 GiB<br>– | **0**<br>**0**<br>– | **68.7 s**<br>131 s<br>– |
 | EPYC 7742 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **60.0 s**<br>71.0 s<br>NOT RUN: `bnb 4-bit weights require a CUDA device, got device=cpu` | **18.9 GiB**<br>20.4 GiB<br>– | **0**<br>**0**<br>– | 70.0 s<br>**67.8 s**<br>– |
+| GB10 Arm CPU, 20 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **34.4 s**<br>150 s<br>94.3 s | **30.7 GiB**<br>34.9 GiB<br>56.4 GiB | **0**<br>**0**<br>**0** | **75.1 s**<br>152 s<br>135 s |
+| GB10 Arm CPU, 20 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 155 s<br>155 s<br>**112 s** | **22.9 GiB**<br>32.9 GiB<br>35.8 GiB | **0**<br>**0**<br>**0** | **172 s**<br>174 s<br>254 s |
+| GB10 Arm CPU, 20 cores | 256x256, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **39.5 s**<br>110 s<br>– | **22.9 GiB**<br>24.5 GiB<br>– | **0**<br>**0**<br>– | **61.6 s**<br>120 s<br>– |
+| GB10 Arm CPU, 20 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **41.2 s**<br>105 s<br>NOT RUN: `bnb 4-bit weights require a CUDA device, got device=cpu` | **18.7 GiB**<br>20.4 GiB<br>– | **0**<br>**0**<br>– | **53.2 s**<br>113 s<br>– |
+| Galaxy S25 | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 334 s<br>– | 5.60 GiB<br>– | 0<br>– | 334 s<br>– |
+| Apple M6 Mac CPU | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **166 s**<br>385 s | 11.6 GiB<br>**10.3 GiB** | **0**<br>**0** | **168 s**<br>404 s |
+| Apple M6 Mac GPU | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **39.2 s**<br>44.3 s | **12.0 GiB**<br>14.9 GiB | **0**<br>**0** | **58.0 s**<br>71.9 s |
+| Apple M6 Mac GPU | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **26.8 s**<br>31.4 s | **10.6 GiB**<br>11.0 GiB | **1**<br>0 | **45.8 s**<br>52.8 s |
+| Apple M6 Mac GPU | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **137 s**<br>175 s | 11.4 GiB<br>**11.1 GiB** | **0**<br>**0** | **147 s**<br>179 s |
 | NVIDIA RTX 3060 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | NOT RUN: out of GPU memory<br>16.1 s<br>NOT RUN: out of GPU memory | –<br>11.2 GiB<br>– | –<br>1<br>– | –<br>54.2 s<br>– |
 | NVIDIA RTX 3060 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | NOT RUN: out of GPU memory<br>32.3 s<br>NOT RUN: out of GPU memory | –<br>11.3 GiB<br>– | –<br>0<br>– | –<br>66.1 s<br>– |
 | NVIDIA RTX 3060 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 15.5 s<br>**12.1 s**<br>24.7 s | **9.50 GiB**<br>11.3 GiB<br>10.6 GiB | 1<br>**2**<br>1 | **20.6 s**<br>33.7 s<br>503 s |
