@@ -221,6 +221,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>334 s |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **302 s**<br>354 s<br>308 s |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **292 s**<br>335 s<br>402 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | NOT RUN<br>**410 s**<br>1497 s |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **298 s**<br>331 s |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>332 s |
 | LTX-2.5 | NVIDIA RTX 4090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **15.3 s**<br>26.9 s |

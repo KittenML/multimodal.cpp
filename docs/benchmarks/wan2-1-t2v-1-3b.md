@@ -4,6 +4,13 @@
 
 ![Results of Wan2.1 T2V 1.3B on each device, for every engine](wan2-1-t2v-1-3b.png)
 
+## Incomplete measurements
+
+- RTX 3060 12 GB, Multimodal.cpp FP32 returned `Wan weights do not fit on the device` (`cudaMalloc failed: out of memory`).
+- Mac CPU, stable-diffusion.cpp BF16 returned `sd-server job timeout`. The retry measured cold start only.
+- Windows CPU, PyTorch FP16 was interrupted by a Windows Update restart. The retry measured cold start only.
+- Galaxy S25, the benchmark recorded request latency only.
+
 ## All results
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
@@ -24,6 +31,7 @@
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>334 s | **7.30 GiB**<br>11.1 GiB | 0<br>0 | **308 s**<br>338 s |
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **302 s**<br>354 s<br>308 s | **9.40 GiB**<br>11.1 GiB<br>11.3 GiB | 0<br>0<br>0 | **303 s**<br>359 s<br>318 s |
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **292 s**<br>335 s<br>402 s | 9.40 GiB<br>11.1 GiB<br>**9.10 GiB** | 0<br>0<br>0 | **294 s**<br>340 s<br>411 s |
+| NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | NOT RUN<br>**410 s**<br>1497 s | NOT RUN<br>11.2 GiB<br>**9.07 GiB** | NOT RUN<br>0<br>0 | NOT RUN<br>**422 s**<br>1498 s |
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **298 s**<br>331 s | **7.30 GiB**<br>11.0 GiB | 0<br>0 | **300 s**<br>335 s |
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>332 s | **10.5 GiB**<br>11.0 GiB | 0<br>0 | **302 s**<br>335 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s | 15.4 GiB<br>**14.9 GiB** | 0<br>0 | **117 s**<br>343 s |
@@ -38,14 +46,14 @@
 | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **31.6 s**<br>195 s | **4.70 GiB**<br>8.90 GiB | 0<br>0 | **29.0 s**<br>249 s |
 | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **27.8 s**<br>196 s | **4.40 GiB**<br>5.60 GiB | 0<br>0 | **28.4 s**<br>233 s |
 | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **304 s**<br>568 s | **9.10 GiB**<br>13.4 GiB | 0<br>0 | **315 s**<br>605 s |
-| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 319 s<br>– | **8.80 GiB**<br>13.6 GiB | 0<br>0 | **321 s**<br>4997 s |
+| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 319 s<br>NOT RUN | **8.80 GiB**<br>13.6 GiB | 0<br>0 | **321 s**<br>4997 s |
 | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **320 s**<br>625 s | **8.80 GiB**<br>13.6 GiB | 0<br>0 | **323 s**<br>661 s |
 | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **221 s**<br>290 s | **7.90 GiB**<br>12.2 GiB | 0<br>0 | **228 s**<br>327 s |
 | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **267 s**<br>330 s | **5.10 GiB**<br>9.20 GiB | 0<br>0 | **274 s**<br>413 s |
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **628 s**<br>758 s | 14.9 GiB<br>**8.60 GiB** | 0<br>0 | **608 s**<br>727 s |
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 437 s<br>552 s<br>**311 s** | 23.0 GiB<br>**13.6 GiB**<br>19.3 GiB | 0<br>0<br>0 | 454 s<br>592 s<br>**406 s** |
-| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **643 s**<br>756 s<br>– | 23.0 GiB<br>**13.6 GiB**<br>26.9 GiB | 0<br>0<br>0 | **655 s**<br>799 s<br>3296 s |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **643 s**<br>756 s<br>NOT RUN | 23.0 GiB<br>**13.6 GiB**<br>26.9 GiB | 0<br>0<br>0 | **655 s**<br>799 s<br>3296 s |
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **508 s**<br>904 s<br>656 s | 25.3 GiB<br>**22.8 GiB**<br>25.7 GiB | 0<br>0<br>0 | **486 s**<br>1584 s<br>818 s |
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **512 s**<br>750 s | 12.5 GiB<br>**7.40 GiB** | 0<br>0 | **522 s**<br>784 s |
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 282 s<br>**254 s** | 6.90 GiB<br>**6.40 GiB** | 0<br>0 | 271 s<br>**263 s** |
-| Galaxy S25 | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp | 1048 s | – | 0 | – |
+| Galaxy S25 | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp | 1048 s | NOT RUN | 0 | NOT RUN |
