@@ -425,10 +425,16 @@ const presetVoices = m => m.precisions?.[tagOf(m.id)]?.voices ?? m.params.voice?
 const voices = m => presetVoices(m).length > 1 ? presetVoices(m) : [];
 // "partial": the model often answers in the language it heard, so the page does not offer it.
 export const translates = m => m.tasks.includes("translate") && m.features.translation === "now";
-function diarizers(m) {
-  const models = S.modelListings?.get(S.runOn[m.id] ?? "");
-  return m.params.diarizer.values.map(id => models?.get(id)).filter(model =>
-    model?.precisions.some(p => p.id === model.default_precision && p.available && !p.needs_conversion));
+function diarizers(m, device = S.runOn[m.id] ?? "") {
+  const models = S.modelListings?.get(device);
+  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && !p.needs_conversion));
+}
+// The downloaded precision that runs here, the default one first. A name alone asks the server for the default one.
+const downloaded = model => [model.default_precision, ...model.pulled_precisions].find(tag =>
+  model.pulled_precisions.includes(tag) && model.precisions.some(p => p.id === tag && p.available));
+export function diarizerKey(m, id, device) {
+  const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];
+  return tag ? `${id}:${tag}` : id;
 }
 export function speakerProblem(m) {
   if (!m.params.diarizer) return;
@@ -436,7 +442,7 @@ export function speakerProblem(m) {
   if (!id) return;
   const model = diarizers(m).find(model => model.id === id);
   if (!model) return {message: t("Speaker labels are unavailable on this device."), hint: t("Choose another device in Settings, or turn off Speaker labels.")};
-  if (!model.pulled_precisions.includes(model.default_precision)) return {message: t("{0} is not downloaded.", model.name), hint: t("Download it from Models first, or turn off Speaker labels in Settings.")};
+  if (!downloaded(model)) return {message: t("{0} is not downloaded.", model.name), hint: t("Download it from Models first, or turn off Speaker labels in Settings.")};
 }
 // KittenASR accepts names and codes. Offer its canonical_language codes, while keeping free entry for other spellings.
 const kittenLanguages = "ar cs da de el en es fa fi fil fr hi hu id it ja ko mk ms nl pl pt ro ru sv th tr vi yue zh".split(" ");
@@ -463,7 +469,7 @@ function field(m, name) {
     if (!models.length && !v) return "";
     const options = models.map(model => `<option value="${esc(model.id)}" ${model.id === v ? "selected" : ""}>${esc(model.name)}</option>`);
     if (v && !models.some(model => model.id === v)) options.push(`<option value="${esc(v)}" selected disabled>${t("Unavailable")}</option>`);
-    const missing = models.filter(model => !model.pulled_precisions.includes(model.default_precision)).map(model => model.name);
+    const missing = models.filter(model => !downloaded(model)).map(model => model.name);
     return `<label>${t("Speaker labels")}<select ${at} aria-describedby="diarizer-help"><option value="">${t("Off")}</option>${options.join("")}</select></label>`
       + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${t("Speaker labels appear when the recording is finished.")}</p>`;
   }

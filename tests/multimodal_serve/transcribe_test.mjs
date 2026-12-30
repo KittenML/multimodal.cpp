@@ -17,6 +17,7 @@ Object.assign(globalThis, {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   speakerProblem: () => labels,
+  diarizerKey: (m, id, device) => id + (device ? ":f32" : ":q8_0"),
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
   drawBox: () => drawDrop(), drawDock() {}, manifest: async () => S.manifests.asr, tagOf: () => "f32", textInPieces: (_, __, on) => on, transcriptOptions: on => on ? {stream: "true"} : {},
   api: async (_, {body, signal}) => { posted = body; sent.push(body.get("file")); const reply = await answer(signal); return {json: async () => reply}; },
@@ -130,7 +131,7 @@ answer = () => ({text: "Hello again. Yes.", segments: [
   {text: "Yes.", start: 1, end: 2, speaker: "speaker_1"},
 ], words: [{word: "Hello", start: 0, end: .2}, {word: "again.", start: .2, end: 1}]});
 await useFiles(files.slice(0, 1));
-assert.equal(posted.get("diarizer"), "nemotron-3-diarization");
+assert.equal(posted.get("diarizer"), "nemotron-3-diarization:q8_0"); // the precision that is downloaded
 assert.equal(posted.get("response_format"), "verbose_json");
 assert.equal(posted.has("stream"), false);
 const labelled = S.takes[0];

@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -38,7 +38,9 @@ async function end(take, sound, error) {
   drawBox();
 }
 
-const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) => [name, typeof v === "object" ? JSON.stringify(v) : v]);
+const speakersFrom = (m, take) => take.cloud ? take.set.diarizer : diarizerKey(m, take.set.diarizer, take.device);
+const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) =>
+  [name, typeof v === "object" ? JSON.stringify(v) : name === "diarizer" ? speakersFrom(m, take) : v]);
 const asTheyCome = (m, take) => !take.set.diarizer && textInPieces(m, tagOf(m.id), S.transcription.stream);
 async function post(take, sound, name) {
   const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
@@ -674,7 +676,7 @@ export async function save(take, kind) {
 }
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
-  const set = timed && take.set.timestamps === "word" ? {...take.set, timestamps: "segment"} : take.set; // word times would put one word in each subtitle
+  const set = {...take.set, ...timed && take.set.timestamps === "word" && {timestamps: "segment"}, ...take.set.diarizer && {diarizer: speakersFrom(m, take)}}; // word times would put one word in each subtitle
   if (view === "Command") return ["multimodal run", take.key, ...said(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
   const upload = quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`);
