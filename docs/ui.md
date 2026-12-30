@@ -64,9 +64,11 @@ Download and delete models, choose a precision, and see the memory and disk spac
 
 ## KittenML Cloud
 
-With a Cloud address set (below), the model button also offers KittenML Cloud and lists models that run there instead of on your computer: **your input leaves this computer**. Choose **Use KittenML Cloud**, paste your KittenML API key from platform.kittenml.com and press **Save key**. Press **Deploy** if offered. The first week is free, then use is billed to your KittenML account per second of GPU time. The key is saved in your browser, and **Remove key** deletes it. Live words while you speak, speaker labels and saved voices work only on your computer.
+With a Cloud address set (below), press the cloud icon beside **Generate**, **Record** or **Run** for one job in KittenML Cloud. **Your input leaves this computer.** The first time, paste your KittenML API key from [platform.kittenml.com](https://platform.kittenml.com) and choose **Run in Cloud**. The main button still runs locally. To keep using Cloud, choose a Cloud model in the model menu.
 
-Cloud is off until it is live. To offer it, start the server with `MULTIMODAL_CLOUD_URL=https://cloud.kittenml.com`. Opening the page sends nothing there. The page contacts Cloud when you save a key or choose **Use KittenML Cloud** with a saved key.
+The first week is free, then use is billed to your KittenML account per second of GPU time. The key is saved in your browser, and **Remove key** deletes it. Live words while you speak, speaker labels and saved voices work only on your computer.
+
+Cloud is off until it is live. To offer it, start the server with `MULTIMODAL_CLOUD_URL=https://cloud.kittenml.com`. Opening the page sends nothing there. The page contacts Cloud when you save a key or choose Cloud with a saved key.
 
 ## Good to know
 

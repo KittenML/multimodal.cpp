@@ -2776,7 +2776,9 @@ def page(router):
         assert body == source.read_bytes(), path
         assert "default-src 'self'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff"
         assert "connect-src 'self' ws://127.0.0.1:* ws://localhost:*;" in headers["Content-Security-Policy"], headers
-        # The page works offline: it loads nothing from another host. The SVG namespace is a name, not an address.
+        # The page works offline. Neither the SVG namespace nor a link to get a key loads a resource.
+        if path == "/":
+            body = body.replace(b'<a href="https://platform.kittenml.com" target="_blank" rel="noopener noreferrer">', b"", 1)
         assert not re.search(rb"https?://", body.replace(b"http://www.w3.org/2000/svg", b"")), path
         assert path == "/" or path.encode() in get(router, "/")[2] + get(router, "/ui/transcribe.js")[2], path
     assert f"open     http://127.0.0.1:{router.port}" in router.log.read_text()
@@ -2940,6 +2942,9 @@ class Cloud(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
         self.seen.append(("POST", self.path, self.headers.get("Authorization")))
+        if self.path == "/v1/deploy":
+            self.status["deployed"] = True
+            return self.answer(200, json.dumps(self.status).encode())
         if self.status["state"] == "starting":
             return self.answer(503, json.dumps({"error": {"code": "starting", "message": "Cloud is starting."}}).encode())
         if self.broken:
@@ -2949,6 +2954,8 @@ class Cloud(BaseHTTPRequestHandler):
             return self.answer(400, json.dumps({"error": error}).encode())
         if self.path == "/v1/audio/speech":
             return self.answer(200, short_sound(), "audio/wav")
+        if self.path == "/v1/audio/transcriptions":
+            return self.answer(200, b'data: {"type":"transcript.text.done","text":"Hello"}\n\n', "text/event-stream")
         picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
         event = {"type": "image_generation.completed", "b64_json": picture}
         self.answer(200, f"data: {json.dumps(event)}\n\n".encode(), "text/event-stream")
@@ -2976,6 +2983,7 @@ def page_quiet(router):
             until(loaded)
             time.sleep(1)  # a late request would come by now
             assert until(elsewhere) == "[]" and not Cloud.seen, (until(elsewhere), Cloud.seen)
+            assert until("String(!!document.querySelector('#cloud-run'))") == ("true" if address else "false")
             until(menu)
             offered = until("""String(document.querySelectorAll('#menu [data-act="cloud-open"]').length)""")
             assert offered == ("1" if address else "0") and not Cloud.seen, (offered, Cloud.seen)
@@ -3005,6 +3013,34 @@ def page_quiet(router):
         quiet()
         until("""(document.querySelector('#menu [data-act="cloud-open"]').click(), true)""")
         asked(2)
+
+        # Save a new key from the split button. Cancelling must leave the input and the network alone.
+        until("""(document.querySelector('#menu [data-act=cloud-forget]').click(), true)""")
+        Cloud.seen.clear()
+        until("""(document.querySelector('#text').value = 'first', document.querySelector('#cloud-run').click(), true)""")
+        until("""document.querySelector('#cloud-dialog').open && document.activeElement.id === 'cloud-once-key'""")
+        until("""(document.querySelector('#cloud-cancel').click(), true)""")
+        assert until("document.querySelector('#text').value") == "first" and not Cloud.seen
+        until("""(document.querySelector('#cloud-run').click(), document.querySelector('#cloud-once-key').value = 'sk_test',
+                  document.querySelector('#cloud-dialog [type=submit]').click(), true)""")
+        asked(2)
+        until("""!document.querySelector('#cloud-dialog').open && !!document.querySelector('#takes li') && !!document.querySelector('#cloud-run')""")
+        posts = lambda: [path for method, path, _ in Cloud.seen if method == "POST"]
+        assert posts() == ["/v1/deploy", "/v1/audio/speech"], Cloud.seen
+        until("""(document.querySelector('#tool-again').click(), true)""")
+        until("""document.querySelectorAll('#takes li').length === 2 && !!document.querySelector('#cloud-run')""")
+        until("""(document.querySelector('#tool-edit').click(), true)""")
+        until("""document.querySelector('#text').value === 'first' && !!document.querySelector('#cloud-run')""")
+        assert posts() == ["/v1/deploy", "/v1/audio/speech", "/v1/audio/speech"], Cloud.seen
+        Cloud.seen.clear()
+        until("""(document.querySelector('#stream').click(), true)""")  # the local fixture offers WAV only
+        for text, button in (("second", "#cloud-run"), ("local", "#go")):
+            until(f"""(document.querySelector('#text').value = '{text}', document.querySelector('{button}').click(), true)""")
+            until("""!document.querySelector('#text').value && !!document.querySelector('#cloud-run')""")
+        assert posts() == ["/v1/audio/speech"], Cloud.seen
+        assert len(router.starts(VOICE)) == 1
+        until("""(location.hash = 'video', document.querySelector('#c-model').innerText.includes('ltx'))""")
+        assert until("String(!!document.querySelector('#cloud-run'))") == "false"
 
 
 def page_phone(router):
@@ -3210,6 +3246,14 @@ def page_destination(router):
         elif "not sent to Cloud" not in until("document.querySelector('main').innerText"):
             wrong.append("the recording does not say that it was not sent")
 
+        # A single recording shows its destination until Stop, then leaves the next recording local.
+        click("#cloud-run")
+        until("document.querySelector('#go').textContent.includes('Stop and send to Cloud')")
+        assert until("document.querySelector('#c-model .tag').textContent") == "Cloud"
+        time.sleep(1)
+        goes('#go[data-act="stop"]', "one Cloud recording")
+        until("!!document.querySelector('#cloud-run')")
+        assert sent() == ["/v1/audio/transcriptions"] and until("document.querySelector('#c-model .tag').textContent") == "Runs here"
         Cloud.seen.clear()
         before = here()
         until(f"""(input => input && (files => ([1, 2, 3].forEach(n => files.items.add(new File([new Uint8Array({list(short_sound())})], n + ".wav"))),

@@ -201,8 +201,8 @@ export async function openMic(rate, heard, lost, wanted) {
   }
   return close;
 }
-export async function record() {
-  const at = S.transcription, model = at.model, there = inCloud(model), early = [];
+export async function record(there = inCloud(S.transcription.model)) {
+  const at = S.transcription, model = at.model, early = [];
   if (at.job) return;
   const labels = !there && speakerProblem(S.manifests[at.model]);
   if (labels) { at.problem = labels; return drawDock(); }

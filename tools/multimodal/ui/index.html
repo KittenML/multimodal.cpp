@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="x-dns-prefetch-control" content="off">
 <title>Multimodal.cpp</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -74,6 +75,17 @@
 <footer id="player" aria-label="Player" hidden></footer>
 <div popover="auto" id="voice-sheet" role="dialog" aria-label="Voice"><div class="ph"><h2>Voice</h2><button type="button" class="chip" popovertarget="voice-sheet" popovertargetaction="hide">Close</button></div></div>
 <div popover="manual" id="menu" role="dialog" tabindex="-1"></div>
+<dialog id="cloud-dialog" aria-labelledby="cloud-title" aria-describedby="cloud-reason cloud-terms">
+<form class="fields">
+<h2 id="cloud-title">Run this in KittenML Cloud?</h2>
+<div><span id="cloud-reason"></span> <strong>Your input leaves this computer.</strong></div>
+<div id="cloud-terms">The first week is free, then you are billed per second of GPU time.</div>
+<label>Your KittenML API key<input type="password" id="cloud-once-key" autocomplete="off" required placeholder="Paste your key" autofocus>
+<small>Get a key at <a href="https://platform.kittenml.com" target="_blank" rel="noopener noreferrer">platform.kittenml.com</a>. Saved in this browser.</small></label>
+<div role="status" id="cloud-message"></div>
+<div class="chips"><button type="button" class="chip" id="cloud-cancel">Not now</button><button type="button" class="chip" id="cloud-local">Run here</button><button type="submit" class="get">Run in Cloud</button></div>
+</form>
+</dialog>
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
 <form method="dialog" class="fields words"><h2 id="speech-line-editor-title">Edit line</h2><label>Line text<textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip">Redo with this text</button><button type="button" class="chip" id="speech-line-cancel">Cancel</button></div></form>
 </dialog>

@@ -183,11 +183,10 @@ function cut(image, from, high, w, h) { // the middle of the picture, in the sha
 
 // The queue
 const chance = () => Math.floor(Math.random() * 2 ** 31);
-export async function create() {
+export async function create(there = inCloud(S.model)) {
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
   if (!text) return $("#text").focus();
   at.problem = null;
-  const there = inCloud(m.id); // before the pictures are prepared: the model may be moved meanwhile
   const preview = previews[kind], requestedPreview = preview.enabled && canPreview(m, there);
   const requestedPreviewGeneration = preview.generation;
   preview.enabled = false;
@@ -410,7 +409,7 @@ let shown = "";
 export async function drawStage(fresh) {
   const take = current(), el = $("#stage"), url = shown, focus = el.contains(document.activeElement);
   if (!take) el.replaceChildren();
-  else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">Retry</button><button type="button" class="chip" data-tool="dismiss-failure">Dismiss</button></div>`;
+  else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">${take.singleCloud ? "Retry in Cloud" : "Retry"}</button><button type="button" class="chip" data-tool="dismiss-failure">Dismiss</button></div>`;
   else if (!take.done) {
     const side = previewTakes.has(take) ? 1024 : undefined; // FLUX.2 with automatic size and no reference
     el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
@@ -430,7 +429,7 @@ export async function drawStage(fresh) {
   if (focus) $("#picture-failure,button,video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
-export const pictureTools = take => tool("again", "Make another") + tool("edit", "Change the prompt") + (take.kind === "image" ? tool("image", "Use as a reference") + tool("video", "Make a video from it") : tool("next", "Continue from the last frame")) + tool("save", `Save ${take.format.toUpperCase()}`);
+export const pictureTools = take => tool("again", take.singleCloud ? "Make another in Cloud" : "Make another") + tool("edit", "Change the prompt") + (take.kind === "image" ? tool("image", "Use as a reference") + tool("video", "Make a video from it") : tool("next", "Continue from the last frame")) + tool("save", `Save ${take.format.toUpperCase()}`);
 export const pictureFacts = take => [take.name, `${take.width} x ${take.height}`, take.seconds && `${take.seconds.toFixed(1)} s long`, take.set.steps && `${take.set.steps} steps`, `seed ${take.set.seed}`, take.took && `made in ${(take.took / 1000).toFixed(1)} s`].filter(Boolean).join(", ");
 
 // Returns nothing where the common tools of every result do the work.
@@ -485,7 +484,7 @@ export function usePicture(take, name) {
 async function edit(take) {
   resetPreview(take.kind);
   if (!S.models.has(take.model)) return note("That model is not in this version.");
-  if (take.cloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
+  if (take.cloud && !take.singleCloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
   const at = S[take.kind];
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
@@ -494,7 +493,7 @@ async function edit(take) {
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
-  where(take.model, !!take.cloud);
+  where(take.model, !!take.cloud && !take.singleCloud);
   if (!take.cloud) await useDevice(take.model, take.device);
   await choose(take.model);
   $("#text").value = take.text;

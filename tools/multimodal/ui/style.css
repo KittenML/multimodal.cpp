@@ -135,7 +135,15 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .round{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;background:var(--act);color:var(--on)}
 .get{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 18px;border-radius:9px;background:var(--act);color:var(--on);font-weight:600}
 .get kbd{border:0;padding:0;opacity:.6}
-.io #bar>.get{flex:1}
+.io #bar>.get,.io #bar>.split,.io .split #go{flex:1}
+.split{display:flex;min-width:max-content}
+.split #go{border-radius:9px 0 0 9px}
+.split #go+#cloud-run{border-radius:0 9px 9px 0;border-left:1px solid light-dark(#fff6,#0005);width:44px;padding:0}
+.split .get:hover{background:color-mix(in srgb,var(--act) 85%,var(--on))}
+#cloud-dialog .chips{justify-content:flex-end}
+#cloud-dialog a{text-decoration:underline}
+#cloud-dialog small{font-weight:400;color:var(--dim)}
+#cloud-message:empty{display:none}
 .load{display:flex;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
 .load progress{width:90px}
 .problem{padding:10px 14px;border-radius:10px;background:var(--warn)}
@@ -199,8 +207,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #speech-queue li,.speech-line{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
 #speech-queue .chip,.speech-line .chip{min-height:44px}
 .speech-line .chip[aria-disabled=true]{opacity:.45;cursor:default}
-#speech-line-editor{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:8px;border:1px solid var(--edge);border-radius:14px;background:var(--menu);color:var(--ink)}
-#speech-line-editor::backdrop{background:#0006}
+#cloud-dialog,#speech-line-editor{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:8px;border:1px solid var(--edge);border-radius:14px;background:var(--menu);color:var(--ink)}
+#cloud-dialog::backdrop,#speech-line-editor::backdrop{background:#0006}
 #speech-line-editor .chip{min-height:44px}
 .dim{color:var(--dim)}
 
