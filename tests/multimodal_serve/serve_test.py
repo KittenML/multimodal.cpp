@@ -169,7 +169,7 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
                  short_card=False, whisper_weights=False, visible=None,
-                 converted_voice=None, earlier_voice=False, without_runners=(), several=False):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -288,6 +288,11 @@ class Router:
             manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
                                                "default_on": [], "cuda_min_compute_capability": [9, 0]}
             path.write_text(json.dumps(manifest))
+        if virtual_mac:  # the speech model runs on Metal and on the processor
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["q8_0"].update(backends=["cpu", "metal"], default_on=["cpu", "metal"])
+            path.write_text(json.dumps(manifest))
         if old_card:  # the speech model with a precision for the processor, and one for cards newer than these two
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -382,6 +387,8 @@ class Router:
             smi.chmod(0o700)
             env.pop("CUDA_VISIBLE_DEVICES", None)
             env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"])
+        if virtual_mac:  # a test build stands in for the Metal package on a virtual machine's GPU
+            env.update(MULTIMODAL_TEST_BACKEND="metal", MULTIMODAL_TEST_VIRTUAL_GPU="1")
         if gpus:  # a computer with two unlike cards, where CUDA counts the card in the second slot first
             env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
             if card_mib:  # both cards with this much memory
@@ -4109,6 +4116,49 @@ def page_find_across(router):
         until("!plays[0].hasAttribute('src') && !!document.getElementById(takeId)")
 
 
+def virtual_mac(router):
+    """The Metal package where the GPU is the virtual one of a macOS virtual machine: the CPU takes everything."""
+    listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
+    assert (listed["device"], listed["devices"]) == ("cpu", ["cpu"]), listed
+    system = expect_ok(router.request("/v1/system"))
+    assert [d["id"] for d in system["devices"]] == ["cpu"] and system["device"]["id"] == "cpu", system
+    assert system["virtual_gpu"] is True, system
+    said = "models run on the CPU: this virtual machine's GPU cannot run them"
+    assert router.log.read_text().count(said) == 1, router.log.read_text()
+    say = {"model": VOICE, "input": "hello"}
+    assert expect_ok(router.request(SPEECH, say))["port"] == expect_ok(router.request(SPEECH, {**say, "device": "cpu"}))["port"]
+    refusal = "the GPU of this virtual machine cannot run the models"
+    for query in (router.request(SPEECH, {**say, "device": "metal"}), router.request("/v1/models?device=metal")):
+        assert expect_error(query, 400)["message"] == refusal
+
+    def command(*args, **environment):
+        return subprocess.run([str(router.cli), *args], capture_output=True, text=True, timeout=20,
+                              env={**router.start["env"], **environment})
+
+    for args in (["serve", "--port", str(router.port), "--device", "metal"], ["run", VOICE, "hi", "--device", "metal"],
+                 ["pull", VOICE, "--device", "metal"]):
+        refused = command(*args)
+        assert refused.returncode == 2 and refused.stderr.count("error:") == 1 and refusal in refused.stderr, (args, refused)
+    note = "runs on the CPU: this virtual machine's GPU cannot run it"
+    pulled = command("pull", VOICE)
+    assert pulled.returncode == 0 and pulled.stderr.count(note) == 1, pulled
+    pulled = command("pull", "whisper")  # it runs on the CPU on every Mac
+    assert pulled.returncode == 0 and "virtual machine" not in pulled.stderr, pulled
+    # A real Mac's GPU is named and used as before.
+    real = {key: value for key, value in router.start["env"].items() if key != "MULTIMODAL_TEST_VIRTUAL_GPU"}
+    pulled = subprocess.run([str(router.cli), "pull", VOICE, "--device", "metal"], capture_output=True, text=True,
+                            timeout=20, env=real)
+    assert pulled.returncode == 0 and "CPU" not in pulled.stderr, pulled
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        until("""document.querySelector('#run-target').textContent === 'CPU'""")
+        until("""(document.querySelector('#run-target').click(), true)""")
+        until("""document.querySelector('#menu.hardware:popover-open')?.textContent.includes('virtual machine') &&
+                 [...document.querySelectorAll('#menu [data-hardware]')].every(b => b.dataset.hardware !== 'metal')""")
+
+
 def page_old_card(router):
     """A card too old for a model's GPU precision, and a processor precision that main memory does not hold: the page
     still offers the model, on the processor."""
@@ -4300,6 +4350,7 @@ def main():
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
+        "virtual_mac": (virtual_mac, [], {"virtual_mac": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),

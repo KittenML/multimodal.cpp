@@ -147,6 +147,8 @@ fn without(folder: &Path, all: impl Iterator<Item = (OsString, OsString)>) -> Ve
 
 /// Opens a link in the person's browser.
 pub fn browse(link: &str) {
+    // A mail address keeps these as they are, and the scripts that xdg-open calls stumble over them.
+    let link = link.replace(' ', "%20").replace('"', "%22").replace('\'', "%27");
     if cfg!(feature = "e2e") {
         return eprintln!("BROWSER {link}");
     }

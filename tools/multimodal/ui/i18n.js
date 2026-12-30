@@ -807,6 +807,7 @@ const translations = {
   "Saved example": ["Ejemplo guardado", "已保存的示例", "مثال محفوظ"],
   "Silent example": ["Ejemplo sin sonido", "无声示例", "مثال بلا صوت"],
   "This clip is unavailable.": ["Este clip no está disponible.", "此片段暂不可用。", "هذا المقطع غير متاح."],
+  "This virtual machine’s GPU cannot run the models, so they run on the CPU.": ["La GPU de esta máquina virtual no puede ejecutar los modelos, así que se ejecutan en la CPU.", "此虚拟机的 GPU 无法运行模型，因此改在 CPU 上运行。", "لا تستطيع وحدة معالجة الرسومات في هذه الآلة الافتراضية تشغيل النماذج، لذا تعمل على المعالج."],
   "Undo": ["Deshacer", "撤销", "تراجع"],
   "Unmute": ["Activar el sonido", "取消静音", "إلغاء كتم الصوت"],
   "Use prompt": ["Usar descripción", "使用提示词", "استخدام الوصف"],
