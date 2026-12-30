@@ -130,6 +130,7 @@ async function useFile(file, mic, there) {
   if (labels) { more = []; S.files = []; at.problem = labels; drawBox(); return null; }
   const take = Object.assign(begin(file.name, "Transcribing", there), {mic}), {signal} = at.job.stop;
   try {
+    if (!file.size) throw {message: t("This file is empty."), hint: t("Choose an audio or video file.")};
     take.seconds = await lengthOf(file);
     // Small sound is all a model needs. A long file is sent as it is, because opening it here would need too much memory.
     const small = take.seconds && take.seconds < WHOLE && await decode(file, RATE).catch(() => null);
@@ -154,6 +155,7 @@ async function useFile(file, mic, there) {
     if (signal.aborted) more = []; // Stop ends them all
     away = more.length > 0 && at.on !== take.id;
     drop(take);
+    if (error.code === "invalid_audio") error = {...error, hint: t("Choose an audio or video file.")}; // the server's hint names a request field
     if (error.name !== "AbortError" && !signal.aborted) at.problem = error.message ? error : {message: String(error), hint: ""};
     drawBox();
   }

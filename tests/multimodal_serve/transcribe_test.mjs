@@ -188,6 +188,19 @@ reset();
   assert.equal(FILES.markers(take), "Changed.\n");
 }
 
+// A file that is not sound is explained without the name of a request field.
+reset();
+{
+  await useFiles([new File([], "empty.wav")]);
+  assert.equal(sent.length, 0);
+  assert.equal(S.transcription.problem.message, "This file is empty.");
+  answer = () => { throw {code: "invalid_audio", message: "Not audio", hint: "Check the value of 'file'."}; };
+  await useFiles([files[0]]);
+  assert.deepEqual([S.transcription.problem.message, S.transcription.problem.hint], ["Not audio", "Choose an audio or video file."]);
+  answer = () => ({text: "words"});
+  S.transcription.problem = null;
+}
+
 // A saved setting that can no longer run is explained before uploading any file.
 reset();
 labels = {message: "Speaker labels are unavailable on this device."};
