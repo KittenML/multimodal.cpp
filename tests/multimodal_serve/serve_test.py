@@ -1163,7 +1163,8 @@ def playground(router):
             while not (log.exists() and log.read_text().endswith("\n")):
                 assert time.monotonic() < deadline and process.poll() is None, "no page on a free port"
                 time.sleep(0.05)
-            assert log.read_text().splitlines()[-1] != f"http://127.0.0.1:{port}/", log.read_text()
+            moved = int(log.read_text().splitlines()[-1].rsplit(":", 1)[1].strip("/"))
+            assert port < moved <= port + 10 or port > 65525, moved  # near by, so that the browser finds its results again
         finally:
             process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
             process.communicate(timeout=10)

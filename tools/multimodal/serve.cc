@@ -3916,9 +3916,17 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   bool bound = server.bind_to_port(args.host, args.port);
   if (!bound && playground == Playground::foreground && !args.no_ui) {
     // `multimodal run` is for the page: take a free port, such as when the page of an earlier run still has this one.
-    server.httplib::Server::stop();  // a failed bind leaves it unusable until this
-    const int port = server.bind_to_any_port(args.host);
-    if ((bound = port > 0)) {
+    // The next ones first: the browser keeps results and settings by address, so the page should not move about.
+    int port = args.port;
+    while (!bound && ++port <= args.port + 10 && port < 65536) {
+      server.httplib::Server::stop();  // a failed bind leaves it unusable until this
+      bound = server.bind_to_port(args.host, port);
+    }
+    if (!bound) {
+      server.httplib::Server::stop();
+      bound = (port = server.bind_to_any_port(args.host)) > 0;
+    }
+    if (bound) {
       std::cerr << "note: port " << args.port << " is in use\n";
       args.port = port;
       bound_authority = bound_host + ':' + std::to_string(port);
