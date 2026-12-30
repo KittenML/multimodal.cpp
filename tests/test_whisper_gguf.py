@@ -74,6 +74,7 @@ class WhisperPack(unittest.TestCase):
             self.assertEqual(data["whisper.native.vocab_bin"].tobytes(), b"vocab")
             meta = json.loads(bytes(reader.fields["whisper.native.meta_json"].parts[-1]))
             self.assertEqual(meta["checkpoint_sha256"], tool.file_sha256(source))
+            del data, reader  # Release the mapped file before Windows removes the temporary directory.
             with self.assertRaises(FileExistsError):
                 tool.convert_pt(source, template, out)
 
