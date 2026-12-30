@@ -26,6 +26,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -729,28 +730,58 @@ def busy_workers():
 
 
 def build_sha256(binary):
-    """Two builds can report the same version, or differ only in a runner."""
+    """Hash installed names and contents. A runner can change through a shared library alone."""
     cli = Path(binary).expanduser().resolve(strict=True)
-    runners = cli.parent.parent / "libexec" / "multimodal"
-    files = {"cli": cli}
-    # runner_binary() in tools/multimodal/runner.cc also checks backend subdirectories.
-    server = "multimodal-server.exe" if os.name == "nt" else "multimodal-server"
-    for folder in (runners, runners / "cpu", runners / "cuda", runners / "rocm", runners / "metal"):
+    prefix = cli.parent.parent
+    seen = {}
+
+    def digest(path):
+        # Packages link many runners to the same runtime files and directories.
+        info = path.stat()
+        key = (info.st_dev, info.st_ino) if info.st_ino else path.resolve(strict=True)
+        if key in seen:
+            if seen[key] is None:
+                raise ValueError(f"circular package link at {path}")
+            return seen[key]
+        seen[key] = None
+        if stat.S_ISDIR(info.st_mode):
+            value = hashlib.sha256(b"dir\0")
+            for child in sorted(path.iterdir(), key=lambda p: p.name):
+                value.update(child.name.encode("utf-8") + b"\0" + digest(child))
+        elif stat.S_ISREG(info.st_mode):
+            value = hashlib.sha256(b"file\0")
+            with path.open("rb") as stream:
+                while block := stream.read(1024 * 1024):
+                    value.update(block)
+        else:
+            raise ValueError(f"unexpected package entry {path}")
+        seen[key] = value.digest()
+        return seen[key]
+
+    paths = {cli}
+    # The catalog, lanes and VAD data ship under share/multimodal or inside the runner tree.
+    for folder in (prefix / "libexec" / "multimodal", prefix / "share" / "multimodal"):
         try:
-            entries = list(folder.iterdir())
+            folder.lstat()  # a dangling link is an error, unlike an absent optional directory
         except FileNotFoundError:
             continue
-        for entry in entries:
-            path = entry / server
-            if path.is_file():
-                files[path.relative_to(runners).as_posix()] = path
+        paths.add(folder)
+    # bin and lib may be shared with other programs. Do not walk an entire system prefix.
+    if cli.parent.name.lower() == "bin":
+        for folder in (cli.parent, prefix / "lib"):
+            try:
+                folder.lstat()
+            except FileNotFoundError:
+                continue
+            for path in folder.iterdir():
+                name = path.name.lower()
+                if (name.endswith((".dll", ".dylib")) or re.search(r"\.so(\.\d+)*$", name)
+                        or (folder.name == "lib" and name in ("ggml", "dispatch", "runtime"))
+                        or name.removesuffix(".exe") in ("ffmpeg", "ffprobe", "multimodal-server")):
+                    paths.add(path)
     build = hashlib.sha256()
-    for name, path in sorted(files.items()):
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while block := stream.read(1024 * 1024):
-                digest.update(block)
-        build.update(name.encode("utf-8") + b"\0" + digest.digest())
+    for path in sorted(paths, key=lambda p: p.as_posix()):
+        build.update(path.relative_to(prefix).as_posix().encode("utf-8") + b"\0" + digest(path))
     return build.hexdigest()
 
 
@@ -765,9 +796,14 @@ def run_history(binary, results, resume):
             except FileNotFoundError:
                 if results.is_symlink():
                     raise
+                evidence = ("report.md", "stdout.txt", "stderr.txt", "serve.log", "fixtures", "out")
+                if any((results.parent / name).exists() for name in evidence):
+                    raise ValueError("previous work exists without results.jsonl")
                 return build, done  # first run in this work folder
             with stream:
                 for line in stream:
+                    if not line.endswith("\n"):
+                        raise ValueError("the last saved result lacks a newline")
                     row = json.loads(line)
                     if not isinstance(row, dict) or not row.get("build_sha256"):
                         raise ValueError("a saved result has no build identity")

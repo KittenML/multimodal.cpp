@@ -622,6 +622,58 @@ class WholeRuns(unittest.TestCase):
                 runner.unlink()
                 self.assert_resume_refused(models)
 
+    def test_resume_checks_libraries_helpers_and_catalog_with_an_unchanged_runner(self):
+        models = {"mine": listed_model(q8=[])}
+        prefix = self.binary.parent.parent
+        runner = prefix / "libexec" / "multimodal" / "tts-cpu" / "multimodal-server"
+        runner.parent.mkdir(parents=True)
+        runner.write_bytes(b"same runner")
+        for name in ("libexec/multimodal/tts-cpu/libspeech.so.1.2", "libexec/multimodal/runtime/cuda-runners.txt",
+                     "libexec/multimodal/runtime/ggml/cpu/ggml.dll", "share/multimodal/catalog/mine.json",
+                     "lib/libggml.so.0.9", "bin/ffmpeg", "bin/avcodec-61.dll"):
+            with self.subTest(name=name):
+                path = prefix / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"one")
+                self.run_check(models, "--cases", "request")
+                path.write_bytes(b"two")
+                self.assert_resume_refused(models)
+                path.unlink()
+                self.assert_resume_refused(models)
+
+    def test_resume_checks_linked_runtime_directories(self):
+        models = {"mine": listed_model(q8=[])}
+        runtime = self.work / "shared"
+        runtime.mkdir()
+        link = self.binary.parent.parent / "libexec" / "multimodal" / "runtime"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(runtime, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        library = runtime / "libggml.so.1"
+        library.write_bytes(b"one")
+        self.run_check(models, "--cases", "request")
+        library.write_bytes(b"two")
+        self.assert_resume_refused(models)
+        shutil.rmtree(runtime)
+        self.assert_resume_refused(models)
+
+    def test_resume_never_appends_to_a_partial_line(self):
+        models = {"mine": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "request")
+        (self.work / "results.jsonl").write_text(json.dumps(rows[0]))
+        self.assert_resume_refused(models)
+
+    def test_resume_needs_results_if_previous_work_remains(self):
+        models = {"mine": listed_model(q8=[])}
+        for name in ("report.md", "serve.log"):
+            with self.subTest(name=name):
+                path = self.work / name
+                path.write_text("previous run")
+                self.assert_resume_refused(models)
+                path.unlink()
+
     def test_resume_refuses_unverified_rows_before_using_any(self):
         models = {"mine": listed_model(q8=[])}
         _, rows = self.run_check(models, "--cases", "request")
