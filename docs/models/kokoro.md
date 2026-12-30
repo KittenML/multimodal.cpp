@@ -11,16 +11,16 @@ multimodal serve
 
 ### Preset voices
 
-Select a voice with `--voice`.
+Select a voice with `--voice`. To repeat a take on the same device, set an optional seed from 0 to 4294967295.
 
 ```sh
-multimodal run kokoro Hello --voice af_heart -o hello.wav
+multimodal run kokoro Hello --voice af_heart --seed 42 -o hello.wav
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' \
+  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","seed":42,"response_format":"wav"}' \
   -o hello.wav
 ```
 

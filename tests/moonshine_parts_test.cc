@@ -297,6 +297,12 @@ int main() {
                  "despatch it to", " the oven");
   check_boundary(context, {" expect me to.", "", " To", " get acquainted", ""},
                  "expect me to.", " To get acquainted", Check::bypass);
+  check_boundary(context, {" now somewhere and", "", " And", " then someone", "", " somewhere.' And then", ""},
+                 "now somewhere and", " then someone");
+  check_boundary(context, {" now somewhere and", "", " And", " then someone", "", " somewhere.' And and then", ""},
+                 "now somewhere and", " And then someone");
+  check_boundary(context, {" height of about", "", " About", " 9,500 feet", ""},
+                 "height of about", " About 9,500 feet", Check::bypass);
   check_boundary(context, {" in that", "", " that", " place", "", " in that case", ""},
                  "in that", " that place");
   check_boundary(context, {" the ship entered the", "", " The", " bay", "", " the ship entered the bay", ""},

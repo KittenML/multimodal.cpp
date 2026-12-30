@@ -74,7 +74,7 @@ def write_manifests(catalog):
             "schema": "multimodal.model.v1",
             "id": model,
             "aliases": aliases,
-            "name": model,
+            "name": "Qwen3-TTS 12Hz CustomVoice" if model == VOICE else model,
             "kind": kind,
             "runner": RUNNERS[model],
             "server_model": RUNNERS[model],
@@ -577,6 +577,10 @@ def routing(router):
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
     assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
 
+    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+
+
+def preview_routing(router):
     for model in PREVIEW_MODELS:
         base = {"model": model, "prompt": "kite", "params": {"stream": True}}
         for preview in (None, False, True):
@@ -596,13 +600,17 @@ def routing(router):
     non_flux_false = expect_ok(router.request("/v1/generate", {**other, "preview": False}))
     assert non_flux_false["route"] == IMAGES and non_flux_false["request"].get("preview") is None, non_flux_false
     expect_error(router.request("/v1/generate", {**other, "preview": True}), 400)
+    print("Image preview routing passed")
+
+
+def video_preview_routing(router):
     for model in PREVIEW_VIDEOS:
         clip_preview = {"model": model, "prompt": "a kite", "params": {"stream": True}, "preview": True}
         clip = expect_ok(router.request("/v1/generate", clip_preview))
         assert clip["route"] == CLIPS and clip["request"]["preview"] and clip["request"]["task"] == "t2v", clip
         for change in ({"params": {}}, {"model": "ltx"}, {"inputs": {"image": "aGk="}}, {"task": "i2v"}):
             expect_error(router.request("/v1/generate", {**clip_preview, **change}), 400)
-    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+    print("Video preview routing passed")
 
 
 def generic_text_encoder(router):
@@ -3051,6 +3059,15 @@ def page_cloud_stop(router):
         if sent():
             wrong.append(("the end of a download sent its text to Cloud", sent()))
 
+        # The model name and the destination must fit beside each other even on a phone.
+        for width in (390, 320):
+            until.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+            until(f"innerWidth === {width} && !!document.querySelector('#c-model .tag')")
+            fits = until("""String([...document.querySelectorAll('#c-model span, #c-model .tag')].every(
+                el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1))""")
+            assert fits == "true", f"clipped model or destination at {width}px"
+        until.send("Emulation.clearDeviceMetricsOverride", {})
+
         def queue_up():  # while Cloud starts, one request of each kind waits and another waits behind it
             Cloud.status["state"] = "starting"
             Cloud.seen.clear()
@@ -3301,8 +3318,8 @@ def page_old_card(router):
         # Search finds it before anything is chosen.
         until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true})),
                  !!document.querySelector("#go-to")""")
-        until(f"""(field => (field.value = "{VOICE}", field.dispatchEvent(new Event("input", {{bubbles: true}})),
-                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === "{VOICE}Download")))
+        until(f"""(field => (field.value = {json.dumps(listed["name"])}, field.dispatchEvent(new Event("input", {{bubbles: true}})),
+                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === {json.dumps(listed["name"] + "Download")})))
                    (document.querySelector("#go-to"))""")
         # The list of models offers it, and picking it there puts it on the processor.
         until("""location.hash = "create", document.querySelector("#c-model") && document.querySelector("#alert").textContent.includes(
@@ -3335,6 +3352,8 @@ def main():
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
     checks = {
         "routing": (routing, [], {"missing": {"ltx"}, "preview_fixture": True}),
+        "preview_routing": (preview_routing, [], {"preview_fixture": True}),
+        "video_preview_routing": (video_preview_routing, [], {"preview_fixture": True}),
         "idle": (idle, ["--keep-alive", "1s"], {}),
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),

@@ -36,7 +36,7 @@
   },
   "precisions": {
     "bf16": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [
         "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-bf16.gguf",
@@ -59,6 +59,7 @@
         "options": {"device": "CUDA0", "offload": "auto"},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
           "rocm": {"options": {"device": "ROCm0"}}
         }
@@ -94,8 +95,8 @@
       }
     },
     "q8_0": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "default_on": [],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["metal"],
       "files": [
         "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-q8_0.gguf",
         "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-text-encoder-bf16.gguf",
@@ -117,13 +118,14 @@
         "options": {"device": "CUDA0", "offload": "auto"},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
           "rocm": {"options": {"device": "ROCm0"}}
         }
       }
     },
     "q4_k": {
-      "backends": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "files": [
         "Ideogram-4.6-dev-GGUF/ideogram-4.6-dev-q4_k.gguf",
@@ -146,6 +148,7 @@
         "options": {"device": "CUDA0", "offload": "auto"},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {"queue_timeout_ms": 3600000, "options": {"device": "CPU", "threads": "$cpu_limit:half-hardware-16"}},
           "rocm": {"options": {"device": "ROCm0"}}
         }

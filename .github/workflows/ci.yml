@@ -306,19 +306,24 @@ jobs:
       - name: Test the Linux GGUF quantizer
         if: runner.os == 'Linux'
         run: ctest --test-dir build/cohere -R '^gguf_quantize$' --no-tests=error --output-on-failure
-      - name: Test image server CPU fixtures
+      - name: Build image server tests and run CPU fixtures
         if: matrix.name == 'linux-x64'
         run: |
           cmake --preset cpu -B build/image-server-tests -DMM_MODELS=stub -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON
           cmake --build build/image-server-tests --parallel 4 --target \
-            mm_image_settings_test mm_qwen_image_cpu_weights_test mm_qwen_image_prefix_test \
-            mm_flux2_klein_test mm_flux_cpu_q8_test mm_flux_fused_block_test mm_flux_conditioning_test \
-            mm_minimax_h3_weights_test mm_phase_memory_test
+            mm_util_test mm_image_settings_test mm_qwen_image_cpu_weights_test mm_qwen_image_prefix_test mm_qwen_image_text_lock_test \
+            mm_flux2_klein_test mm_ideogram4_test mm_flux_cpu_q8_test mm_flux_fused_block_test mm_flux_conditioning_test \
+            mm_minimax_h3_weights_test mm_phase_memory_test mm_ggml_weight_stream_test
+          # Compile the hardware-only tests here. This runner has no GPU.
+          cmake --build build/image-server-tests --parallel 4 --target \
+            mm_dit_ops_gpu_test mm_flux_fused_gpu_test mm_cuda_attention_gpu_test mm_lent_blocks_gpu_test \
+            mm_minimax_h3_q4_gpu_test mm_image_fusion_test mm_shared_layers_test mm_gpu_scratch_test
+          # ggml_weight_stream uses its synchronous CPU path here.
           # The SDK's dynamic CPU backends are discovered beside the test executables.
           cp -- build/ggml-sdk/bin/libggml-cpu-*.so build/image-server-tests/bin/
           ctest --test-dir build/image-server-tests -j 4 --no-tests=error --output-on-failure \
-            -R '^(image_settings|qwen_image_cpu_weights|qwen_image_prefix|flux2_klein|flux_cpu_q8|flux_fused_block|flux_conditioning|minimax_h3_weights|phase_memory)$'
+            -R '^(server_util|image_settings|qwen_image_cpu_weights|qwen_image_prefix|qwen_image_text_lock|flux2_klein|ideogram4|flux_cpu_q8|flux_fused_block|flux_conditioning|minimax_h3_weights|phase_memory|ggml_weight_stream)$'
       - name: Compile the KittenTTS 2 engine on this ggml
         if: runner.os != 'Windows'
         run: |
@@ -358,12 +363,12 @@ jobs:
           name: ${{ matrix.preset }}
       - run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=OFF
       - run: cmake --build --preset ${{ matrix.preset }} --parallel 4
-      - name: Configure host server fixture
+      - name: Configure server and GPU tests
         if: github.event_name == 'pull_request'
         run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=ON
-      - name: Build host server fixture
+      - name: Build the host fixture and GPU kernel tests
         if: github.event_name == 'pull_request'
-        run: cmake --build --preset ${{ matrix.preset }} --parallel 4 --target mm_util_test
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 4 --target mm_util_test vck_test vck_contig_wide_test
       - name: Test host server fixture
         if: github.event_name == 'pull_request'
         run: ctest --test-dir build/${{ matrix.preset }} -R '^server_util$' --no-tests=error --output-on-failure

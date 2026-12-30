@@ -19,7 +19,8 @@ export function copied(m) {
 const hearButton = () => `<button type="button" class="chip" id="hear" data-voices="hear">${icon(sample.paused ? "play" : "pause")}Hear it</button>`;
 sample.onplay = sample.onpause = () => { const el = $("#hear"); if (el) el.outerHTML = hearButton(); };
 export const quiet = () => sample.pause();
-export const stopMic = () => mic?.stop();
+let dismissed = 0;
+export const stopMic = () => { dismissed++; mic?.stop(); };
 // Whether the recording a result was made with is here. Every one from the microphone has the same name.
 const MIC = "Recording";
 export const sameSound = take => !!S.ref && (S.ref.takes.includes(take) || S.ref.name === take.ref && take.ref !== MIC);
@@ -116,6 +117,9 @@ function findWords(ref) {
 }
 async function record() {
   if (S.transcription.job?.doing === "Listening") return note("Stop the other recording first.");
+  const model = S.speech.model, opening = dismissed;
+  const wanted = () => opening === dismissed && S.page === "create" && S.kind === "speech" &&
+    model === S.speech.model && refRole(S.manifests[model]);
   const parts = [], meter = meterOf(RATE);
   let close;
   hush();
@@ -129,10 +133,10 @@ async function record() {
       const time = $("#mic-time");
       if (time) time.textContent = clock(meter.count / RATE);
       if (meter.count >= LONGEST * RATE - data.length) mic.stop();
-    }, () => mic?.stop());
+    }, () => mic?.stop(), wanted);
   } catch (error) { return failed(error); }
   if (!close) return;
-  if (S.page !== "create" || !refRole(S.manifests[S.speech.model])) return close(); // the user went on before the microphone opened
+  if (!wanted()) return close(); // the user went on before the microphone opened
   const done = new Promise(stop => { mic = {stop}; });
   drawBox();
   $("#voice-stop")?.focus();

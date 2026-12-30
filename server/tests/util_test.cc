@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 #include "host.h"
@@ -443,7 +444,6 @@ static void video_input_header_test() {
 #ifdef MM_TEST_CPU_GEMM
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 #include <ggml.h>
 
 #include <algorithm>
@@ -451,6 +451,13 @@ static void video_input_header_test() {
 #include <vector>
 
 #include "cpu_gemm.h"
+#include "ggml_cpu_backend.h"
+
+static ggml_backend_t test_cpu() {
+  auto* cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) throw std::runtime_error("no CPU backend");
+  return cpu;
+}
 
 // Every CPU GEMM this machine can run, against a double-precision reference: a partial output panel (37 = 32 + 5), a depth
 // tail (523 = 2x256 + 11), token tails for the 6, 8 and 32 row tiles, and two batches, for F32, BF16 and F16 weights.
@@ -458,8 +465,8 @@ static void video_input_header_test() {
 static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
   using vc::media::CpuGemm;
   const int64_t depth = ggml_is_quantized(type) ? 768 : 523, outputs = 37, batch = 2;  // quantised rows: whole blocks
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_t cpu = test_cpu();
+  vc::media::set_cpu_threads(cpu, 3);
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_3d(inputs, type, depth, outputs, batch);
   auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, depth, tokens, batch);
@@ -523,7 +530,7 @@ static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tok
 // A weight rearranged into panel order at load gives the same bytes as one packed inside every product.
 static void cpu_gemm_packed_weight_test(vc::media::CpuGemm kernel) {
   const int64_t depth = 544, outputs = 64, tokens = 21;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_2d(inputs, GGML_TYPE_BF16, depth, outputs);
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, depth, tokens);
@@ -557,7 +564,7 @@ static void cpu_gemm_packed_weight_test(vc::media::CpuGemm kernel) {
 // The cache-blocked convolution against ggml's im2col followed by the same GEMM.
 static void cpu_conv_test(vc::media::CpuGemm kernel, ggml_type type, int side, int stride, int padding) {
   const int64_t width = 37, height = 21, channels = 40, outputs = 35;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_4d(inputs, type, side, side, channels, outputs);
   auto* b = ggml_new_tensor_1d(inputs, GGML_TYPE_F32, outputs);
@@ -596,7 +603,7 @@ static double as_bf16(double value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16
 // BF16 activations: the product of the rounded input, to FP32 accuracy. Quantised weights are rounded too.
 static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
   const int64_t depth = ggml_is_quantized(type) ? 2560 : 2592, outputs = 64;  // quantised rows: whole blocks
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_2d(inputs, type, depth, outputs);
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, depth, tokens);
@@ -644,7 +651,7 @@ static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, ggml_type type, int
 // and the probabilities are rounded; a probability next to a rounding boundary can go either way.
 static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64_t prefix, ggml_type mask_type, bool bfloat) {
   const int64_t width = 128, heads = 3, keys = prefix + queries;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
   auto* q = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, heads, queries);
   auto* k = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, heads, queries);
@@ -720,7 +727,7 @@ static void cpu_rotary_test(vc::media::CpuHeadRounding rounding) {
   using vc::media::CpuHeadRounding;
   const int64_t width = 128, heads = 3, tokens = 11;
   static constexpr vc::media::CpuRotaryAxes axes{{16, 56, 56}};
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, width * heads, tokens);
   auto* scale = ggml_new_tensor_1d(inputs, GGML_TYPE_F32, width);
@@ -774,8 +781,8 @@ static void cpu_rotary_test(vc::media::CpuHeadRounding rounding) {
 // quantised or float weights, a SwiGLU layer and the gated residual. BF16 arithmetic takes BF16 and quantised weights.
 static void cpu_fused_test(vc::media::CpuGemm kernel, ggml_type type, bool bfloat) {
   const int64_t width = 768, inner = 320, tokens = 45;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_t cpu = test_cpu();
+  vc::media::set_cpu_threads(cpu, 3);
   ggml_context* inputs = ggml_init({12 * ggml_tensor_overhead(), nullptr, true});
   auto* hidden = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, width, tokens);
   auto* table = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, 3 * width, 2);
@@ -863,8 +870,8 @@ static void cpu_fused_test(vc::media::CpuGemm kernel, ggml_type type, bool bfloa
 // The fused norms of the image decoders against ggml's operations.
 static void cpu_image_norm_test(bool group, bool silu) {
   const int64_t width = 45, height = 27, channels = 64;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_t cpu = test_cpu();
+  vc::media::set_cpu_threads(cpu, 3);
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, height, channels);
   auto* w = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, 1, 1, channels);
@@ -898,6 +905,7 @@ static void cpu_image_norm_test(bool group, bool silu) {
 static void cpu_gemm_tests() {
   using vc::media::CpuHeadRounding;
   if (vc::media::cpu_gemm_kernels().empty()) return;
+  ggml_backend_load_all();
   for (const bool group : {false, true})
     for (const bool silu : {false, true}) cpu_image_norm_test(group, silu);
   for (const auto rounding : {CpuHeadRounding::none, CpuHeadRounding::ends, CpuHeadRounding::steps}) cpu_rotary_test(rounding);
