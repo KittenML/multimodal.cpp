@@ -122,17 +122,27 @@ pub fn watch(mut args: impl Iterator<Item = OsString>) -> ! {
 /// load its libraries.
 fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    if let Some(appdir) = env::var_os("APPDIR").filter(|folder| !folder.is_empty()) {
-        for (name, value) in env::vars_os() {
-            if env::split_paths(&value).any(|path| path.starts_with(&appdir)) {
-                match outside(&value, Path::new(&appdir)) {
-                    Some(kept) => command.env(name, kept),
-                    None => command.env_remove(name),
-                };
-            }
+    if let Some(folder) = env::current_exe().ok().and_then(|app| appimage(var("APPDIR")?, &app)) {
+        for (name, value) in without(&folder, env::vars_os()) {
+            match value {
+                Some(kept) => command.env(name, kept),
+                None => command.env_remove(name),
+            };
         }
     }
     command
+}
+
+/// The AppImage's folder when this app runs from one. Another program can have set APPDIR, to a folder that holds more.
+fn appimage(appdir: PathBuf, app: &Path) -> Option<PathBuf> {
+    let real = appdir.canonicalize().ok()?;
+    app.starts_with(real).then_some(appdir)
+}
+
+/// The variables that name something in `folder`, each with what is left of it.
+fn without(folder: &Path, all: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
+    let named = all.filter(|(_, value)| env::split_paths(value).any(|path| path.starts_with(folder)));
+    named.map(|(name, value)| (name, outside(&value, folder))).collect()
 }
 
 /// Opens a link in the person's browser.
@@ -562,6 +572,17 @@ mod tests {
         let value = env::join_paths(["/tmp/.mount_app/usr/lib", "/usr/lib", ""]).unwrap();
         assert_eq!(outside(&value, folder), Some("/usr/lib".into()));
         assert_eq!(outside(OsStr::new("/tmp/.mount_app/usr/bin"), folder), None);
+        let all = [("PATH", "/tmp/.mount_app/usr/bin"), ("GTK_PATH", "/tmp/.mount_app/usr/lib/gtk-3.0"), ("HOME", "/home/me")];
+        let left = without(folder, all.into_iter().map(|(name, value)| (name.into(), value.into())));
+        assert_eq!(left, [("PATH".into(), None), ("GTK_PATH".into(), None)], "every variable, not only the search paths");
+    }
+
+    #[test]
+    fn an_appdir_that_is_not_this_apps_is_left_alone() {
+        let home = env::temp_dir().canonicalize().unwrap();
+        let inside = home.join("usr").join("bin").join("multimodal-desktop");
+        assert_eq!(appimage(home.clone(), &inside), Some(home.clone()));
+        assert_eq!(appimage(home, Path::new("/usr/bin/multimodal-desktop")), None, "HOME and all would go");
     }
 
     /// Another user of this computer can listen on the port and serve a page with the same title.
