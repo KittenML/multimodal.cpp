@@ -250,16 +250,22 @@ class PictureChecks(unittest.TestCase):
 
 
 class ClipChecks(unittest.TestCase):
-    def check_clip(self, frames, sound=None, pcm=b""):
+    def check_clip(self, frames, sound=None, pcm=b"", video_args=None, broken=None):
         def run(args, **_):
-            if "-map" in args:
-                return types.SimpleNamespace(stdout=pcm)
-            if "rawvideo" in args:
-                return types.SimpleNamespace(stdout=b"".join(frames))
+            if "-map" in args or "rawvideo" in args:
+                audio = "-map" in args
+                failed = broken == ("audio" if audio else "video")
+                return types.SimpleNamespace(stdout=pcm if audio else b"".join(frames), returncode=int(failed),
+                                             stderr=b"partial file" if failed else b"")
             return types.SimpleNamespace(stderr="  Stream #0:0: Video: h264, yuv420p, 128x96, 24 fps, 24 tbr")
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(check.subprocess, "run", run):
-            return made_checker(folder, {}).check_clip("a.mp4", None, *([] if sound is None else [sound]))
+            checker = made_checker(folder, {"m": {"kind": "video", "manifest": {}}})
+            if video_args is not None:
+                checker.options.video_args = video_args
+                checker.request = mock.Mock(return_value=(Path("a.mp4"), {"wall_s": 1.5}))
+                return checker.other_case("request", "m", "q8", "cuda:0")[0]
+            return checker.check_clip("a.mp4", None, *([] if sound is None else [sound]))
 
     def setUp(self):
         self.moving = [b"".join(drawn_apple(128, 96, shift=i)[2]) for i in range(9)]
@@ -268,6 +274,19 @@ class ClipChecks(unittest.TestCase):
         self.assertIn("9 frames", self.check_clip(self.moving))
         shelves = [b"".join(apple_before_shelves(128, 96, shift=i)[2]) for i in range(9)]
         self.assertIn("9 frames", self.check_clip(shelves))
+
+    def test_video_size_matches_request(self):
+        self.assertIn("9 frames", self.check_clip(self.moving, video_args="--size 128x96"))
+        for size in ("128x192", "256x96"):
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(check.RequestFailed, "128x96") as error:
+                    self.check_clip(self.moving, video_args="--size " + size)
+                self.assertEqual(error.exception.measured["wall_s"], 1.5)
+
+    def test_decode_errors_with_usable_output_fail(self):
+        for stream in ("video", "audio"):
+            with self.subTest(stream=stream), self.assertRaisesRegex(check.CheckFailed, "partial file"):
+                self.check_clip(self.moving, True, array.array("h", [400, -400] * 9000).tobytes(), broken=stream)
 
     def test_a_broken_frame_that_is_not_the_middle_one_fails(self):
         for broken in 0, 8:
