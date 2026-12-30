@@ -1,0 +1,22 @@
+name: Docs
+
+# The two tests that read the documentation. They need no build; tests.yml runs them too.
+on:
+  pull_request:
+    paths: [docs/models/**, docs/build.md, .github/workflows/docs.yml]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: python3 tests/test_model_docs.py
+      - run: python3 tests/test_multimodal_catalog.py

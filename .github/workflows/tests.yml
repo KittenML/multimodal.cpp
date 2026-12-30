@@ -1,0 +1,62 @@
+name: Tests
+
+# The whole test suite on Linux and Windows. It reads nearly every file, so only the documentation and the desktop app
+# do not start it. docs.yml has the tests that read the documentation.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore: ['**.md', docs/**, desktop/**, .github/workflows/desktop*.yml, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
+      - uses: ./.github/actions/ccache
+        with:
+          name: cpu-release
+      - run: cmake --preset cpu
+      - run: cmake --build --preset cpu --parallel 4
+      - run: python3 -m unittest tests.test_sano_pack_to_gguf
+      - run: python3 verify/models.py --selftest
+      - run: ctest --preset cpu -j 4
+      # A speech seed gives the same audio at any thread count: the patched ggml attention and OmniVoice's noise order.
+      - run: tools/build_ggml_tts_sdk.sh "$RUNNER_TEMP/tts-determinism" cpu "" test "omnivoice;fish_drama3"
+      - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf tests.test_vieneu_rust_build
+      - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
+      - run: python3 -m unittest tests.test_vieneu_to_gguf
+      - run: python3 -m unittest tests.test_mithi_pack_to_gguf
+      - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
+      - run: cmake --build build/stub --parallel 4
+      - run: ctest --test-dir build/stub --output-on-failure -j 4
+
+  windows-cpu:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Install Windows build dependencies
+        run: |
+          $vcpkg = "$env:RUNNER_TEMP/vcpkg"
+          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git $vcpkg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            & "$vcpkg/vcpkg.exe" install boost-asio boost-beast nlohmann-json --triplet x64-windows
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { exit $LASTEXITCODE }
+            Start-Sleep 10
+          }
+      - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
+      - run: cmake --build --preset windows-cpu --parallel 2
+      - run: ctest --preset windows-cpu -j 4
