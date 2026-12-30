@@ -180,10 +180,9 @@ function listen(take, m) {
 // or nothing while it is already open.
 let open = false;
 export const micOpen = () => open;
-export async function openMic(rate, heard, lost) {
+export async function openMic(rate, heard, lost, wanted) {
   if (open) return;
   open = true;
-  const {page, kind} = S;
   let mic, ctx;
   const close = () => { open = false; mic?.getTracks().forEach(track => track.stop()); ctx?.close(); };
   try {
@@ -191,7 +190,7 @@ export async function openMic(rate, heard, lost) {
     ctx = new AudioContext({sampleRate: rate});
     await ctx.audioWorklet.addModule("/ui/mic.js");
     const node = new AudioWorkletNode(ctx, "mic");
-    if (S.page !== page || S.kind !== kind) return close();
+    if (!wanted()) return close();
     mic = await getMicrophone(note);
     node.port.onmessage = ({data}) => heard(data);
     mic.getTracks()[0].onended = lost;
@@ -210,9 +209,10 @@ export async function record() {
   let close, stop, heard = data => early.push(data);
   const stopped = new Promise(done => { stop = done; });
   hush();
-  try { close = await openMic(RATE, data => heard(data), stop); } catch (error) { at.problem = error; return drawDock(); }
+  const wanted = () => !at.job && S.page === "transcribe" && S.kind === "transcription" && at.model === model;
+  try { close = await openMic(RATE, data => heard(data), stop, wanted); } catch (error) { at.problem = error; return drawDock(); }
   if (!close) return;
-  if (at.job || S.page !== "transcribe" || S.kind !== "transcription" || at.model !== model) return close(); // the user went on while it opened
+  if (!wanted()) return close(); // the user went on while it opened
   const m = S.manifests[at.model], currentLabels = !there && speakerProblem(m);
   if (currentLabels) { close(); at.problem = currentLabels; return drawDock(); }
   const take = begin("Recording", "Listening", there), {job} = at, parts = [], meter = meterOf(RATE), live = take.cloud || take.translate || !asTheyCome(m, take) ? null : listen(take, m);

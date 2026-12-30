@@ -156,6 +156,14 @@ assert.equal(resolveMic, undefined);
 assert.ok(closed && !micOpen());
 S.page = "transcribe"; S.kind = "transcription"; closed = false;
 
+const switching = record();
+S.transcription.model = "other";
+finishModule();
+await switching;
+assert.equal(resolveMic, undefined);
+assert.ok(closed && !micOpen());
+S.transcription.model = "asr"; closed = false;
+
 const opening = record();
 finishModule();
 await Promise.resolve();
