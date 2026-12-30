@@ -4398,7 +4398,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     });
   });
   server.Get(R"(/v1/(realtime|audio/(speech|transcriptions)/stream))", route);
-  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
+  server.Post(R"(/v1/(generate|audio/(speech|music|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
 
   interrupted.clear(std::memory_order_relaxed);
   std::signal(SIGINT, on_signal);
