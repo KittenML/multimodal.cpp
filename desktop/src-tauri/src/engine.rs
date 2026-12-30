@@ -319,8 +319,9 @@ fn serves_page(port: u16) -> bool {
     get(port, "/").is_some_and(|page| page.contains("<title>Multimodal.cpp"))
 }
 
-/// The lock each `multimodal serve` holds in its user's folder for as long as it has the port.
-fn lock_path(port: u16) -> Option<PathBuf> {
+/// The locks a server holds in its user's folder for as long as it has the port: the first by `multimodal serve`, the
+/// second by every server with a page. The page that `multimodal run MODEL` leaves open holds only the second.
+fn lock_paths(port: u16) -> Vec<PathBuf> {
     // `multimodal_home()` in tools/multimodal/download.cc.
     let home = var("MULTIMODAL_HOME").or_else(|| {
         if cfg!(windows) {
@@ -329,18 +330,19 @@ fn lock_path(port: u16) -> Option<PathBuf> {
             var("HOME").map(|folder| folder.join(".cache/multimodal"))
         }
     });
-    home.map(|home| home.join(format!("serve/{port}.lock")))
+    let names = [format!("serve/{port}.lock"), format!("serve/{port}.page.lock")];
+    home.into_iter().flat_map(|home| names.each_ref().map(|name| home.join(name))).collect()
 }
 
 /// Whether the server on this port is this user's own. Anyone else on the computer can serve a page that looks the same.
 pub fn ours(port: u16) -> bool {
-    lock_path(port).is_some_and(|lock| held(&lock))
+    lock_paths(port).iter().any(|lock| held(lock))
 }
 
 /// Returns when the server on this port ends, however it ends: the system then drops its lock.
 /// shortcut: a server stopped gently closes its port a moment before that; closing the gap needs a proof from the engine.
 pub fn until_gone(port: u16) {
-    if let Some(Ok(lock)) = lock_path(port).map(fs::File::open) {
+    for lock in lock_paths(port).iter().flat_map(fs::File::open) {
         let _ = lock.lock_shared();
     }
 }
@@ -478,6 +480,28 @@ mod tests {
         assert!(held(&path));
         drop(server);
         let _ = fs::remove_file(path);
+    }
+
+    /// `multimodal run MODEL` leaves a page open that holds only the second lock. The app uses it, and leaves it running.
+    #[test]
+    fn a_page_that_a_run_left_open_is_ours() {
+        let home = env::temp_dir().join(format!("multimodal-desktop-home-{}", std::process::id()));
+        fs::create_dir_all(home.join("serve")).unwrap();
+        env::set_var("MULTIMODAL_HOME", &home);
+        assert!(!ours(8017));
+        let page = fs::File::create(home.join("serve/8017.page.lock")).unwrap();
+        page.lock().unwrap();
+        assert!(ours(8017) && !ours(8018));
+        let (gone, stopped) = mpsc::channel();
+        thread::spawn(move || {
+            until_gone(8017);
+            let _ = gone.send(());
+        });
+        assert!(stopped.recv_timeout(Duration::from_millis(300)).is_err(), "the page still runs");
+        drop(page);
+        assert!(stopped.recv_timeout(Duration::from_secs(5)).is_ok(), "the page has ended");
+        env::remove_var("MULTIMODAL_HOME");
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]
