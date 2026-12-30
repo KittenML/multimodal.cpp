@@ -76,6 +76,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Sano | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | **25.8 ms**<br>108 ms<br>99.7 ms |
 | VieNeu V3 Turbo | Apple M6 Mac CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **474 ms**<br>4.01 s<br>1.16 s |
 | VieNeu V3 Turbo | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **428 ms**<br>644 ms<br>621 ms |
+| OmniVoice | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 3.70 s<br>**1.93 s** |
+| OmniVoice | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 15.6 s<br>15.9 s<br>17.0 s |
 | Chatterbox Turbo Clone | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 6.07 s<br>**4.58 s** |
 | Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** |
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms |
