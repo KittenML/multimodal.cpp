@@ -277,9 +277,9 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #speech-queue li,.speech-line{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
 #speech-queue .chip,.speech-line .chip{min-height:44px}
 .speech-line .chip[aria-disabled=true]{opacity:.45;cursor:default}
-#speech-line-editor{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:8px;border:1px solid var(--edge);border-radius:14px;background:var(--menu);color:var(--ink)}
-#speech-line-editor::backdrop{background:#0006}
-#speech-line-editor .chip{min-height:44px}
+#speech-line-editor,#change-language{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:8px;border:1px solid var(--edge);border-radius:14px;background:var(--menu);color:var(--ink)}
+#speech-line-editor::backdrop,#change-language::backdrop{background:#0006}
+#speech-line-editor .chip,#change-language .chip{min-height:44px}
 .dim{color:var(--dim)}
 
 /* history */
@@ -514,7 +514,7 @@ input[type=range]{width:100%;height:24px;margin:0;accent-color:var(--act)}
 #note:empty{display:none}
 
 /* Labels can grow in translation, especially in the voice sheet and the model list. */
-:root:not(:lang(en)) :is(.page,#menu,#voice-sheet,#speech-line-editor,#note){overflow-wrap:anywhere}
+:root:not(:lang(en)) :is(.page,#menu,#voice-sheet,#speech-line-editor,#change-language,#note){overflow-wrap:anywhere}
 :root:not(:lang(en)) :is(.chip,#menu>button small,#places small){white-space:normal}
 :root:not(:lang(en)) :is(.name,#voice-sheet .ref,.cmd div,.tools,.load){flex-wrap:wrap}
 :root:not(:lang(en)) :is(.name>:first-child,#voice-sheet .ref>span){flex-basis:120px}

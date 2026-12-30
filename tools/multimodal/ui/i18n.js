@@ -303,6 +303,7 @@ const translations = {
   "Redo with this text": ["Rehacer con este texto", "使用此文本重新生成", "إعادة الإنشاء بهذا النص"],
   "Redoing line {0}": ["Regenerando la línea {0}", "正在重新生成第 {0} 行", "جارٍ إعادة إنشاء السطر {0}"],
   "Refresh microphones": ["Actualizar micrófonos", "刷新麦克风列表", "تحديث قائمة الميكروفونات"],
+  "Reload": ["Recargar", "重新加载", "إعادة التحميل"],
   "Reload to change languages? Unsaved work will be lost.": ["¿Recargar para cambiar el idioma? Perderás los cambios sin guardar.", "重新加载页面以切换语言？未保存的内容将丢失。", "هل تريد إعادة تحميل الصفحة لتغيير اللغة؟ ستفقد العمل غير المحفوظ."],
   "Remove": ["Quitar", "移除", "إزالة"],
   "Remove from favourites": ["Quitar de favoritos", "取消收藏", "إزالة من المفضلة"],
@@ -887,10 +888,17 @@ export function setupLanguage() {
   document.documentElement.lang = language;
   document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
   const picker = document.getElementById("ui-language");
+  const ask = document.getElementById("change-language"); // The Mac app shows no confirm() and answers it with Cancel.
   picker.value = language;
   picker.addEventListener("change", () => {
     if (picker.value === language) return;
-    if (!confirm(t("Reload to change languages? Unsaved work will be lost."))) {
+    ask.returnValue = "";
+    ask.showModal();
+  });
+  // Not a form: app.js stops the submit of every form, so a dialog's own form would not close it.
+  ask.addEventListener("click", event => { if (event.target.closest("button")) ask.close(event.target.value); });
+  ask.addEventListener("close", () => {
+    if (ask.returnValue !== "reload") {
       picker.value = language;
       return;
     }

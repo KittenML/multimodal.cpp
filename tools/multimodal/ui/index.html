@@ -102,6 +102,9 @@
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
 <form method="dialog" class="fields words"><h2 id="speech-line-editor-title" data-i18n>Edit line</h2><label><span data-i18n>Line text</span><textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip" data-i18n>Redo with this text</button><button type="button" class="chip" id="speech-line-cancel" data-i18n>Cancel</button></div></form>
 </dialog>
+<dialog id="change-language" aria-labelledby="change-language-question">
+<div class="fields words"><h2 id="change-language-question" data-i18n>Reload to change languages? Unsaved work will be lost.</h2><div class="chips"><button type="button" class="chip" value="reload" data-i18n>Reload</button><button type="button" class="chip" autofocus data-i18n>Cancel</button></div></div>
+</dialog>
 <p id="note" role="status"></p>
 <div popover="manual" id="asr-tip" role="tooltip"></div>
 <dialog id="access-dialog" aria-labelledby="access-heading" aria-describedby="access-note">
