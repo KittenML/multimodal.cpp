@@ -38,13 +38,16 @@ jobs:
       - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
       - run: python3 -m unittest tests.test_vieneu_to_gguf
       - run: python3 -m unittest tests.test_mithi_pack_to_gguf
-      - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
+      # Without models, and with the CUDA package's default device: multimodal_gpu, multimodal_errors and
+      # multimodal_runner_errors have cases for it. They need no graphics card, because a script stands in for nvidia-smi.
+      - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub -DMM_MULTIMODAL_DEFAULT_BACKEND=cuda
       - run: cmake --build build/stub --parallel 4
-      # The tests left out here use only these three programs, so they would repeat the run above.
+      # The tests left out here would repeat the run above. They use these two programs, which are the same in both builds,
+      # and multimodal, but have no case for this default device; mm_serve_page expects the CPU.
       - run: |
-          for program in multimodal mm_serve_fake_runner mm_cpu_tests; do cmp build/{cpu,stub}/bin/$program; done
+          for program in mm_serve_fake_runner mm_cpu_tests; do cmp build/{cpu,stub}/bin/$program; done
           ctest --test-dir build/stub --output-on-failure -j 4 \
-            -E '^(mm_cpu_tests_|mm_serve_|multimodal_(download|errors|list|routes|runner_errors)$)'
+            -E '^(mm_cpu_tests_|mm_serve_|multimodal_(download|list|routes)$)'
 
   windows-cpu:
     runs-on: windows-2022
