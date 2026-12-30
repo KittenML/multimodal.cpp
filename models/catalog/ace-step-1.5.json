@@ -269,8 +269,8 @@
         "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf",
         "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
       ],
-      "memory_gb": 20.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 14.5,
+      "memory_gb_source": "measured",
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -316,7 +316,8 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
     "f32": {
       "backends": [
@@ -332,8 +333,8 @@
         "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-f32.gguf",
         "ACE-Step-1.5-GGUF/ace-step-1.5-vae-f32.gguf"
       ],
-      "memory_gb": 20.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 22.1,
+      "memory_gb_source": "measured",
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -390,7 +391,8 @@
         "linux-arm64",
         "darwin-arm64",
         "windows"
-      ]
+      ],
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
     "f16": {
       "backends": [
@@ -406,8 +408,8 @@
         "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf",
         "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
       ],
-      "memory_gb": 20.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 14.0,
+      "memory_gb_source": "measured",
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -453,7 +455,8 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
     "q8_0": {
       "backends": [
@@ -469,8 +472,8 @@
         "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-q8_0.gguf",
         "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
       ],
-      "memory_gb": 20.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 9.9,
+      "memory_gb_source": "measured",
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -516,7 +519,8 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     }
   },
   "features": {}

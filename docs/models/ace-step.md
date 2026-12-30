@@ -2,7 +2,8 @@
 
 Text and lyrics to music with [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT), turbo
 variant: 48 kHz stereo WAV. Its language model writes the song's plan (tempo, key, length and audio codes), and a
-diffusion transformer turns the plan into audio. Verified on NVIDIA GPUs; other platforms are not yet run.
+diffusion transformer turns the plan into audio. Verified on an NVIDIA GPU and an
+x86-64 CPU, both on Linux; other platforms are not yet run.
 
 ## Run it
 
