@@ -541,14 +541,17 @@ with TemporaryDirectory(prefix="mm-windows-archives-") as tmp:
 # A CUDA or ROCm ggml built without tools/ggml_cuda_report_failure.patch ends the server when the card is full.
 gpu_ggml = ("GGML_CUDA=ON", "GGML_HIP=ON", "ENGINE_ENABLE_CUDA=ON", "ENGINE_ENABLE_HIP=ON")
 assert "ggml_cuda_report_failure" in (ROOT / "tools/package_release.py").read_text(encoding="utf-8")  # the shared ggml
+assert "ggml_cuda_flash_f32_sums" in (ROOT / "tools/package_release.py").read_text(encoding="utf-8")
 for platform, runners in platforms.items():
     for name, recipe in runners.items():
         steps = " ".join(arg for command in recipe.get("sdk", []) for arg in command)
         scripts = [ROOT / "tools" / script for script in re.findall(r"build_\w+\.(?:sh|ps1)", steps)]
         steps += "".join(script.read_text(encoding="utf-8") for script in scripts if script.is_file())
-        assert not any(flag in steps for flag in gpu_ggml) or "ggml_cuda_report_failure" in steps, \
+        assert not any(flag in steps for flag in gpu_ggml) or "ggml_cuda_report_failure" in steps \
+            or "-DAUDIOCPP_GGML_SOURCE_DIR=" in steps, \
             f"{platform} {name} builds a GPU ggml without the out-of-memory patch"
-        assert "ENGINE_ENABLE_CUDA=ON" not in steps or "audiocpp_ggml_cuda_flash_f32_sums" in steps, \
+        assert "ENGINE_ENABLE_CUDA=ON" not in steps or "audiocpp_ggml_cuda_flash_f32_sums" in steps \
+            or "-DAUDIOCPP_GGML_SOURCE_DIR=" in steps, \
             f"{platform} {name} builds audio.cpp for CUDA without the long-attention patch"
 
 # The out-of-memory patch fails a graph on CUDA's own message, so a patch that raises any other one ends the runner again.
