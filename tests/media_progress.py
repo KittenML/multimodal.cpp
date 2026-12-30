@@ -13,8 +13,8 @@ import time
 IMAGES, EDITS = "/v1/images/generations", "/v1/images/edits"
 
 
-def post(port, path, **body):
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+def post(port, path, *, timeout=10, **body):
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     client.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
     response = client.getresponse()
     return response.status, response.getheader("Content-Type"), response
@@ -87,8 +87,9 @@ def main(server):
                 status, _, response = post(port, IMAGES, prompt="x", **body)
                 assert status == 400 and json.loads(response.read())["error"]["param"] == "n", (body, status)
 
-            # A picture may use all that a request may hold.
-            status, _, response = post(port, EDITS, prompt="x", steps=1, image=base64.b64encode(bytes(18 << 20)).decode())
+            # A picture may use all that a request may hold. Allow for the 24 MiB JSON body under ThreadSanitizer.
+            status, _, response = post(port, EDITS, timeout=20, prompt="x", steps=1,
+                                       image=base64.b64encode(bytes(18 << 20)).decode())
             assert status == 200, response.read()
 
             # Before the first step a failure is an HTTP error, later it is an event.
