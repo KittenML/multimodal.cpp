@@ -357,7 +357,7 @@ def hooked(path):
     screenshot("notice")
     assert not events, f"sent before the notice was answered: {events}"
     menu = [line.removeprefix("MENU Help: ") for line in app.lines if line.startswith("MENU Help: ")]
-    assert menu[-2:] == ["Report a problem…", "Send anonymous usage statistics"], menu
+    assert menu[-3:] == ["Report a problem…", "Licences", "Send anonymous usage statistics"], menu
     probe = wait("the microphone check", 900, lambda: app.said("TITLE E2E probe "))
     tried = wait("the app's commands tried from the server's page", 60, lambda: app.said("TITLE E2E commands "))
     refused = {command: f"Command {command} not allowed by ACL" for command in

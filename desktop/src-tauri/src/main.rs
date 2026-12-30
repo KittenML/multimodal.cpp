@@ -373,6 +373,7 @@ fn main() {
             if track::token().is_some() {
                 help.append(&MenuItem::with_id(app, "report", "Report a problem…", true, None::<&str>)?)?;
             }
+            help.append(&MenuItem::with_id(app, "licences", "Licences", true, None::<&str>)?)?;
             help.append(&item)?; // last
             #[cfg(feature = "e2e")]
             for entry in help.items()? {
@@ -385,6 +386,8 @@ fn main() {
             app.on_menu_event(|app, event| {
                 if event.id() == "report" {
                     open_report(app);
+                } else if event.id() == "licences" {
+                    open(app, "licences", "Licences", (640.0, 720.0));
                 } else if event.id() == "telemetry" {
                     if let Ok(on) = app.state::<CheckMenuItem<Wry>>().is_checked() {
                         let shared = app.state::<Arc<Shared>>();

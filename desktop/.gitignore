@@ -1,3 +1,4 @@
 src-tauri/target/
 src-tauri/icons/
 src-tauri/gen/
+/ui/licences.html

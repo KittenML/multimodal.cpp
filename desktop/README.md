@@ -44,9 +44,10 @@ The statistics never include prompts, audio, images, text, file names, paths, vo
 
 ## Build
 
-Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
+Needs Rust, Node.js, Python 3 and the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
 ```sh
+python3 desktop/prepare.py
 cd desktop/src-tauri
 npx @tauri-apps/cli@2 icon ../ui/icon.svg
 npx @tauri-apps/cli@2 build

@@ -13,3 +13,4 @@ button.primary { background: light-dark(#171718, #f2f2f0); color: light-dark(#ff
 .report textarea { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 10px; border: 1px solid light-dark(#dcdcd8, #3a3a3e); border-radius: 10px; background: transparent; color: inherit; font: inherit; resize: vertical; }
 .report pre { max-height: 300px; background: light-dark(#f4f4f2, #242426); }
 button:disabled { opacity: .5; cursor: default; }
+.licences h2 { margin: 24px 0 8px; font-size: 13px; overflow-wrap: anywhere; }
