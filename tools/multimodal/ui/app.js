@@ -2721,7 +2721,9 @@ export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curl
     pending = null;
     sending(false);
     if (!accepted || request.signal.aborted) {
-      error.textContent = invalid ? t("Check your email address and try again.") : t("We couldn’t confirm your request. Please try again.");
+      error.textContent = invalid ? t("Check your email address and try again.")
+        : globalThis.navigator?.onLine === false ? t("You’re offline. Connect to the internet and try again.")
+        : t("We couldn’t confirm your request. Please try again.");
       error.hidden = false;
       (invalid ? email : submit).focus();
       return;

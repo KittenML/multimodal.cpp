@@ -627,6 +627,7 @@ const translations = {
   "Start each line with a name, like “{0}: Hello.”": ["Empieza cada línea con un nombre, por ejemplo «{0}: Hola.»", "每行以名字开头，例如“{0}: 你好。”", "ابدأ كل سطر باسم، مثل «{0}: مرحبًا»."],
   "Undo clear": ["Deshacer borrado", "撤销清空", "التراجع عن المسح"],
   "Video preview": ["Vista previa del vídeo", "视频预览", "معاينة الفيديو"],
+  "You’re offline. Connect to the internet and try again.": ["No tienes conexión a internet. Conéctate e inténtalo de nuevo.", "你已离线。请连接互联网后重试。", "أنت غير متصل بالإنترنت. اتصل بالإنترنت وحاول مرة أخرى."],
   "We couldn’t confirm your request. Please try again.": ["No pudimos confirmar tu solicitud. Inténtalo de nuevo.", "无法确认你的申请，请重试。", "تعذّر تأكيد طلبك. يُرجى المحاولة مرة أخرى."],
   "We’ll email you when a KittenML Cloud invitation is available.": ["Te enviaremos un correo cuando haya una invitación disponible para KittenML Cloud.", "有 KittenML Cloud 邀请名额时，我们会通过电子邮件通知你。", "سنراسلك عبر البريد الإلكتروني عندما تتوفر دعوة إلى KittenML Cloud."],
   "You’re on the waitlist": ["Estás en la lista de espera", "你已加入候补名单", "أنت في قائمة الانتظار"],

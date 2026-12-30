@@ -54,6 +54,16 @@ for (const reply of [() => { throw new TypeError("offline"); }, answer(400, "{}"
   assert.equal(p.email.value, "dummy@example.org");
 }
 
+// Without the internet the form says so, and keeps what was typed for the next try.
+for (const [onLine, text] of [[false, "You’re offline. Connect to the internet and try again."], [true, "We couldn’t confirm your request. Please try again."]]) {
+  Object.defineProperty(globalThis, "navigator", {value: {onLine}, configurable: true});
+  const p = page(url, () => { throw new TypeError("offline"); });
+  p.email.value = "dummy@example.org";
+  await p.send();
+  assert.equal(p.error.textContent, text);
+  assert.equal(p.email.value, "dummy@example.org");
+}
+
 {
   const p = page(url, answer(200, '{"accepted":true}'));
   p.email.value = " Dummy@example.org ";
