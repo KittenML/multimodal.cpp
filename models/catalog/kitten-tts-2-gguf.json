@@ -120,7 +120,7 @@
         "dtype": "bf16",
         "quant": "ternary2",
         "default_voice": "Bruno",
-        "options": {"max_streams": 1, "burst_streams": 4},
+        "options": {"max_streams": 1, "burst_streams": 4, "verify_sha256": false},
         "$backend": {"cuda": {"max_inflight": 4}, "metal": {"max_inflight": 4, "options": {"max_streams": 4}}},
         "$cpu_platform": {"other": {"options": {"threads": "$cpu_limit:cores:8"}}}
       }
