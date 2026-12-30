@@ -1,0 +1,15 @@
+On Metal the upper four bits of a Q4_K weight are read with mask 0xF0. Dividing the block scale by
+16 in half precision can lose small scales before the value reaches the float variable. Do the division
+in float as for Q5_K. For shared ggml 4b326040. Test: flux_fused_gpu on Apple M1.
+
+diff --git a/src/ggml-metal/kernels/dequantize.h b/src/ggml-metal/kernels/dequantize.h
+--- a/src/ggml-metal/kernels/dequantize.h
++++ b/src/ggml-metal/kernels/dequantize.h
+@@ -478,6 +478,6 @@
+     q = q + (il/4) * 32 + 16 * (il&1);
+     il = il & 3;
+     const uchar2 sc = get_scale_min_k4_just2(is, il/2, xb->scales);
+-    const float d   = il < 2 ? xb->d : xb->d / 16.h;
++    const float d   = il < 2 ? xb->d : xb->d / 16.f;
+     const float min = xb->dmin;
+     const float dl = d * sc[0];

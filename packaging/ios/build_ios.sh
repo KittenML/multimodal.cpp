@@ -384,7 +384,7 @@ image)
   # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/media-ggml" nosub
-  for patch in ggml_arm_bf16 ggml_alloc_topology; do
+  for patch in ggml_arm_bf16 ggml_alloc_topology ggml_metal_q4_k_scale; do
     git -C "$S/media-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
       git -C "$S/media-ggml" apply "$repo/tools/$patch.patch"
   done

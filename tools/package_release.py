@@ -115,6 +115,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+        patches.append(ROOT / "tools" / "ggml_metal_q4_k_scale.patch")
         # Copies that keep the shape, or fill a packed destination, skip four 64-bit divisions per thread.
         patches.append(ROOT / "tools" / "ggml_metal_cpy.patch")
         # Apple M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
