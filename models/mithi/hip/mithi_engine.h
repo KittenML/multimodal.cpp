@@ -21,6 +21,7 @@ namespace mithi_hip {
 
 struct Options {
   std::string pack_dir;       // mithi.safetensors + mithi.json (tools/export_pack.py)
+  std::string weights;        // or the published GGUF, with manifest.json in pack_dir
   int device = 0;
   int rows = 64;              // writer slots (pieces written at once)
   int tmax = 768;             // max decoder tokens per piece (incl. breaths)
