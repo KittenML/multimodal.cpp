@@ -3952,6 +3952,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
             events += "data: " + json_text(event) + "\n\n";
             last = std::move(event);
           };
+          if (background) send("temporary", {{"type", "temporary"}});  // its page has to say that it is open, also when hidden
           json loaded = runners.loaded();
           for (auto& model : loaded) {  // leave out what changes all the time
             model.erase("expires_in");

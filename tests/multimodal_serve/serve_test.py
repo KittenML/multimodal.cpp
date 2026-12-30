@@ -1195,6 +1195,11 @@ def playground(router):
 
     stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
 
+    def first_event(page):
+        with closing(http.client.HTTPConnection("127.0.0.1", page.port, timeout=10)) as conn:
+            conn.request("GET", "/v1/events")
+            return json.loads(conn.getresponse().readline().removeprefix(b"data: "))["type"]
+
     @contextmanager
     def start(*args, **changes):
         with socket.socket() as free:
@@ -1238,9 +1243,10 @@ def playground(router):
     with start("run", SSH_CONNECTION="remote") as (_, page):
         assert get(page, "/")[0] == 200
     with start("serve") as (_, page):
-        assert get(page, "/")[0] == 200
+        assert get(page, "/")[0] == 200 and first_event(page) == "loaded"
     assert not log.exists()
     with start("--run-playground") as (process, page):
+        assert first_event(page) == "temporary"
         with events(page):
             time.sleep(1.3)
             assert router.healthy(page.port) and log.read_text().splitlines() == [f"http://127.0.0.1:{page.port}/"]

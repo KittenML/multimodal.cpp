@@ -242,7 +242,7 @@ async function choose(id, wanted = () => true) {
 }
 
 // Downloads and loaded models belong to the server. This only follows them, so a reload or a second tab shows the same.
-let events = null;
+let events = null, awake;
 function follow() {
   events?.close();
   events = new EventSource("/v1/events");
@@ -259,6 +259,8 @@ function follow() {
   events.onerror = () => { lost = true; $("#offline").hidden = false; };
   events.onmessage = async ({data}) => {
     const event = JSON.parse(data);
+    // Edge puts a tab to sleep after 15 minutes out of sight, and its timers with it, unless the tab holds a lock.
+    if (event.type === "temporary") awake ??= navigator.locks?.request("page", {mode: "shared"}, () => new Promise(() => {}));
     if (event.type === "loaded") {
       const before = loadedOn();
       S.loaded = event;
