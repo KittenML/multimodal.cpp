@@ -81,8 +81,7 @@ ggml_tensor* transformer(ggml_context* graph, ggml_cgraph* execution, ggml_conte
     if (layer == 0) {
       first_values = values;
     } else {
-      auto* mix = ggml_sigmoid(graph, tensor(weights, attention_name + ".v_res_logit", kKvHeads));
-      mix = ggml_reshape_3d(graph, mix, 1, kKvHeads, 1);
+      auto* mix = ggml_sigmoid(graph, tensor(weights, attention_name + ".v_res_logit", 1, kKvHeads));
       auto* current_gain = ggml_scale_bias(graph, mix, -1.0f, 1.0f);
       values = ggml_add(graph, ggml_mul(graph, values, current_gain), ggml_mul(graph, first_values, mix));
     }
