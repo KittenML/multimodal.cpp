@@ -204,6 +204,13 @@ Model load_model(const std::filesystem::path& path) {
     precision.tag = tag;
     precision.runner = entry.value("runner", model.runner);
     precision.stream = entry.value("stream", model.outputs.value("stream", false));
+    if (entry.contains("voices")) {
+      precision.voices = entry.at("voices").get<std::vector<std::string>>();
+      const auto voice = model.params.find("voice");
+      if (voice == model.params.end() || voice->second.type != "enum" || precision.voices.empty() ||
+          (!voice->second.def.is_null() && !contains(precision.voices, voice->second.def.get<std::string>())))
+        throw std::runtime_error(tag + " voices must list the presets including the default voice");
+    }
     precision.backends = entry.at("backends").get<std::vector<std::string>>();
     precision.default_on = entry.at("default_on").get<std::vector<std::string>>();
     precision.cpu_platforms = entry.value("cpu_platforms", std::vector<std::string>{});
@@ -547,7 +554,7 @@ std::string numeric_error(const Param& param, double value) {
   return {};
 }
 
-std::string validate_param(const Model& model, const Param& param, const json& value) {
+std::string validate_param(const Model& model, const Param& param, const json& value, const Precision* precision) {
   if (param.status == "planned" || param.status == "future")
     return "--set " + param.name + " is " + param.status + " for " + model.id;
   const auto used = "--set " + param.name + "=" +
@@ -577,9 +584,12 @@ std::string validate_param(const Model& model, const Param& param, const json& v
   }
   if (!value.is_string()) return "--set " + param.name + " must be text" + model_name;
   const auto& text = value.get_ref<const std::string&>();
-  if (type == "enum" && !contains(param.values, text))
-    return (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name +
-           ". Valid values: " + join(param.values);
+  if (type == "enum") {
+    const auto& values = param.name == "voice" && precision && !precision->voices.empty() ? precision->voices : param.values;
+    if (!contains(values, text))
+      return (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name +
+             ". Valid values: " + join(values);
+  }
   if (model.id == "kokoro" && param.name == "voice" && !param.values.empty()) {
     // Kokoro also accepts weighted blends such as af_heart(2)+af_bella.
     std::string_view voices = text;
@@ -1040,7 +1050,7 @@ json load_options(const Model& model, const json& request) {
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,
-                             std::string_view task) {
+                             std::string_view task, const Precision* precision) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
   if (!task.empty() && !contains(model.tasks, task))
     return "task '" + std::string(task) + "' is unsupported for " + model.id +
@@ -1055,7 +1065,7 @@ std::string validate_request(const Model& model, const json& params, const json&
       return "unknown --set key '" + key + "' for " + model.id +
           ". Valid keys: " + (names.empty() ? "none" : join(names));
     }
-    const auto error = validate_param(model, found->second, value);
+    const auto error = validate_param(model, found->second, value, precision);
     if (!error.empty()) return error;
   }
   for (const auto& [role, value] : inputs.items()) {
@@ -1275,6 +1285,9 @@ std::string render_show(const Model& model) {
                        values, param.flag});
     }
     table(out, params);
+    for (const auto& [tag, precision] : model.precisions) {
+      if (!precision.voices.empty()) out << "\nVOICES (" << tag << ")\n" << join(precision.voices) << '\n';
+    }
   }
   if (!model.features.empty()) {
     out << "\nFEATURES\n";

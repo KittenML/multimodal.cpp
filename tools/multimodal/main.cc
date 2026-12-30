@@ -683,7 +683,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     offload = offload_value(options.offload);
     if (params.contains("diarizer") && options.stream)
       throw CliError(1, "speaker labels need the whole recording", "leave out --stream");
-    if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
+    if (auto error = validate_request(*model, params, inputs, task, &precision); !error.empty()) {
       const auto name = error.rfind(model->id);
       if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);
       if (error.starts_with("unknown voice '"))

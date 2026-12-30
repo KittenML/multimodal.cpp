@@ -276,7 +276,8 @@ class Router:
             manifest["precisions"] = {
                 "q8_0": {**usual, "backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]},
                 "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
-                            "cuda_min_compute_capability": [7, 5], "backend_platforms": {"cuda": ["linux-x86_64"]}}}
+                            "voices": ["lee", "mia", "willow"], "cuda_min_compute_capability": [7, 5],
+                            "backend_platforms": {"cuda": ["linux-x86_64"]}}}
             path.write_text(json.dumps(manifest))
         if short_card:  # both models' precision is one that a card short of memory leaves to the processor
             for model in (VOICE, "whisper"):
@@ -2753,6 +2754,21 @@ def devices_late(router):
     while (found := seen()) != (["cuda:0", "cpu"], ["q8_0", "ternary"]):
         assert time.monotonic() < deadline, found
         time.sleep(0.5)
+    # Each device now has a different default pack. The picker and both speech routes use that same choice.
+    def voices(selector):
+        return [v["id"] for v in expect_ok(router.request("/v1/audio/voices?model=" + selector))["voices"]]
+
+    assert voices(VOICE) == voices("test-voice:ternary") == ["lee", "mia", "willow"]
+    assert [v["id"] for v in expect_ok(router.request("/v1/audio/voices"))["voices"]] == voices(VOICE)
+    assert voices(VOICE + "&device=cpu") == voices(VOICE + "-old") == voices(VOICE + ":q8_0") == ["lee", "mia"]
+    for route, fields in (("/v1/generate", {"prompt": "hello", "params": {"voice": "willow"}}),
+                          (SPEECH, {"input": "hello", "voice": "willow"})):
+        expect_error(router.request(route, {"model": VOICE + ":q8_0", **fields}), 400)
+        sent = expect_ok(router.request(route, {"model": VOICE + ":ternary", **fields}))["request"]
+        assert sent["voice"] == "willow", sent
+    expect_error(router.request("/v1/generate", {
+        "model": VOICE + ":ternary", "prompt": "hey", "params": {"voice": "unknown", "stream": True},
+    }), 400)
     print("The card was found once nvidia-smi answered, without a restart")
 
 
