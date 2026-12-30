@@ -71,10 +71,10 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-On NVIDIA GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and each answer is the same as when it is spoken alone.
+On NVIDIA GPUs, `multimodal serve` speaks up to 16 requests at the same time. Send them in parallel.
 
 ## Precision and memory
 
-The Amy pack uses `f32` weights on CPU and AMD GPUs and `f16` weights on NVIDIA. Peak memory depends on the backend and text length.
+The Amy pack uses `f32` weights on CPU and AMD GPUs and `f16` weights on NVIDIA. It takes about 0.2 GB on a CPU and 2 GB on a GPU.
 
-Sano is a [GPL-3.0 build](../licences.md). Release packages include eSpeak NG. A [source build](../build.md#development-builds) on Linux uses the system's (`sudo apt-get install libespeak-ng1`).
+Sano is a [GPL-3.0 build](../licences.md). A [source build](../build.md#development-builds) on Linux needs eSpeak NG (`sudo apt-get install libespeak-ng1`).
