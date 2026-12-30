@@ -212,12 +212,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **13.7 s**<br>22.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.2 s**<br>20.3 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.9 s**<br>17.8 s |
-| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **229 s**<br>254 s |
-| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **239 s**<br>259 s<br>261 s |
-| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **229 s**<br>253 s<br>273 s |
-| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1347 s<br>1676 s<br>**1180 s** |
-| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** |
-| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **229 s**<br>254 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **239 s**<br>259 s<br>261 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **229 s**<br>253 s<br>273 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1347 s<br>1676 s<br>**1180 s** |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>334 s |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **302 s**<br>354 s<br>308 s |
 | Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **292 s**<br>335 s<br>402 s |
