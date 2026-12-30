@@ -90,6 +90,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenASR Tiny | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **382 ms**<br>2.38 s |
 | KittenASR Tiny | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch (32-⁠bit) | **280 ms**<br>421 ms<br>1.23 s |
 | KittenASR Tiny | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **191 ms**<br>344 ms |
+| KittenASR Small Enhanced | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch (32-⁠bit)<br>PyTorch (BF16) | **1.60 s**<br>13.5 s<br>17.3 s<br>2.36 s<br>12.4 s |
+| KittenASR Small Enhanced | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | **850 ms**<br>4.70 s<br>1.72 s |
+| KittenASR Small Enhanced | Apple M6 Mac CPU | 4-bit | Multimodal.cpp<br>llama.cpp | **757 ms**<br>1.83 s |
+| KittenASR Small Enhanced | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch (32-⁠bit) | 788 ms<br>1.06 s<br>**657 ms**<br>2.81 s |
+| KittenASR Small Enhanced | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 506 ms<br>759 ms<br>**399 ms** |
+| KittenASR Small Enhanced | Apple M6 Mac GPU | 4-bit | Multimodal.cpp<br>llama.cpp | 368 ms<br>**285 ms** |
 | AST AudioSet | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 178 ms<br>567 ms<br>**172 ms** |
 | AST AudioSet | Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **487 ms**<br>584 ms<br>– |
 | AST AudioSet | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **339 ms**<br>538 ms |
