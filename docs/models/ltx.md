@@ -1,20 +1,25 @@
 # LTX-2.5 video generation
 
-Makes a video with sound from a text prompt. You can also give it a first frame, a last frame or your own audio. The [publisher checkpoint](https://huggingface.co/Lightricks/LTX-2.5) needs Hugging Face approval.
-
-| Model | Choose it for | Runs on |
-|---|---|---|
-| `ltx-2.5-distilled` | speed: far fewer steps | NVIDIA, AMD (ROCm), Linux and Windows CPUs |
-| `ltx-2.5` | control over steps and guidance | NVIDIA, AMD (ROCm), CPU, Apple silicon (`q4_k`) |
+LTX makes a video with sound from a text prompt, a first or last frame, or your own audio. The weights are under the [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5).
 
 ## Run it
 
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
 ```sh
 multimodal pull ltx-2.5-distilled
-multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o kite.mp4
+multimodal serve
 ```
 
-Over HTTP, with [`multimodal serve`](../server.md) running in another terminal (the examples use `jq`):
+The HTTP examples use `jq` to extract MP4s.
+
+### Text to video
+
+Describe a scene and how it moves.
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o kite.mp4
+```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/clips \
@@ -23,92 +28,106 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > kite.mp4
 ```
 
-## Fast version (distilled)
+Add `"stream":true,"preview":true` for a rough preview while the clip is made.
 
-`ltx-2.5-distilled` always runs 8 + 3 steps, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Compared with `ltx-2.5` at 20 steps, clips from a start image are slightly less sharp, and text-to-video clips move and flicker more.
+### Fast version (distilled)
 
-## Pictures and audio
+| Model | Choose it for | Runs on |
+| --- | --- | --- |
+| `ltx-2.5-distilled` | Speed: it always takes 8 + 3 steps | NVIDIA, AMD (ROCm), Linux and Windows CPUs |
+| `ltx-2.5` | Control over steps, guidance and the negative prompt | NVIDIA, AMD (ROCm), CPU, Apple silicon (`q4_k`) |
 
-| Input | Command line | HTTP field |
-|---|---|---|
-| First frame | `--in image=day.png` | `image` |
-| Last frame | `--in end_image=night.png` | `end_image` |
-| How closely to keep them, 0 to 1 (default 0.75) | `--set strength=0.9` | `strength` |
-| Your own audio (WAV) and where to start in it, in seconds | `--in audio=beat.wav --set audio_start_time=0.25` | `audio_reference`, `audio_start_time` |
-| No sound | `--set audio=false` | `audio` |
+### Image to video
 
-With `ltx-2.5`, your own audio works only on AMD: add `--device rocm:0`.
+Save a PNG as `day.png` to guide the first frame. Add `night.png` to guide the last one too.
 
-Over HTTP, send files as base64:
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in image=day.png --in end_image=night.png -o guided.mp4
+```
 
 ```bash
-jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
-  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","image":$ref1}' \
-  | curl -fsS http://127.0.0.1:8000/v1/clips -H 'Content-Type: application/json' --data-binary @- \
+jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < night.png | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","image":$ref1,"end_image":$ref2}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
   | jq -er .video_b64 | base64 -d > guided.mp4
 ```
 
-## Settings
+### Audio guidance
 
-| Setting | Command line | HTTP field |
-|---|---|---|
-| Size | `--size 768x448` | `size` |
-| Frames (one plus a multiple of 8) | `--set frames=49` | `num_frames` |
-| Frame rate | `--set fps=24` | `fps` |
-| Seed | `--seed 42` | `seed` |
-| Steps (`ltx-2.5` only) | `--steps 20` | `steps` |
-| Guidance (`ltx-2.5` only) | `--set guidance=3` | `guidance_scale` |
-| Negative prompt (`ltx-2.5` only) | `--set negative=blurry` | `negative_prompt` |
+Save a WAV as `beat.wav`, long enough to cover the clip. `ltx-2.5` takes audio only on AMD (`--device rocm:0`).
 
-The default is 49 frames (2 seconds) at 768x448, with 20 steps for `ltx-2.5`. On CPUs and Apple silicon, `ltx-2.5` makes a short test clip instead (9 frames, 6 steps). A clip is at most 625 frames, and less at larger sizes: 465 frames at 768x448, 73 at 1080p (49 on a 24 GB card).
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o audio-guided.mp4
+```
 
-For a rough preview of a text-to-video clip while it is made, select **Show rough preview frame while generating** on the Video page, or send `"stream":true,"preview":true` and read the events.
+```bash
+jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field","audio_start_time":0.25,"audio_reference":$ref1}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > audio-guided.mp4
+```
 
-## Redo part of a video
+### Redo part of a video
 
-NVIDIA on Linux only. Describe the whole clip as it should look after the change.
+On NVIDIA GPUs under Linux. Describe the whole clip as it should look after the change.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field, then dives toward the grass' \
   --in video=kite.mp4 --set retake_start_time=1.0 --set retake_end_time=2.0 -o edited.mp4
 ```
 
-- HTTP fields: `video_reference` (base64), `retake_start_time`, `retake_end_time`.
-- Input: MP4, MOV, MKV or WebM with H.264, H.265, VP8, VP9 or MPEG-4 video, up to 25 MiB and 120 seconds (about 18 MiB through `multimodal serve`).
-- The result keeps the size (cropped to multiples of 32) and length of your video. `size` rescales it, and `num_frames` keeps only the start.
-- `retake_audio=false` keeps the old sound and `retake_video=false` keeps the old picture.
-- Frames outside the range are copied from your video. `retake_keep_source=false` returns the model's version of the whole clip instead.
+```bash
+jq -n --rawfile ref1 <(base64 < kite.mp4 | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field, then dives toward the grass","video_reference":$ref1,"retake_start_time":1.0,"retake_end_time":2.0}' \
+  | curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .video_b64 | base64 -d > edited.mp4
+```
+
+The video can be an MP4, MOV, MKV or WebM of up to 120 seconds and about 18 MiB. The result keeps its size and length.
+
+## Settings
+
+Set these with `--set name=value`, or under the HTTP name in the request.
+
+| Setting | HTTP name | Values | Default |
+| --- | --- | --- | --- |
+| `size` | `size` | Multiples of 32, or of 64 for `ltx-2.5-distilled` | 768x448 |
+| `frames` | `num_frames` | One plus a multiple of 8. Up to 625, or 465 at 768x448 and 73 at 1080p | 49 |
+| `fps` | `fps` | 1 to 120 | 24 |
+| `seed` | `seed` | 0 or more; -1 picks one | 84037 |
+| `audio` | `audio` | `false` for a silent clip | true |
+| `strength` | `strength` | How closely to keep the first and last frame, 0 to 1 | 0.75 |
+| `steps` | `steps` | 1 to 250, only `ltx-2.5` | 20 |
+| `guidance` | `guidance_scale` | Up to 100, only `ltx-2.5` | 3 |
+| `negative` | `negative_prompt` | What to avoid, only `ltx-2.5` | a short list |
+| `retake_audio`, `retake_video` | the same | `false` keeps the old sound or the old picture | true |
+| `retake_keep_source` | the same | `false` makes the frames outside the range anew too | true |
+
+On CPUs and Apple silicon, `ltx-2.5` makes 9 frames in 6 steps unless you set more.
 
 ## Precision and memory
 
-The default is `q8_0` (`q4_k` on Apple silicon). Pick another with a suffix, such as `ltx-2.5:q4_k`, and pull it first to use it over HTTP. `multimodal show ltx-2.5` lists what your device offers.
+The default is `q8_0`, or `q4_k` on Apple silicon. Choose another with a suffix, such as `ltx-2.5:q4_k`. See `multimodal show ltx-2.5` for all of them.
 
-Free memory for full speed, at 768x448 and 49 frames:
-
-| | `q8_0` | `bf16` |
-|---|---|---|
-| `ltx-2.5`, NVIDIA card | 21 GB | 38 GB |
-| `ltx-2.5-distilled`, NVIDIA card | 23 GB | 39 GB |
+| Memory for full speed, 49 frames at 768x448 | `q8_0` | `bf16` |
+| --- | --- | --- |
+| `ltx-2.5`, NVIDIA | 21 GB | 38 GB |
+| `ltx-2.5-distilled`, NVIDIA | 23 GB | 39 GB |
 | `ltx-2.5-distilled`, CPU | 29 GB | 52 GB |
 
-- With less, it still runs but reads weights from disk and is slower.
-- On 12 or 16 GB cards, use `ltx-2.5:q4_k`. A 12 GB RTX 3060 made up to 121 frames at 768x448, or 49 at 1280x704.
-- On Apple silicon with 16 GB, use `ltx-2.5:q4_k` (about 7.7 GB at peak).
-- A PC with 16 GB of RAM also works on the CPU, but takes many minutes per clip.
-- If a model does not fit, add `--offload auto` to `multimodal run` or `multimodal serve`.
-- For `bf16` on a 24 GB NVIDIA card under Linux, give a size instead, such as `--offload 20GB` (53 s instead of 81 s on an RTX 4090); `auto` does not do this. If clips then take minutes, leave it out.
+- With less memory it still runs, but slower. If a model does not fit, add `--offload auto` to `run` or `serve`.
+- On a 12 or 16 GB card, or a 16 GB Mac, use `ltx-2.5:q4_k`.
+- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster than `auto`.
 
-Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).
+Set these in the server's environment if you need them:
 
-## Keeping the model loaded
+| Variable | What it does |
+| --- | --- |
+| `ED_LTX_KEEP_LOADED=0` | Frees the memory of a large NVIDIA card after each clip |
+| `ED_LTX_FUSED_DIT=0` | A seed gives the same clip whatever memory is free, but slower |
+| `ED_BF16_GEMM_F32_OUT=1 ED_HIP_BLASLT=1` | Faster `bf16` on AMD Instinct cards. Do not set them on Radeon cards |
 
-`multimodal serve` unloads the model after five idle minutes (`--keep-alive`), and `multimodal stop ltx-2.5-distilled` does it at once. Under Linux, a card with about 45 GiB free (`q8_0`) or 75 GiB (`bf16`) keeps everything loaded between clips and holds 34 or 61 GiB. Set `ED_LTX_KEEP_LOADED=0` in the server's environment to prevent that.
-
-## Known gaps and switches
-
-- `ltx-2.5` does not take your own audio on NVIDIA cards.
-- At 9 frames, some seeds draw odd shapes, as the publisher's pipeline does.
-- With prompts over about 70 words, the sound of `ltx-2.5-distilled` is about 2 dB quieter than the publisher's.
-- On Windows and WSL2, close programs that keep the GPU busy. Otherwise a clip can switch to a slower path: supported, but not optimal (79 s instead of 46 s on an RTX 4090).
-- `ED_LTX_FUSED_DIT=0` turns off our faster GPU code, so a seed gives the same clip whatever memory is free. Supported, but not optimal (74 s instead of 50 s on an RX 7900 XTX).
-- On AMD Instinct cards, `ED_BF16_GEMM_F32_OUT=1 ED_HIP_BLASLT=1` makes `bf16` faster. Do not set them on Radeon cards.
+Benchmarks: [LTX-2.5](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).
