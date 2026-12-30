@@ -44,7 +44,7 @@ A server that was started with `--device` keeps to it: that device is the only o
 
 The server keeps one copy of a model per device, and each counts against `--max-memory`, which is one total for all devices. So the first request on other hardware loads the model again. The copy that was there stays loaded until `--keep-alive` ends, the memory is needed, or you unload it. Another device can have another default precision, which needs its own download.
 
-Graphics cards are not offered by name while `CUDA_VISIBLE_DEVICES` is set, or for Radeon cards `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL`.
+With `CUDA_VISIBLE_DEVICES` set, only the NVIDIA cards that it lists are offered; Radeon cards are not offered by name while it, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL` is set.
 
 ## Health and models
 

@@ -168,7 +168,7 @@ class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
-                 short_card=False, whisper_weights=False,
+                 short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, without_runners=(), several=False):
         self.cli = cli
         self.release = release
@@ -376,6 +376,8 @@ class Router:
             env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
             if card_mib:  # both cards with this much memory
                 env["MM_SERVE_TEST_CARD_MIB"] = str(card_mib)
+        if visible:  # a list of cards, and those that CUDA then counts
+            env["CUDA_VISIBLE_DEVICES"], env["MULTIMODAL_TEST_CUDA_ORDER"] = visible
         if driver or short_card:
             env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
         if mirror:
@@ -3143,6 +3145,35 @@ def devices(router):
     print("A model ran on the GPU, the processor and a second GPU without a restart")
 
 
+def devices_hidden(router):
+    """CUDA_VISIBLE_DEVICES hides the only card, which nvidia-smi still lists: the processor is used, and that is said."""
+    why = 'no graphics card is visible with CUDA_VISIBLE_DEVICES="-1"'
+    model = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert model["device"] == "cpu" and model["devices"] == ["cpu"], model
+    system = expect_ok(router.request("/v1/system"))
+    assert system["device"]["id"] == "cpu" and [d["id"] for d in system["devices"]] == ["cpu"], system
+    assert router.log.read_text().count(why) == 1, router.log.read_text()
+    expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi"}))
+    assert [m["device"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["cpu"]
+    for asked in ("cuda", "cuda:0"):
+        assert expect_error(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": asked}), 400)["message"] == why
+    for command in (["run", VOICE, "hi"], ["serve", "--port", "1"]):
+        refused = subprocess.run([str(router.cli), *command, "--device", "cuda"], capture_output=True, text=True, timeout=15,
+                                 env=router.start["env"])
+        assert refused.returncode == 2 and f"error: {why}\n" in refused.stderr, refused
+
+
+def devices_listed(router):
+    """With a list, cuda:N is the N-th card of that list, for the server as for the model's runner."""
+    system = expect_ok(router.request("/v1/system"))
+    cards = [(d["id"], d["name"], d["memory_gb"]) for d in system["devices"][:-1]]
+    assert cards == [("cuda:0", "Small GPU", 8.59), ("cuda:1", "Big GPU", 25.76)], system
+    assert system["device"]["name"] == "Small GPU", system
+    for device, sees in (("cuda:0", "1,0"), ("cuda:1", "GPU-fast")):
+        expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": device}))
+        assert (router.state / f"visible-{RUNNERS[VOICE]}").read_text().split()[-1] == sees, (device, sees)
+
+
 def devices_held(router, held, name, refused):
     """A server started with --device `held` offers and loads that device only."""
     model = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
@@ -4186,6 +4217,8 @@ def main():
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
+        "devices_hidden": (devices_hidden, [], {"short_card": True, "visible": ("-1", "")}),
+        "devices_listed": (devices_listed, [], {"gpus": True, "visible": ("1,0", "GPU-slow,GPU-fast")}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
