@@ -432,14 +432,19 @@ class Router:
         path = self.state / f"start-{RUNNERS[model]}"
         return list(map(int, path.read_text().splitlines())) if path.exists() else []
 
-    @staticmethod
-    def healthy(port, timeout=0.3):
+    def healthy(self, port, timeout=0.3):
+        """Whether the server that this test started at this port answers. The port of a runner that has ended can go to a
+        program of another test, so each fake runner names the state folder of its test."""
         try:
             with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)) as conn:
                 conn.request("GET", "/health")
-                return conn.getresponse().status == 200
-        except OSError:
+                response = conn.getresponse()
+                answer = json.loads(response.read())
+        except (OSError, http.client.HTTPException, ValueError):
             return False
+        is_runner = any(port in self.starts(model) for model in RUNNERS)
+        owner = self.state.name if is_runner else None
+        return response.status == 200 and isinstance(answer, dict) and answer.get("state") == owner
 
     def request(self, path, body=None, content_type="application/json", timeout=20):  # a busy Windows runner can take over 8 s
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)) as conn:
@@ -1626,24 +1631,29 @@ def memory_batch(router):
             request.result()
         assert loads() <= 9, f"{loads()} loads for {len(together)} requests"
 
-        # Nobody waits for longer than the turns of the others take, however many requests these get.
-        before, slowest, served = loads(), dict.fromkeys(ask, 0), dict.fromkeys(ask, 0)
-        until = time.monotonic() + 8
+        # Nobody waits for longer than the turns of the others take, however many requests these get. A turn is counted by
+        # its load, because a busy computer stretches its seconds. A request is answered in the next turn of its model,
+        # the fourth at most, or in the one after that if this turn is too short for all eight users. Two more can start
+        # while the turns are counted. That every model gets three turns in time shows that each turn ends.
+        turns = lambda: {model: len(router.starts(model)) for model in ask}
+        before, until = turns(), time.monotonic() + 16
+        rounds = lambda: min(count - before[model] for model, count in turns().items())
+        waited, served = dict.fromkeys(ask, 0), dict.fromkeys(ask, 0)
 
         def user(model):
-            while time.monotonic() < until:
-                began = time.monotonic()
+            while rounds() < 3 and time.monotonic() < until:
+                began = loads()
                 ask[model]()
-                slowest[model] = max(slowest[model], time.monotonic() - began)
+                waited[model] = max(waited[model], loads() - began)
                 served[model] += 1
 
         for request in [pool.submit(user, model) for model, users in ((VOICE, 8), ("flux", 4), ("whisper", 1), ("ltx", 1))
                         for _ in range(users)]:
             request.result()
-        assert all(served.values()) and max(slowest.values()) < 6, (served, slowest)
-        per_load = (served[VOICE] + served["flux"]) / (loads() - before)
-        assert per_load > 1.5, (served, loads() - before)
-    print(f"answers {served}, slowest {slowest}, {loads() - before} loads")
+        assert rounds() >= 3 and max(waited.values()) <= 10, (rounds(), waited, served)
+        taken = loads() - sum(before.values())
+        assert (served[VOICE] + served["flux"]) / taken > 1.5, (served, taken)
+    print(f"answers {served} in {taken} turns, waited for up to {waited} turns")
 
 
 def memory_one_by_one(router):
