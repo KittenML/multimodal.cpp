@@ -593,7 +593,9 @@ struct S3Gen::Impl {
           host[which * 320 + 160 + k] = std::cos(a);
         }
       }
-      TB_CUDA(cudaMemcpy(d_sin, host, sizeof host, cudaMemcpyHostToDevice));
+      // On the stream that reads it. A plain cudaMemcpy is not ordered with g.st: step 1's table could land before step
+      // 0 had read its own, or after step 1 had read, and every sound of this load was then wrong or near silent.
+      TB_CUDA(cudaMemcpyAsync(d_sin, host, sizeof host, cudaMemcpyHostToDevice, g.st));
       linear(g, d_sin, 2, 320, l1.w, kTE, l1.b, d_h, ACT_SILU);
       linear(g, d_h, 2, kTE, l2.w, kTE, l2.b, d_te);
       // cat([t_emb, r_emb]) is exactly d_te viewed as one row of 2048
