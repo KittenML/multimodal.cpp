@@ -183,13 +183,16 @@ export const micOpen = () => open;
 export async function openMic(rate, heard, lost) {
   if (open) return;
   open = true;
+  const {page, kind} = S;
   let mic, ctx;
   const close = () => { open = false; mic?.getTracks().forEach(track => track.stop()); ctx?.close(); };
   try {
-    mic = await getMicrophone(note);
+    // Have the processor ready before capture starts, so a slow module load cannot cut off the first words.
     ctx = new AudioContext({sampleRate: rate});
     await ctx.audioWorklet.addModule("/ui/mic.js");
     const node = new AudioWorkletNode(ctx, "mic");
+    if (S.page !== page || S.kind !== kind) return close();
+    mic = await getMicrophone(note);
     node.port.onmessage = ({data}) => heard(data);
     mic.getTracks()[0].onended = lost;
     ctx.createMediaStreamSource(mic).connect(node);
