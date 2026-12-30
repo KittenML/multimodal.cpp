@@ -54,6 +54,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Kokoro | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **420 ms**<br>666 ms<br>500 ms |
 | Chatterbox Turbo | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.01 s**<br>2.44 s |
 | Chatterbox Turbo | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **568 ms**<br>981 ms |
+| Chatterbox Turbo | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.73 s<br>**2.16 s** |
+| Chatterbox Turbo | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.16 s**<br>3.06 s |
 | Qwen3-TTS Base | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.11 s**<br>6.90 s<br>6.45 s |
 | Qwen3-TTS Base | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.98 s**<br>2.86 s<br>2.82 s |
 | Qwen3-TTS CustomVoice | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.34 s**<br>6.39 s<br>6.43 s |
