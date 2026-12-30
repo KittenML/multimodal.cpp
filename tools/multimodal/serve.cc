@@ -908,6 +908,11 @@ class PullQueue {
     return jobs;
   }
 
+  bool busy() {
+    std::lock_guard lock(mutex_);
+    return !running_.empty() || !queue_.empty();
+  }
+
  private:
   bool waiting(const std::string& key) const { return std::find(queue_.begin(), queue_.end(), key) != queue_.end(); }
 
@@ -2170,6 +2175,14 @@ public:
         for (auto socket : active_) end_wait(socket);
     }
 
+    // An open page holds an event stream. Deferred inference keeps its client until the response is finished too.
+    bool stop_if_idle(Clock::time_point before) {
+        std::lock_guard lock(mutex_);
+        if (!active_.empty() || last_disconnect_ > before) return false;
+        httplib::Server::stop();
+        return true;
+    }
+
 private:
     bool defer_response(httplib::Stream& wire_stream, httplib::Request& request, httplib::Response& response) override {
         auto& stream = static_cast<ProxyStream&>(wire_stream);
@@ -2225,6 +2238,7 @@ private:
             delete client;
             std::lock_guard lock(mutex_);
             active_.erase(socket);
+            if (active_.empty()) last_disconnect_ = Clock::now();
             wire::shutdown_socket(socket);
             wire::close_socket(socket);
         });
@@ -2255,6 +2269,7 @@ private:
 
     std::mutex mutex_;
     std::unordered_set<socket_t> active_;
+    Clock::time_point last_disconnect_{};
     InferencePool inference_;
 };
 
@@ -3078,7 +3093,17 @@ std::string_view embedded(const unsigned char (&bytes)[N]) {
   return {reinterpret_cast<const char*>(bytes), N};
 }
 
-int serve_main(const CliOptions& args, const Catalog& catalog) {
+int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
+  const bool background = playground == Playground::background;
+  std::chrono::seconds playground_idle = 5min;
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (playground != Playground::off) {
+    if (const char* port = std::getenv("MULTIMODAL_TEST_PLAYGROUND_PORT")) {
+      args.port = std::atoi(port);
+      playground_idle = 1s;
+    }
+  }
+#endif
   // The default precision follows the memory that is free now, before this server's own models take some.
   note_free_memory(select_device(args.device));
   if (args.device.empty()) {
@@ -3129,7 +3154,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.set_payload_max_length(max_recording_mb << 20);
   server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
-  const auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  auto bound_authority = bound_host + ':' + std::to_string(args.port);
   bool local_only = true;
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
@@ -3912,15 +3937,59 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 #ifdef SIGPIPE
   std::signal(SIGPIPE, SIG_IGN);
 #endif
-  if (!server.bind_to_port(args.host, args.port)) {
+  bool bound = server.bind_to_port(args.host, args.port);
+  if (!bound && playground == Playground::foreground && !args.no_ui) {
+    // `multimodal run` is for the page: take a free port, such as when the page of an earlier run still has this one.
+    // The next ones first: the browser keeps results and settings by address, so the page should not move about.
+    int port = args.port;
+    while (!bound && ++port <= args.port + 10 && port < 65536) {
+      server.httplib::Server::stop();  // a failed bind leaves it unusable until this
+      bound = server.bind_to_port(args.host, port);
+    }
+    if (!bound) {
+      server.httplib::Server::stop();
+      bound = (port = server.bind_to_any_port(args.host)) > 0;
+    }
+    if (bound) {
+      std::cerr << "note: port " << args.port << " is in use\n";
+      args.port = port;
+      bound_authority = bound_host + ':' + std::to_string(port);
+    }
+  }
+  // Held while a server on this computer shows the page at a port, so a later run can open that page again.
+  // A run that only looks shares the lock, so that two of them never take each other for that server.
+  const auto page_lock = [&](bool look) {
+    DownloadOptions wait;
+    wait.interrupted = [look, give_up = Clock::now() + 1s] { return look || Clock::now() > give_up; };
+    return lock_file(home / "serve" / (std::to_string(args.port) + ".page.lock"), wait, look);
+  };
+  if (!bound && background) {
+    try {
+      page_lock(true);
+    } catch (const DownloadError&) {
+      open_playground(args.port);
+      return 0;
+    }
+  }
+  if (!bound) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
-                   "another program may be using this port: try a different --port, or check --host");
+                   playground == Playground::off ? "another program may be using this port: try a different --port, or check --host" :
+                   "another program may be using this port: try multimodal serve --port 8001");
   }
   local_only = saved_voices_on = server.loopback_listener();
-  // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.
+  const bool ipv4_local = server.ipv4_loopback_listener();
+  std::shared_ptr<void> shows_page;
+  if (!args.no_ui && ipv4_local) {
+    try {
+      shows_page = page_lock(false);
+    } catch (const std::exception&) {
+      // Without the lock, a later run does not open this page.
+    }
+  }
+  // The temporary Playground must never intercept later CLI jobs. Only advertise an explicit foreground server.
   std::shared_ptr<void> running;
   fs::path listing;
-  if (server.ipv4_loopback_listener()) {
+  if (!background && ipv4_local) {
     try {
       const auto stem = home / "serve" / std::to_string(args.port);
       DownloadOptions wait;
@@ -3937,20 +4006,36 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   }
   const auto unlist = wire::scope_exit([&] {
     std::error_code ignored;
-    fs::remove(listing, ignored);
+    if (!listing.empty()) fs::remove(listing, ignored);
   });
   if (!args.quiet) {
     std::cerr << "serving  " << args.host << ':' << args.port << "   idle " << args.keep_alive
               << "   runner memory " << format_memory_gb(max_memory) << '\n';
     if (!args.no_ui && local_only) std::cerr << "open     http://" << bound_authority << '\n';
+    if (playground == Playground::foreground) std::cerr << "Press Ctrl+C to stop.\n";
   }
   StopThread watcher([&](StopToken stop) {
     while (!server.is_running() && !stop.stop_requested()) std::this_thread::sleep_for(2ms);
+    if (stop.stop_requested()) return;
+    if (playground != Playground::off && !args.no_ui && !interrupted.test(std::memory_order_relaxed)) {
+      // Open only a socket this process bound. Never probe or navigate to an occupied port.
+      const bool opened = ipv4_local && open_playground(args.port);
+      if (background && !opened) {
+        server.stop();
+        return;
+      }
+    }
+    auto last_busy = Clock::now();
     while (!stop.stop_requested()) {
       if (interrupted.test(std::memory_order_relaxed)) {
         runners.close();
         server.stop();
         return;
+      }
+      if (background) {
+        const auto now = Clock::now();
+        if (pulls.busy()) last_busy = now;
+        else if (now - last_busy >= playground_idle && server.stop_if_idle(now - playground_idle)) return;
       }
       runners.expire();
       std::this_thread::sleep_for(50ms);

@@ -736,7 +736,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && serve && arg == "--keep-alive") options.keep_alive = next();
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
-    else if (!literal && serve && arg == "--no-ui") options.no_ui = true;
+    else if (!literal && (serve || run) && arg == "--no-ui") options.no_ui = true;
     else if (!literal && serve && arg == "--allow-origin") options.allow_origins.push_back(exact_origin(next()));
     else if (!literal && arg.starts_with('-') && !(run && arg == "-"))
       usage("unknown option '" + arg + "' for " + options.command);
@@ -751,7 +751,10 @@ CliOptions parse_cli(int argc, char** argv) {
   if (listen && !options.help)
     throw CliError(1, "the microphone is not supported on Android yet", "transcribe a recording with: multimodal run <model> <file>");
 #endif
-  if ((model_command || stop) && options.model.empty() && !options.help && !options.list_mics) usage("missing model for " + options.command);
+  // Only bare `run` and `run --no-ui` start a foreground server. Inference flags still need a model.
+  const bool playground = run && (argc == 2 || (argc == 3 && options.no_ui));
+  if ((model_command || stop) && options.model.empty() && !playground && !options.help && !options.list_mics)
+    usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
   if (options.quiet) options.verbose = false;
   return options;

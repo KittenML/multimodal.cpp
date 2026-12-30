@@ -1,16 +1,18 @@
 # Local page
 
-`multimodal serve` has a web page for speech, transcription, images and video. It runs on your computer, and works offline once a model is downloaded.
+The Playground makes speech, transcripts, images and video on your computer. It works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
 ## Open it
 
 ```sh
-multimodal serve
+multimodal run
 ```
 
-Open http://127.0.0.1:8000. The sidebar has **Playground** (text to speech and speech to text), **Images**, **Video** and **Models**. A new install has no models: each screen offers one to download, and **Models** lists the rest.
+If the browser does not open, visit http://127.0.0.1:8000. If port 8000 is in use, `multimodal run` takes the next free port and prints its address. Press Ctrl+C in the terminal to stop the server. `multimodal serve` also hosts the page and lets you choose another port.
+
+A new install has no models. Each screen offers one to download, and **Models** lists the rest.
 
 Choose English, Español, 简体中文 or العربية beside the globe in the sidebar. Save your work first. Changing the interface language reloads the page.
 
