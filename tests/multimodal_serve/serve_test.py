@@ -2283,6 +2283,65 @@ def ps_stop_loading(router):
     print("A model that is still loading is listed")
 
 
+def port_taken(router):
+    """While a runner loads its model, another program opens the port that the server chose for that runner."""
+    asked = []
+
+    class Stranger(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(f"{self.command} {self.path}")
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "15")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        do_POST = do_GET
+
+        def log_message(self, *_):
+            pass
+
+    class Taken(ThreadingHTTPServer):
+        allow_reuse_address = False  # on Windows it would let the runner in too
+
+    hold = router.state / "hold-start"
+    hold.touch()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(router.request, SPEECH, {"model": VOICE, "input": "say hello"})
+        try:
+            deadline = time.monotonic() + 10
+            while not router.starts(VOICE) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            [port] = router.starts(VOICE)
+            stranger = Taken(("127.0.0.1", port), Stranger)
+            threading.Thread(target=stranger.serve_forever, daemon=True).start()
+            time.sleep(0.5)
+        finally:
+            hold.unlink()
+        answer = pending.result(timeout=30)
+    stranger.shutdown()
+    stranger.server_close()
+    assert not asked, f"the program on the runner's port was sent {asked} and answered {answer}"
+    assert router.starts(VOICE) == [port, expect_ok(answer)["port"]], (port, answer)
+    print("The runner started again on another port, and the program on its first port was sent nothing")
+
+    (router.state / "no-port").touch()
+    failed = expect_error(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}), 503)
+    assert "listen on 127.0.0.1:" in failed["message"] and len(router.starts("ltx")) == 3, (failed, router.starts("ltx"))
+    print("After three ports the server gives up and says why")
+
+
+def ready_signs(router):
+    """Either of the two signs is enough: a full disk keeps no log, and runners up to 0.1.7 write only the log."""
+    speak = lambda: router.request(SPEECH, {"model": VOICE, "input": "say hello"})
+    paint = lambda: router.request(CLIPS, {"model": "ltx", "prompt": "flowers"})
+    for missing, ask in (("no-ready-line", speak), ("no-ready-sign", paint)):
+        (router.state / missing).touch()
+        expect_ok(ask())
+        (router.state / missing).unlink()
+    print("A runner is ready with its log line alone, and without it")
+
+
 def ps_other_server(router):
     replies = {
         "older multimodal serve": (404, {"error": {"code": "model_not_found", "message": "no model named 'loaded'"}}),
@@ -4215,6 +4274,8 @@ def main():
         "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),
         "h3_budget_all": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}, "resident_denoising_layers": 50}),
                           ["--max-memory", "14GiB"], {"server_config": {**h3["server_config"], "options": {"offload": "none"}}}),
+        "port_taken": (port_taken, [], {}),
+        "ready_signs": (ready_signs, [], {}),
         "ps_stop": (ps_stop, [], {}),
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),

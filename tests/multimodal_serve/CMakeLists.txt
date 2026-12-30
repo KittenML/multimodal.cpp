@@ -14,6 +14,7 @@ endif()
 find_package(nlohmann_json 3.10 REQUIRED)
 
 add_executable(mm_serve_fake_runner fake_runner.cc)
+target_include_directories(mm_serve_fake_runner PRIVATE "${PROJECT_SOURCE_DIR}/core/include")
 target_link_libraries(mm_serve_fake_runner PRIVATE Boost::boost nlohmann_json::nlohmann_json Threads::Threads)
 if(WIN32)
   target_compile_definitions(mm_serve_fake_runner PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
@@ -21,7 +22,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing preview_routing video_preview_routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set batch_seats one_batch_seat h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_prepared page_missing_runner page_unavailable_pack page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across allowed_origin saved_voices memory memory_load interrupt run run_refused)
+foreach(case routing preview_routing video_preview_routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set batch_seats one_batch_seat h3_budget h3_budget_given h3_budget_all port_taken ready_signs ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_prepared page_missing_runner page_unavailable_pack page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across allowed_origin saved_voices memory memory_load interrupt run run_refused)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"

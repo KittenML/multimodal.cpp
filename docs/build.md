@@ -269,6 +269,6 @@ The codec is the one the 0.6B models use.
 
 ## Development builds
 
-The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner.
+The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner. A program of your own in its place must print a line with `"event":"ready"` once it listens on the port that it was given.
 
 The [C header](../core/include/multimodal.h) defines model loading, requests, streaming events and cancellation for native clients.
