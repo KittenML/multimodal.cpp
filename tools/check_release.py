@@ -682,7 +682,9 @@ def discover(package, wanted_devices):
 
 def resolve_judge(models, selector):
     """Resolve model and precision aliases as the CLI does. An explicit tag wins."""
-    name, _, tag = selector.partition(":")
+    name, colon, tag = selector.partition(":")
+    if not name or (colon and not tag) or ":" in tag:
+        raise SystemExit(f"invalid model selector '{selector}' for --judge")
     if name not in models:
         for model, info in models.items():
             manifest = info["manifest"]

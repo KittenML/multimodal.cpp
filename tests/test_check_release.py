@@ -774,6 +774,12 @@ class WholeRuns(unittest.TestCase):
         checker.judge("answer.wav", "cpu")
         self.assertEqual(checker.transcript.call_args.args[:3], ("whisper-turbo", "f16", "cpu"))
 
+    def test_malformed_judge_never_falls_back_to_a_default(self):
+        models = {"whisper-turbo": listed_model(q8=[])}
+        for selector in ("whisper-turbo:", ":q8", "whisper-turbo:q8:f32", ""):
+            with self.subTest(selector=selector), self.assertRaisesRegex(SystemExit, "invalid model selector"):
+                self.run_check(models, "--judge", selector, "--plan")
+
     def test_two_models_pulls_and_requests_the_selected_judge(self):
         models = {"kokoro": listed_model(q8=[]), "whisper-turbo": listed_model(q8=[], f16=[])}
         models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
