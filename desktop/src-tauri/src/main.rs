@@ -167,7 +167,7 @@ fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result
             let (send, newer) = mpsc::channel();
             let file = engine.clone();
             std::thread::spawn(move || {
-                let _ = send.send(engine::version(&file).and_then(|here| engine::newer(&here).map(|newer| (here, newer))));
+                let _ = send.send(engine::newer(&file));
             });
             asked = Some(newer);
             engine

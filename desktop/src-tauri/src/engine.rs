@@ -137,6 +137,9 @@ fn command(program: impl AsRef<OsStr>) -> Command {
 
 /// Opens a link in the person's browser.
 pub fn browse(link: &str) {
+    if cfg!(feature = "e2e") {
+        return eprintln!("BROWSER {link}");
+    }
     let mut run = if cfg!(target_os = "macos") {
         command("/usr/bin/open")
     } else if cfg!(windows) {
@@ -163,15 +166,19 @@ fn var(name: &str) -> Option<PathBuf> {
     env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
-/// Where the install scripts put the engine, then PATH.
-pub fn find() -> Option<PathBuf> {
-    let installed = if cfg!(windows) {
+/// The folder the install scripts put the engine in.
+fn installed() -> Option<PathBuf> {
+    if cfg!(windows) {
         var("LOCALAPPDATA").map(|folder| folder.join("Programs\\Multimodal.cpp\\bin"))
     } else {
         var("MULTIMODAL_PREFIX").or_else(|| var("HOME").map(|home| home.join(".local"))).map(|prefix| prefix.join("bin"))
-    };
+    }
+}
+
+/// Where the install scripts put the engine, then PATH.
+pub fn find() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
-    installed.into_iter().chain(env::split_paths(&path)).map(|folder| folder.join(EXE)).find(|file| file.is_file())
+    installed().into_iter().chain(env::split_paths(&path)).map(|folder| folder.join(EXE)).find(|file| file.is_file())
 }
 
 pub fn version(engine: &Path) -> Option<String> {
@@ -305,27 +312,46 @@ fn release_sizes() -> Vec<(String, u64)> {
     assets.filter_map(|asset| Some((asset["name"].as_str()?.to_string(), asset["size"].as_u64()?))).collect()
 }
 
-/// The newest release's version, when that is newer than the engine here and has a package for this computer's system.
+const SYSTEM: &str = if cfg!(windows) {
+    "-windows-x64-"
+} else if cfg!(target_os = "macos") {
+    "-macos-arm64-"
+} else {
+    "-linux-x64-"
+};
+
+/// Whether the install script put this engine in `folder` from a release. One from a package manager, in another folder
+/// or built from source is the person's own to update.
+fn from_release(engine: &Path, version: &str, folder: &Path) -> bool {
+    if engine.parent() != Some(folder) {
+        return false;
+    }
+    if cfg!(windows) {
+        return true; // shortcut: install.ps1 leaves no sign of a build from source, so that one is offered a release too
+    }
+    // install.sh links it to lib/multimodal/releases/TAG-PACKAGE.RANDOM/bin/multimodal. A build has no tag there.
+    let file = engine.canonicalize().unwrap_or_default();
+    let release = file.ancestors().nth(2).filter(|folder| folder.parent().is_some_and(|all| all.ends_with("multimodal/releases")));
+    let name = release.and_then(|folder| folder.file_name()?.to_str()).unwrap_or_default();
+    name.starts_with(&format!("v{version}{SYSTEM}")) && !name.contains("-kitten.") // that smaller package was a choice
+}
+
+/// The engine's version and the newest release's, when that is newer and has a package for this computer's system.
 /// Read from the release's list of checksums, which GitHub's limit on questions per address does not cover.
-pub fn newer(installed: &str) -> Option<String> {
+pub fn newer(engine: &Path) -> Option<(String, String)> {
+    let here = version(engine).filter(|here| installed().is_some_and(|folder| from_release(engine, here, &folder)))?;
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
     let sums = agent.get("https://github.com/KittenML/multimodal.cpp/releases/latest/download/SHA256SUMS").call();
-    newer_in(&sums.ok()?.body_mut().read_to_string().ok()?, installed)
+    let new = newer_in(&sums.ok()?.body_mut().read_to_string().ok()?, &here)?;
+    Some((here, new))
 }
 
 fn newer_in(sums: &str, installed: &str) -> Option<String> {
-    let system = if cfg!(windows) {
-        "-windows-x64-"
-    } else if cfg!(target_os = "macos") {
-        "-macos-arm64-"
-    } else {
-        "-linux-x64-"
-    };
     let numbers = |version: &str| -> Option<Vec<u32>> {
         version.split(['-', '+']).next()?.split('.').map(|part| part.parse().ok()).collect()
     };
     let names = sums.lines().filter_map(|line| line.split_whitespace().nth(1));
-    let version = names.filter_map(|name| Some(name.trim_start_matches('*').strip_prefix("multimodal-v")?.split_once(system)?.0)).next()?;
+    let version = names.filter_map(|name| Some(name.trim_start_matches('*').strip_prefix("multimodal-v")?.split_once(SYSTEM)?.0)).next()?;
     (numbers(version)? > numbers(installed)?).then(|| version.to_string())
 }
 
@@ -480,6 +506,35 @@ mod tests {
             assert_eq!(newer_in(&release(newest), installed), None, "{newest} {installed}");
         }
         assert_eq!(newer_in("00 multimodal-v0.1.7-other-cpu.tar.gz\n", "0.1.6"), None, "it has no package to install here");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_an_engine_that_the_script_took_from_a_release_is_updated() {
+        let home = env::temp_dir().join(format!("multimodal-desktop-engines-{}", std::process::id()));
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let link = |folder: String| {
+            let real = home.join(folder).join("bin");
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join(EXE), "").unwrap();
+            let _ = fs::remove_file(bin.join(EXE));
+            std::os::unix::fs::symlink(real.join(EXE), bin.join(EXE)).unwrap();
+        };
+        let ours = |version: &str| from_release(&bin.join(EXE), version, &bin);
+        link(format!("lib/multimodal/releases/v0.1.6{SYSTEM}cpu.a1B2c3"));
+        assert!(ours("0.1.6"));
+        assert!(!ours("0.1.7"), "the file is not the release's");
+        assert!(!from_release(&bin.join(EXE), "0.1.6", &home), "found on PATH");
+        for own in [format!("lib/multimodal/releases/source-0123456789ab{SYSTEM}cpu.a1B2c3"), "source/build".into(),
+                    format!("lib/multimodal/releases/v0.1.6{SYSTEM}cpu-kitten.a1B2c3"), format!("v0.1.6{SYSTEM}cpu")] {
+            link(own.clone());
+            assert!(!ours("0.1.6"), "{own}");
+        }
+        fs::remove_file(bin.join(EXE)).unwrap();
+        fs::write(bin.join(EXE), "").unwrap();
+        assert!(!ours("0.1.6"), "a file of the person's own");
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]
