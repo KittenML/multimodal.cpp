@@ -33,7 +33,8 @@ if [[ ";$models;" == *";omnivoice;"* ]]; then
   # One CFG layout per request under flash attention, batched requests, reference encoders loaded on first use (GPU),
   # and an error, not a crash, for an answer too long to decode or too large to allocate.
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-speed.patch")
-  # x86-64 CPUs with AVX-512 VNNI: the q8_0 linears run a VNNI matmul over weights rearranged in place at load.
+  # x86-64 CPUs with AVX-512 VNNI: the q8_0 linears run a VNNI matmul over weights rearranged in place at load, and
+  # attention defaults to flash attention.
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-q8-vnni.patch")
 fi
 # Drama 3: about a sentence per generation and a limit on runs of known silent frames, so long text loses fewer
