@@ -746,6 +746,7 @@ header{padding:0 10px;gap:8px}
 .asr-mark{display:inline-flex;align-items:center;vertical-align:middle;max-width:100%;margin-inline-end:.5em;padding:4px 6px;border-radius:5px;background:color-mix(in srgb,currentColor 9%,transparent);color:var(--expression,var(--dim));font-size:11px;line-height:1.2;font-weight:700;letter-spacing:.03em;overflow-wrap:anywhere;user-select:none}
 .asr-mark::after{content:attr(aria-label)}
 .asr-event,.asr-pause{border-radius:14px;padding-inline:9px}
+.asr-event{margin-inline-start:.25em}
 .asr-pause::before{content:"";width:2px;height:.8em;margin-inline-end:5px;border-inline:2px solid currentColor;box-sizing:content-box;flex:none}
 sup.asr-mark{display:inline;vertical-align:super;margin:0;margin-inline-start:2px;padding:1px 4px;line-height:0;border-radius:50%;font-size:10px;color:light-dark(#155f3c,#a3eabb)}
 sup.asr-mark::after{content:attr(data-level)}
