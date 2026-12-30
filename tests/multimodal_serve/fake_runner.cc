@@ -134,7 +134,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
     res.keep_alive(false);
     if (target == "/health") {
-      res.body() = R"({"status":"ok"})";
+      res.body() = json({{"status", "ok"}, {"runner", id}, {"state", state.filename().string()}}).dump();
     } else if (target == "/v1/device") {
       std::ofstream(state / ("device-" + id), std::ios::app) << req.body() << '\n';
       if (fs::exists(state / ("device-hold-" + id))) wait_for_release(state);
@@ -176,7 +176,14 @@ bool voice_runner_is_loaded(const fs::path& state) {
   tcp::socket socket(context);
   boost::system::error_code error;
   socket.connect({net::ip::address_v4::loopback(), port}, error);
-  return !error;
+  if (error) return false;
+  // Another test's program can have the port of a runner that has ended.
+  http::write(socket, http::request<http::empty_body>{http::verb::get, "/health", 11}, error);
+  beast::flat_buffer buffer;
+  http::response<http::string_body> res;
+  http::read(socket, buffer, res, error);
+  const auto answer = json::parse(res.body(), nullptr, false);
+  return answer.is_object() && answer.value("state", "") == state.filename().string();
 }
 
 }  // namespace

@@ -47,7 +47,7 @@ struct Device {
   std::string phone{};
   // For a GPU that a request chose: what CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES shows its runner. Empty: all.
   std::string visible{};
-  // Why the CPU was chosen on a computer whose GPU cannot run the model, or "".
+  // Why the CPU was chosen in a GPU package whose GPU is hidden or cannot run the model, or "".
   std::string cpu_reason{};
   // --offload streams weights from system memory, and removal is not about this card: both take the published default.
   bool keep_default = false;
@@ -66,8 +66,9 @@ std::string utf8(const std::filesystem::path& path);
 // tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
 // no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU if main memory holds it.
 // served: a running `multimodal serve` takes the job. Its loaded models hold the card, so free memory is not judged.
+// running: false for a download or a removal, which may name a GPU that is hidden.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {},
-                     std::string_view text_encoder = {}, bool served = false);
+                     std::string_view text_encoder = {}, bool served = false, bool running = true);
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
 std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().

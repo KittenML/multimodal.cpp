@@ -612,7 +612,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     else std::cout << render_show(*model);
     return 0;
   }
-  auto device = select_device(options.device, model, tag, options.text_encoder);
+  auto device = select_device(options.device, model, tag, options.text_encoder, false, options.command == "run" || listening);
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
