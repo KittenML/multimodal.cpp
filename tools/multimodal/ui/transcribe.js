@@ -189,12 +189,43 @@ export async function openMic(rate, heard, lost, wanted) {
     // Have the processor ready before capture starts, so a slow module load cannot cut off the first words.
     ctx = new AudioContext({sampleRate: rate});
     await ctx.audioWorklet.addModule("/ui/mic.js");
-    const node = new AudioWorkletNode(ctx, "mic");
+    let node = new AudioWorkletNode(ctx, "mic");
     if (!wanted()) return close();
     mic = await getMicrophone(note);
-    node.port.onmessage = ({data}) => heard(data);
+    if (!wanted()) return close();
     mic.getTracks()[0].onended = lost;
-    ctx.createMediaStreamSource(mic).connect(node);
+    let source;
+    try { source = ctx.createMediaStreamSource(mic); }
+    catch (error) {
+      // Firefox can require the device rate for a microphone. Reuse the granted stream.
+      if (error.name !== "NotSupportedError") throw error;
+      ctx.close();
+      ctx = new AudioContext();
+      source = ctx.createMediaStreamSource(mic);
+      await ctx.audioWorklet.addModule("/ui/mic.js");
+      if (!wanted()) return close();
+      node = new AudioWorkletNode(ctx, "mic");
+      // Limit frequencies above the target Nyquist frequency before reducing the rate.
+      if (ctx.sampleRate > rate) for (const q of [0.517638, 0.707107, 1.931852]) {
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = rate * 0.4;
+        filter.Q.value = 20 * Math.log10(q);
+        source.connect(filter);
+        source = filter;
+      }
+    }
+    node.port.onmessage = ({data}) => {
+      if (data.length === rate / 10) return heard(data);
+      // Each worklet message contains exactly 100 ms, including at 44.1 kHz.
+      const out = new Float32Array(rate / 10);
+      for (let i = 0; i < out.length; i++) {
+        const x = i * data.length / out.length, j = Math.floor(x);
+        out[i] = data[j] + (x - j) * ((data[j + 1] ?? data[j]) - data[j]);
+      }
+      heard(out);
+    };
+    source.connect(node);
   } catch (error) {
     close();
     throw {message: "The microphone cannot be used.", hint: microphoneReason(error)};
