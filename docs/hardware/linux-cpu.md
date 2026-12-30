@@ -87,6 +87,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS Nano 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **375 ms**<br>1.41 s |
 | Kyutai TTS 1.6B | Ryzen 9 7950X3D CPU | 16-bit | Multimodal.cpp<br>PyTorch | **28.2 s**<br>47.1 s |
 | Mithi V1 Flash | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.30 s**<br>4.80 s |
+| Chatterbox Turbo Clone | Ryzen 9 5950X CPU | 32-bit | Multimodal.cpp<br>PyTorch | **11.6 s**<br>11.9 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **2.20 s**<br>3.11 s<br>2.44 s<br>2.57 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.28 s<br>2.41 s<br>**1.18 s** |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 8-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2 | 1.95 s<br>1.91 s<br>**1.65 s** |
