@@ -1,6 +1,6 @@
 # HTTP API
 
-After [installing Multimodal.cpp](install.md), pull a model and start the server. To connect an app such as Open WebUI, see [Use it from other apps](apps.md).
+After [installing Multimodal.cpp](install.md), pull a model and start the server.
 
 ```sh
 multimodal pull kokoro
@@ -15,109 +15,185 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 open     http://127.0.0.1:8000
 ```
 
-Open that address in a browser to use the [local page](ui.md): download and delete models, make speech, pictures and videos, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser, and favourites until you delete them. A text becomes one recording with several voices when two or more lines start with the name of a voice, like `Bella: Hello.` Where the model can, speech plays while it is made and a transcript shows its words as they come; you can turn either off on the page. It is served only on a loopback address. Turn it off with `--no-ui`.
+In another terminal, request a WAV file.
 
-The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","response_format":"wav"}' \
+  -o hello.wav
+```
 
-On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin, or one named with `--allow-origin`. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. To let a browser extension or a web app on another address use the models, name its origin exactly, once for each: `multimodal serve --allow-origin chrome-extension://EXTENSION_ID`. Whatever that page runs uses your computer, so name only ones you trust. It cannot download, delete, unload or manage anything, or see or use your saved voices. An app in a Docker Desktop container can call the server as `host.docker.internal`, with the same limits. JSON routes require `Content-Type: application/json`. `--allow-origin` was tried with a browser extension in Chromium on Linux.
+The [local page](ui.md) is at the same address. OpenAI clients use `http://127.0.0.1:8000/v1` and any text as the API key; see [Use it from other apps](apps.md).
 
-On the same computer, [`multimodal run`](cli.md#manage-models) uses a running server instead of loading the model again.
+| Route | What it does |
+|---|---|
+| [`POST /v1/audio/speech`](#post-v1audiospeech) | Text to speech |
+| [`POST /v1/audio/transcriptions`](#post-v1audiotranscriptions) | Speech to text |
+| [`POST /v1/audio/translations`](#post-v1audiotranslations) | Speech to English text |
+| [`POST /v1/images/generations`](#post-v1imagesgenerations) | Text to image |
+| [`POST /v1/images/edits`](#post-v1imagesedits) | Change an image |
+| [`POST /v1/clips`](#post-v1clips-and-v1videos) | Video |
+| [`POST /v1/generate`](#post-v1generate) | Any model, with one form of request |
+| [`GET /v1/audio/speech/stream`](#websocket-speech-and-live-transcription) | Speech over WebSocket |
+| [`GET /v1/audio/transcriptions/stream`](#websocket-speech-and-live-transcription) | Live transcription over WebSocket |
+| [`GET /v1/realtime`](#openai-realtime-transcription) | Live transcription for OpenAI Realtime clients |
+| [`/v1/models`, `/v1/system` and others](#health-and-models) | Models, downloads, voices and status |
 
-A model loads on its first request, and that answer has a `Server-Timing: load;dur=` header with the milliseconds that loading took. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--set key=value` gives a setting that is read when a model loads, such as `lanes=8`, to every served model that has it; a request that loads the model with its own value wins. `--max-memory` defaults to `24GB`, or to this computer's memory when that is less (with NVIDIA or AMD GPUs, the larger of main memory and the memory of all the GPUs it can use), and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. A model that fills the free GPU memory may take more than its estimate; its page says whether a `--max-memory` that you give limits that. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
+## Options
 
-Requests wait in FIFO order for their model and precision until served or disconnected, with HTTP 429 and `Retry-After: 1` when 512 requests are already waiting server-wide.
+| Option | What it does | Default |
+|---|---|---|
+| `--host ADDRESS` | Address to listen on. `0.0.0.0` lets other computers in | `127.0.0.1` |
+| `--port PORT` | Port, 1 to 65535 | `8000` |
+| `--models A,B` | Serve only these models | all |
+| `--device DEVICE` | Run everything on `cpu`, `cuda:N`, `rocm:N`, `metal` or `iphone` | chosen for each model |
+| `--offload auto\|none\|SIZE` | GPU memory for a model: `none` keeps all of it on the GPU, `auto` moves parts to main memory when needed, and a size such as `12GB` is a budget | depends on the model |
+| `--text-encoder NAME` | Another text encoder, for models that list some in `multimodal show` | the model's own |
+| `--threads N` | CPU threads | chosen for each model |
+| `--keep-alive TIME` | How long an idle model stays loaded, such as `30s`, `5m` or `1h`. `0` unloads at once | `5m` |
+| `--max-memory SIZE` | Memory for all loaded models together, such as `16GB` | `24GB`, or what a smaller computer has |
+| `--set KEY=VALUE` | A setting that is read when a model loads, such as `lanes=8`. Repeat for more | none |
+| `--allow-origin ORIGIN` | Let one web page or browser extension use the API. Repeat for more | none |
+| `--no-ui` | Turn off the local page | page on |
+| `--quiet`, `--verbose` | Print less, or print requests and logs too | |
 
-Models that do not fit under `--max-memory` together take turns. A request for a model that has no room waits until the models at work have finished their requests, and new requests for those wait behind it. A model that had to load for its turn takes new requests for at least as long as loading took, unless it has nothing to do for 0.25 seconds. Models that fit are not held up. If a request has waited 5 minutes for memory, it gets HTTP 503 with the code `memory_busy` and `Retry-After: 1`. A live WebSocket session keeps its model until it ends. Raise `--max-memory` to keep more models loaded if your device has the memory.
+| Environment variable | What it does |
+|---|---|
+| `MULTIMODAL_REQUEST_TIMEOUT` | Seconds until a request stops. Default: four hours |
+| `MULTIMODAL_HOME` | Folder for models and voices. See [Files and offline use](cli.md#files-and-offline-use) |
+| `MULTIMODAL_CLOUD_WAITLIST` | `0` turns off the page's [Cloud invite form](ui.md#kittenml-cloud) |
+| `MULTIMODAL_CLOUD_URL` | Address that `GET /v1/system` returns in `cloud` |
+
+### Access from elsewhere
+
+The server has no passwords. For authenticated remote access, use a reverse proxy.
+
+| Who calls | What to do |
+|---|---|
+| Another computer | Start with `--host 0.0.0.0` |
+| A web page on this computer, such as `http://localhost:3000` | Nothing |
+| A browser extension, or a page from another address | `--allow-origin chrome-extension://EXTENSION_ID`, with the exact origin. That page uses your computer, so name only pages you trust. It cannot manage models or use your saved voices |
+| An app in a Docker Desktop container | Use `http://host.docker.internal:8000/v1` |
+| A reverse proxy on this computer | Send `Host: 127.0.0.1:8000` |
+
+### Loading and memory
+
+- A model loads on its first request. That answer has a `Server-Timing: load;dur=` header with the milliseconds.
+- When space is needed, the least recently used idle model unloads first.
+- Models that do not fit under `--max-memory` together take turns: a request waits until the loaded models have finished theirs, for up to 5 minutes.
+- An open WebSocket keeps its model loaded.
 
 ## Choose the hardware
 
-On the page, **Run on** (in a model's settings and on the Models screen) offers Automatic, each graphics card and the processor. It offers only what this installation can run that model on. A program names the same in `device`, such as `cpu`, `cuda:1`, `rocm:0` or `metal`:
+Add `device` to a request to choose where it runs: `cpu`, `cuda:1`, `rocm:0` or `metal`. Leave it out, or send `auto`, to let the server choose.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
   -d '{"model":"kokoro","input":"Hello","device":"cpu","response_format":"wav"}' -o hello.wav
 ```
 
-`device` is a field of a JSON body or a form. For a WebSocket, put it in the first message with the model, or in the URL: when the URL has `?model=`, `device` has to be in the URL too. Without it, or with `auto`, the server chooses as it did before, and one request's choice does not change the next one's.
-
-A server that was started with `--device` keeps to it: that device is the only one offered, and a request that names another is refused.
-
-The server keeps one copy of a model per device, and each counts against `--max-memory`, which is one total for all devices. So the first request on other hardware loads the model again. The copy that was there stays loaded until `--keep-alive` ends, the memory is needed, or you unload it. Another device can have another default precision, which needs its own download.
-
-Graphics cards are not offered by name while `CUDA_VISIBLE_DEVICES` is set, or for Radeon cards `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL`.
+- It is a field of the JSON body or form. For a WebSocket, send it in the first message, or in the URL if the URL has `?model=`.
+- A server started with `--device` refuses any other device.
+- Each device holds its own copy of a model, and each copy counts against `--max-memory`.
+- Cards cannot be named while `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL` is set.
 
 ## Health and models
 
 ```sh
-curl -fsS http://127.0.0.1:8000/health
-```
-
-```json
-{"status":"ok"}
-```
-
-```sh
-curl -fsS http://127.0.0.1:8000/v1/models
 curl -fsS http://127.0.0.1:8000/v1/models/kokoro
-curl -fsS http://127.0.0.1:8000/v1/system
-curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 ```
 
-`GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), the `device` that this copy is on, `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. Add `"device"`, named as in a request that runs the model, to unload only the copy on that hardware. `multimodal ps` and `multimodal stop` call these routes.
+| Route | What it returns |
+|---|---|
+| `GET /health` | `{"status":"ok"}` |
+| `GET /v1/models` | Every model. `?device=cpu` shows them as that device sees them |
+| `GET /v1/models/{id}` | One model, with its tasks, inputs, settings, output formats and precisions |
+| `GET /v1/models/loaded` | Loaded models |
+| `POST /v1/models/unload` | Unloads `{"model":"kokoro"}` or `{"model":"kokoro:f32"}`, on one `device` if you name it. Returns the models in `unloaded` and `busy` |
+| `GET /v1/audio/voices?model=kokoro` | Voices of a model. Yours have `"saved":true` |
+| `GET /v1/system` † | Devices, memory and disk space in GB |
+| `GET /v1/requests` † | The last 100 requests, with time, status and error. Never the text, sound or pictures |
 
-`GET /v1/models` lists the catalog with each model's `kind` and `tasks`, and marks downloaded models with `pulled` and `pulled_precisions`. Video models have `generates_audio`, true for those that make sound. `default_precision` is the model's default on this device, and `precision` is the one a request gets when it names none: the default, or if it is not downloaded, the largest downloaded one that is smaller and runs on the device. `device` is where the model runs when a request names [no hardware](#choose-the-hardware): `cpu`, `cuda:0`, `rocm:0` or `metal`. `devices` lists what a request can name for this model. With `?device=cpu` the list shows every model as that device sees it. Each entry in `precisions` has an `id`, `available` on this device, `missing_runner` when the device could run it but the installed package lacks the engine, its own `device` when the server runs it somewhere else than the model's `device`, `download_bytes` with `missing_bytes`, the part that is not on this computer yet (or `needs_conversion`, with `prepared`, which is true once it is converted for this device), `partial_bytes` when a download of it is running or stopped part-way (the bytes of it on disk that no downloaded model uses; `DELETE /v1/models/{id}` removes them, but keeps a file that another stopped download also has), and `memory_gb` when known, with `minimum_memory_gb` for a model that also runs in less. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. Voices you saved are listed with `"saved":true` for models that copy a voice. For inference requests, use `model:precision` to select a precision, or pass the model ID on its own to use the one shown as `precision`. Pull a precision before requesting it.
+† Only from this computer: not with a network `--host`, from a container, or from a web page of another address or port.
 
-`GET /v1/system` describes the computer in GB, so that a client can tell what fits. `device` is the one that the server started with, and `devices` lists all that a request can name. What cannot be read is left out, `memory_gb` is there for graphics cards with their own memory, `offload` when the server was started with `--offload`, `cloud` with the address set in `MULTIMODAL_CLOUD_URL`, and `waitlist` with the address that the page's [Cloud invite form](ui.md#kittenml-cloud) sends to. `MULTIMODAL_CLOUD_WAITLIST=0` turns the form off. The route follows the access rule of the download routes below.
+In a request, name a model as `kokoro` or, to choose its precision, `kokoro:f32`. Pull it first.
 
-```json
-{"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"devices":[{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},{"id":"cpu","name":"AMD Ryzen 9 7950X 16-Core Processor"}],"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
-```
+Fields of a model in `/v1/models`:
 
-`GET /v1/requests` lists the last 100 requests that used a model or were refused, newest first: when each started, its route, model, status, time in milliseconds, and the error if there was one. `loaded` is true when the model had to load first. An answer that broke off after it began keeps status 200 and has an `error`. Texts, sounds and pictures are not kept. The route follows the access rule of the download routes below.
+| Field | Meaning |
+|---|---|
+| `id`, `name`, `kind`, `tasks` | Which model it is and what it can do |
+| `pulled`, `pulled_precisions` | What is on this computer |
+| `default_precision` | The model's default on this device |
+| `precision` | What a request gets when it names none: the default or, if that is not downloaded, the largest smaller one that is |
+| `device`, `devices` | Where it runs, and what a request can name |
+| `license`, `gated` | Its licence, and if you must accept it on Hugging Face first |
+| `generates_audio` | Video models: makes sound |
+| `text_encoders` | Names for `text_encoder` in a request |
+| `precisions[].available` | Runs on this device |
+| `precisions[].missing_runner` | The device could run it, but the installed package has no engine for it |
+| `precisions[].download_bytes`, `missing_bytes`, `partial_bytes` | Size, what is still missing, and what a stopped download left |
+| `precisions[].needs_conversion`, `prepared` | Must be converted on this computer, and is it done |
+| `precisions[].memory_gb`, `minimum_memory_gb` | Memory it uses, and the least it runs in |
 
-```json
-{"data":[{"loaded":false,"method":"POST","model":"kokoro:f32","ms":412.7,"path":"/v1/audio/speech","status":200,"time":1798000000000}],"object":"list"}
-```
+Fields of a model in `/v1/models/loaded`:
+
+| Field | Meaning |
+|---|---|
+| `id`, `device` | `model:precision` and where this copy is |
+| `memory_gb` | Counted against `--max-memory` |
+| `ram_gb` | Main memory in use now |
+| `state` | `loading`, `idle`, `busy`, `unloading` or `exited` |
+| `expires_in` | Seconds until an idle model unloads |
 
 ### Download and delete models
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/models/pull -H 'Content-Type: application/json' -d '{"model":"kokoro:f32"}'
 curl -fsSN http://127.0.0.1:8000/v1/events
-curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
 ```
 
-`POST /v1/models/pull` starts a download, or joins one that is already running, and answers at once. Downloads keep going when the client disconnects and run one after another. `POST /v1/models/pull/cancel` with the same body stops one and keeps the part already downloaded, so the next pull resumes.
-
-`GET /v1/events` streams changes as server-sent events, starting with the loaded models and the current state of every download:
+| Route † | What it does |
+|---|---|
+| `POST /v1/models/pull` | Starts a download and answers at once. It goes on when you disconnect |
+| `POST /v1/models/pull/cancel` | Stops it, with the same body. The next pull goes on from there |
+| `DELETE /v1/models/{model:precision}` | Deletes the files. Unload the model, or stop its download, first |
+| `GET /v1/events` | Reports loaded models and downloads as server-sent events |
 
 ```text
 data: {"models":[{"id":"kokoro:f32","memory_gb":1.8,"object":"model","ram_gb":0.9,"state":"idle"}],"type":"loaded"}
 data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","total":365758240,"type":"pull"}
 ```
 
-For a `pull`, `state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
-
-`DELETE /v1/models/{model:precision}` deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409.
-
-These four routes work only while the server listens on a loopback address, and refuse web pages from any other address, including another local port.
+The `state` of a download is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`. `done` and `total` are bytes. A failed one has an `error`.
 
 ### Save a voice
 
-For models that copy a voice, save the recording once and then use its name as `voice`.
+Save a recording once, then use its name as `voice` with every model that copies voices.
 
 ```sh
+multimodal pull qwen3-tts-base
 curl -fsS http://127.0.0.1:8000/v1/audio/voices \
   -F name=anna -F audio_sample=@anna.mp3 -F 'text=The words Anna says in the recording.'
 curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
   -d '{"model":"qwen3-tts-base","input":"Hello","voice":"anna","response_format":"wav"}' -o hello.wav
 ```
 
-Use 5 to 30 seconds of one person, and at most 60. `text` is optional, but most models copy better with it and some need it. `GET /v1/audio/voices/anna` returns its `text`, `GET /v1/audio/voices/anna/audio` returns the recording and `DELETE /v1/audio/voices/anna` deletes the voice. These four routes follow the same access rule as downloads. With a network `--host`, saved voices are not listed and cannot be used. The [command line](cli.md#saved-voices) uses the same voices.
+Use 5 to 30 seconds of one person, at most 60. `text` is optional, but most models copy better with it and some need it.
+
+| Route † | What it does |
+|---|---|
+| `POST /v1/audio/voices` | Saves a voice |
+| `GET /v1/audio/voices/{name}` | Returns its `text` |
+| `GET /v1/audio/voices/{name}/audio` | Returns the recording |
+| `DELETE /v1/audio/voices/{name}` | Deletes the voice |
+
+The [command line](cli.md#saved-voices) uses the same voices. With a network `--host`, saved voices cannot be used.
 
 ## POST /v1/generate
 
-This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. A parameter also goes by the name of its field on the model-specific route, such as `num_frames` for `frames`. The response matches the model-specific route below.
+This endpoint takes any model. The response matches the model-specific route below.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/generate \
@@ -126,11 +202,18 @@ curl -fsS http://127.0.0.1:8000/v1/generate \
   -o hello.wav
 ```
 
+| Field | Value |
+|---|---|
+| `model` | Required |
+| `task` | One of the model's `tasks`. Left out, it follows from the inputs |
+| `prompt` | Text to speak, or what to draw |
+| `inputs` | Files by role, each as base64 or a public URL |
+| `params` | Settings by name, such as `voice` or `stream` |
+| `device`, `preview` | As on the other routes, beside `params` |
+
+Check `/v1/models/{id}` for accepted tasks, input roles and parameters.
+
 ## POST /v1/audio/speech
-
-Send JSON with `model` and `input`. Optional fields include `voice`, `language`, `speed`, `seed`, `stream`, and a model-specific `control` object. Supported models also accept sampler fields such as `temperature`, `top_p`, `top_k`, `max_tokens` and `cfg_scale`. For cloning on supported models, send `reference_audio_b64` and, when required, `reference_text` at the top level.
-
-`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`. The speech body limit is 9 MiB. The overall request body limit is 25 MiB, except for [recordings](#post-v1audiotranscriptions).
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -139,19 +222,64 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-`[pause:1.5s]` or `[pause:500ms]` in `input` leaves that much silence, on top of the pause that the model makes at the end of a sentence. The model speaks the text before and after it as two texts, and between them it can answer other requests that wait. A pause can be at most 60 seconds long, and all pauses of a text at most 10 minutes. It works for every speech model on this route, not over WebSocket.
+Send JSON with `model` and `input`.
 
-`[voice:am_michael]` in `input` changes the voice for the words after it, up to the next such mark. `voice` reads what comes before the first one. It works on this route for every model with voices of its own. An unknown voice gets a 400 before any sound is made. Saved voices cannot be named this way. OpenAI's voice names, such as `alloy`, are accepted: a model without that voice uses its default one.
+| Field | Value | Default |
+|---|---|---|
+| `model` | Required | |
+| `input` | Text to speak. Required | |
+| `voice` | A preset or saved voice. OpenAI names such as `alloy` also work | the model's own |
+| `response_format` | `mp3`, `wav`, `pcm`, `opus`, `aac` or `flac` | `mp3` |
+| `speed` | 0.25 to 4. Many models take a smaller range | 1 |
+| `language` | Language code, for models with several | the model's own |
+| `instructions` | How to speak, for models that follow instructions | |
+| `seed` | 0 or more, to repeat a take | the model's own |
+| `stream` | `true` sends the sound while it is made. See [Streaming](#streaming) | `false` |
+| `stream_format` | `audio`, or `sse` for server-sent events | `audio` |
+| `reference_audio_b64` | Recording to copy a voice from, in base64 | |
+| `reference_text` | The words in that recording. Some models need it | |
+| `x_vector_only` | Copy only the sound of the voice, without `reference_text` (Qwen3-TTS Base) | `false` |
+| `temperature`, `top_p`, `top_k`, `min_p`, `max_tokens`, `repetition_penalty`, `cfg_scale` | Sampling settings, for models that have them | the model's own |
+| `control` | JSON object with settings of one model. See its page | |
+
+Marks inside `input`, not over WebSocket:
+
+| Mark | What it does |
+|---|---|
+| `[pause:1.5s]`, `[pause:500ms]` | Silence, up to 60 seconds each and 10 minutes in all |
+| `[voice:am_michael]` | Another preset voice from here on. Not for saved voices |
 
 ## POST /v1/audio/transcriptions
 
-Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`, and `rttm` for who speaks when. Subtitles (`srt`, `vtt`) have lines of one or two rows that fit on a screen. Most models time only whole sentences or longer passages, so a line inside one is timed by the pauses in the recording and the length of its text, and can be off by about a second. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. With word timestamps, `srt` and `vtt` have one cue per word if the model returns word times. `diarizer=nemotron-3-diarization` adds who spoke, with models whose settings list it: `json` and `verbose_json` carry `speaker` in each of `segments`, `text` has a line per turn, `srt` and `vtt` start each cue with the speaker, and `rttm` has a line for each of `segments`. It needs a whole recording, so no `stream`, and the server's platform must be one the diarization model runs on. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address.
+```sh
+multimodal pull whisper-large-v3-turbo
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=whisper-large-v3-turbo -F file=@hello.wav
+```
 
-`vad=true` finds the parts of the recording with speech and gives the model only those, so that it makes up fewer words for silence and noise. Times still count from the start of the recording, and one without speech gets an empty text. Pauses of less than two seconds stay in. It works with every speech recognition model. Models that take live audio can also use it [turn by turn](#websocket-speech-and-live-transcription). With `vad=true`, `vad_threshold` sets the speech threshold from 0 to 1 (default 0.5). WeSpeaker keeps its own detector settings.
+Send multipart `file` and `model`. A recording can be sound or video, up to 4 hours and 256 MiB, or 25 MiB with a network `--host`.
 
-A model that reports who spoke returns one segment per speaker turn with a `speaker` field. With `stream=true` it sends each turn as a `transcript.text.segment` event instead of text deltas. If its `control` asks for frame probabilities, they come in a top-level `frame_probabilities` field of `verbose_json`, or of the stream's final event.
+| Field | Value | Default |
+|---|---|---|
+| `model` | Required | |
+| `file` | The recording. Required | |
+| `response_format` | `json`, `text`, `verbose_json`, `srt`, `vtt`, or `rttm` for who speaks when | `json` |
+| `language` | Language code | the model's own |
+| `prompt` | Words or names to expect, for models that take a prompt | |
+| `timestamp_granularities[]` | `word` or `segment`, with `verbose_json`. With `word`, `srt` and `vtt` have one line per word | |
+| `vad` | `true` skips silence and noise, so that a model does not make up words there | `false` |
+| `vad_threshold` | 0 to 1. Higher needs clearer speech | 0.5 |
+| `diarizer` | `nemotron-3-diarization` says who spoke, for models that list it. Not with `stream` | |
+| `stream` | `true` for server-sent events. See [Streaming](#streaming) | `false` |
+| `temperature` | 0 to 1, for [Whisper](models/whisper.md) | 0 |
+| `beam_size` | Up to 8, for Whisper and [Cohere Transcribe](models/cohere-transcribe.md) | the model's own |
+| `control` | JSON object with settings of one model. See its page | |
 
-To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
+Models without word times place subtitle lines by the pauses in the recording. These can be off by about a second.
+
+To transcribe up to 16 recordings in one request, repeat `file`. The response is `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`.
+
+With speakers, each segment in `json` and `verbose_json` has a `speaker`. Lines of `text`, `srt` and `vtt` start with it.
 
 ## POST /v1/audio/translations
 
@@ -159,36 +287,98 @@ Send the same multipart fields to translate speech into English with a model tha
 
 ## Image and video
 
-All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. `response_format` is `b64_json`. The image routes make 1 to 10 images with `n`; a video request makes one. See the model guides for the settings of each model and their limits.
+All three routes take these fields as JSON. See the model guides for size and feature limits. The examples use `jq`.
 
-`seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. With `n`, each image gets the next seed: `data` lists every image as `b64_json` with its `seed`, and `image_b64` is the first. To make one of them again, send its `seed` without `n`. A field that the route does not use gets a 400 that names it and lists the accepted ones.
+| Field | Value |
+|---|---|
+| `model`, `prompt` | Required |
+| `size` | `1024x1024`, or `auto` for the model's choice. Or send `width` and `height` |
+| `steps` | Number of steps |
+| `seed` | 0 or more. `-1` picks one |
+| `guidance_scale` | How closely to follow the prompt |
+| `negative_prompt` | What to avoid |
+| `n` | 1 to 10 images, each with the next seed. Not for video |
+| `text_encoder` | One of the model's `text_encoders` |
+| `stream` | `true` reports each step |
+| `preview` | `true` adds a small PNG to each step, in `preview_b64`. Needs `stream`. From text only, with FLUX, Z-Image, Qwen Image, Wan2.2 and LTX-2.5 |
+| `embed_settings` | `false` keeps the prompt and settings out of the PNG |
 
-A PNG from the image routes keeps the model, prompt and settings inside, as JSON in an `iTXt` text chunk named `multimodal`. Send `embed_settings:false` to leave them out. Videos do not keep them.
+`effective` in the answer has the settings that were used, with the seed.
 
-Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`, or one for each image of `n`, with its `seed`. The steps count over all the images. Video steps shorter than 0.1 s can share one event:
+With `"stream":true`, the answer is a list of events, and the last one has the result. Closing the connection stops the work.
 
 ```text
 data: {"step":3,"steps":16,"type":"image_generation.progress"}
 data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_generation.completed"}
 ```
 
-The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. On NVIDIA cards under WSL2 `step` can start again at 1: then the first run got stuck beside another program, and [the clip is made again](models/ltx.md). Closing the connection stops the work.
+The names start with `image_edit` for edits and `video_generation` for video. An `error` event reports a failure. On NVIDIA cards under WSL2, a video can start again from step 1.
 
 ### POST /v1/images/generations
 
-Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"` and `output_compression:100`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
+```sh
+multimodal pull qwen-image-2.1
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","seed":42}' \
+  | jq -r .image_b64 | base64 -d > kite.png
+```
+
+Returns a PNG in `image_b64`, and in `data[0].b64_json` for OpenAI clients. With `n`, `data` has every image with its `seed`.
+
+| Field | Value |
+|---|---|
+| `boxes`, `flow_shift` | For [FLUX.3 Klein](models/flux.md) |
+| `sigmas` | Your own noise schedule, for [Qwen Image](models/qwen-image.md), [FLUX.2 Klein](models/flux2.md), [Z-Image](models/z-image.md) |
+| `max_sequence_length` | Longest prompt, for FLUX.2 Klein and Z-Image |
+| `cfg_normalization`, `cfg_truncation`, `publisher_precision` | For Z-Image |
+| `mu`, `std`, `alpha`, `snapback` | For [Ideogram](models/ideogram.md) |
+| `min_generation_area`, `pack_weights` | For [MiniMax-H3-Image](models/minimax-h3.md) |
+| `output_format`, `output_compression` | `png` and `100`, for OpenAI clients |
+| `user`, `quality`, `style`, `background`, `moderation`, `input_fidelity` | Accepted for OpenAI clients, without effect |
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files. JPEG EXIF orientation is applied. A request holds about 18 MiB of images, uploaded or as base64, and an image up to 64 megapixels; one with a side over 4096 pixels is scaled down to that first. Models with inpainting ([Z-Image](models/z-image.md#image-to-image-and-inpainting), [FLUX.2 Klein](models/flux2.md#inpainting)) also take `mask` and `strength`; the others refuse a mask. Some models accept `output_resolution`.
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/edits \
+  -F model=qwen-image-2.1 -F image=@kite.png -F 'prompt=Make the kite blue' \
+  | jq -r .image_b64 | base64 -d > blue-kite.png
+```
+
+| Field | Value |
+|---|---|
+| `image` | PNG or JPEG: a file in a form, or base64 in JSON. Up to 10, as `image[]` files or a JSON array, about 18 MiB together |
+| Large pictures | A side above 4096 pixels is scaled down to that first. Above 64 megapixels a picture is refused |
+| `mask`, `strength` | Repaint a part, for [Z-Image](models/z-image.md#image-to-image-and-inpainting) and [FLUX.2 Klein](models/flux2.md#inpainting) |
+| `output_resolution` | Size to which the images are scaled, for [Qwen Image](models/qwen-image.md) |
 
 ### POST /v1/clips and /v1/videos
 
-`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide; it and `end_image` take base64 PNG or JPEG. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. To redo part of a video, send it as a base64 `video_reference` with `retake_start_time` and `retake_end_time` in seconds ([LTX](models/ltx.md)). The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
+`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`.
+
+```bash
+multimodal pull wan2.2-ti2v-5b
+curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red paper kite sways in a deep blue sky above a wide grassy field.","seed":42}' \
+  | jq -r .video_b64 | base64 -d > kite.mp4
+```
+
+| Field | Value |
+|---|---|
+| `num_frames`, `fps` | Length and frame rate |
+| `image` | First frame, as base64 PNG or JPEG |
+| `end_image` | Last frame ([LTX-2.5](models/ltx.md)) |
+| `audio` | `true` makes sound too (LTX-2.5) |
+| `audio_reference`, `audio_start_time` | Base64 WAV to follow, and where to start in it, in seconds (LTX-2.5) |
+| `video_reference`, `retake_start_time`, `retake_end_time` | Base64 video, and the part of it to make again, in seconds (LTX-2.5) |
+| `retake_video`, `retake_audio`, `retake_keep_source` | What a retake changes (LTX-2.5) |
+| `flow_shift`, `sampler`, `strength` | See the page of [Wan2.2](models/wan.md) or LTX-2.5 |
+| `task` | Left out, it follows from the inputs |
 
 ## Streaming
 
-With a model that supports live output, the server forwards chunks as the model produces them. For speech, set `stream:true` and `response_format:"pcm"` for chunked audio. Add `stream_format:"sse"` for server-sent events containing audio deltas and a done event. For uploaded transcription, set the multipart field `stream=true` for server-sent events. With `timestamp_granularities[]`, the final `transcript.text.done` event also has `segments`, and `words` if you asked for words.
+With a model that supports live output, the server forwards chunks as the model produces them.
 
 ```sh
 curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
@@ -196,32 +386,62 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
   -d '{"model":"kokoro","input":"Hello","response_format":"pcm","stream":true,"stream_format":"sse"}'
 ```
 
-For speech models that support NDJSON, send `Accept: application/x-ndjson` and include the native `sample_rate`, `channels:1`, `encoding:"pcm_s16le"`, `stream:true`, an integer `seed` and a `settings` object. The response contains `metadata`, base64 PCM in `audio` events and a `final` object. Use regular JSON for cloning.
+| To stream | Send | You get |
+|---|---|---|
+| Speech | `"stream":true` and `"response_format":"pcm"` | Sound in chunks |
+| Speech as events | also `"stream_format":"sse"` | `speech.audio.delta` with base64 `audio`, then `speech.audio.done` |
+| Speech as NDJSON | `Accept: application/x-ndjson`, with `sample_rate`, `"channels":1`, `"encoding":"pcm_s16le"`, `"stream":true`, `seed` and `settings` | `metadata`, `audio` with base64 PCM, and `final`. Not with a recording to copy |
+| A transcript | form field `stream=true` | `transcript.text.delta`, then `transcript.text.done` with the whole text, and `segments` or `words` if you asked for them |
+| A transcript with speakers | the same, with a diarization model | `transcript.text.segment` for each turn |
 
 ### WebSocket speech and live transcription
 
 Use a WebSocket client and wait for `session.created` before sending input.
 
-- `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a model whose guide lists text in pieces, such as [KittenTTS](models/kittentts.md#text-in-pieces), send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
-- `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. A model that reports who spoke sends a `transcript.text.segment` event when a speaker turn ends, and `transcript.text.segment.partial` with the turn so far while someone is still talking. Send `{"type":"cancel"}` or close the socket to cancel.
+**Speech**, `GET /v1/audio/speech/stream`: send one message, then read binary PCM until `speech.done`.
 
-A live transcription can go on for hours. If the model takes a limited length of audio at once, such as 60 seconds, the server moves on to the next part at a quiet moment and returns one text. A model that writes only at the end of a part gets parts of at most 20 seconds, so its words appear sooner, or 30 seconds while it is behind the speaker. You can send audio faster than it was spoken, up to 10 minutes ahead of the model, or 30 minutes with [Moonshine](models/moonshine.md).
-
-For a voice assistant, add `"vad":true` to the session. The server then finds the turns in the audio, and the model hears nothing in between, so it makes up fewer words for silence and noise. A turn ends after a pause of 0.7 seconds, and its text comes right away. Set another pause with `silence_ms`, from 200 to 5000. Set the speech threshold with `vad_threshold`. The session gets three more events, with times from the start of the session:
-
-```text
-{"type":"input_audio.speech_started","audio_start_ms":2608}
-{"type":"input_audio.speech_stopped","audio_end_ms":5456}
-{"type":"transcript.text.turn","start":2.608,"end":5.456,"text":"What is the weather like today?"}
+```json
+{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}
 ```
 
-`input_audio.speech_started` is the moment to stop an answer that is playing. A short pause makes answers faster but splits sentences, and a model writes less exactly when it hears only a part of a sentence.
+[KittenTTS](models/kittentts.md#text-in-pieces) also takes text in pieces. Send `session.config` with the model and voice, `input_text.append` for each `text`, and `input_text.done` at the end. `input_text.commit` speaks what was sent so far.
+
+**Live transcription**, `GET /v1/audio/transcriptions/stream`: send the settings, then the sound as binary messages of mono 32-bit float PCM at 16 kHz.
+
+```json
+{"type":"session.config","session":{"model":"whisper-large-v3-turbo","vad":true}}
+```
+
+| Setting in `session` | Value | Default |
+|---|---|---|
+| `model` | A model with `live_microphone` in `multimodal show`, [Moonshine](models/moonshine.md) or [Nemotron 3 Diarization](models/nemotron-diar.md) | |
+| `language`, `prompt`, `control`, `timestamp_granularities` | As in a [transcription request](#post-v1audiotranscriptions) | |
+| `vad` | `true` finds each turn and returns its text at the pause | `false` |
+| `silence_ms` | Pause that ends a turn, 200 to 5000 | 700 |
+| `vad_threshold` | 0 to 1 | 0.5 |
+
+| You send | What it does |
+|---|---|
+| `{"type":"input_audio.done"}` | Ends the sound |
+| `{"type":"cancel"}` | Stops the work |
+
+| You get | Meaning |
+|---|---|
+| `transcript.text.delta` | New words |
+| `transcript.text.snapshot` | The text so far, which replaces what came before |
+| `transcript.text.done` | The whole text |
+| `transcript.text.segment`, `transcript.text.segment.partial` | A finished or running turn of one speaker, from a diarization model |
+| `input_audio.speech_started`, `input_audio.speech_stopped` | With `vad`: a turn starts or ends, at `audio_start_ms` or `audio_end_ms` |
+| `transcript.text.turn` | With `vad`: the `text` of a turn, with `start` and `end` in seconds |
+
+A session can last for hours. You can send up to 10 minutes of sound ahead of the model.
 
 ### OpenAI Realtime transcription
 
-`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. To try it with a recording `speech.wav`, start `multimodal serve`, save the script below as `transcribe.py`, and run the commands below. They need `ffmpeg`, and on Ubuntu `python3-venv` (`sudo apt install ffmpeg python3-venv`).
+`GET /v1/realtime` takes clients of the OpenAI Realtime API, for transcription only. This script transcribes a file with the OpenAI SDK.
 
 ```sh
+# needs ffmpeg and venv, on Ubuntu: sudo apt install ffmpeg python3-venv
 multimodal pull whisper-turbo
 python3 -m venv venv
 . venv/bin/activate
@@ -253,30 +473,43 @@ with client.realtime.connect(extra_query={"intent": "transcription"}) as connect
             raise SystemExit(event.error.message)
 ```
 
-`"turn_detection": null` means that the client ends each turn with a commit. Leave it out for server VAD, the default: the server ends a turn at a pause and sends its text, so a client that streams a microphone only reads events. A new `turn_detection` object resets any omitted threshold and silence duration to their defaults.
+For a microphone, leave out `turn_detection`. The server then ends each turn at a pause, and the client only reads events.
 
-The server takes these events:
-
-| Event | What you can set |
+| You send | What you can set |
 |---|---|
-| `session.update` | `session.type` `"transcription"`. In `audio.input`: `transcription` with `model`, `language` and `prompt`; `turn_detection` `server_vad` with `silence_duration_ms` from 200 to 5000 (default 500) and `threshold` from 0 to 1 (default 0.5), or `null`; `format` `audio/pcm` at 24000 Hz. Send it before audio, or after a commit. |
-| `input_audio_buffer.append` | `audio`: 16-bit mono PCM at 24 kHz in base64, at most 8 MiB in one event |
-| `input_audio_buffer.commit` | ends the turn |
-| `input_audio_buffer.clear` | drops the audio of the turn |
+| `session.update` | `type`: `transcription`. In `audio.input`: the three rows below. Send it before the sound, or after a commit |
+| ... `transcription` | `model`, `language`, `prompt` |
+| ... `turn_detection` | `server_vad` with `silence_duration_ms` (200 to 5000, default 500) and `threshold` (0 to 1, default 0.5), or `null` to end turns with a commit |
+| ... `format` | `audio/pcm` at 24000 Hz |
+| `input_audio_buffer.append` | `audio`: 16-bit mono PCM at 24 kHz in base64, at most 8 MiB |
+| `input_audio_buffer.commit` | Ends the turn |
+| `input_audio_buffer.clear` | Drops the sound of the turn |
 
-It sends `session.created`, `session.updated`, `input_audio_buffer.speech_started`, `speech_stopped`, `committed` and `cleared`, `conversation.item.input_audio_transcription.delta`, `completed` and `failed`, and `error`. A model that writes while it hears sends `delta` events during the turn; other models send the text when the turn ends. A delta cannot take a word back, so if a model changes one, the transcript in `completed` is the right one.
+| You get | Meaning |
+|---|---|
+| `session.created`, `session.updated` | The session is ready |
+| `input_audio_buffer.speech_started`, `speech_stopped`, `committed`, `cleared` | State of the turn |
+| `conversation.item.input_audio_transcription.delta` | New words, from models that write while they hear |
+| `conversation.item.input_audio_transcription.completed` | The whole text of the turn |
+| `conversation.item.input_audio_transcription.failed`, `error` | What went wrong |
 
-Any other event, such as `response.create`, gets an `error` with the code `unsupported_event`, and the session goes on. There are no conversation sessions, `semantic_vad`, G.711 audio or log probabilities. `noise_reduction`, `prefix_padding_ms` and `include` are accepted and change nothing.
+`noise_reduction`, `prefix_padding_ms` and `include` are accepted, without effect. Other events, such as `response.create`, get an `unsupported_event` error.
 
 ## Errors
 
-HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503. An upload that stands still for 60 seconds returns 408 with the code `upload_timeout`.
+HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`.
 
-```sh
-curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/v1/models/unknown
-```
-
-```text
+```json
 {"error":{"code":"model_not_found","hint":"see: multimodal list --all","message":"no model named 'unknown'"}}
-HTTP 404
 ```
+
+| Status | Meaning |
+|---|---|
+| 400 | A field is wrong or not known. The message names it |
+| 404 | No model with this name |
+| 408 | `upload_timeout`: the upload stood still for 60 seconds |
+| 409 | The model to delete is loaded or downloading |
+| 413 | Too large. The request body limit is 25 MiB, for speech 9 MiB, for a [recording](#post-v1audiotranscriptions) more |
+| 415 | JSON without `Content-Type: application/json` |
+| 429 | 512 requests are waiting. Try again after `Retry-After` |
+| 503 | The model is not pulled or cannot load, or waited 5 minutes for memory (`memory_busy`) |
