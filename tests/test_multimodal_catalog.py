@@ -339,6 +339,18 @@ def check_iphone_bf16(manifests):
                                  "and no default")
 
 
+def check_mac_defaults(manifests):
+    """What a 16 GB Mac takes by itself must fit there, or it warns about a model that runs. A model that reads weights
+    from the file when memory is short says in minimum_gb how little it needs."""
+    for model, manifest in manifests.items():
+        for tag, precision in manifest["precisions"].items():
+            memory = precision.get("memory_by_backend", {}).get("metal", precision)
+            needs = memory.get("minimum_gb", memory.get("memory_gb", 0))
+            # Ideogram's default text encoder is too large: docs/models/ideogram.md names a smaller one for such a Mac.
+            if "metal" in precision["default_on"] and needs > 16 * 2 / 3 and model != "ideogram-4.6-dev":
+                raise ValueError(f"{model}:{tag}: needs {needs} GiB, too much for the GPU of a 16 GB Mac")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -363,6 +375,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
