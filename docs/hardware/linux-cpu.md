@@ -42,7 +42,7 @@ A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Diarization | Nemotron 3 Diarization |
-| Image | FLUX.2 Klein, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
@@ -140,6 +140,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 16-bit float | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **21.8 s**<br>51.4 s<br>78.9 s |
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.5 s**<br>51.7 s<br>16.5 s |
 | Qwen Image 2.1 Turbo | EPYC 9654 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **10.8 s**<br>16.5 s<br>21.7 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **50.3 s**<br>192 s<br>2,783 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **110 s**<br>225 s<br>2,705 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **54.8 s**<br>128 s |
+| Ideogram 4.6 dev | EPYC 7742 CPU, 16 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **60.0 s**<br>71.0 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |

@@ -299,7 +299,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .studio #player:not(.seen){grid-area:auto;width:auto;flex:none;margin:0 0 12px;background:var(--bg);box-shadow:none}
 .studio #output>#player:not(.seen){margin:12px 0 0}
 .studio #player:not(.seen) p{grid-column:2/5;white-space:normal}.studio #player:not(.seen) .volume{grid-column:5}
-@media(max-width:1180px){.studio #player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto}.studio #player:not(.seen) .tools{grid-column:1/-1;grid-row:auto}.studio #player:not(.seen) p{grid-column:2/-1}.studio #player:not(.seen) .volume{grid-row:auto;grid-column:2/-1;justify-self:start}}
+@media(max-width:1280px){.studio #player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto}.studio #player:not(.seen) .tools{grid-column:1/-1;grid-row:auto}.studio #player:not(.seen) p{grid-column:2/-1}.studio #player:not(.seen) .volume{grid-row:auto;grid-column:2/-1;justify-self:start}}
+@media(min-width:861px) and (max-width:960px){.studio #player .wave{grid-column:2/-1}.studio #player time{grid-column:2/4}.studio #player:not(.seen) p{grid-row:auto}}
 #player.seen{grid-template-columns:minmax(0,1fr);width:100%;margin:0;padding:0;border:0;background:none;box-shadow:none}
 #player.seen b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #player.seen .tools{grid-row:1;flex-wrap:wrap;justify-content:flex-end;margin-bottom:6px}

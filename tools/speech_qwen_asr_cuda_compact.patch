@@ -1,0 +1,90 @@
+diff --git a/src/common/model-file.cpp b/src/common/model-file.cpp
+index 635429f..6ce594c 100644
+--- a/src/common/model-file.cpp
++++ b/src/common/model-file.cpp
+@@ -250,7 +250,14 @@ void ModelFile::allocate(const std::function<ggml_backend_t(const std::string &
+             if (!kept_.back()) throw Error(Fault::OutOfMemory, "cannot create a ggml context for the tensors of " + path_);
+             backends.push_back(backend);
+         }
+-        ggml_tensor * t = ggml_dup_tensor(kept_[at].get(), ggml_get_tensor(ctx_.get(), name));
++        const ggml_tensor * stored = ggml_get_tensor(ctx_.get(), name);
++        // An F16 file of Qwen3-ASR keeps the embedding table, which is also the output head, in F32: it holds the
++        // publisher's BF16 values, which F16 would round. An NVIDIA GPU holds them in BF16 as they are, in half the
++        // memory, and each token's product with the head reads half the bytes.
++        const bool bf16 = architecture_ == "qwen3-asr" && std::strcmp(name, "dec.token_embd") == 0 && stored->type == GGML_TYPE_F32 &&
++                          stored_type("dec.blk.0.attn_q") == GGML_TYPE_F16 && std::strncmp(ggml_backend_name(backend), "CUDA", 4) == 0;
++        ggml_tensor * t = bf16 ? ggml_new_tensor_2d(kept_[at].get(), GGML_TYPE_BF16, stored->ne[0], stored->ne[1])
++                               : ggml_dup_tensor(kept_[at].get(), stored);
+         ggml_set_name(t, name);
+         by_name_.emplace(name, t);
+     }
+@@ -266,18 +273,25 @@ void ModelFile::load() {
+     if (!f) throw Error(Fault::Io, "cannot open " + path_);
+     const uint64_t data_offset = gguf_get_data_offset(gguf_.get());
+     std::vector<uint8_t> piece;
++    std::vector<ggml_bf16_t> half;
+     for (int64_t i = 0; i < gguf_get_n_tensors(gguf_.get()); i++) {
+         const char * name = gguf_get_tensor_name(gguf_.get(), i);
+         const auto it = by_name_.find(name);
+         if (it == by_name_.end()) continue;
+         ggml_tensor * t = it->second;
+-        const size_t size = ggml_nbytes(t);
++        const ggml_tensor * stored = ggml_get_tensor(ctx_.get(), name);  // t may be narrower, as allocate() made it
++        const size_t size = ggml_nbytes(stored);
+         bool read = seek_file(f.get(), data_offset + gguf_get_tensor_offset(gguf_.get(), i));
+         for (size_t done = 0; read && done < size;) {
+             const size_t n = std::min(kReadPiece, size - done);
+             piece.resize(std::max(piece.size(), n));
+             read = std::fread(piece.data(), 1, n, f.get()) == n;
+-            if (read) ggml_backend_tensor_set(t, piece.data(), done, n);
++            if (read && t->type == stored->type) ggml_backend_tensor_set(t, piece.data(), done, n);
++            else if (read) {  // F32 to BF16
++                half.resize(n / sizeof(float));
++                ggml_fp32_to_bf16_row((const float *) piece.data(), half.data(), (int64_t) half.size());
++                ggml_backend_tensor_set(t, half.data(), done / 2, n / 2);
++            }
+             done += n;
+         }
+         if (!read) throw file_error(std::string("cannot read the tensor ") + name + " of " + path_ + "; the file is shorter than its header says");
+diff --git a/src/families/qwen3-asr/encoder.cpp b/src/families/qwen3-asr/encoder.cpp
+index 29292f4..62c1c64 100644
+--- a/src/families/qwen3-asr/encoder.cpp
++++ b/src/families/qwen3-asr/encoder.cpp
+@@ -150,15 +150,29 @@ ggml_tensor * Encoder::build(Graph & g, const std::vector<float> & features, con
+         }
+     }
+     ggml_tensor * x = g.input(input, chunk_frames_, mels_, 1, chunks);
+-    for (int i = 1; i <= kConvLayers; i++) {
+-        x = convolution(ctx, x, "enc.conv." + std::to_string(i));
+-        if (stages) stages->convolutions.push_back(x);
++    // A convolution never reads past its chunk, so an NVIDIA GPU runs the stack on a few chunks at a time. With every
++    // chunk in one product, the columns im2col writes are the encoder's largest buffer: 396 MiB for 30 s of an F16 file,
++    // whose kernels are F32, so it goes one chunk at a time. F16 columns are half the size and go four at a time: one at
++    // a time made 16 requests at once 4 % slower on an RTX 3060 with a Q8_0 file.
++    const bool cuda = !stages && std::string_view(ggml_backend_name(backend_)).substr(0, 4) == "CUDA";
++    const int64_t group = !cuda ? chunks : m_.tensor("enc.conv.1.weight")->type == GGML_TYPE_F32 ? 1 : 4;
++    ggml_tensor * stacked = nullptr;
++    for (int64_t c = 0; c < chunks; c += group) {
++        const int64_t n = std::min(group, chunks - c);
++        ggml_tensor * y = ggml_view_4d(ctx, x, chunk_frames_, mels_, 1, n, x->nb[1], x->nb[2], x->nb[3], (size_t) c * x->nb[3]);
++        for (int i = 1; i <= kConvLayers; i++) {
++            y = convolution(ctx, y, "enc.conv." + std::to_string(i));
++            if (stages) stages->convolutions.push_back(y);
++        }
++        // conv_out reads each token's [channels, mels] with the mel axis fastest: [time, mels, channels, chunks] to
++        // [mels, channels, time, chunks].
++        const int64_t mels = y->ne[1];
++        y = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_permute(ctx, y, 2, 0, 1, 3)), mels * channels_, chunk_tokens_ * n);
++        stacked = stacked ? ggml_concat(ctx, stacked, y, 1) : y;
+     }
+-    // conv_out reads each token's [channels, mels] with the mel axis fastest: [time, mels, channels, chunks] to
+-    // [mels, channels, time, chunks].
+-    const int64_t mels = x->ne[1];
+-    x = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_permute(ctx, x, 2, 0, 1, 3)), mels * channels_, chunk_tokens_ * chunks);
+-    x = mul_mat(ctx, m_.tensor("enc.conv_out.weight"), x);
++    // One product for all the tokens: with one chunk's 13 columns, CUDA would take the matrix kernels that round the
++    // activations to F16.
++    x = mul_mat(ctx, m_.tensor("enc.conv_out.weight"), stacked);
+     x = ggml_add(ctx, ggml_reshape_3d(ctx, x, d_model_, chunk_tokens_, chunks), g.input(positions_, d_model_, chunk_tokens_));
+     // The tokens of the padding of the utterance's last chunk end the last window, and are dropped.
+     x = ggml_view_2d(ctx, x, d_model_, tokens, x->nb[1], 0);

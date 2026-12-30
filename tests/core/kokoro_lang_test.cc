@@ -18,6 +18,14 @@ TEST(request_language_maps_tags) {
   CHECK(*language_label('x') == '\0');
 }
 
+TEST(unavailable_language_lists_only_loaded_tags) {
+  const auto error = mm_kokoro::unavailable_language("p,a,p");
+  CHECK(error.code == MM_ERR_UNSUPPORTED);
+  CHECK(error.param == "language");
+  CHECK(error.message == "Kokoro cannot use that language. Choose from en-us, pt-br.");
+  CHECK(mm_kokoro::unavailable_language("").message == "Kokoro has no languages loaded.");
+}
+
 TEST(sentence_lines_leave_abbreviations_alone) {
   using mm_kokoro::sentence_lines;
   CHECK(sentence_lines("It rained. We left! Why? \"Because.\" He\u2026 The end.") == "It rained.\nWe left!\nWhy?\n\"Because.\"\nHe\u2026\nThe end.");

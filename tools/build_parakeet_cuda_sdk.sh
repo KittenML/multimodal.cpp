@@ -19,6 +19,7 @@ git -C "$source_dir" apply "$tools/parakeet_buffered_tdt.patch"
 git -C "$source_dir" apply "$tools/speech_qwen_asr_batch.patch"
 git -C "$source_dir" apply --check "$tools/speech_qwen_asr_cuda_transient.patch"
 git -C "$source_dir" apply "$tools/speech_qwen_asr_cuda_transient.patch"
+git -C "$source_dir" apply "$tools/speech_qwen_asr_cuda_compact.patch"
 git -C "$source_dir" apply "$tools/speech_shared_ggml.patch"
 
 build="$source_dir/build"

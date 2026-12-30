@@ -69,6 +69,17 @@ inline std::string request_language(std::string name, const std::string& default
   return {};
 }
 
+inline vc::Status unavailable_language(std::string_view loaded) {
+  std::string choices;
+  for (const auto& [code, tag] : kLanguages) {
+    if (loaded.find(code) == std::string_view::npos) continue;
+    if (!choices.empty()) choices += ", ";
+    choices += tag;
+  }
+  if (choices.empty()) return vc::Status::Error(MM_ERR_UNSUPPORTED, "Kokoro has no languages loaded.", "language");
+  return vc::Status::Error(MM_ERR_UNSUPPORTED, "Kokoro cannot use that language. Choose from " + choices + ".", "language");
+}
+
 // The line with every sentence on a line of its own, which the phonemizer reads one by one. A dot that may belong to an
 // abbreviation ("St. Louis", "5 p.m. The", "J. Smith") ends no sentence.
 inline std::string sentence_lines(std::string_view line) {

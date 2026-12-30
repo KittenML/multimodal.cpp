@@ -13,6 +13,7 @@
 #include "qwen_image_tokenizer.h"
 #include "registered_memory.h"
 #include "shared_layers.h"
+#include "single_stream_dit.h"
 
 #if defined(__APPLE__)
 #include <sys/mman.h>
@@ -39,9 +40,10 @@
 namespace vc::media {
 namespace {
 
+using dit::Axes, dit::Block, dit::Buffer, dit::Context, dit::Weights, dit::context, dit::kNormEpsilon, dit::kStaging;
+
 constexpr int64_t kHeads = 30, kHead = 128, kWidth = kHeads * kHead, kLatent = 16, kPatch = 2 * 2 * kLatent;
 constexpr int64_t kTextWidth = 2560, kTime = 256, kMultiple = 32;
-constexpr size_t kStaging = size_t(32) << 20;
 constexpr int kLayers = 30, kRefiners = 2, kTextLayers = 35;  // the pipeline takes hidden_states[-2] of the 36 layers
 constexpr std::array<int, 3> kAxes{32, 48, 48};
 // What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and, with 16-bit maps in the decoder,
@@ -53,25 +55,15 @@ constexpr size_t kWorkspaceTurns = size_t(1600) << 20;
 // request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's FP32 decode needs more room. On the AMD cards of radeon.h
 // some layers take turns in one place instead (shared_layers.h): kSharedLayers, or more when the rest would not fit.
 constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8, kSharedLayers = 6;
-using Axes = std::array<ggml_tensor*, 3>;
 constexpr double kRopeTheta = 256.0, kTextRopeTheta = 1e6;
-constexpr float kNormEpsilon = 1e-5f, kFinalEpsilon = 1e-6f;
+constexpr float kFinalEpsilon = 1e-6f;
 // Activations of this model pass the F16 range inside the attention and the gated MLP (NaN pictures with F16 and Q4_K
 // weights). Those results go straight into an RMS norm, so a smaller value going in changes nothing there, as long as the
 // norm's epsilon takes the square of the factor.
 constexpr float kRange = 1.0f / 64.0f;
 constexpr int64_t kMaxRows = 32768;  // no matrix of the transformer has more rows
 
-using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
-using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Allocator = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
-
-Context context(size_t tensors) {
-  Context result(ggml_init({tensors * ggml_tensor_overhead() + ggml_graph_overhead_custom(16384, false), nullptr, true}),
-                 &ggml_free);
-  if (!result) throw std::runtime_error("Z-Image graph context allocation failed");
-  return result;
-}
 
 bool is_metal(ggml_backend* backend) {
   auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
@@ -79,172 +71,6 @@ bool is_metal(ggml_backend* backend) {
 }
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
-// The converter moved each head's rotary pairs (2i, 2i + 1) to (i, i + kHead / 2); this moves the items back.
-std::vector<uint8_t> adjacent_pairs(const MiniMaxH3Weight& weight, size_t item) {
-  std::vector<uint8_t> result(weight.bytes);
-  for (size_t i = 0; i < weight.bytes / item; ++i) {
-    const size_t in_head = i % kHead, from = i - in_head + in_head / 2 + (in_head % 2) * (kHead / 2);
-    std::memcpy(&result[i * item], weight.data + from * item, item);
-  }
-  return result;
-}
-
-// The tensors of one GGUF component on the device.
-class Weights {
- public:
-  // true: drop the file pages once uploaded
-  Weights(const std::filesystem::path& file, ggml_backend* backend)
-      : file_(std::make_shared<MiniMaxH3Weights>(file, true)), tensors_(context(2048)), backend_(backend) {}
-  // A second set of tensors from a file that `other` already mapped: an iPhone app has no address space for two mappings.
-  Weights(const Weights& other, ggml_backend* backend) : file_(other.file_), tensors_(context(2048)), backend_(backend) {}
-
-  // Declare every tensor, then load() allocates one buffer and uploads them on several threads.
-  // adjacent: put the rows (of a matrix) or values (of a vector) of each head back in adjacent rotary pairs.
-  ggml_tensor* at(const std::string& name, bool adjacent = false) {
-    const auto& source = file_->at(name);
-    auto* tensor = source.dimensions == 1 ? ggml_new_tensor_1d(tensors_.get(), source.type, source.shape[0])
-                                          : ggml_new_tensor_2d(tensors_.get(), source.type, source.shape[0], source.shape[1]);
-    // ggml multiplies element-wise with FP32 only; norm scales and biases are stored as FP32 by the converter.
-    ggml_set_name(tensor, name.c_str());
-    const size_t item = !adjacent ? 0
-                        : source.dimensions == 1 ? ggml_type_size(source.type) : ggml_row_size(source.type, source.shape[0]);
-    pending_.push_back({tensor, &source, 0, item});
-    return tensor;
-  }
-
-  // One matrix from two of the same width and type, the rows of `first` before those of `second`.
-  ggml_tensor* joined(const std::string& first, const std::string& second) {
-    const auto &a = file_->at(first), &b = file_->at(second);
-    if (a.type != b.type || a.shape[0] != b.shape[0]) throw std::runtime_error("cannot join " + first + " and " + second);
-    auto* tensor = ggml_new_tensor_2d(tensors_.get(), a.type, a.shape[0], a.shape[1] + b.shape[1]);
-    ggml_set_name(tensor, first.c_str());
-    pending_.push_back({tensor, &a, 0, 0});
-    pending_.push_back({tensor, &b, a.bytes, 0});
-    return tensor;
-  }
-
-  // A tensor of the file that stays on the host.
-  const MiniMaxH3Weight& source(const std::string& name) const { return file_->at(name); }
-
-  // host: keep the declared tensors in host memory of this type instead of on the device.
-  void load(ggml_backend_buffer_type_t host = nullptr) {
-    auto* device = ggml_backend_get_device(backend_);
-    if (host && is_recent_radeon(device)) registered_ = RegisteredMemory::create(tensors_.get(), device, true);
-    if (!registered_) {
-      buffer_.reset(host ? ggml_backend_alloc_ctx_tensors_from_buft(tensors_.get(), host)
-                         : ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
-      if (!buffer_) throw std::runtime_error("Z-Image weights do not fit on the device");
-      ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    }
-    const bool gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
-    auto* pinned = gpu && !registered_ ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_)) : nullptr;
-    parallel_load(pending_.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
-      Buffer staging(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
-      auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging.get())) : nullptr;
-      return [this, data, staging = std::move(staging)](size_t i) {
-        const auto& [tensor, source, at, item] = pending_[i];
-        file_->read_ahead(*source);
-        std::vector<uint8_t> turned;
-        if (item) turned = adjacent_pairs(*source, item);
-        const uint8_t* bytes = item ? turned.data() : source->data;
-        // Piece by piece, so that a thread holds no more of the mapped file than one piece: the embedding table alone
-        // is 0.8 GB of host memory at the peak otherwise.
-        for (size_t offset = 0; offset < source->bytes; offset += kStaging) {
-          const size_t count = std::min(kStaging, source->bytes - offset);
-          const uint8_t* piece = bytes + offset;
-          if (data) std::memcpy(data, piece, count), piece = data;
-          ggml_backend_tensor_set(tensor, piece, at + offset, count);
-          if (!item) MiniMaxH3Weights::discard_piece(source->data + offset, count);
-        }
-        file_->release(*source);
-      };
-    });
-    pending_.clear();
-    if (registered_) registered_->lock();  // without the lock the copies to the card still work, only slower
-  }
-
-  // Leaves every declared tensor on its bytes in the mapped file: no buffer and no copy. For weights that are only read
-  // to be copied to the device later. They are file pages, which the OS drops and reads again as it needs memory.
-  void map() {
-    for (const auto& [tensor, source, at, item] : pending_) {
-      if (at || item || ggml_nbytes(tensor) != source->bytes) throw std::logic_error("Z-Image cannot map a changed tensor");
-      tensor->data = const_cast<uint8_t*>(source->data);
-    }
-    pending_.clear();
-  }
-
-  // Declared tensors that stay out of the device: upload() copies one from the mapped file into a tensor there.
-  void keep_in_file() {
-    for (const auto& [tensor, source, at, item] : pending_) {
-      if (item) throw std::logic_error("Z-Image cannot stream a reordered tensor");
-      kept_[tensor].push_back({source->data, at, source->bytes});
-    }
-    pending_.clear();
-  }
-
-  void upload(const ggml_tensor* declared, ggml_tensor* device) const {
-    for (const auto& [data, at, bytes] : kept_.at(declared)) ggml_backend_tensor_set(device, data, at, bytes);
-  }
-
-  // Starts reading the tensor from the file. Without it the copy faults a page at a time, which reads 7x slower.
-  void prefetch(const ggml_tensor* declared) const {
-#if defined(__APPLE__)
-    const auto page = uintptr_t(getpagesize());
-    for (const auto& piece : kept_.at(declared)) {
-      const auto first = uintptr_t(piece.data) / page * page;
-      madvise(reinterpret_cast<void*>(first), uintptr_t(piece.data) + piece.bytes - first, MADV_WILLNEED);
-    }
-#else
-    (void)declared;
-#endif
-  }
-
- private:
-  std::shared_ptr<MiniMaxH3Weights> file_;
-  Context tensors_;
-  Buffer buffer_{nullptr, &ggml_backend_buffer_free};
-  std::unique_ptr<RegisteredMemory> registered_;  // in place of buffer_
-  ggml_backend* backend_;
-  struct Upload {
-    ggml_tensor* tensor;
-    const MiniMaxH3Weight* source;
-    size_t at;  // byte offset in the tensor
-    size_t item;  // bytes of a row or value to reorder into adjacent rotary pairs, or 0
-  };
-  std::vector<Upload> pending_;
-  struct Piece {
-    const uint8_t* data;
-    size_t at, bytes;
-  };
-  std::map<const ggml_tensor*, std::vector<Piece>> kept_;
-};
-
-struct Block {
-  ggml_tensor *norm1, *norm2, *ffn_norm1, *ffn_norm2, *q, *k, *v, *out, *norm_q, *norm_k, *w13, *w2;
-  ggml_tensor *modulation = nullptr, *modulation_bias = nullptr;
-};
-
-Block block(Weights& w, const std::string& p, bool modulated, bool adjacent) {
-  Block b{};
-  b.norm1 = w.at(p + "attention_norm1.weight");
-  b.norm2 = w.at(p + "attention_norm2.weight");
-  b.ffn_norm1 = w.at(p + "ffn_norm1.weight");
-  b.ffn_norm2 = w.at(p + "ffn_norm2.weight");
-  b.q = w.at(p + "attention.to_q.weight", adjacent);
-  b.k = w.at(p + "attention.to_k.weight", adjacent);
-  b.v = w.at(p + "attention.to_v.weight");
-  b.out = w.at(p + "attention.to_out.0.weight");
-  b.norm_q = w.at(p + "attention.norm_q.weight", adjacent);
-  b.norm_k = w.at(p + "attention.norm_k.weight", adjacent);
-  b.w13 = w.joined(p + "feed_forward.w1.weight", p + "feed_forward.w3.weight");  // one matmul for both halves
-  b.w2 = w.at(p + "feed_forward.w2.weight");
-  if (modulated) {
-    b.modulation = w.at(p + "adaLN_modulation.0.weight");
-    b.modulation_bias = w.at(p + "adaLN_modulation.0.bias");
-  }
-  return b;
-}
 
 std::array<ggml_tensor*, 11> tensors_of(const Qwen3VLTextWeights& w) {
   return {w.input_norm, w.query, w.key, w.value, w.query_norm, w.key_norm, w.projection, w.output_norm, w.gate, w.up, w.down};
@@ -255,27 +81,17 @@ std::array<ggml_tensor**, 14> fields(Block& b) {
           &b.norm_q, &b.norm_k, &b.w13, &b.w2, &b.modulation, &b.modulation_bias};
 }
 
+}  // namespace
+
+namespace dit {
+namespace {
+
 // ggml's quantized matmuls round the activations to int8, which the publisher's code does not. rows is set for a request
 // with publisher_precision: the indices 0, 1, 2, ... with which get_rows expands a quantized weight to FP32 (ggml's CUDA
 // copy cannot read Q4_K).
 ggml_tensor* dense(ggml_context* c, ggml_tensor* weight, ggml_tensor* rows) {
   if (!rows || !ggml_is_quantized(weight->type)) return weight;
   return ggml_get_rows(c, weight, ggml_view_1d(c, rows, weight->ne[1], 0));
-}
-
-// The same rows as BF16 without an FP32 copy of the weights: ggml's CUDA kernel writes the type of its result, though
-// ggml_get_rows only declares FP32. CUDA only.
-ggml_tensor* bfloat16_rows(ggml_context* c, ggml_tensor* weight, ggml_tensor* rows) {
-  auto* result = ggml_new_tensor_2d(c, GGML_TYPE_BF16, weight->ne[0], weight->ne[1]);
-  result->op = GGML_OP_GET_ROWS;
-  result->src[0] = weight;
-  result->src[1] = ggml_view_1d(c, rows, weight->ne[1], 0);
-  return result;
-}
-
-ggml_tensor* linear(ggml_context* c, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input, ggml_tensor* rows) {
-  auto* result = ggml_mul_mat(c, dense(c, weight, rows), input);
-  return bias ? ggml_add(c, result, bias) : result;
 }
 
 // Which weights run the BF16 arithmetic: BF16 ones, and Q8_0 where BF16 pairs multiply as fast as FP32.
@@ -294,19 +110,48 @@ ggml_tensor* product(ggml_context* c, CpuGemm kernel, ggml_tensor* weight, ggml_
   return cpu_gemm(c, kernel, weight, cpu_gemm_pack_input(c, kernel, input, bfloat));
 }
 
+}  // namespace
+
+Block block(Weights& w, const std::string& p, const char* modulation, bool adjacent) {
+  Block b{};
+  b.norm1 = w.at(p + "attention_norm1.weight");
+  b.norm2 = w.at(p + "attention_norm2.weight");
+  b.ffn_norm1 = w.at(p + "ffn_norm1.weight");
+  b.ffn_norm2 = w.at(p + "ffn_norm2.weight");
+  b.q = w.at(p + "attention.to_q.weight", adjacent);
+  b.k = w.at(p + "attention.to_k.weight", adjacent);
+  b.v = w.at(p + "attention.to_v.weight");
+  b.out = w.at(p + "attention.to_out.0.weight");
+  b.norm_q = w.at(p + "attention.norm_q.weight", adjacent);
+  b.norm_k = w.at(p + "attention.norm_k.weight", adjacent);
+  b.w13 = w.joined(p + "feed_forward.w1.weight", p + "feed_forward.w3.weight");  // one matmul for both halves
+  b.w2 = w.at(p + "feed_forward.w2.weight");
+  if (modulation) {
+    b.modulation = w.at(p + modulation + ".weight");
+    b.modulation_bias = w.at(p + modulation + ".bias");
+  }
+  return b;
+}
+
+ggml_tensor* linear(ggml_context* c, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input, ggml_tensor* rows) {
+  auto* result = ggml_mul_mat(c, dense(c, weight, rows), input);
+  return bias ? ggml_add(c, result, bias) : result;
+}
+
 // range: the factor the values going into x were scaled by.
-ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale, float range = 1.0f) {
+ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale, float range) {
   return ggml_mul(c, ggml_rms_norm(c, x, kNormEpsilon * range * range), scale);
 }
 
-// One transformer block on [width, tokens]. cosine and sine are [kHead / 2, 1, tokens] in the half-split layout of the
-// converted query and key weights. With hip (ROCm) they are null, `at` holds the tokens' positions and the q and k
-// weights were loaded with adjacent pairs. time is null for the unmodulated context refiner. halves (Metal): the matmuls
+// One transformer block on [width, tokens]. cosine and sine are [head / 2, 1, tokens] in the half-split layout of the
+// query and key weights. Null (Z-Image on ROCm): `at` holds the tokens' positions and the q and k weights were loaded
+// with adjacent pairs. time is null for the unmodulated context refiner. halves (Metal): the matmuls
 // read 16-bit activations, except for FP32 weights and publisher_precision.
 ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_tensor* x, ggml_tensor* cosine,
-                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {},
-                       bool halves = false) {
+                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at, bool halves,
+                       ggml_tensor* positions) {
   const bool exact = rows != nullptr;
+  const int64_t head = b.norm_q->ne[0], count = b.q->ne[1] / head, width = b.out->ne[1];
   // Metal's matrix units then read half the bytes, and reading them is most of the wide products (w2 reads 10,240 values
   // a token). BF16 weights take BF16, as their kernels have no F16 form.
   const auto narrow = [&](ggml_tensor* value, const ggml_tensor* weight) {
@@ -327,7 +172,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
   ggml_tensor *scale_msa = nullptr, *gate_msa = nullptr, *scale_mlp = nullptr, *gate_mlp = nullptr;
   if (time) {
     auto* m = linear(c, b.modulation, b.modulation_bias, time, rows);
-    const auto part = [&](int i) { return ggml_view_1d(c, m, kWidth, i * kWidth * ggml_element_size(m)); };
+    const auto part = [&](int i) { return ggml_view_1d(c, m, width, i * width * ggml_element_size(m)); };
     scale_msa = ggml_scale_bias(c, part(0), 1.0f, 1.0f);
     gate_msa = ggml_tanh(c, part(1));
     scale_mlp = ggml_scale_bias(c, part(2), 1.0f, 1.0f);
@@ -340,18 +185,23 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
   };
   auto* input = narrow(modulated(x, b.norm1, scale_msa), b.q);
   const auto heads = [&](ggml_tensor* weight) {
-    return ggml_reshape_3d(c, mul_mat(weight, input), kHead, kHeads, tokens);
+    return ggml_reshape_3d(c, mul_mat(weight, input), head, count, tokens);
   };
   const auto rotated = [&](ggml_tensor* weight, ggml_tensor* scale) {
     auto* h = rms(c, heads(weight), scale);
-    if (hip) {  // one rope per axis on adjacent pairs: ggml-hip fuses this chain with the norm
+    if (positions) {  // Ideogram: frequencies i < 60 take height (i % 3 == 1) and width (2), the rest the first position
+      int sections[] = {20, 20, 20, int(head / 2) - 60};
+      return ggml_rope_multi(c, h, positions, nullptr, int(head), sections, GGML_ROPE_TYPE_IMROPE, 0, 5e6f, 1.0f, 0.0f,
+                             1.0f, 0.0f, 0.0f);
+    }
+    if (!cosine) {  // ROCm Z-Image: one rope per axis on adjacent pairs: ggml-hip fuses this chain with the norm
       for (int axis = 0, first = 0; axis < int(kAxes.size()); first += kAxes[axis++])
         h = ggml_rope_set_offset(ggml_rope_ext(c, h, at[axis], nullptr, kAxes[axis], GGML_ROPE_TYPE_NORMAL, 0, float(kRopeTheta),
                                                1.0f, 0.0f, 1.0f, 0.0f, 0.0f), first);
       return h;
     }
     const auto half = [&](int i) {
-      return ggml_view_3d(c, h, kHead / 2, kHeads, tokens, h->nb[1], h->nb[2], i * kHead / 2 * h->nb[0]);
+      return ggml_view_3d(c, h, head / 2, count, tokens, h->nb[1], h->nb[2], i * head / 2 * h->nb[0]);
     };
     auto *low = half(0), *high = half(1);
     auto* left = ggml_sub(c, ggml_mul(c, low, cosine), ggml_mul(c, high, sine));
@@ -369,17 +219,17 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     auto* query = turned(rotated(b.q, b.norm_q));
     auto* key = turned(ggml_cast(c, rotated(b.k, b.norm_k), GGML_TYPE_F16));
     auto* value = turned(ggml_cast(c, ggml_scale(c, heads(b.v), kRange), GGML_TYPE_F16));
-    attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
+    attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(head)), 0.0f, 0.0f);
     ggml_prec_set_acc(attended, GGML_PREC_F32);
   } else {
     const auto by_head = [&](ggml_tensor* t) { return ggml_cont(c, ggml_permute(c, t, 0, 2, 1, 3)); };
     auto* query = by_head(rotated(b.q, b.norm_q));
     auto* key = ggml_cont(c, ggml_permute(c, ggml_cast(c, rotated(b.k, b.norm_k), GGML_TYPE_F16), 0, 2, 1, 3));
     auto* value = ggml_cont(c, ggml_permute(c, ggml_cast(c, ggml_scale(c, heads(b.v), kRange), GGML_TYPE_F16), 0, 2, 1, 3));
-    attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
+    attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(head)), 0.0f, 0.0f);
     ggml_prec_set_acc(attended, GGML_PREC_F32);
   }
-  attended = narrow(ggml_reshape_2d(c, attended, kWidth, tokens), b.out);
+  attended = narrow(ggml_reshape_2d(c, attended, width, tokens), b.out);
   auto* added = rms(c, mul_mat(b.out, attended), b.norm2, kernel != CpuGemm::none ? 1.0f : kRange);  // the values were scaled
   if (time) added = ggml_mul(c, added, gate_msa);
   x = ggml_add(c, x, added);
@@ -393,6 +243,22 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
   if (time) added = ggml_mul(c, added, gate_mlp);
   return ggml_add(c, x, added);
 }
+
+// The same rows as BF16 without an FP32 copy of the weights: ggml's CUDA kernel writes the type of its result, though
+// ggml_get_rows only declares FP32. CUDA only.
+ggml_tensor* bfloat16_rows(ggml_context* c, ggml_tensor* weight, ggml_tensor* rows) {
+  auto* result = ggml_new_tensor_2d(c, GGML_TYPE_BF16, weight->ne[0], weight->ne[1]);
+  result->op = GGML_OP_GET_ROWS;
+  result->src[0] = weight;
+  result->src[1] = ggml_view_1d(c, rows, weight->ne[1], 0);
+  return result;
+}
+
+}  // namespace dit
+
+namespace {
+
+using dit::bfloat16_rows, dit::linear, dit::rms, dit::run_block;
 
 // The same block with the fused kernels (dit_ops.h, CUDA with BF16 weights): activations between the matmuls are BF16
 // as in the publisher's run, and each element-wise step between two matmuls reads and writes its tensor once. table holds,
@@ -601,13 +467,13 @@ struct ZImage::Impl {
     final_out = denoiser.at("all_final_layer.2-1.linear.weight");
     final_bias = denoiser.at("all_final_layer.2-1.linear.bias");
     for (int i = 0; i < kRefiners; ++i) {
-      noise_refiner.push_back(block(denoiser, "noise_refiner." + std::to_string(i) + '.', true, hip));
-      context_refiner.push_back(block(denoiser, "context_refiner." + std::to_string(i) + '.', false, hip));
+      noise_refiner.push_back(dit::block(denoiser, "noise_refiner." + std::to_string(i) + '.', "adaLN_modulation.0", hip));
+      context_refiner.push_back(dit::block(denoiser, "context_refiner." + std::to_string(i) + '.', nullptr, hip));
     }
     for (int i = 0; i < kLayers; ++i) {
       const bool in_tail = mapped_blocks || i >= kLayers - offloaded ||
                            std::find(turns.begin(), turns.end(), i) != turns.end();
-      layers.push_back(block(in_tail ? tail : denoiser, "layers." + std::to_string(i) + '.', true, hip));
+      layers.push_back(dit::block(in_tail ? tail : denoiser, "layers." + std::to_string(i) + '.', "adaLN_modulation.0", hip));
       if (in_tail && !mapped_blocks) host_layers.push_back(layers.back());
     }
     for (int i = 0; i < kTextLayers; ++i) {
