@@ -214,7 +214,7 @@ qwen-native)
   clone https://github.com/ServeurpersoCom/qwentts.cpp.git 2edb35f87b709a070b2d5379f77e5c52a1daa585 "$S/qwentts"
   # iOS starts the talker KV cache at 256 tokens and grows it as needed. Metal uses mapped weights,
   # and A19 GPUs use im2col codec convolutions. The existing environment overrides still apply.
-  for p in min_new_tokens cpu_mapped_weights_ios kv_grow_ios codec_im2col reference_codec_tail; do
+  for p in min_new_tokens cpu_mapped_weights_ios kv_grow_ios codec_im2col reference_codec_tail sampler_draw; do
     git -C "$S/qwentts" apply -R --check "$repo/tools/qwen_tts_$p.patch" 2>/dev/null ||
       git -C "$S/qwentts" apply "$repo/tools/qwen_tts_$p.patch"
   done

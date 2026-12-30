@@ -50,6 +50,8 @@ fi
 git -C "$source" apply "$tool_dir/qwen_tts_min_new_tokens.patch"
 git -C "$source" apply "$tool_dir/qwen_tts_greedy_repetition.patch"
 git -C "$source" apply "$tool_dir/qwen_tts_reference_codec_tail.patch"
+# A code is drawn from the kept candidates also when the random number is 1 or above the sum of their probabilities.
+git -C "$source" apply "$tool_dir/qwen_tts_sampler_draw.patch"
 if [[ $backend == android ]]; then
   # Android arm64 CPU (baseline ARMv8.0 ISA, every arm64 phone loads it): NEON codec conv1d and snake, NEON talker
   # V transpose; llamafile SGEMM is set with the android flags above. The 64-step talker KV window is applied with
