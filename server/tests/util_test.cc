@@ -1490,7 +1490,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
 #ifdef MM_TEST_CPU_GEMM
   cpu_gemm_tests();
 #endif
-  CHECK(std::filesystem::remove(test_directory()));
+  std::error_code cleanup_error;
+  std::filesystem::remove_all(test_directory(), cleanup_error);
+  CHECK(!cleanup_error);
   std::cout << (fails ? "FAIL" : "PASS") << " util_test (" << fails << " failures)\n";
   return fails ? 1 : 0;
 }
