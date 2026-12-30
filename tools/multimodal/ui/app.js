@@ -1394,6 +1394,11 @@ function offerCloud(local = "") {
   message.textContent = "";
   submit.disabled = false;
   form.onsubmit = confirm;
+  $("#cloud-local").onclick = () => {
+    const go = current() ? $("#go") : null;
+    cloudDialog.close();
+    go?.click();
+  };
   cloudDialog.showModal();
   if (!local && field.disabled && !cloud.status) check(false); // a saved key: run directly only if already deployed
 }
@@ -1418,7 +1423,6 @@ function suggestCloud() {
   return true;
 }
 $("#cloud-cancel").onclick = () => cloudDialog.close();
-$("#cloud-local").onclick = () => { cloudDialog.close(); $("#go")?.click(); };
 cloudDialog.onclose = () => { $("#cloud-once-key").value = ""; };
 
 // Above a model that runs in Cloud: that the input leaves this computer, and what Cloud needs before it can run.
