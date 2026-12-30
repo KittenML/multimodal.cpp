@@ -97,6 +97,7 @@
     "LTX-2.5-GGUF/ltx-2.5-files.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "LTX-2.5-GGUF/ltx-2.5-latent-spatial-upscaler-x2-bf16.gguf": "f27d9fce311ea38e45056970015176277072e159",
     "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "Mithi-V1-Flash-GGUF/mithi-v1-flash-text.gguf": "7b4c93e33a58f3d4488c4515f884f469e0f45b4e",
     "Moonshine-Streaming-GGUF/LICENSE": "be6fd7bb769fbacae266ecfea42c33e60b1443e7",
     "Moonshine-Streaming-GGUF/moonshine-streaming-medium-bf16.gguf": "be6fd7bb769fbacae266ecfea42c33e60b1443e7",
     "Moonshine-Streaming-GGUF/moonshine-streaming-medium-f16.gguf": "be6fd7bb769fbacae266ecfea42c33e60b1443e7",
