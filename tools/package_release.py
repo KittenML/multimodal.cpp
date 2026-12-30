@@ -105,6 +105,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
         # The graph trim qwen-tts had in its own ggml copy.
         patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
+        # Flash attention adds V*softmax in FP16 on Turing and later: 13% off at 32k keys without this.
+        patches.append(ROOT / "tools" / "ggml_cuda_flash_f32_sums.patch")
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
