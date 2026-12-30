@@ -133,6 +133,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 To convert a whisper.cpp F16 `.bin` file, run the [converter](../../models/whisper/ggml/tools/whisper_gguf.py) from the repository root.
 
 ```sh
+python3 -m venv venv
+. venv/bin/activate
 python -m pip install gguf==0.17.1 numpy==1.26.4
 python models/whisper/ggml/tools/whisper_gguf.py convert ggml-model.bin turbo-f16.gguf
 ```
