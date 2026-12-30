@@ -365,12 +365,12 @@ struct AceStep::Impl {
   std::vector<float> detokenize(const std::vector<int>& codes) {
     load_turbo();
     const int count = int(codes.size());
-    // Finite scalar quantization with levels 8 8 8 5 5 5: a code's digits, each centred and scaled to -1..1.
+    // Finite scalar quantization with levels 8 8 8 5 5 5: each of a code's digits spread evenly over -1..1.
     std::vector<float> digits;
     for (int code : codes) {
       if (code < 0 || code >= 64000) throw std::invalid_argument("audio codes are 0 to 63999");
       for (int level : {8, 8, 8, 5, 5, 5}) {
-        digits.push_back(float(code % level - level / 2) / float(level / 2));
+        digits.push_back(2.0f * float(code % level) / float(level - 1) - 1.0f);
         code /= level;
       }
     }
