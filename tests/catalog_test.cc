@@ -714,11 +714,16 @@ int main(int argc, char** argv) {
       for (const std::string id : {"chatterbox-turbo", "chatterbox-turbo-clone"}) {
         const auto& turbo = find(there, id);
         for (const auto& [tag, precision] : turbo.precisions) {
-          const bool plugin = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0).contains("plugin");
+          auto entry = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0);
+          const bool plugin = entry.contains("plugin");
           require(precision.cpu_if_gpu_memory_short == (platform == "windows") &&
                       plugin == (platform == "windows" || id == "chatterbox-turbo-clone") &&
                       (platform != "windows" || precision.memory_by_backend.contains("cuda")),
                   "Wrong NVIDIA settings for " + id + ":" + tag + " on " + platform);
+          mm::set_threads(entry, 3);
+          const auto& options = entry.at("options");
+          require(plugin ? options.at("threads") == 3 : !options.contains("threads"),
+                  "Only the ggml Turbo plugin accepts --threads on NVIDIA");
         }
       }
       mm::override_cpu_platform("");
