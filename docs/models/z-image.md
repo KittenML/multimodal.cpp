@@ -23,6 +23,9 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > fox.png
 ```
 
+For text to image, select **Show rough preview while generating** on the local page. Over HTTP, add
+`"stream":true,"preview":true` to receive a small PNG in `preview_b64` at each step.
+
 ## Image to image and inpainting
 
 Give a picture and the model redraws it from part of the way through its schedule, as the publisher's
