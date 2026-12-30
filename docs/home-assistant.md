@@ -4,7 +4,7 @@ Speak to [Home Assistant](https://www.home-assistant.io/) and hear it answer, wi
 
 English only.
 
-You need a Linux computer with Docker on the same network as Home Assistant. These steps use the computer that runs Home Assistant. The two models are about 1 GB to download.
+You need a Linux computer with Docker on the same network as Home Assistant. It does not have to be the computer that runs Home Assistant. The two models are about 1 GB to download.
 
 ## Start Multimodal.cpp
 
@@ -53,8 +53,6 @@ In Home Assistant:
 
 Talk to it with the Assist button. A web browser only allows the microphone on `https://` or `http://localhost`, so use the Home Assistant app or set up HTTPS. To control a device by voice, first expose it to Assist.
 
-On the 4-CPU test computer, a command of 2 to 3 seconds was written down 0.7 to 0.9 seconds after it ended, and the proxy began sending a short answer after 0.2 to 0.3 seconds. The request that has to load the transcription model first took 1.4 to 2.4 seconds.
-
 ## Other voices
 
 To use [Kokoro](models/kokoro.md) for speech, pull it:
@@ -64,7 +62,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 multimodal pull kokoro
 ```
 
-Then run `docker rm -f wyoming-openai` and start the proxy again with `TTS_MODELS=kokoro`, `TTS_STREAMING_MODELS=kokoro` and `TTS_VOICES=af_heart am_michael`. Reload the Wyoming Protocol integration and choose the voice again in your assistant. Kokoro took about 10 seconds to load on the test computer, so its first answer is slow.
+Then run `docker rm -f wyoming-openai` and start the proxy again with `TTS_MODELS=kokoro`, `TTS_STREAMING_MODELS=kokoro` and `TTS_VOICES=af_heart am_michael`. Reload the Wyoming Protocol integration and choose the voice again in your assistant. Kokoro takes longer to load, so its first answer is slow.
 
 To see the voices of a model:
 
