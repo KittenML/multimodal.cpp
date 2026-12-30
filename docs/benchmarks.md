@@ -102,7 +102,8 @@ Open a model for its chart and exact numbers on every device.
 ## How we measured
 
 - **Setup**: every engine in a row runs the same model with the same input on the same device model, at the precision shown.
-- **Quality**: we transcribe speech back and compare transcripts, embeddings, speaker labels, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed. The precision shown is that of the model weights; an engine may run parts in lower precision if its output passes the same check.
+- **Quality**: we transcribe speech back and compare transcripts, embeddings, speaker labels, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed.
+- **Precision**: the precision shown is that of the model weights. An engine may run parts in lower precision if its output passes the same check.
 - **Time to finish**: one request from one user. p95 for speech, transcription, sound, speaker embedding and diarization; median or p95 for images and video, always the same for every engine in a row.
 - **Peak memory**: graphics memory on NVIDIA and AMD, the app's memory elsewhere.
 - **Real-time users**: the most users served at once while audio and video finish faster than they play, and images within 30 seconds. 2+ means 2 or more, <8 fewer than 8, 0 not even one.
