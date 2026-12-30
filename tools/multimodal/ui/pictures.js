@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -397,7 +397,7 @@ function state(take) {
   if (!now.step) {
     const elapsed = clock((performance.now() - now.began) / 1000);
     if (take.cloud) return cloud.status?.state === "starting" ? t("Cloud is starting, {0}", elapsed) : t("Waiting for a free GPU, {0}", elapsed);
-    return now.cold ? t("Loading the model, {0}", elapsed) : t("Starting, {0}", elapsed);
+    return isLoading(now) ? t("Loading the model, {0}", elapsed) : t("Starting, {0}", elapsed);
   }
   const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step, now.steps);
   const status = now.preview ? t("Rough preview, {0}", step) : step;

@@ -430,6 +430,9 @@ class EdgeVideoBackend final : public Backend {
     const std::string_view expected = ltx_ ? "ltxav" : "wan2.2-ti2v";
     if (!version || std::string_view(version) != expected || !ed_context_supports_video(context_.get()))
       throw std::invalid_argument("the Edge-dit model pack does not match the configured backend");
+#ifdef ED_CANCEL_CHECK
+    ed_set_cancel_check([](void* worker) { return static_cast<BufferedMediaQueue*>(worker)->cancelled(); }, &worker_);
+#endif
     worker_.start(ltx_);  // a second thread decodes the next video to edit while the request before it runs
   }
 
@@ -782,6 +785,7 @@ class EdgeVideoBackend final : public Backend {
       const auto* message = ed_get_last_error(context_.get());
       throw std::runtime_error(message ? message : "Edge-dit video generation failed");
     }
+    if (worker_.cancelled()) return json();
     if (!video.frames || video.frame_count != params.frames || (!ltx_ && video.audio_sample_count))
       throw std::runtime_error("Edge-dit returned unexpected video length or audio");
     if (!audio.pcm.empty()) attach_source_audio(video, audio.pcm, audio.rate, audio.channels, double(params.frames) / params.fps);

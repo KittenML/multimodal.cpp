@@ -1050,6 +1050,14 @@ const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.jso
   const place = sentDevice(job.take).device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
   job.cold = !data.some(x => x.id === key && x.device === place && x.state !== "loading");
 }, () => {});
+// The live list says when the load has ended. Until it has the model, the answer above stands.
+function isLoading({take, cold}) {
+  if (take.cloud) return false;
+  const model = S.models.get(take.model);
+  const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
+  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device);
+  return loaded ? loaded.state === "loading" : cold;
+}
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
 // Any format the browser can play becomes the 16-bit mono sound that the models take.
 async function decode(file, rate) {
@@ -1352,7 +1360,7 @@ const tick = () => { frame ||= requestAnimationFrame(step); };
 function step() {
   frame = 0;
   const {job} = S, wait = job?.take.kind === "transcription" && $("#status");
-  if (wait) { const text = `${job.cold ? t("Loading the model") : t(job.doing)}, ${clock((performance.now() - job.began) / 1000)}`; if (wait.textContent !== text) wait.textContent = text; }
+  if (wait) { const text = `${isLoading(job) ? t("Loading the model") : t(job.doing)}, ${clock((performance.now() - job.began) / 1000)}`; if (wait.textContent !== text) wait.textContent = text; }
   const take = live.take ?? now.take;
   if (take) place(take);
   if (wait || take && playing(take)) tick();
@@ -1413,11 +1421,7 @@ function renderSpeechProgress() {
   }
 
   const {take, began, stop} = job;
-  // Match this request, even if the user has already chosen a different model for the next one.
-  const model = S.models.get(take.model);
-  const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
-  const loaded = !take.cloud && S.loaded?.models?.find(m => m.id === take.key && m.device === device);
-  const loading = !take.seconds && (loaded ? loaded.state === "loading" : job.cold);
+  const loading = !take.seconds && isLoading(job);
   const streaming = live.take === take && take.first != null;
   const phase = stop.signal.aborted ? t("Stopping") : take.done ? t("Finishing")
     : streaming ? !playing(take) ? t("Playback paused") : live.nodes.size ? t("Playing live") : t("Buffering audio")
@@ -2656,7 +2660,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

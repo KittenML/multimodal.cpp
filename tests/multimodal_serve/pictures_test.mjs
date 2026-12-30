@@ -15,7 +15,7 @@ const notes = [], listeners = {}, element = {value: "a kite", textContent: "", p
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
+  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
 const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, sameDraftAfterDownload, setPreview, takeFiles, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
@@ -43,6 +43,19 @@ const fixed = new Function(app.slice(app.indexOf("const fixed = "), app.indexOf(
 const retake = Object.entries(distilled.params).filter(([name]) => name.startsWith("retake_"));
 assert.equal(retake.length, 5);
 for (const [name, param] of retake) assert.ok(fixed(param), `${name} is on the page`);
+
+// A picture's job says "Loading the model" until the live list has the model loaded, and not until its first step.
+{
+  const isLoading = new Function(app.slice(app.indexOf("function isLoading("), app.indexOf("const base64 = ")) + "return isLoading")();
+  const model = {device: "metal", precisions: [{id: "q8_0", device: "cuda:0"}]}, take = {model: "kite", key: "kite:q8_0"};
+  S.models.set("kite", model);
+  const listed = (state, device = "cuda:0") => { S.loaded = {models: [{id: take.key, device, state}]}; return isLoading({take, cold: true}); };
+  assert.deepEqual([listed("loading"), listed("busy"), listed("idle")], [true, false, false]);
+  assert.ok(listed("busy", "cpu"), "the model is loaded elsewhere");
+  S.loaded = null;
+  assert.deepEqual([isLoading({take, cold: true}), isLoading({take, cold: false}), isLoading({take: {...take, cloud: true}, cold: true})], [true, false, false]);
+  S.models.delete("kite");
+}
 assert.ok(!fixed(distilled.params.seed) && !fixed(distilled.params.fps));
 
 // A very wide picture leaves no trace: the size from before is back when it goes, also when a reload takes it.

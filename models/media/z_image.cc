@@ -7,6 +7,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_weight_stream.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
@@ -756,7 +757,8 @@ struct ZImage::Impl {
 
   // Qwen3 chat template with the generation prompt, then the context refiner: [kWidth, padded tokens]. The result does
   // not depend on the timestep, so one request computes it once.
-  std::vector<float> encode(const std::string& prompt, int max_length, bool exact, int64_t* padded) {
+  std::vector<float> encode(const std::string& prompt, int max_length, bool exact, int64_t* padded,
+                            const std::function<void()>& cancel) {
     auto ids = tokenizer.tokenize("<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n");
     if (ids.size() > size_t(max_length)) ids.resize(size_t(max_length));
     const int64_t tokens = int64_t(ids.size());
@@ -789,7 +791,7 @@ struct ZImage::Impl {
       if (table.type == GGML_TYPE_F32) std::memcpy(out, row, kTextWidth * sizeof(float));
       else ggml_get_type_traits(table.type)->to_float(row, out, kTextWidth);
     }
-    if (streamed_text) states = stream_text_layers(states, cosine, sine, mask, tokens);
+    if (streamed_text) states = stream_text_layers(states, cosine, sine, mask, tokens, cancel);
     auto c = context(8192);
     auto* cos_t = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
     auto* sin_t = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
@@ -843,7 +845,8 @@ struct ZImage::Impl {
   // The text layers with one layer's weights on the card at a time: each layer's weights are copied into the same
   // tensors while the layer before them computes, and one graph runs for all of them.
   std::vector<float> stream_text_layers(const std::vector<float>& states, const std::vector<float>& cosine,
-                                        const std::vector<float>& sine, const std::vector<float>& mask, int64_t tokens) {
+                                        const std::vector<float>& sine, const std::vector<float>& mask, int64_t tokens,
+                                        const std::function<void()>& cancel) {
     auto slots = context(16);
     std::array<ggml_tensor*, 11> slot{};
     const auto first = tensors_of(text_layers.front());
@@ -871,8 +874,13 @@ struct ZImage::Impl {
     };
     vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get(), hip && !turns.empty());
     if (mapped_text) stream.drop_staging();  // one memory: a second copy of the layer would gain nothing
+    const struct Drain {  // queued work must not outlive the tensors above, also when the request is cancelled
+      ggml_backend* backend;
+      ~Drain() { ggml_backend_synchronize(backend); }
+    } drain{backend};
     stream.prefetch(sources(0));
     for (size_t layer = 0; layer < text_layers.size(); ++layer) {
+      if (cancel) cancel();
       stream.take();
       if (layer + 1 < text_layers.size()) stream.prefetch(sources(layer + 1));
       if (ggml_backend_graph_compute_async(backend, graph) != GGML_STATUS_SUCCESS)
@@ -983,6 +991,7 @@ struct ZImage::Impl {
   }
 
   ZImageOutput generate(const ZImageRequest& r, const std::function<void()>& cancel, const std::function<void(int)>& progress) {
+    const GraphCancellation cancel_graphs({backend}, cancel);
     if (r.width < 16 || r.height < 16 || r.width % 16 || r.height % 16)
       throw std::invalid_argument("Z-Image sides must be divisible by 16");
     const int64_t lw = r.width / 8, lh = r.height / 8, pw = lw / 2, ph = lh / 2, image_tokens = pw * ph;
@@ -1023,9 +1032,10 @@ struct ZImage::Impl {
     std::array<int64_t, 2> captions{};
     std::array<std::vector<float>, 2> encoded;
     if (streamed_text) hold({}, kTextRoom, false);
-    encoded[0] = with_room(false, [&] { return encode(r.prompt, r.max_sequence_length, exact, &captions[0]); });
+    encoded[0] = with_room(false, [&] { return encode(r.prompt, r.max_sequence_length, exact, &captions[0], cancel); });
     if (guided)
-      encoded[1] = with_room(false, [&] { return encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]); });
+      encoded[1] = with_room(
+          false, [&] { return encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1], cancel); });
     if (cancel) cancel();
     log("text", start);
 

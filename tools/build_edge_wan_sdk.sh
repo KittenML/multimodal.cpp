@@ -499,6 +499,9 @@ if [[ $windows != 1 && " ${patches[*]} " == *" edge_ltx_fused_wsl.patch "* ]]; t
     git -C "$source_dir" apply "$tools/edge_ltx_retake.patch"
 fi
 
+# A cancelled video ends inside a step where the backend can stop (CPU), else before the next graph or weight load.
+git -C "$source_dir" apply "$tools/edge_cancel.patch"
+
 build="$source_dir/build"
 if [[ $gpu == ios ]]; then
     cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${gpu_flags[@]}" \
