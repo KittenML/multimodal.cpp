@@ -460,11 +460,14 @@ int main(int argc, char** argv) {
         }
       }
     }
-    mm::override_cpu_platform("windows");
-    const auto windows = mm::Catalog::load(argv[1]);
-    mm::override_cpu_platform("");
-    require(mm::memory_gb(find(windows, "qwen3-tts-base").precisions.at("q8_0"), "cuda") <
-                mm::memory_gb(base.precisions.at("q8_0"), "cuda"),
+    // Both named, so the comparison also holds when the test itself runs on Windows.
+    const auto q8_0_gb = [&](const char* platform) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      return mm::memory_gb(find(there, "qwen3-tts-base").precisions.at("q8_0"), "cuda");
+    };
+    require(q8_0_gb("windows") < q8_0_gb("linux-x86_64"),
             "Qwen3-TTS on Windows NVIDIA should reserve the memory of one request");
     require(custom.features.value("voice_design", "") == "planned" && !catalog.find("qwen3-tts-design"),
             "Qwen3-TTS VoiceDesign should be a planned feature until its pack exists");
