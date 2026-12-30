@@ -97,6 +97,12 @@ Open a model for its chart and exact numbers on every device.
 | [LTX-2.5](benchmarks/ltx-2-5.md) | RTX 4090, RTX 5090, RTX 3060, RTX PRO 6000, H100, L40S | RX 9070 XT, MI350X | Ryzen 9 7950X | M6 Mac GPU | – |
 | [LTX-2.5 distilled](benchmarks/ltx-2-5-distilled.md) | RTX 6000 Ada | RX 7900 XTX | Ryzen 9 9950X | – | – |
 
+### Music
+
+| Model | NVIDIA | AMD | CPU | Mac | Phones |
+|---|---|---|---|---|---|
+| [ACE-Step 1.5](benchmarks/ace-step-1-5.md) | RTX 4090 | – | Ryzen 9 9900X | – | – |
+
 ## Results by hardware
 
 [NVIDIA](hardware/nvidia.md#benchmarks) · [AMD](hardware/amd.md#benchmarks) · [CPU](hardware/linux-cpu.md#benchmarks) · [Mac](hardware/mac.md#benchmarks) · [iPhone](hardware/iphone.md#benchmarks) · [Android](hardware/android.md#benchmarks)
