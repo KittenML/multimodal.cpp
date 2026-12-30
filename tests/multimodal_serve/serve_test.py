@@ -2360,7 +2360,7 @@ def image_form(router):
     first, second = ("image[]", b"\x89PNG one", "one.png"), ("image[]", b"\x89PNG two", "two.png")
     steps = expect_ok(form(*fields, first, ("stream", b"true", None)))
     assert steps["request"]["stream"] is True, steps
-    one = expect_ok(form(*fields, ("image", first[1], "one.png")))
+    one = expect_ok(form(*fields, ("image", first[1], 'one; \\"1\\", a=b.png')))
     assert one["route"] == EDITS and not one["multipart"], one
     assert one["request"] == {"model": "fake-image", "prompt": "42", "n": 1, "image": encoded(first[1])}, one
     two = expect_ok(form(*fields, first, second))
@@ -2445,6 +2445,30 @@ def upload_headers(router):
         assert expect_error(upload(line(size, b'Content-Disposition: form-data; name="file"; filename=')), 400)
     for charset in (b"ISO-8859-1''a", b"UTF-8''"):
         expect_error(upload(b'Content-Disposition: form-data; name="file"; filename*=' + charset), 400)
+    # Inside quotes ';', '=' and ',' belong to the name. A quote reaches the runner, which takes no escapes, as %22.
+    part = lambda filename: b'Content-Disposition: form-data; name="file"; filename=' + filename
+    for filename, name in (
+        (b'"talk; part 2.wav"', "talk; part 2.wav"),
+        (b'"a=b, c=d;.wav"', "a=b, c=d;.wav"),
+        (b'"say \\"hi\\"; now.wav"', "say %22hi%22; now.wav"),
+        (b'"x\\"; name=\\"model" ; size=1', "x%22; name=%22model"),
+        (b"a=b.wav", "a=b.wav"),
+    ):
+        contents = expect_ok(upload(part(filename)))["contents"]
+        assert f'name="file"; filename="{name}"\r\n' in contents, contents[:600]
+        assert contents.count('form-data; name="model"') == 1, contents[:600]
+    for header in (
+        part(b'"open; end.wav'), part(b'"open\\"'), part(b'"a"b.wav"'), part(b'a"b.wav'), part(b'"a\rb.wav"'),
+        part(b'"a\nb.wav"'), part(b'"a\\\\b.wav"'), part(b"x; filename*=utf-8''a%0D%0AX-Smuggled:%201"),
+        b'Content-Disposition: form-data; name="file; filename=other"',
+        b'Content-Disposition: form-data; name="fi\\"le"',
+    ):
+        assert expect_error(upload(header), 400), header
+    named = b'--serve-test\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n' \
+            b'--serve-test\r\n' + part(b'"talk; \\"2\\".wav"') + b"\r\n\r\nRIFF\r\n--serve-test--\r\n"
+    for path in (ASR, "/v1/audio/translations"):
+        sent = expect_ok(router.request(path, named, "multipart/form-data; boundary=serve-test"))
+        assert 'filename="talk; %22' '2%22.wav"' in sent["contents"], sent
     expect_ok(upload(line(100), b"b" * 70))
     assert expect_error(upload(line(100), b"b" * 71), 400)["code"] == "invalid_request"
     assert router.process.poll() is None and router.healthy(router.port)

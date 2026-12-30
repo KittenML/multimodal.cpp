@@ -1229,8 +1229,9 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     if (recording) fields.push_back(recording);
     for (const auto& field : form) fields.push_back(&field);
     for (const auto* field : fields) {
-        if (field->name.empty() || field->name.find_first_of("\r\n\"\\") != std::string::npos ||
-            field->filename.find_first_of("\r\n\"\\") != std::string::npos ||
+        // A runner reads names between quotes and takes no escapes. A quote in a file name is sent on as %22, below.
+        if (field->name.empty() || field->name.find_first_of("\r\n\"\\;") != std::string::npos ||
+            field->filename.find_first_of("\r\n\\") != std::string::npos ||
             field->content_type.find_first_of("\r\n") != std::string::npos)
             invalid_proxy_input("invalid multipart metadata", "use valid form field names and filenames");
     }
@@ -1245,7 +1246,11 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     std::string body;
     if (recording) body.reserve(recording->content.size() + 4096);
     for (const auto* field : fields) {
-        body += httplib::detail::serialize_multipart_formdata_item_begin(*field, boundary);
+        auto filename = field->filename;
+        for (auto at = filename.find('"'); at != std::string::npos; at = filename.find('"', at + 3))
+            filename.replace(at, 1, "%22");  // as browsers write it
+        body += httplib::detail::serialize_multipart_formdata_item_begin(
+            httplib::MultipartFormData{field->name, {}, std::move(filename), field->content_type}, boundary);
         body += field->content;
         body += httplib::detail::serialize_multipart_formdata_item_end();
     }
