@@ -457,12 +457,7 @@ class VcBackend final : public Backend {
     req->input_samples = p.pcm.size();
     if (p.detector) req->finder.emplace(*p.detector, p.pause, p.vad_threshold);
     // KittenASR cuts a recording itself when max_chunk_sec says how.
-    size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(at_once(p.partial_text)) * 16000;
-    // Leave the usual cuts alone. Asking for eight chunks needs room for eight 30 s windows in one upload piece.
-    if (limit && !p.partial_text && plugin_.starts_with("kitten-asr-") && std::strcmp(info_.lane, "nvidia") == 0) {
-      const auto chunks = p.control.find("parallel_chunks");
-      if (chunks != p.control.end() && chunks->is_number() && *chunks >= 8) limit = 240 * 16000;
-    }
+    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(at_once(p.partial_text)) * 16000;
     const bool too_long = limit && p.sample_rate == 16000 && p.pcm.size() > limit;
     if ((too_long || speech_only) && p.control.contains("align_text"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
