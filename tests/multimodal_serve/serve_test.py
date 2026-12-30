@@ -1144,6 +1144,12 @@ def playground(router):
             failed = subprocess.run([router.cli, *args], env=env, capture_output=True, timeout=10)
             assert failed.returncode == 1 and not log.exists(), failed
             assert (b"missing model" if "--json" in args else b"could not listen") in failed.stderr, failed
+        if os.name != "nt":  # another run that looks for a page at the same moment is not a server
+            import fcntl
+            with open(router.home / "serve" / f"{port}.page.lock") as looking:
+                fcntl.flock(looking, fcntl.LOCK_SH)
+                failed = subprocess.run([router.cli, "--run-playground"], env=env, capture_output=True, timeout=10)
+                assert failed.returncode == 1 and not log.exists(), failed
         occupied.setblocking(False)
         with suppress(BlockingIOError):
             occupied.accept()[0].close()
@@ -1193,6 +1199,10 @@ def playground(router):
         assert get(page, "/")[0] == 200
         time.sleep(1.3)  # foreground mode stays up, even with no page open
         assert router.healthy(page.port) and log.read_text().splitlines() == [url]
+        # A later model run opens the same page again.
+        again = subprocess.run([router.cli, "--run-playground"], env=playground_env(router, page.port),
+                               capture_output=True, timeout=10)
+        assert again.returncode == 0 and log.read_text().splitlines() == [url, url], again
         process.send_signal(stop)
         output = process.communicate(timeout=6)[0]
         assert process.returncode == 130 and url[:-1] in output and "Ctrl+C" in output, output

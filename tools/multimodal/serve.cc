@@ -3925,14 +3925,15 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
   }
   // Held while a server on this computer shows the page at a port, so a later run can open that page again.
-  const auto page_lock = [&] {
-    DownloadOptions at_once;
-    at_once.interrupted = [] { return true; };
-    return lock_file(home / "serve" / (std::to_string(args.port) + ".page.lock"), at_once);
+  // A run that only looks shares the lock, so that two of them never take each other for that server.
+  const auto page_lock = [&](bool look) {
+    DownloadOptions wait;
+    wait.interrupted = [look, give_up = Clock::now() + 1s] { return look || Clock::now() > give_up; };
+    return lock_file(home / "serve" / (std::to_string(args.port) + ".page.lock"), wait, look);
   };
   if (!bound && background) {
     try {
-      page_lock();
+      page_lock(true);
     } catch (const DownloadError&) {
       open_playground(args.port);
       return 0;
@@ -3948,7 +3949,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   std::shared_ptr<void> shows_page;
   if (!args.no_ui && ipv4_local) {
     try {
-      shows_page = page_lock();
+      shows_page = page_lock(false);
     } catch (const std::exception&) {
       // Without the lock, a later run does not open this page.
     }

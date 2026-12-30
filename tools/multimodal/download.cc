@@ -204,7 +204,7 @@ void wait_for_lock(const DownloadOptions& options, int& tries) {
 
 class CacheLock {
  public:
-  explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}) {
+  explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}, bool shared = false) {
     fs::create_directories(path.parent_path());
     int tries = 0;
 #ifdef _WIN32
@@ -212,7 +212,7 @@ class CacheLock {
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!lock_) throw std::system_error(GetLastError(), std::system_category(), "open model cache lock");
     OVERLAPPED range{};
-    while (!LockFileEx(lock_.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
+    while (!LockFileEx(lock_.get(), (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
       const auto error = GetLastError();
       if (error != ERROR_LOCK_VIOLATION) throw std::system_error(error, std::system_category(), "lock model cache");
       wait_for_lock(options, tries);
@@ -221,7 +221,7 @@ class CacheLock {
     const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd == -1) throw std::system_error(errno, std::generic_category(), "open model cache lock");
     try {
-      while (flock(fd, LOCK_EX | LOCK_NB) == -1) {
+      while (flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) == -1) {
         if (errno != EWOULDBLOCK && errno != EINTR) {
           throw std::system_error(errno, std::generic_category(), "lock model cache");
         }
@@ -1361,8 +1361,8 @@ void download_url(const std::string& address, const fs::path& dest, const std::s
 DownloadError::DownloadError(std::string message, std::string hint, bool interrupted)
     : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted) {}
 
-std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options) {
-  return std::make_shared<CacheLock>(path, options);
+std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options, bool shared) {
+  return std::make_shared<CacheLock>(path, options, shared);
 }
 
 fs::path multimodal_home() {
