@@ -53,7 +53,7 @@ Graphics memory for the default 832x480, 81-frame clip on an RTX 4090:
 | `mixed` (default) | 14.8 GiB |
 | `bf16` | 18.8 GiB |
 | `f16` | 18.9 GiB |
-| `f32` | 17.7 GiB |
+| `f32` | 17.8 GiB |
 | `q8_0` | 13.6 GiB |
 | `q4_k` | 10.8 GiB |
 
