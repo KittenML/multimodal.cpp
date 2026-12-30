@@ -33,9 +33,9 @@ Device open_device(const std::string& name, int threads) {
 
 // Hold each part's weights on the device only while it runs: asked for with "stage_weights" or "offload", and by default
 // when the three files together leave less than 6 GB of the device's free memory for the work itself.
-bool staged(const json& options, const json& assets, ggml_backend* device) {
+bool staged(const json& options, const json& assets, ggml_backend* device, Offload offload) {
   if (options.contains("stage_weights")) return options.at("stage_weights").get<bool>();
-  if (const auto offload = parse_offload(options); offload.mode != Offload::Mode::unset) return offload.streams();
+  if (offload.mode != Offload::Mode::unset) return offload.mode == Offload::Mode::automatic;
   uint64_t weights = 0;
   for (const char* asset : {"diffusion", "text_encoder", "vae"})
     weights += std::filesystem::file_size(assets.at(asset).get<std::string>());
@@ -57,12 +57,12 @@ struct Clip {  // what mp4_encode.h reads; Wan has no sound
 
 class WanBackend final : public Backend {
  public:
-  WanBackend(const std::string& name, const json& config)
+  WanBackend(const std::string& name, const json& config, Offload offload)
       : name_(name), identity_(config.value("identity", json::object())), options_(config.value("options", json::object())),
         device_(options_.value("device", "CUDA0")), backend_(open_device(device_, options_.value("threads", 4))),
         runtime_(path(config, "diffusion"), path(config, "text_encoder"),
                  config.at("assets").contains("tokenizer") ? path(config, "tokenizer") : std::filesystem::path(),
-                 path(config, "vae"), backend_.get(), staged(options_, config.at("assets"), backend_.get())),
+                 path(config, "vae"), backend_.get(), staged(options_, config.at("assets"), backend_.get(), offload)),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check_wan_settings(defaults_)) throw std::invalid_argument(error.message);
@@ -171,7 +171,10 @@ class WanBackend final : public Backend {
 
 std::unique_ptr<Backend> make_wan_backend(const std::string& name, const json& config, std::string* err) {
   try {
-    return std::make_unique<WanBackend>(name, config);
+    const auto offload = parse_offload(config.value("options", json::object()));
+    if (offload.mode == Offload::Mode::budget)
+      throw std::invalid_argument("Wan2.1 numeric offload budgets are unavailable. Use --offload auto or --offload none.");
+    return std::make_unique<WanBackend>(name, config, offload);
   } catch (const std::exception& error) {
     *err = error.what();
     return nullptr;

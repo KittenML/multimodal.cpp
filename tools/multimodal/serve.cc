@@ -3565,6 +3565,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
+    check_offload(*model, precision, device, offload);
     auto forward = map_request(req, *model, precision, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);

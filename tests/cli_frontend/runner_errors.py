@@ -294,6 +294,18 @@ def test(executable, backend="cpu"):
             written = next((root / "cache" / "runners").glob(model + "--*.json"))
             options = json.loads(written.read_text())["models"][0].get("options", {})
             assert options.get("offload") == (None if backend_name == "multimodal" else "auto"), (model, options)
+        native_configs = set((root / "cache" / "runners").glob("wan--*.json"))
+        result = cli("memory", "wan", "hello", "--device", "cuda:0", "--offload", "8GiB",
+                     MULTIMODAL_TEST_BACKEND="cuda")
+        assert result.returncode == 1 and "Wan2.1 numeric offload budgets are unavailable" in result.stderr, result
+        assert set((root / "cache" / "runners").glob("wan--*.json")) == native_configs
+        for written in (root / "cache" / "runners").glob("wan-metal--*.json"):
+            written.unlink()
+        result = cli("memory", "wan-metal", "hello", "--device", "cuda:0", "--offload", "8GiB",
+                     MULTIMODAL_TEST_BACKEND="cuda")
+        assert result.returncode == 5, result
+        edge_config = next((root / "cache" / "runners").glob("wan-metal--*.json"))
+        assert json.loads(edge_config.read_text())["models"][0]["options"]["offload"] == {"device_budget_mib": 8192}
         # An out-of-memory error names the largest smaller precision that fits the free memory, if there is one.
         card = {"MULTIMODAL_TEST_BACKEND": "cuda", "PATH": str(smi.parent) + os.pathsep + env["PATH"]}
         for free, named in ((7168, "big:f16"), (6400, "big:q8_0"), (4096, "big:q8_0"), (1024, None)):

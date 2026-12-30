@@ -895,6 +895,13 @@ json offload_value(const std::string& value) {
   return {{"device_budget_mib", static_cast<int64_t>(mib)}};
 }
 
+void check_offload(const Model& model, const Precision& precision, const Device& device, const json& offload) {
+  if (!offload.is_object()) return;
+  const auto config = runner_config(model, precision, device.backend, ".", gpu_kind(device));
+  if (config.at("models").at(0).value("backend", "") == "wan")
+    throw CliError(1, "Wan2.1 numeric offload budgets are unavailable", "use --offload auto or --offload none");
+}
+
 namespace {
 
 // The GPU behind a device index does not change while the process runs, so probe it until it answers (serve asks per

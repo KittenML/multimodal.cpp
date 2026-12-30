@@ -859,6 +859,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, "speaker labels need a whole recording", "record first, then use multimodal run");
     offload = offload_value(options.offload);
   }
+  check_offload(*model, precision, device, offload);
 
   if (show_stages && !started_before && !picked.empty()) std::cerr << "note     " << picked << '\n';
   if (show_stages && (device.backend == "cuda" || (options.device.empty() && device.backend == "cpu"))) {

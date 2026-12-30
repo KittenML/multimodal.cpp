@@ -83,6 +83,7 @@ json system_info(const Device& device, const std::filesystem::path& home);
 // serve's budget without --max-memory, in GiB, for a server that was started with --device `requested` (empty: none).
 double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
+void check_offload(const Model& model, const Precision& precision, const Device& device, const json& offload);
 // --text-encoder and the text_encoder request field: the precision with that text encoder, or an error naming them.
 const Precision& select_text_encoder(const Model& model, const Precision& precision, const std::string& name);
 // Without a precision, the model's default, or a smaller verified one when the default does not fit the GPU: `why`

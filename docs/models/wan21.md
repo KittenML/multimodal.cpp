@@ -59,6 +59,8 @@ Graphics memory for the default 832x480, 81-frame clip on an RTX 4090:
 
 In mixed precision at 832x480, 81 frames and 10 steps, the RX 7900 XTX uses 15.4 GiB. The RTX 3060 12 GB uses 7.3 GiB for the same setup because each part of the model is loaded only while it runs. `f32` does not fit a 12 GB card.
 
+Use `--offload auto` to load weights by phase or `--offload none` to keep them resident. Numeric budgets are unavailable.
+
 On NVIDIA cards of the Ampere generation (RTX 30) and newer, BF16, F16 and quantized weights run fused kernels with 16-bit activations. F32 weights, older cards and other GPUs run standard GGML kernels.
 
 ## Convert the weights yourself
