@@ -2,6 +2,21 @@
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_revisions": {
+    "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/LICENSE.md": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/NOTICE-text-encoder.txt": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-lm-f32.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-lm-q8_0.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-f32.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-q8_0.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-bf16.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-f16.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-f32.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-q8_0.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
+    "ACE-Step-1.5-GGUF/ace-step-1.5-vae-f32.gguf": "85bac6f379bc99f6070509416c22f6392eaa036a",
     "AST-AudioSet-GGUF/LICENSE": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
     "AST-AudioSet-GGUF/ast-audioset-bf16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
     "AST-AudioSet-GGUF/ast-audioset-f16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
@@ -197,6 +212,9 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
+    "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "ACE-Step-1.5-GGUF/LICENSE.md": "05a6bce42a62636d2cfb24139cc008b6b899754e244175814bb5dd2f4a485357",
+    "ACE-Step-1.5-GGUF/NOTICE-text-encoder.txt": "abcef2f80dbb01a06c253e96a152a84ed6b84fd012c598d8866d96b92a6350e8",
     "ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf": "ad61a609165542deee627139c8181413114af1694ad404e04a8a95a8569db67f",
     "ACE-Step-1.5-GGUF/ace-step-1.5-lm-f32.gguf": "e65679ef4b00d91fde0da338adcbf1c9448537c364fca4fc7a765c07984d8dca",
     "ACE-Step-1.5-GGUF/ace-step-1.5-lm-q8_0.gguf": "b71a1b51b39c75feb5ddaf8747a425e1f63b3843386684b1fb75e6ad5e0c1e0b",
@@ -569,6 +587,9 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
   },
   "sizes": {
+    "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": 11358,
+    "ACE-Step-1.5-GGUF/LICENSE.md": 1064,
+    "ACE-Step-1.5-GGUF/NOTICE-text-encoder.txt": 301,
     "ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf": 3733079168,
     "ACE-Step-1.5-GGUF/ace-step-1.5-lm-f32.gguf": 7441319040,
     "ACE-Step-1.5-GGUF/ace-step-1.5-lm-q8_0.gguf": 1994841856,
