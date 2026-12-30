@@ -317,7 +317,7 @@ class RunnerPool {
       while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && connected())
         (*lease.waiter)->wait_for(lock, disconnect_poll_interval);
       check_open();
-      if (!connected()) throw ServeError{499, "the client disconnected", "", "client_disconnected"};
+      if (!connected()) throw client_gone();
       remove_waiter(lease);
       slot.busy = true;
       slot.requests.insert(&lease);
@@ -408,6 +408,9 @@ class RunnerPool {
         const bool cpu_seats = model.kind != "image" && device.backend == "cpu" && entry.contains("cpu_max_inflight");
         if (cpu_seats) entry["max_inflight"] = entry["cpu_max_inflight"];
         entry.erase("cpu_max_inflight");
+        // This router sends a runner no more than it takes, so a request waits there only for one that was cancelled and has
+        // not ended yet. On an NVIDIA or AMD card that finishes its step first, in a minute at most.
+        entry["queue_timeout_ms"] = 600'000;
         slot.seats = model.kind == "image" || device.backend != "cpu" || cpu_seats ? entry.value("max_inflight", 1) : 1;
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
         if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
@@ -456,6 +459,14 @@ class RunnerPool {
         options.phone = device.phone;
         options.files_dir = files_dir_;
         options.files = precision.files;
+        // Without its client a load ends early only when another model waits for the memory: the next request is often for
+        // the same model.
+        options.cancelled = [&] {
+          if (closing_) return true;
+          if (connected()) return false;
+          const std::lock_guard others(mutex_);
+          return !line_.empty() && slot.waiters.empty() && slot.requests.size() == 1;
+        };
         const auto backend = entry.value("backend", "");
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
@@ -488,6 +499,7 @@ class RunnerPool {
       } catch (const std::exception& ex) {
         if (!lock.owns_lock()) lock.lock();
         slot.memory_gb = 0;
+        if (!closing_ && !connected()) throw client_gone();
         if (const auto* runner_error = dynamic_cast<const RunnerError*>(&ex)) {
           if (!device.phone.empty())
             if (auto memory = phone_memory_error(*runner_error, model, precision, files_dir_, model.id)) throw *memory;
@@ -496,6 +508,7 @@ class RunnerPool {
         throw RunnerError("could not prepare " + key + " for loading: " + ex.what());
       }
       check_open();
+      if (!connected()) throw client_gone();  // the model stays loaded for the next request
     }
     lease.port = slot.runner->port;
     lease.log_path = slot.runner->log_path;
@@ -614,6 +627,8 @@ class RunnerPool {
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
   }
+
+  static ServeError client_gone() { return {499, "the client disconnected", "", "client_disconnected"}; }
 
   // Tells the runners whether they must keep to their estimate: another model is, or is being loaded, on their device, or
   // the user's --max-memory has no room for more. A runner that holds more gives it back before it answers here.
@@ -828,7 +843,7 @@ class RunnerPool {
   void wait_for_change(std::unique_lock<std::mutex>& lock, const Connected& connected) {
     changed_.wait_for(lock, disconnect_poll_interval);
     check_open();
-    if (!connected()) throw ServeError{499, "the client disconnected", "", "client_disconnected"};
+    if (!connected()) throw client_gone();
   }
 
   // Call it with the mutex held. The others in a queue only look every now and then whether their client is still there.

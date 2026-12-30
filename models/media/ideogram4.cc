@@ -9,6 +9,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_cpu_backend.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "minimax_h3_weights.h"
 #include "qwen_image_21_preprocess.h"
 #include "single_stream_dit.h"
@@ -520,6 +521,7 @@ struct Ideogram4::Impl {
   Ideogram4Output generate(const Ideogram4Request& r, const std::function<void()>& cancel,
                            const std::function<void(int)>& progress) {
     if (r.steps < 1 || r.steps > 100) throw std::invalid_argument("Ideogram takes 1 to 100 steps");
+    const GraphCancellation cancel_graphs({backend}, cancel);
     int width = r.width, height = r.height;
     QwenImage21Extent resize_to{0, 0};
     if (width == 0 && height == 0) {

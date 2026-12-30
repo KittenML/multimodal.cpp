@@ -56,6 +56,19 @@ const fixed = new Function(app.slice(app.indexOf("const fixed = "), app.indexOf(
 const retake = Object.entries(distilled.params).filter(([name]) => name.startsWith("retake_"));
 assert.equal(retake.length, 5);
 for (const [name, param] of retake) assert.ok(fixed(param), `${name} is on the page`);
+
+// A picture's job says "Loading the model" until the live list has the model loaded, and not until its first step.
+{
+  const isLoading = new Function(app.slice(app.indexOf("function isLoading("), app.indexOf("const base64 = ")) + "return isLoading")();
+  const model = {device: "metal", precisions: [{id: "q8_0", device: "cuda:0"}]}, take = {model: "kite", key: "kite:q8_0"};
+  S.models.set("kite", model);
+  const listed = (state, device = "cuda:0") => { S.loaded = {models: [{id: take.key, device, state}]}; return isLoading({take, cold: true}); };
+  assert.deepEqual([listed("loading"), listed("busy"), listed("idle")], [true, false, false]);
+  assert.ok(listed("busy", "cpu"), "the model is loaded elsewhere");
+  S.loaded = null;
+  assert.deepEqual([isLoading({take, cold: true}), isLoading({take, cold: false}), isLoading({take: {...take, cloud: true}, cold: true})], [true, false, false]);
+  S.models.delete("kite");
+}
 assert.ok(!fixed(distilled.params.seed) && !fixed(distilled.params.fps));
 
 // The tables of an MP4, as far as the page reads them. `shown` is how much a trimmed one plays, in seconds.

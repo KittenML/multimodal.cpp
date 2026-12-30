@@ -3101,6 +3101,47 @@ def client_gone(router):
     print("A client that left before the reply was logged as 499, not as a runner failure")
 
 
+def leave_while_loading(router, model, path, body):
+    """Sends a request, and closes its connection while the model loads."""
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=20)) as conn:
+        conn.request("POST", path, json.dumps({"model": model, **body}), {"Content-Type": "application/json"})
+        eventually(lambda: router.starts(model), f"{model} was not started")
+
+
+def client_gone_loading(router):
+    """Clients that leave while their model loads: it stays loaded for the next request, and does no work for them."""
+    hold = router.state / "hold-start"
+    asked = ((VOICE, SPEECH, {"input": "unwanted"}, speech), ("flux", IMAGES, {"prompt": "unwanted", "stream": True}, picture))
+    for count, (model, path, body, send) in enumerate(asked, 1):
+        hold.touch()
+        leave_while_loading(router, model, path, body)
+        hold.unlink()
+        eventually(lambda: router.log.read_text().count("status=499") == count, "the request goes on without its client")
+        send(router)
+        assert len(router.starts(model)) == 1, f"{model} was loaded again"
+        sent = (router.state / f"request-{RUNNERS[model]}").read_text()
+        assert "unwanted" not in sent, f"the runner still got the request: {sent}"
+    # The next request may have to wait in the runner until a step that cannot be interrupted is over.
+    entry = json.loads(next((router.home / "runners").glob("*flux*.json")).read_text())["models"][0]
+    assert entry["queue_timeout_ms"] == 600_000, entry
+    print("Models that were loading for clients that left stayed loaded, and got only the next requests")
+
+
+def memory_gone_loading(router):
+    """A load that nobody waits for any more ends when another model needs the memory."""
+    hold = router.state / "hold-start"
+    hold.touch()
+    with ThreadPoolExecutor(1) as pool:
+        leave_while_loading(router, VOICE, SPEECH, {"input": "unwanted"})
+        wanted = pool.submit(picture, router)
+        eventually(lambda: router.starts("flux"), "a picture waits for a model that nobody wants")
+        hold.unlink()
+        expect_ok(wanted.result())
+    speech(router)
+    assert len(router.starts(VOICE)) == 2, router.starts(VOICE)
+    print("An unwanted load made room for another model")
+
+
 def ws_frame(stream):
     head = stream.read(2)
     assert len(head) == 2, f"short WebSocket frame header {head!r}"
@@ -5808,6 +5849,8 @@ def main():
         "long_paths": (long_paths, [], {}),
         "deep_json": (deep_json, [], {}),
         "client_gone": (client_gone, [], {}),
+        "client_gone_loading": (client_gone_loading, [], {}),
+        "memory_gone_loading": (memory_gone_loading, ["--max-memory", "2GB"], {}),
         "upload_pause": (upload_pause, [], {}),
         "upload_headers": (upload_headers, [], {}),
         "memory": (memory, [], {}),

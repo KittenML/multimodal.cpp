@@ -1,0 +1,130 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index a2ed251..e33edd5 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -362,6 +362,10 @@ ED_API bool ed_context_supports_video(const ed_context_t * ctx);
+ ED_API ed_sampler_t ed_context_default_sampler(const ed_context_t * ctx);
+ ED_API ed_scheduler_t ed_context_default_scheduler(const ed_context_t * ctx, ed_sampler_t sampler);
+ ED_API void ed_context_request_cancel(ed_context_t * ctx);
++// Asked before every step and graph, and on the CPU before every node of a graph: true ends the video being made.
++#define ED_CANCEL_CHECK 1
++typedef bool (*ed_cancel_fn)(void * user);
++ED_API void ed_set_cancel_check(ed_cancel_fn check, void * user);
+ ED_API int ed_context_progress_current_step(const ed_context_t * ctx);
+ ED_API int ed_context_progress_total_steps(const ed_context_t * ctx);
+ ED_API int ed_context_parallel_rank(const ed_context_t * ctx);
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 20df610..f8d5782 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6627,6 +6627,14 @@ protected:
+         }
+         if (ggml_backend_is_cpu(runtime_backend)) {
+             ggml_backend_cpu_set_n_threads(runtime_backend, n_threads);
++            ggml_backend_cpu_set_abort_callback(runtime_backend, ed_cancelled, nullptr);
++        }
++        if (ed_cancelled()) {
++            free_compute_buffer();
++            if (use_partial_param_offload) {
++                restore_partial_params();
++            }
++            return std::nullopt;
+         }
+ 
+         int64_t t_compute_begin = ggml_time_ms();
+diff --git a/src/core/runtime/edge_dit_engine.cpp b/src/core/runtime/edge_dit_engine.cpp
+index 16fa0d5..34ec3ac 100644
+--- a/src/core/runtime/edge_dit_engine.cpp
++++ b/src/core/runtime/edge_dit_engine.cpp
+@@ -305,7 +305,7 @@ ed_status_t EdgeDitEngine::generate_image(const ed_image_generation_params_t* pa
+ 
+     ed_status_t status = dit_pipeline_->generate_image(params, out, &last_error_);
+     if (status != ED_STATUS_OK) {
+-        if (generation_control_.was_cancelled()) {
++        if (generation_control_.was_cancelled() || ed_cancelled()) {
+             set_error(last_error_.empty() ? "generation cancelled" : last_error_);
+             if (out != nullptr) {
+                 ed_free_image_batch(out);
+@@ -371,7 +371,7 @@ ed_status_t EdgeDitEngine::generate_video(const ed_video_generation_params_t* pa
+ 
+     ed_status_t status = dit_pipeline_->generate_video(params, out, &last_error_);
+     if (status != ED_STATUS_OK) {
+-        if (generation_control_.was_cancelled()) {
++        if (generation_control_.was_cancelled() || ed_cancelled()) {
+             set_error(last_error_.empty() ? "generation cancelled" : last_error_);
+             if (out != nullptr) {
+                 ed_free_video(out);
+diff --git a/src/core/runtime/model_loader.cpp b/src/core/runtime/model_loader.cpp
+index 8af3828..0610da9 100644
+--- a/src/core/runtime/model_loader.cpp
++++ b/src/core/runtime/model_loader.cpp
+@@ -1913,6 +1913,10 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                     if (idx >= file_tensors.size()) {
+                         break;
+                     }
++                    if (ed_cancelled()) {
++                        failed = true;
++                        break;
++                    }
+ 
+                     const TensorStorage& tensor_storage = *file_tensors[idx];
+                     ggml_tensor* dst_tensor = nullptr;
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index a376175..1a2a997 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -97,8 +97,8 @@ struct GenerationControl {
+     }
+ 
+     bool should_cancel() const {
+-        return active.load(std::memory_order_relaxed) &&
+-               cancel_requested.load(std::memory_order_relaxed);
++        return ed_cancelled() ||
++               (active.load(std::memory_order_relaxed) && cancel_requested.load(std::memory_order_relaxed));
+     }
+ 
+     void mark_cancelled() {
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index d0299c9..4d99682 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -990,6 +990,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     for (int step = 0; step < steps; ++step) {
+         if (control != nullptr && control->should_cancel()) {
+             control->mark_cancelled();
++            diffusion_->free_compute_buffer();
+             set_error(error, "generation cancelled");
+             return {};
+         }
+diff --git a/src/edge_dit.cpp b/src/edge_dit.cpp
+index e2c6af6..173e8d9 100644
+--- a/src/edge_dit.cpp
++++ b/src/edge_dit.cpp
+@@ -412,6 +412,11 @@ void ed_context_request_cancel(ed_context_t* ctx) {
+     ctx->engine->request_cancel();
+ }
+ 
++void ed_set_cancel_check(ed_cancel_fn check, void* user) {
++    ed_cancel_check = check;
++    ed_cancel_user  = user;
++}
++
+ int ed_context_progress_current_step(const ed_context_t* ctx) {
+     if (ctx == nullptr || ctx->engine == nullptr) {
+         return 0;
+diff --git a/src/utils/util.h b/src/utils/util.h
+index cfa99a6..f2e443d 100644
+--- a/src/utils/util.h
++++ b/src/utils/util.h
+@@ -8,6 +8,11 @@
+ 
+ #include "ggml-backend.h"
+ 
++// ed_set_cancel_check
++inline bool (*ed_cancel_check)(void*) = nullptr;
++inline void* ed_cancel_user           = nullptr;
++inline bool ed_cancelled(void* = nullptr) { return ed_cancel_check != nullptr && ed_cancel_check(ed_cancel_user); }
++
+ namespace sd {
+ template <typename T>
+ class Tensor;
