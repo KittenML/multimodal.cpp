@@ -127,6 +127,10 @@ double minimum_memory_gb(const Precision&, std::string_view backend);
 // models are counted against the card, so the larger of main memory (`ram`, bytes; 0: unknown) and the cards' total
 // (`cards_gib`) counts.
 double default_max_memory_gib(std::uint64_t ram, double cards_gib);
+// What Metal lets a program use of a Mac's memory (`ram`, bytes) for the GPU, in bytes: Metal's recommendedMaxWorkingSetSize,
+// which takes 30 to 40 ms to ask for. Apple names 21 GB of 32 GB and 48 GB of 64 GB (Tech Talk 10580); newer systems allow a
+// little more. `limit_mb` is the user's own limit, the sysctl iogpu.wired_limit_mb (0: none).
+std::uint64_t metal_memory(std::uint64_t ram, std::uint64_t limit_mb);
 std::string format_memory_gb(double gib);
 // card: the GPU's compute capability ("8.9") or gfx target ("gfx1100"), for the settings under "$card"; "": none.
 json runner_config(const Model&, const Precision&, std::string_view backend,

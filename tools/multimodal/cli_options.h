@@ -56,7 +56,7 @@ struct Device {
 // A GPU or the processor of this computer, which a request or the page can choose.
 struct Choice {
   std::string id, name, uuid;
-  double memory_gb = 0;  // GiB of a graphics card's own memory
+  double memory_gb = 0;  // GiB of a graphics card's own memory, or what the GPU of a Mac can use
 };
 
 CliOptions parse_cli(int argc, char** argv);

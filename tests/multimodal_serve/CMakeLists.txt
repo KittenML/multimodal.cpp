@@ -48,13 +48,15 @@ if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
 endif()
 foreach(case playground stuck recording_seats cpu_recording_seats cpu_seats
              memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside
-             memory_shutdown memory_run)
+             memory_shutdown memory_run
+             memory_dropped memory_unlisted default_budget_mac page_engine_stops)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
+set_tests_properties(mm_serve_page_engine_stops PROPERTIES TIMEOUT 90)  # it starts a browser
 
 if(WIN32)
   # Each fixture can launch several runners. Keep the Windows fixtures from competing for their short deadlines.
@@ -84,6 +86,8 @@ if(MM_NODE)
   set_tests_properties(mm_serve_page_pictures PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_model_suggestion COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/model_suggestion_test.mjs")
   set_tests_properties(mm_serve_page_model_suggestion PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_engine_ended COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/engine_ended_test.mjs")
+  set_tests_properties(mm_serve_page_engine_ended PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_voices COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/voices_test.mjs")
   set_tests_properties(mm_serve_page_voices PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_microphone COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/microphone_test.mjs")

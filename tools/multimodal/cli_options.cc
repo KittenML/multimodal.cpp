@@ -622,7 +622,23 @@ std::string input_roles_hint(const Model& model) {
   return "valid input roles: " + joined(roles);
 }
 
+std::uint64_t total_ram();
+
+// What a program on this Mac may use of its memory for the GPU, in bytes. Metal does not say what is free of it.
+std::uint64_t mac_gpu_memory() {
+  std::uint64_t limit_mb = 0;
+#ifdef __APPLE__
+  std::size_t size = sizeof(limit_mb);
+  if (sysctlbyname("iogpu.wired_limit_mb", &limit_mb, &size, nullptr, 0) != 0) limit_mb = 0;
+#endif
+  return metal_memory(total_ram(), limit_mb);
+}
+
 std::optional<GpuMemory> gpu_memory(const Device& device) {
+  if (device.backend == "metal" && device.phone.empty()) {
+    const auto gib = static_cast<double>(mac_gpu_memory()) / (uint64_t{1} << 30);
+    if (gib > 0) return GpuMemory{gib, gib};
+  }
   return device.backend == "cuda" ? cuda_memory(device.index)
          : device.backend == "rocm" ? rocm_memory(device.index) : std::nullopt;
 }
@@ -1099,8 +1115,10 @@ std::vector<Choice> device_choices() {
       const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
       found.push_back({device.name, hardware_name(device), std::to_string(i), rocm_total_memory(i).value_or(0)});
     }
-    if (build == "metal" && !unusable_virtual_gpu())
-      found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
+    if (const Device metal{"metal", "Metal", "metal"}; build == "metal" && !unusable_virtual_gpu()) {
+      const auto memory = gpu_memory(metal);
+      found.push_back({"metal", hardware_name(metal), "", memory ? memory->total : 0});
+    }
     found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
     return found;
   });
@@ -1252,7 +1270,7 @@ static bool finer(const Precision& a, const Precision& b) { return download_size
 static const Precision* smaller_default(const Model& model, const Precision& usual, const Device& device,
                                         std::string_view display_id, std::string* why) {
   const auto& backend = device.backend;
-  if (device.keep_default || (backend != "cuda" && backend != "rocm") || !device.phone.empty()) return nullptr;
+  if (device.keep_default || backend == "cpu" || !device.phone.empty()) return nullptr;
   std::vector<const Precision*> others;
   for (const auto& [tag, precision] : model.precisions) {
     const auto allowed = model.manifest.at("precisions").at(tag).value("fallback_on", std::vector<std::string>{});
@@ -1286,7 +1304,8 @@ static const Precision* smaller_default(const Model& model, const Precision& usu
       // On a card this small the default only runs with its weights streamed, where the runner can.
       const bool streamed = offload_auto_applies(runner_config(model, usual, backend, "."), device);
       *why = "picked " + model.id + ':' + other->tag + ": " + usual.tag + " needs about " + format_memory_gb(needs) +
-             " and this GPU has " + format_memory_gb(memory->free) + " free (to use it anyway: " +
+             (backend == "metal" ? " and this Mac's GPU can use " + format_memory_gb(memory->free)
+                                 : " and this GPU has " + format_memory_gb(memory->free) + " free") + " (to use it anyway: " +
              std::string(display_id.empty() ? model.id : display_id) + ':' + usual.tag +
              (streamed ? " --offload auto" : "") + ")";
     }
@@ -1592,6 +1611,8 @@ void set_offload(json& entry, const json& offload, const Device& device) {
 }
 
 double default_max_memory(const std::string& requested) {
+  // The processor's models take the same memory on a Mac, and other programs need the rest.
+  if (build_backend() == "metal" && device_choices().front().id == "metal") return default_max_memory_gib(mac_gpu_memory(), 0);
   // serve loads onto every card that it offers, or only onto the one of --device.
   double cards = 0;
   if (requested.empty()) {
@@ -1648,7 +1669,7 @@ std::string smaller_precision_hint(const Model& model, const Precision& precisio
   // shortcut: those are counted as the size of its files, though some runners keep part of them off the card (Breeze, or
   // with --offload), hence "may"; ask the driver what the process holds if that misleads.
   const double weights = download_size(precision.files) / (1024.0 * 1024.0 * 1024.0);
-  const double room = memory->free + (loaded ? weights : -runner_context_gib);
+  const double room = memory->free + (loaded && device.backend != "metal" ? weights : -runner_context_gib);
   std::string_view named;
   double need = 0;
   for (const auto& [tag, candidate] : model.precisions) {
@@ -1698,7 +1719,8 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   const auto required = needs(precision);
   if (required <= 0) return;
   double have = 0;
-  if (!card) {
+  const bool metal = device.backend == "metal";
+  if (!card && !metal) {
     have = gib(total_ram());
   } else if (const auto memory = gpu_memory(device)) {
     have = loading ? memory->free : memory->total;
@@ -1722,7 +1744,8 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
     alternatives.push_back("--offload auto");
   }
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
-            << (card ? " and this GPU has " : " of memory and this computer has ") << format_memory_gb(have)
+            << (card ? " and this GPU has " : metal ? " of memory and this Mac's GPU can use "
+                                                    : " of memory and this computer has ") << format_memory_gb(have)
             << (free_memory ? " free" : "");
   if (!alternatives.empty()) std::cerr << " (try " << joined(alternatives, " or ") << ")";
   std::cerr << '\n';
