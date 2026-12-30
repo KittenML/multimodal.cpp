@@ -181,12 +181,12 @@ std::string own_dir() {
     return "";
 }
 
-int32_t argmax(const float * logits, int32_t n) {
+int32_t argmax(const float * logits, int32_t n, bool blocks) {
     int32_t best = 0;
     float bv = logits[0];
     int32_t i = 1;
     // 64 at a time: compilers vectorize the comparisons but not the search, and the vocabulary is read for every token
-    for (; i + 64 <= n; i += 64) {
+    for (; blocks && i + 64 <= n; i += 64) {
         int32_t above = 0;
         for (int32_t j = i; j < i + 64; j++) {
             above |= logits[j] > bv;
@@ -1188,7 +1188,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
     out->n_prompt = n_past;
     if (prompt_cancelled()) return 0;
 
-    int32_t cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab);
+    int32_t cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab, c->params.use_gpu);
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx);
     int32_t finish = 1;
     const int32_t room = c->n_ctx - 1;
@@ -1210,7 +1210,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
             for (int32_t j = 0; j < k; j++) {
                 c->tokens.push_back(draft[j]);
                 acc++;
-                int32_t pred = argmax(llama_get_logits_ith(c->lctx, j), c->n_vocab);
+                int32_t pred = argmax(llama_get_logits_ith(c->lctx, j), c->n_vocab, c->params.use_gpu);
                 if (j + 1 < k && draft[j + 1] == pred && !llama_vocab_is_eog(c->vocab, pred)) {
                     continue;
                 }
@@ -1285,11 +1285,11 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
                 return 0;
             }
             int32_t n = 0;           // candidates (feed[1..]) greedy decoding agrees with
-            int32_t pred = argmax(llama_get_logits_ith(c->lctx, 0), c->n_vocab);
+            int32_t pred = argmax(llama_get_logits_ith(c->lctx, 0), c->n_vocab, c->params.use_gpu);
             while (n + 1 < (int32_t) feed.size() && pred == feed[n + 1] && !llama_vocab_is_eog(c->vocab, pred)) {
                 c->tokens.push_back(feed[n + 1]);
                 n++;
-                pred = argmax(llama_get_logits_ith(c->lctx, n), c->n_vocab);
+                pred = argmax(llama_get_logits_ith(c->lctx, n), c->n_vocab, c->params.use_gpu);
             }
             if (sout) {
                 sout->resyncs++;
@@ -1308,7 +1308,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
         }
         n_past++;
         out->n_steps++;
-        cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab);
+        cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab, c->params.use_gpu);
     }
     out->decode_ms = ms_since(td);
     llama_batch_ext_free(batch);
@@ -1483,7 +1483,7 @@ static int batch_start(kasr_ctx * c, batch_slot & sl, int32_t s, int32_t w, cons
     r.n_prompt = n_past;
     sl.win = w;
     sl.n_past = n_past;
-    sl.cur = argmax(llama_get_logits_ith(c->lctx_b, -1), c->n_vocab);
+    sl.cur = argmax(llama_get_logits_ith(c->lctx_b, -1), c->n_vocab, c->params.use_gpu);
     return 1;
 }
 
@@ -1543,7 +1543,7 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx_b);
     // Q4_K products can round differently when a step has extra rows, changing words. Keep the original row order.
     const auto & weights = llama_internal_get_tensor_map(c->model);
-    const bool fill_gaps = std::none_of(weights.begin(), weights.end(), [](const auto & entry) {
+    const bool fill_gaps = c->params.use_gpu && std::none_of(weights.begin(), weights.end(), [](const auto & entry) {
         return entry.second && entry.second->type == GGML_TYPE_Q4_K;
     });
     int32_t next = 0;
@@ -1641,7 +1641,7 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
             r.decode_ms += share;
             r.n_steps++;
             sl.n_past++;
-            sl.cur = argmax(llama_get_logits_ith(c->lctx_b, sl.idx), c->n_vocab);
+            sl.cur = argmax(llama_get_logits_ith(c->lctx_b, sl.idx), c->n_vocab, c->params.use_gpu);
             if (!batch_needs_step(c, sl, max_new_tokens[sl.win], room, r)) {
                 sl.win = -1;
             }
