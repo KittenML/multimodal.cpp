@@ -71,6 +71,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen3-TTS 1.7B VoiceDesign | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **4.17 s**<br>5.01 s<br>– |
 | Qwen3-TTS 1.7B VoiceDesign | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **2.51 s**<br>3.15 s |
 | BreezeTTS 2 | Apple M4 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 2.84 s<br>2.84 s |
+| BreezeTTS 2 | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.98 s**<br>30.5 s<br>10.1 s |
+| BreezeTTS 2 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 6.11 s<br>**5.95 s**<br>13.7 s |
 | Chatterbox Turbo Clone | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 6.07 s<br>**4.58 s** |
 | Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** |
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms |
