@@ -12,6 +12,7 @@
 // One worker thread owns the device: it admits requests into free slots, makes one patch of every active stream per
 // step in one batch and decodes it at once, so streamed audio arrives 160 ms of speech at a time.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
