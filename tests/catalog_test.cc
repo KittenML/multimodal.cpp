@@ -540,6 +540,27 @@ int main(int argc, char** argv) {
       require(mm::default_precision(base, backend) == "q8_0",
               "Qwen3-TTS Base should use the Q8_0 default on " + std::string(backend));
     }
+    // Batching has not been built or tested on Windows NVIDIA, so it keeps one request at a time there.
+    for (const auto* model : {&base, &custom}) {
+      for (const std::string tag : {"f32", "bf16", "q8_0"}) {
+        for (const auto& [platform, seats] : {std::pair{std::string("linux-x86_64"), 8}, std::pair{std::string("windows"), 1}}) {
+          mm::override_cpu_platform(platform);
+          const auto entry = mm::runner_config(*model, model->precisions.at(tag), "cuda", path).at("models").at(0);
+          mm::override_cpu_platform("");
+          require(entry.at("max_inflight") == seats && entry.at("options").at("max_batch") == seats,
+                  "Qwen3-TTS " + tag + " CUDA seats on " + platform);
+        }
+      }
+    }
+    // Both named, so the comparison also holds when the test itself runs on Windows.
+    const auto q8_0_gb = [&](const char* platform) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      return mm::memory_gb(find(there, "qwen3-tts-base").precisions.at("q8_0"), "cuda");
+    };
+    require(q8_0_gb("windows") < q8_0_gb("linux-x86_64"),
+            "Qwen3-TTS on Windows NVIDIA should reserve the memory of one request");
     require(custom.features.value("voice_design", "") == "planned" && !catalog.find("qwen3-tts-design"),
             "Qwen3-TTS VoiceDesign should be a planned feature until its pack exists");
     require(mm::validate_request(custom, {{"voice", "vivian"}, {"seed", 7}},

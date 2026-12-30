@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import array
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -727,27 +729,115 @@ def busy_workers():
         return os.cpu_count() or 1
 
 
+def build_sha256(binary):
+    """Hash installed names and contents. A runner can change through a shared library alone."""
+    cli = Path(binary).expanduser().resolve(strict=True)
+    prefix = cli.parent.parent
+    seen = {}
+
+    def digest(path):
+        # Packages link many runners to the same runtime files and directories.
+        info = path.stat()
+        key = (info.st_dev, info.st_ino) if info.st_ino else path.resolve(strict=True)
+        if key in seen:
+            if seen[key] is None:
+                raise ValueError(f"circular package link at {path}")
+            return seen[key]
+        seen[key] = None
+        if stat.S_ISDIR(info.st_mode):
+            value = hashlib.sha256(b"dir\0")
+            for child in sorted(path.iterdir(), key=lambda p: p.name):
+                value.update(child.name.encode("utf-8") + b"\0" + digest(child))
+        elif stat.S_ISREG(info.st_mode):
+            value = hashlib.sha256(b"file\0")
+            with path.open("rb") as stream:
+                while block := stream.read(1024 * 1024):
+                    value.update(block)
+        else:
+            raise ValueError(f"unexpected package entry {path}")
+        seen[key] = value.digest()
+        return seen[key]
+
+    paths = {cli}
+    # The catalog, lanes and VAD data ship under share/multimodal or inside the runner tree.
+    for folder in (prefix / "libexec" / "multimodal", prefix / "share" / "multimodal"):
+        try:
+            folder.lstat()  # a dangling link is an error, unlike an absent optional directory
+        except FileNotFoundError:
+            continue
+        paths.add(folder)
+    # bin and lib may be shared with other programs. Do not walk an entire system prefix.
+    if cli.parent.name.lower() == "bin":
+        for folder in (cli.parent, prefix / "lib"):
+            try:
+                folder.lstat()
+            except FileNotFoundError:
+                continue
+            for path in folder.iterdir():
+                name = path.name.lower()
+                if (name.endswith((".dll", ".dylib")) or re.search(r"\.so(\.\d+)*$", name)
+                        or (folder.name == "lib" and name in ("ggml", "dispatch", "runtime"))
+                        or name.removesuffix(".exe") in ("ffmpeg", "ffprobe", "multimodal-server")):
+                    paths.add(path)
+    build = hashlib.sha256()
+    for path in sorted(paths, key=lambda p: p.as_posix()):
+        build.update(path.relative_to(prefix).as_posix().encode("utf-8") + b"\0" + digest(path))
+    return build.hexdigest()
+
+
+def run_history(binary, results, resume):
+    """Check every saved row before even --version can overwrite the work folder's logs."""
+    done = {}
+    try:
+        build = build_sha256(binary)
+        if resume:
+            try:
+                stream = results.open(encoding="utf-8")
+            except FileNotFoundError:
+                if results.is_symlink():
+                    raise
+                evidence = ("report.md", "stdout.txt", "stderr.txt", "serve.log", "fixtures", "out")
+                if any((results.parent / name).exists() for name in evidence):
+                    raise ValueError("previous work exists without results.jsonl")
+                return build, done  # first run in this work folder
+            with stream:
+                for line in stream:
+                    if not line.endswith("\n"):
+                        raise ValueError("the last saved result lacks a newline")
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or not row.get("build_sha256"):
+                        raise ValueError("a saved result has no build identity")
+                    if row["build_sha256"] != build:
+                        raise ValueError("the installed build differs from the saved results")
+                    if row.get("result") not in ("PASS", "FAIL", "NOT RUN") or not isinstance(row.get("detail"), str):
+                        raise ValueError("invalid saved result")
+                    done[key_of(row)] = row
+            if not done:
+                raise ValueError("the saved results are empty")
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        if resume:
+            raise SystemExit(f"Cannot verify --resume for {results}: {error}. Use a fresh --work directory.") from error
+        raise SystemExit(f"Cannot identify the installed build: {error}") from error
+    return build, done
+
+
 class Checker:
-    def __init__(self, package, models, options):
+    def __init__(self, package, models, options, build=None, done=None):
         self.package, self.models, self.options = package, models, options
         self.work = package.work
         self.fixtures = self.work / "fixtures"
         self.out = self.work / "out"
         self.results_path = self.work / "results.jsonl"
-        self.done = {}
+        self.build = build
+        self.done = done if done is not None else {}
         self.label = "fixture"  # names the output files of the row that is running
         self.load = []  # the processes that keep the processor busy during a busy-cpu request
-        if self.results_path.exists():
-            if not options.resume:
-                self.results_path.unlink()
-            else:
-                for line in self.results_path.read_text("utf-8").splitlines():
-                    row = json.loads(line)
-                    self.done[key_of(row)] = row
+        if not options.resume:
+            self.results_path.unlink(missing_ok=True)
 
     def record(self, case, model, precision, device, result, detail="", **measured):
         row = {"case": case, "model": model, "precision": precision, "device": device, "result": result,
-               "detail": detail, **measured}
+               "detail": detail, "build_sha256": self.build, **measured}
         self.done[key_of(row)] = row
         with self.results_path.open("a", encoding="utf-8") as results:
             results.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1033,8 +1123,8 @@ class Checker:
         return f"{detail}, final text {measured['wall_s'] - measured['audio_s']:.1f} s after the end", measured
 
     def stream(self, server, model, precision, audio):
-        """Sends float32 16 kHz audio as fast as it is spoken. Returns the final text, the events that came while the
-        audio was still arriving, the seconds of the session and when the last audio left."""
+        """Sends float32 16 kHz audio as fast as it is spoken. Returns the final text, timestamps of nonblank
+        live updates, the seconds of the session and when the last audio left."""
         session = WebSocket(server.port, "/v1/audio/transcriptions/stream")
         session.send(json.dumps({"type": "session.config", "session": {"model": f"{model}:{precision}"}}).encode())
         started = time.monotonic()
@@ -1054,7 +1144,12 @@ class Checker:
             check(final is not None or not closed, "the session closed without a final text")
             check(final is not None or time.monotonic() - sent < 600, "no final text 10 minutes after the end")
         seconds = round(time.monotonic() - started, 2)
-        early = [t for t, m in session.messages if t < sent and m.get("type", "").startswith("transcript.")]
+        fields = {"transcript.text.delta": "delta", "transcript.text.snapshot": "text"}
+        early = []
+        for received, message in session.messages:
+            field = fields.get(message.get("type"))
+            if received < sent and field and isinstance(message.get(field), str) and message[field].strip():
+                early.append(received)
         session.close()
         return final, early, seconds, sent
 
@@ -1242,7 +1337,7 @@ def parse(argv=None):
     parser.add_argument("--delete-weights", action="store_true",
                         help="after a precision's checks, remove the weights this run downloaded for it")
     parser.add_argument("--baseline", type=Path, help="results.jsonl of the previous release on this computer")
-    parser.add_argument("--resume", action="store_true", help="keep the rows already in WORK/results.jsonl")
+    parser.add_argument("--resume", action="store_true", help="reuse WORK/results.jsonl from the same build")
     parser.add_argument("--plan", action="store_true", help="only list what would run and what it downloads")
     return parser.parse_args(argv)
 
@@ -1250,6 +1345,8 @@ def parse(argv=None):
 def main():
     options = parse()
     work = options.work.resolve()
+    if not options.plan:
+        build, done = run_history(options.binary, work / "results.jsonl", options.resume)
     (work / "out").mkdir(parents=True, exist_ok=True)
     home = (options.home or work / "home").resolve()
     package = Package(options.binary, home, work)
@@ -1301,7 +1398,7 @@ def main():
         print(f"{total / 1e9:.1f} GB estimated; shared files are counted each time")
         return 0
 
-    checker = Checker(package, models, options)
+    checker = Checker(package, models, options, build, done)
     # The catalog offers a model only where it runs.
     for name, info in models.items():
         runs = any(info["offered"].values())

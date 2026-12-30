@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@ struct ZImageRequest {
   // BF16 activations for quantized weights (not int8) and FP32 matmul sums (not F16 ones on GeForce), as the publisher's
   // code computes. Slower.
   bool publisher_precision = false;
+  std::function<void(std::span<const float>)> preview;  // predicted clean latent before progress, text to image
 };
 
 struct ZImageOutput {

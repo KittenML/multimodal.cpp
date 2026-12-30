@@ -170,7 +170,7 @@ def check_manifests(manifests, checksums, runners_path):
                 raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
                                  "measure latency and memory on the other CPU platforms first")
             for backend, peak in precision.get("memory_by_backend", {}).items():
-                if backend not in precision["backends"]:
+                if backend.removesuffix("-windows") not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
                 check_memory_peak(model, tag, backend, peak)
             cuda_platforms = set(precision.get("backend_platforms", {}).get("cuda") or PLATFORMS)

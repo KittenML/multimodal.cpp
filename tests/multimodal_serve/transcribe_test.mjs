@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import {englishSource} from "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const S = {transcription: {model: "asr", job: null, on: null, problem: null}, takes: [], values: {}, runOn: {}, files: [], manifests: {asr: {id: "asr", name: "ASR"}}};
 const element = {innerHTML: "", textContent: ""}, microphone = {innerHTML: "", firstElementChild: null, hidden: false};
 // Load the real chooser in this data-URL harness; only the browser environment stands in.
 globalThis.document = {addEventListener() {}};
 globalThis.localStorage = {getItem() { return null; }};
-const microphoneSource = readFileSync(new URL("../../tools/multimodal/ui/microphone.js", import.meta.url), "utf8");
+const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
 let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, {
@@ -21,7 +22,7 @@ Object.assign(globalThis, {
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, FILES, record, micOpen, transcriptMatches} = await import("data:text/javascript," + encodeURIComponent(source));
+const {useFiles, drawDrop, FILES, record, openMic, micOpen, transcriptMatches} = await import("data:text/javascript," + encodeURIComponent(source));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
   {line: 0, start: 4, end: 9},
@@ -222,3 +223,37 @@ assert.equal(sent.length, 1);
 assert.equal(sent[0].size, 44 + 3200);
 assert.equal(S.takes[0].text, "recorded");
 assert.equal(S.transcription.job, null);
+
+// A microphone that requires the browser's rate must still supply tenths of a second at the model rate.
+for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [44100, 24000]]) {
+  let requests = 0, closes = 0, stops = 0, captured, disconnect = false;
+  const track = {stop() { stops++; }};
+  navigator.mediaDevices.getUserMedia = async () => { requests++; return {getTracks: () => [track]}; };
+  globalThis.AudioContext = class {
+    constructor(options) { this.sampleRate = options?.sampleRate ?? native; }
+    audioWorklet = {addModule: async () => { if (disconnect && this.sampleRate === native) track.readyState = "ended"; }};
+    createMediaStreamSource() {
+      if (this.sampleRate !== native) throw new DOMException("Rate mismatch", "NotSupportedError");
+      return {connect() {}};
+    }
+    createBiquadFilter() { return {frequency: {}, Q: {}, connect() {}}; }
+    close() { closes++; }
+  };
+  const close = await openMic(rate, data => { captured = data; }, () => {}, () => true);
+  const input = Float32Array.from({length: native / 10}, (_, i) => i / native);
+  port.onmessage({data: input});
+  assert.equal(captured.length, rate / 10);
+  for (let i = 0; i < captured.length; i++) assert.ok(Math.abs(captured[i] - i / rate) < 1e-6);
+  close();
+  assert.equal(requests, 1);
+  assert.equal(closes, 2);
+  assert.equal(stops, 1);
+  assert.equal(micOpen(), false);
+
+  // Losing the device during the second module load must not start a recording.
+  disconnect = true;
+  await assert.rejects(openMic(rate, () => {}, () => {}, () => true), error => /disconnected/.test(error.hint));
+  assert.equal(stops, 2);
+  assert.equal(closes, 4);
+  assert.equal(micOpen(), false);
+}

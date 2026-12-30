@@ -54,6 +54,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Kokoro | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **420 ms**<br>666 ms<br>500 ms |
 | Chatterbox Turbo | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.01 s**<br>2.44 s |
 | Chatterbox Turbo | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **568 ms**<br>981 ms |
+| Chatterbox Turbo | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.73 s<br>**2.16 s** |
+| Chatterbox Turbo | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.16 s**<br>3.06 s |
 | Qwen3-TTS Base | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.11 s**<br>6.90 s<br>6.45 s |
 | Qwen3-TTS Base | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.98 s**<br>2.86 s<br>2.82 s |
 | Qwen3-TTS CustomVoice | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.34 s**<br>6.39 s<br>6.43 s |
@@ -69,14 +71,27 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen3-TTS 1.7B VoiceDesign | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **4.17 s**<br>5.01 s<br>– |
 | Qwen3-TTS 1.7B VoiceDesign | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **2.51 s**<br>3.15 s |
 | BreezeTTS 2 | Apple M4 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 2.84 s<br>2.84 s |
+| BreezeTTS 2 | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.98 s**<br>30.5 s<br>10.1 s |
+| BreezeTTS 2 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 6.11 s<br>**5.95 s**<br>13.7 s |
+| Sano | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | **25.8 ms**<br>108 ms<br>99.7 ms |
+| VieNeu V3 Turbo | Apple M6 Mac CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **474 ms**<br>4.01 s<br>1.16 s |
+| VieNeu V3 Turbo | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **428 ms**<br>644 ms<br>621 ms |
+| Drama3 Small | Apple M6 Mac GPU | 3-bit | Multimodal.cpp<br>audio.cpp | 9.02 s<br>**7.83 s** |
+| Drama3 Small | Apple M6 Mac CPU | 3-bit | Multimodal.cpp<br>audio.cpp | **11.3 s**<br>14.7 s |
+| OmniVoice | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 3.70 s<br>**1.93 s** |
+| OmniVoice | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 15.6 s<br>15.9 s<br>17.0 s |
+| KittenTTS 2 | Apple M6 Mac CPU | mixed (ternary) | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.49 s**<br>22.7 s<br>35.6 s |
+| KittenTTS 2 | Apple M6 Mac GPU | mixed (ternary) | Multimodal.cpp<br>PyTorch | **4.05 s**<br>16.4 s |
+| KittenTTS 2 | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 11.5 s<br>11.4 s |
+| KittenTTS 2 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | 21.9 s<br>**21.3 s** |
 | Chatterbox Turbo Clone | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 6.07 s<br>**4.58 s** |
 | Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** |
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms |
-| Whisper large-v3-turbo | Apple M6 Mac GPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 358 ms<br>562 ms<br>**320 ms** |
+| Whisper large-v3-turbo | Apple M6 Mac GPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 346 ms<br>561 ms<br>**320 ms** |
 | Qwen3-ASR 0.6B | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.92 s**<br>5.39 s<br>1.99 s |
 | Qwen3-ASR 0.6B | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.20 s**<br>1.36 s<br>2.44 s |
 | Parakeet TDT 0.6B v3 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **408 ms**<br>786 ms<br>554 ms |
-| Parakeet TDT 0.6B v3 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp | 131 ms<br>**125 ms** |
+| Parakeet TDT 0.6B v3 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **119 ms**<br>125 ms<br>249 ms |
 | Nemotron 3.5 ASR | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **385 ms**<br>672 ms<br>423 ms |
 | Nemotron 3.5 ASR | Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 749 ms<br>**647 ms**<br>– |
 | Nemotron 3.5 ASR | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 545 ms<br>539 ms<br>590 ms |
@@ -127,6 +142,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.3 Klein | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 120 s<br>**67.8 s** |
 | FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **5.63 s**<br>7.03 s |
 | FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 4.42 s<br>**2.69 s** |
+| Z-Image Turbo | Apple M6 Mac GPU | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **25.6 s**<br>29.2 s<br>34.3 s |
+| Z-Image Turbo | Apple M6 Mac CPU | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 50.9 s<br>58.9 s<br>**45.6 s** |
+| FLUX.2 Klein | Apple M6 Mac GPU | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.67 s**<br>5.86 s<br>25.7 s |
+| FLUX.2 Klein | Apple M6 Mac CPU | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **23.3 s**<br>109 s<br>35.6 s |
 | Ideogram 4.6 dev | Apple M6 Mac CPU | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **166 s**<br>385 s |
 | Ideogram 4.6 dev | Apple M6 Mac GPU | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **39.2 s**<br>44.3 s |
 | Ideogram 4.6 dev | Apple M6 Mac GPU | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **26.8 s**<br>31.4 s |

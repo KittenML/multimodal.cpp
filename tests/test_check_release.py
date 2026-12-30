@@ -375,6 +375,28 @@ class RowChecks(unittest.TestCase):
         self.assertEqual(row["result"], "FAIL")
         self.assertGreaterEqual(row.get("wall_s", 0), 0.04)
 
+    def test_live_requires_visible_text_before_the_last_audio(self):
+        check.write_wav(self.folder / "fixtures" / "long.wav", array.array("h", [0]) * 8000, 16000)
+        server = types.SimpleNamespace(process=types.SimpleNamespace(pid=1), port=1, close=lambda: None)
+        for event, result in (({"type": "transcript.text.snapshot", "text": ""}, "FAIL"),
+                              ({"type": "transcript.text.delta", "delta": "  "}, "FAIL"),
+                              ({"type": "transcript.text.delta", "delta": "The"}, "PASS"),
+                              ({"type": "transcript.text.snapshot", "text": "The"}, "PASS")):
+            checker = made_checker(self.folder, {"m": {"kind": "asr"}})
+            session = mock.Mock()
+            session.closed.is_set.return_value = False
+            session.messages = [(time.monotonic() - 1, event),
+                                (float("inf"), {"type": "transcript.text.delta", "delta": "The"}),
+                                (float("inf"), {"type": "transcript.text.done", "text": " ".join(check.LONG)})]
+            with self.subTest(event=event), mock.patch.object(check, "Server", return_value=server), \
+                    mock.patch.object(check, "Watch", return_value=types.SimpleNamespace(stop=dict)), \
+                    mock.patch.object(check, "WebSocket", return_value=session):
+                row = quiet(checker.run_case, "live", "m", "q8", "cpu")
+                self.assertEqual(row["result"], result, row)
+                self.assertIn("wall_s", row)
+                if result == "FAIL":
+                    self.assertIn("no text", row["detail"])
+
     def test_busy_cpu_alone_is_still_compared_with_the_idle_time(self):
         events = []
 
@@ -529,6 +551,9 @@ class WholeRuns(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.work = Path(folder.name).resolve()
         self.home = self.work / "home"
+        self.binary = self.work / "package" / "bin" / "multimodal"
+        self.binary.parent.mkdir(parents=True)
+        self.binary.write_bytes(b"first build")
 
     def run_check(self, models, *options, pull_code=0, meanwhile=lambda model: None):
         def fixtures(checker, device):
@@ -539,7 +564,7 @@ class WholeRuns(unittest.TestCase):
             meanwhile(model)
             checker.record(case, model, precision, device, "PASS", wall_s=1.0)
 
-        argv = ["check_release.py", "multimodal", "--work", str(self.work), *options]
+        argv = ["check_release.py", str(self.binary), "--work", str(self.work), *options]
         with mock.patch.object(check, "Package", lambda binary, home, work: Program(home, work, models, pull_code)), \
                 mock.patch.object(check, "discover", lambda *args: (["cpu"], ["cpu"], models)), \
                 mock.patch.object(check.Checker, "make_fixtures", fixtures), \
@@ -625,6 +650,112 @@ class WholeRuns(unittest.TestCase):
         code, rows = self.run_check({"m": listed_model(q8=["G/m.gguf"])}, pull_code=3)
         self.assertEqual((code, [row["result"] for row in rows]), (1, ["FAIL"]))
         self.assertIn("HTTP 404", rows[0]["detail"])
+
+    def assert_resume_refused(self, models):
+        previous = {p: p.read_bytes() for p in self.work.iterdir() if p.is_file()}
+        with mock.patch.object(Program, "run", side_effect=AssertionError("the package was started")), \
+                self.assertRaisesRegex(SystemExit, "--resume.*fresh --work"):
+            self.run_check(models, "--resume")
+        self.assertEqual(previous, {p: p.read_bytes() for p in self.work.iterdir() if p.is_file()})
+
+    def test_resume_needs_the_same_build_even_when_version_matches(self):
+        models = {"mine": listed_model(q8=[])}
+        code, rows = self.run_check(models, "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertTrue(rows[0]["build_sha256"])
+        self.assertEqual(self.run_check(models, "--cases", "request", "--resume", pull_code=3), (0, rows))
+        self.binary.write_bytes(b"other build")
+        self.assert_resume_refused(models)
+        self.assertEqual(self.run_check(models, "--resume", "--plan"), (0, rows))
+        self.binary.unlink()
+        self.assert_resume_refused(models)
+
+    def test_resume_can_start_a_run_and_keep_failed_rows(self):
+        models = {"mine": listed_model(q8=[])}
+        code, rows = self.run_check(models, "--cases", "request", "--resume", pull_code=3)
+        self.assertEqual((code, rows[0]["result"]), (1, "FAIL"))
+        self.assertEqual(self.run_check(models, "--cases", "request", "--resume"), (1, rows))
+
+    def test_resume_checks_installed_runners(self):
+        models = {"mine": listed_model(q8=[])}
+        runners = self.binary.parent.parent / "libexec" / "multimodal"
+        for folder in ("tts", "tts-cpu", "cuda/tts"):
+            with self.subTest(folder=folder):
+                runner = runners / folder / ("multimodal-server.exe" if sys.platform == "win32" else "multimodal-server")
+                runner.parent.mkdir(parents=True)
+                runner.write_bytes(b"one")
+                self.run_check(models, "--cases", "request")
+                runner.write_bytes(b"two")
+                self.assert_resume_refused(models)
+                runner.unlink()
+                self.assert_resume_refused(models)
+
+    def test_resume_checks_libraries_helpers_and_catalog_with_an_unchanged_runner(self):
+        models = {"mine": listed_model(q8=[])}
+        prefix = self.binary.parent.parent
+        runner = prefix / "libexec" / "multimodal" / "tts-cpu" / "multimodal-server"
+        runner.parent.mkdir(parents=True)
+        runner.write_bytes(b"same runner")
+        for name in ("libexec/multimodal/tts-cpu/libspeech.so.1.2", "libexec/multimodal/runtime/cuda-runners.txt",
+                     "libexec/multimodal/runtime/ggml/cpu/ggml.dll", "share/multimodal/catalog/mine.json",
+                     "lib/libggml.so.0.9", "bin/ffmpeg", "bin/avcodec-61.dll"):
+            with self.subTest(name=name):
+                path = prefix / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"one")
+                self.run_check(models, "--cases", "request")
+                path.write_bytes(b"two")
+                self.assert_resume_refused(models)
+                path.unlink()
+                self.assert_resume_refused(models)
+
+    def test_resume_checks_linked_runtime_directories(self):
+        models = {"mine": listed_model(q8=[])}
+        runtime = self.work / "shared"
+        runtime.mkdir()
+        link = self.binary.parent.parent / "libexec" / "multimodal" / "runtime"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(runtime, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        library = runtime / "libggml.so.1"
+        library.write_bytes(b"one")
+        self.run_check(models, "--cases", "request")
+        library.write_bytes(b"two")
+        self.assert_resume_refused(models)
+        shutil.rmtree(runtime)
+        self.assert_resume_refused(models)
+
+    def test_resume_never_appends_to_a_partial_line(self):
+        models = {"mine": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "request")
+        (self.work / "results.jsonl").write_text(json.dumps(rows[0]))
+        self.assert_resume_refused(models)
+
+    def test_resume_needs_results_if_previous_work_remains(self):
+        models = {"mine": listed_model(q8=[])}
+        for name in ("report.md", "serve.log"):
+            with self.subTest(name=name):
+                path = self.work / name
+                path.write_text("previous run")
+                self.assert_resume_refused(models)
+                path.unlink()
+
+    def test_resume_refuses_unverified_rows_before_using_any(self):
+        models = {"mine": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "request")
+        old = dict(rows[0])
+        old.pop("build_sha256")
+        results = self.work / "results.jsonl"
+        for bad in ("", "broken", json.dumps(old), json.dumps(dict(rows[0], result="unknown")),
+                    json.dumps(dict(old, build_sha256="different"))):
+            with self.subTest(bad=bad):
+                results.write_text(bad + "\n" + json.dumps(rows[0]) + "\n" if bad else "")
+                self.assert_resume_refused(models)
+        results.unlink()
+        results.mkdir()
+        self.assert_resume_refused(models)
 
     def test_a_broken_download_before_the_two_models_check_is_recorded(self):
         models = {"kokoro": listed_model(q8=["K/k.gguf"]), "whisper-turbo": listed_model(q8=["W/w.gguf"])}

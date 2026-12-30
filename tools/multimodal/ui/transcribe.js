@@ -1,6 +1,7 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
 import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
+import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
 import {textInPieces, transcriptOptions} from "./stream.js";
 import {getMicrophone, microphoneChoice, microphoneReason} from "./microphone.js";
@@ -25,7 +26,7 @@ function begin(name, doing, there) {
 }
 async function end(take, sound, error) {
   const at = S.transcription;
-  if (error?.name === "AbortError") error = {message: "It was stopped before the text was ready.", hint: ""};
+  if (error?.name === "AbortError") error = {message: t("It was stopped before the text was ready."), hint: ""};
   take.failed = error && {message: error.message ?? String(error), hint: error.hint ?? ""};
   take.took = performance.now() - at.job.began;
   take.done = true;
@@ -49,7 +50,7 @@ async function post(take, sound, name) {
   let last;
   if (stream) for await (const event of eventsOf(response)) last = hear(take, event);
   else last = hear(take, {type: "transcript.text.done", ...await response.json()});
-  if (!last) throw {message: "The model stopped before the end.", hint: "Try again, or choose another model."};
+  if (!last) throw {message: t("The model stopped before the end."), hint: t("Try again, or choose another model.")};
 }
 // Returns true for the last event of a transcript.
 function hear(take, event) {
@@ -98,7 +99,7 @@ let more = []; // the ones that wait for their turn
 // The files go where the user sent them: a batch that had to wait carries that with it in `cloud`.
 export async function useFiles(files) {
   const at = S.transcription, failed = [];
-  if (at.job || more.length) return note("Stop the other recording first, or wait for it.");
+  if (at.job || more.length) return note(t("Stop the other recording first, or wait for it."));
   const there = files.cloud ?? inCloud(at.model);
   more = [...files];
   while (more.length) {
@@ -107,13 +108,13 @@ export async function useFiles(files) {
     if (at.problem) failed.push(`${file.name}: ${at.problem.message}`); // the next file clears it
   }
   if (files.length > 1 && failed.length) {
-    at.problem = {message: `${failed.length} of ${files.length} files were not transcribed.`, hint: failed.join(" ")};
+    at.problem = {message: t("{0} of {1} files were not transcribed.", failed.length, files.length), hint: failed.join(" ")};
     drawBox();
   }
 }
 async function useFile(file, mic, there) {
   const at = S.transcription;
-  if (at.job) return note("Stop the other recording first, or wait for it.");
+  if (at.job) return note(t("Stop the other recording first, or wait for it."));
   if (!ready(at.model, there)) { S.files = Object.assign([file, ...more.splice(0)], {cloud: there}); at.problem = null; away = false; return drawBox(); } // they start by themselves after the download
   const labels = !there && speakerProblem(S.manifests[at.model]);
   if (labels) { more = []; S.files = []; at.problem = labels; drawBox(); return null; }
@@ -130,7 +131,7 @@ async function useFile(file, mic, there) {
       take.bars = squeeze(meter.heights);
       await post(take, wav([small.pcm], small.pcm.length * 2), "sound.wav");
     } else {
-      if (file.size > LIMIT) throw {message: "This file is too large.", hint: "Use a file under 250 MB, for example an MP3."};
+      if (file.size > LIMIT) throw {message: t("This file is too large."), hint: t("Use a file under 250 MB, for example an MP3.")};
       take.bars = [0];
       await post(take, file, "sound." + take.format);
     }
@@ -149,7 +150,7 @@ async function useFile(file, mic, there) {
 }
 export async function again(take) {
   const there = inCloud(S.transcription.model), sound = await soundOf(take).catch(() => null);
-  if (!sound) return note("This sound is no longer in the browser.");
+  if (!sound) return note(t("This sound is no longer in the browser."));
   const made = await useFile(new File([sound], take.mic ? "Recording.wav" : take.voice), take.mic, there);
   if (made?.lines.length && !take.lines.length) forget(take);
 }
@@ -189,15 +190,49 @@ export async function openMic(rate, heard, lost, wanted) {
     // Have the processor ready before capture starts, so a slow module load cannot cut off the first words.
     ctx = new AudioContext({sampleRate: rate});
     await ctx.audioWorklet.addModule("/ui/mic.js");
-    const node = new AudioWorkletNode(ctx, "mic");
+    let node = new AudioWorkletNode(ctx, "mic");
     if (!wanted()) return close();
     mic = await getMicrophone(note);
-    node.port.onmessage = ({data}) => heard(data);
-    mic.getTracks()[0].onended = lost;
-    ctx.createMediaStreamSource(mic).connect(node);
+    if (!wanted()) return close();
+    const track = mic.getTracks()[0];
+    let source;
+    try { source = ctx.createMediaStreamSource(mic); }
+    catch (error) {
+      // Firefox can require the device rate for a microphone. Reuse the granted stream.
+      if (error.name !== "NotSupportedError") throw error;
+      ctx.close();
+      ctx = undefined;
+      ctx = new AudioContext();
+      source = ctx.createMediaStreamSource(mic);
+      await ctx.audioWorklet.addModule("/ui/mic.js");
+      if (!wanted()) return close();
+      node = new AudioWorkletNode(ctx, "mic");
+      // Limit frequencies above the target Nyquist frequency before reducing the rate.
+      if (ctx.sampleRate > rate) for (const q of [0.517638, 0.707107, 1.931852]) {
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = rate * 0.4;
+        filter.Q.value = 20 * Math.log10(q);
+        source.connect(filter);
+        source = filter;
+      }
+    }
+    if (track.readyState === "ended") throw Error("The microphone disconnected. Connect it and try again.");
+    track.onended = lost;
+    node.port.onmessage = ({data}) => {
+      if (data.length === rate / 10) return heard(data);
+      // Each worklet message contains exactly 100 ms, including at 44.1 kHz.
+      const out = new Float32Array(rate / 10);
+      for (let i = 0; i < out.length; i++) {
+        const x = i * data.length / out.length, j = Math.floor(x);
+        out[i] = data[j] + (x - j) * ((data[j + 1] ?? data[j]) - data[j]);
+      }
+      heard(out);
+    };
+    source.connect(node);
   } catch (error) {
     close();
-    throw {message: "The microphone cannot be used.", hint: microphoneReason(error)};
+    throw {message: t("The microphone cannot be used."), hint: microphoneReason(error)};
   }
   return close;
 }
@@ -242,20 +277,28 @@ export async function record() {
 // What is on the screen
 export const drawDrop = () => {
   const {job} = S.transcription, busy = job?.doing === "Listening", [first] = S.files;
-  const when = S.files.cloud ? "Cloud is ready" : "the model is here";
-  const says = S.files.length > 1 ? `${S.files.length} files start when ${when}.` : first ? `${esc(first.name)} starts when ${when}.`
-    : more.length ? `${more.length} more ${more.length > 1 ? "wait their turn" : "waits its turn"}.` : "Drop sound or video files here, or choose them.";
+  const says = S.files.length > 1
+    ? S.files.cloud ? t("{0} files start when Cloud is ready.", S.files.length) : t("{0} files start when the model is here.", S.files.length)
+    : first ? S.files.cloud ? t("{0} starts when Cloud is ready.", first.name) : t("{0} starts when the model is here.", first.name)
+    : more.length > 1 ? t("{0} more wait their turn.", more.length) : more.length ? t("1 more waits its turn.")
+    : t("Drop sound or video files here, or choose them.");
   const el = $("#drop-file"), html = busy ? `<svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>`
-    : `${icon("transcription")}<span>${says}</span><input type="file" id="file" accept="audio/*,video/*" multiple ${job ? "disabled" : ""}>`;
+    : `${icon("transcription")}<span>${esc(says)}</span><input type="file" id="file" accept="audio/*,video/*" multiple ${job ? "disabled" : ""}>`;
   // An unchanged box is left alone, so a file chooser that is open stays tied to its input.
   if (el.drawn !== html) el.innerHTML = el.drawn = html;
   const choice = $("#transcribe-microphone");
   choice.hidden = busy;
   if (!choice.firstElementChild) choice.innerHTML = microphoneChoice();
 };
+// Keep the recording's stored name and the user's own filenames and first words unchanged.
+function title(take) {
+  const listening = S.transcription.job?.take === take && S.transcription.job.doing === "Listening";
+  if (listening) return t("Recording");
+  return take.mic && take.voice === "Recording" && (!take.done || !take.text) ? t("Audio recording") : take.voice;
+}
 export const history = () => {
   const all = listed("transcription");
-  return all.length ? `<div class="head"><h2>${all.length === 1 ? "1 transcript" : all.length + " transcripts"}</h2></div><div class="cards wide">${all.map(take => `<button type="button" id="t-${take.id}" data-tool="select" data-tone="${take.tone}" ${take.id === S.on ? 'aria-current="true"' : ""}><span><b>${star(take)}${esc(take.voice)}</b><small>${take.seconds ? clock(take.seconds) + ", " : ""}${new Date(take.id).toLocaleString([], {dateStyle: "medium", timeStyle: "short"})}</small></span></button>`).join("")}</div>` : "";
+  return all.length ? `<div class="head"><h2>${all.length === 1 ? t("1 transcript") : t("{0} transcripts", all.length)}</h2></div><div class="cards wide">${all.map(take => `<button type="button" id="t-${take.id}" data-tool="select" data-tone="${take.tone}" ${take.id === S.on ? 'aria-current="true"' : ""}><span><b>${star(take)}${esc(title(take))}</b><small>${take.seconds ? clock(take.seconds) + ", " : ""}${new Date(take.id).toLocaleString([], {dateStyle: "medium", timeStyle: "short"})}</small></span></button>`).join("")}</div>` : "";
 };
 // Match the displayed text, including phrases split into timestamped words or across lines.
 export function transcriptMatches(lines, query) {
@@ -292,7 +335,7 @@ function findInPaper(paper, query, active) {
     }
     marks = [];
     previous.disabled = next.disabled = matches.length < 2;
-    const count = matches.length ? `${active + 1} of ${matches.length}` : input.value.trim() ? "No matches" : "";
+    const count = matches.length ? t("{0} of {1}", active + 1, matches.length) : input.value.trim() ? t("No matches") : "";
     if (status.textContent !== count) status.textContent = count;
     const match = matches[active];
     if (!match) return;
@@ -343,9 +386,9 @@ function findInPaper(paper, query, active) {
 }
 
 function paperLine(line, i, timed, edit) {
-  const time = timed ? `<button type="button" data-at="${line.start}" aria-label="Play from ${clock(line.start)}">${clock(line.start)}</button>` : "";
+  const time = timed ? `<button type="button" data-at="${line.start}" aria-label="${esc(t("Play from {0}", clock(line.start)))}">${clock(line.start)}</button>` : "";
   const text = line.words && !edit ? line.words.map(([start, , word]) => `<span data-at="${start}">${esc(word.trimEnd())}</span>${/\s$/.test(word) ? " " : ""}`).join("") : esc(line.text);
-  const spoken = `<p data-line="${i}" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="Line ${i + 1}"` : timed ? `data-at="${line.start}"` : ""}>${text}</p>`;
+  const spoken = `<p data-line="${i}" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="${esc(t("Line {0}", i + 1))}"` : timed ? `data-at="${line.start}"` : ""}>${text}</p>`;
   const content = line.speaker ? `<div><b class="speaker-label">${esc(line.speaker)}</b>${spoken}</div>` : spoken;
   return `<li>${time}${content}</li>`;
 }
@@ -360,10 +403,10 @@ export function drawPaper() {
   if (!take) return el.replaceChildren();
   el.dataset.tone = take.tone;
   const searchable = !edit && !take.failed && (!take.done || take.lines.some(line => line.text.trim()));
-  const find = searchable ? `<div id="transcript-find" role="search" aria-label="Transcript" hidden><input type="search" id="find-transcript" aria-label="Find in transcript" placeholder="Find in transcript"><output aria-live="polite"></output><button type="button" class="chip" id="find-previous" aria-label="Previous match">Previous</button><button type="button" class="chip" id="find-next" aria-label="Next match">Next</button></div>` : "";
-  el.innerHTML = `<h2>${esc(take.voice)}</h2>${find}` + (!take.done ? `<p id="draft">${esc(take.text)}</p><p id="status" role="status"></p>`
-    : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}Transcribe again</button>`
-    : !take.lines.length ? "<p>No speech was found in this recording.</p>"
+  const find = searchable ? `<div id="transcript-find" role="search" aria-label="${esc(t("Transcript"))}" hidden><input type="search" id="find-transcript" aria-label="${esc(t("Find in transcript"))}" placeholder="${esc(t("Find in transcript"))}"><output aria-live="polite"></output><button type="button" class="chip" id="find-previous" aria-label="${esc(t("Previous match"))}">${t("Previous")}</button><button type="button" class="chip" id="find-next" aria-label="${esc(t("Next match"))}">${t("Next")}</button></div>` : "";
+  el.innerHTML = `<h2>${esc(title(take))}</h2>${find}` + (!take.done ? `<p id="draft">${esc(take.text)}</p><p id="status" role="status"></p>`
+    : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}${t("Transcribe again")}</button>`
+    : !take.lines.length ? `<p>${t("No speech was found in this recording.")}</p>`
     : `<ol class="${timed ? "timed" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
   if (searchable) {
     paperFind = findInPaper(el, previous?.input.value ?? "", previous?.active ?? 0);
@@ -408,11 +451,11 @@ export const FILES = {
 };
 export function saveMenu() {
   const take = current(), timed = take.lines[0]?.start !== undefined;
-  return [...take.lines.length ? [["txt", "Text"], ...timed ? [["srt", "Subtitles"], ["vtt", "Subtitles for the web"], ["json", "Everything, with times"]] : []] : [], ["sound", "The sound"]].map(([kind, name]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${(kind === "sound" ? take.format : kind).toUpperCase()}</small></button>`).join("");
+  return [...take.lines.length ? [["txt", t("Text")], ...timed ? [["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")], ["json", t("Everything, with times")]] : []] : [], ["sound", t("The sound")]].map(([kind, name]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${esc((kind === "sound" ? take.format : kind).toUpperCase())}</small></button>`).join("");
 }
 export async function save(take, kind) {
   const sound = kind === "sound" ? await soundOf(take).catch(() => null) : new Blob([FILES[kind](take)], {type: "text/plain"});
-  if (!sound) return note("This sound is no longer in the browser.");
+  if (!sound) return note(t("This sound is no longer in the browser."));
   download(sound, take.voice.replace(/\.[^.]*$/, ""), kind === "sound" ? take.format : kind);
 }
 export function transcriptCommand(take, m, view) {

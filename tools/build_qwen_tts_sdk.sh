@@ -113,6 +113,8 @@ elif [[ $host_os == Linux && ( $backend == cuda || $backend == rocm ) ]]; then
   if [[ $backend == cuda ]]; then
     flags+=(-DMM_QWEN_RVQ_BLAS=ON)
   fi
+  # A new reference's codebook search on several threads (same codes): it holds up every request being spoken.
+  git -C "$source" apply "$tool_dir/qwen_tts_rvq_threads.patch"
 fi
 if [[ $backend == cuda || $backend == rocm || $backend == metal ]]; then
   # Talker KV cache grows from 256 positions instead of reserving 4,096 (448 MiB); opt-in encoder release.
@@ -122,8 +124,15 @@ if [[ $backend == cuda || $backend == rocm || $backend == metal ]]; then
     # One request takes the memory of one, however large max_batch is: caches and codec lanes grow when another joins, a
     # request without room on the card waits, and 5 s after the last one the extra memory goes back.
     git -C "$source" apply "$tool_dir/qwen_tts_kv_sets.patch"
-    # CUDA graphs are recorded only while one request runs (the driver never gives their memory back); HIP records none.
-    # The shared ggml of Linux CUDA has the same two functions (ggml_cuda_trim.patch).
+    # A request alone keeps its decode graphs, so it is still spoken after another program has filled the card.
+    git -C "$source" apply "$tool_dir/qwen_tts_codec_one_lane.patch"
+    # A new reference waits until the answers being streamed are ahead of playback, so encoding it stalls none of them.
+    git -C "$source" apply "$tool_dir/qwen_tts_ref_wait.patch"
+    # A batch keeps one buffer for its step graphs, taken when a request joins. On a card another program fills, the newest
+    # requests wait in host memory instead of being cut off, and a request that cannot join waits.
+    git -C "$source" apply "$tool_dir/qwen_tts_batch_memory.patch"
+    # The clean-up also frees recorded CUDA and HIP graphs. The shared ggml of Linux CUDA has the same two functions
+    # (ggml_cuda_trim.patch).
     if [[ $backend == rocm ]]; then git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_trim.patch"; fi
   fi
 fi
@@ -133,6 +142,9 @@ if [[ $backend == cuda ]]; then
   git -C "$source" apply "$tool_dir/qwen_tts_codec_f32.patch"
   # Those F32 kernels take the shared ggml's F32 implicit GEMM (F32 FMA, no tensor cores).
   git -C "$source" apply "$tool_dir/qwen_tts_shared_ggml.patch"
+  # A request alone keeps the talker hidden states in a one column buffer of its own: in the wide one it was 6 % slower on
+  # an RTX 5090. (ROCm showed no such loss and keeps one column per seat.)
+  git -C "$source" apply "$tool_dir/qwen_tts_bridge_grow.patch"
 fi
 if [[ $backend == rocm ]]; then
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs. (The shared ggml of
