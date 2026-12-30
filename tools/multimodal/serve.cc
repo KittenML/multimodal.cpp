@@ -3154,7 +3154,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   server.set_payload_max_length(max_recording_mb << 20);
   server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
-  const auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  auto bound_authority = bound_host + ':' + std::to_string(args.port);
   bool local_only = true;
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
@@ -3913,13 +3913,46 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
 #ifdef SIGPIPE
   std::signal(SIGPIPE, SIG_IGN);
 #endif
-  if (!server.bind_to_port(args.host, args.port)) {
+  bool bound = server.bind_to_port(args.host, args.port);
+  if (!bound && playground == Playground::foreground && !args.no_ui) {
+    // `multimodal run` is for the page: take a free port, such as when the page of an earlier run still has this one.
+    server.httplib::Server::stop();  // a failed bind leaves it unusable until this
+    const int port = server.bind_to_any_port(args.host);
+    if ((bound = port > 0)) {
+      std::cerr << "note: port " << args.port << " is in use\n";
+      args.port = port;
+      bound_authority = bound_host + ':' + std::to_string(port);
+    }
+  }
+  // Held while a server on this computer shows the page at a port, so a later run can open that page again.
+  const auto page_lock = [&] {
+    DownloadOptions at_once;
+    at_once.interrupted = [] { return true; };
+    return lock_file(home / "serve" / (std::to_string(args.port) + ".page.lock"), at_once);
+  };
+  if (!bound && background) {
+    try {
+      page_lock();
+    } catch (const DownloadError&) {
+      open_playground(args.port);
+      return 0;
+    }
+  }
+  if (!bound) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
                    playground == Playground::off ? "another program may be using this port: try a different --port, or check --host" :
                    "another program may be using this port: try multimodal serve --port 8001");
   }
   local_only = saved_voices_on = server.loopback_listener();
   const bool ipv4_local = server.ipv4_loopback_listener();
+  std::shared_ptr<void> shows_page;
+  if (!args.no_ui && ipv4_local) {
+    try {
+      shows_page = page_lock();
+    } catch (const std::exception&) {
+      // Without the lock, a later run does not open this page.
+    }
+  }
   // The temporary Playground must never intercept later CLI jobs. Only advertise an explicit foreground server.
   std::shared_ptr<void> running;
   fs::path listing;

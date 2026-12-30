@@ -1140,7 +1140,7 @@ def playground(router):
         occupied.listen()
         port = occupied.getsockname()[1]
         env = playground_env(router, port)
-        for args in (["run"], ["--run-playground"], ["run", "--no-ui", "--json"]):
+        for args in (["--run-playground"], ["run", "--no-ui"], ["run", "--no-ui", "--json"]):
             failed = subprocess.run([router.cli, *args], env=env, capture_output=True, timeout=10)
             assert failed.returncode == 1 and not log.exists(), failed
             assert (b"missing model" if "--json" in args else b"could not listen") in failed.stderr, failed
@@ -1148,6 +1148,20 @@ def playground(router):
         with suppress(BlockingIOError):
             occupied.accept()[0].close()
             raise AssertionError("a different program received a connection")
+
+        # Bare `run` moves to a free port and opens that one.
+        process = subprocess.Popen([router.cli, "run"], env=env, stderr=subprocess.PIPE,
+                                   creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        try:
+            deadline = time.monotonic() + 10
+            while not (log.exists() and log.read_text().endswith("\n")):
+                assert time.monotonic() < deadline and process.poll() is None, "no page on a free port"
+                time.sleep(0.05)
+            assert log.read_text().splitlines()[-1] != f"http://127.0.0.1:{port}/", log.read_text()
+        finally:
+            process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            process.communicate(timeout=10)
+            log.unlink(missing_ok=True)
 
     stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
 

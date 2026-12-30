@@ -10,7 +10,7 @@ The Playground makes speech, transcripts, images and video on your computer. It 
 multimodal run
 ```
 
-If the browser does not open, visit http://127.0.0.1:8000. Press Ctrl+C in the terminal to stop the server. `multimodal serve` also hosts the page and lets you choose another port.
+If the browser does not open, visit http://127.0.0.1:8000. If port 8000 is in use, `multimodal run` takes a free port and prints its address. Press Ctrl+C in the terminal to stop the server. `multimodal serve` also hosts the page and lets you choose another port.
 
 A new install has no models. Each screen offers one to download, and **Models** lists the rest.
 
