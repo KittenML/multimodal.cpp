@@ -204,6 +204,7 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   pslot_ = dalloc<int>(ML);
   pids_h_ = halloc<int>((size_t)B * ML);
   rowinit_h_ = halloc<RowInit>(B);
+  VN_CK(cudaStreamSynchronize(nullptr));  // dalloc's zeros are not ordered with s_lm_: they could land on the positions
   fill_iota(ppos_, ML, 0, s_lm_);
 
   // codec

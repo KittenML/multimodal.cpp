@@ -581,6 +581,8 @@ struct S3Gen::Impl {
     TB_CUDA(cudaMalloc(&d_cat, 2 * kTE * 4));
     TB_CUDA(cudaMalloc(&d_mixed, kTE * 4));
     TB_CUDA(cudaMalloc(&d_mish, kTE * 4));
+    // cudaMemcpy of the weights may return before their last bytes are on the card, and g.st does not wait for them.
+    TB_CUDA(cudaStreamSynchronize(nullptr));
     for (int step = 0; step < 2; ++step) {
       float host[2 * 320];
       for (int which = 0; which < 2; ++which) {  // 0 = t, 1 = r
