@@ -63,7 +63,7 @@ class Weights {
   bool contains(const std::string& name) const { return file_.contains(name); }
   void block(int index) {
     current_ = size_t(index + 1);
-    while (groups_.size() <= current_) groups_.push_back({new_context(64), {}, {nullptr, &ggml_backend_buffer_free}, {}});
+    while (groups_.size() <= current_) groups_.push_back({new_context(64), {}, {nullptr, &ggml_backend_buffer_free}});
   }
   void read_in_place(bool in_place) { in_place_ = in_place; }
 
