@@ -861,6 +861,13 @@ int main(int argc, char** argv) {
     const auto& kokoro = find(catalog, "kokoro");
     require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
             "Kokoro rejected a text request");
+    const auto& kokoro_seed = kokoro.params.at("seed");
+    require(kokoro_seed.flag == "--seed" && kokoro_seed.server == "seed" && kokoro_seed.def.is_null() &&
+                mm::validate_request(kokoro, {{"seed", 0}}, {{"text", "Hello."}}, "tts").empty() &&
+                mm::validate_request(kokoro, {{"seed", 4294967295LL}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty(),
+            "Kokoro accepts an optional unsigned 32-bit seed");
     require(mm::validate_request(kokoro, {{"voice", "alloy"}}, {{"text", "Hello."}}, "tts").empty() &&
                 !mm::validate_request(kokoro, {{"voice", "coral"}}, {{"text", "Hello."}}, "tts").empty() &&
                 !mm::validate_request(kokoro, {{"voice", "alloy+af_bella"}}, {{"text", "Hello."}}, "tts").empty(),
