@@ -15,7 +15,7 @@
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | 166 ms<br>169 ms | **2.44 GiB**<br>2.60 GiB | 48<br>**48+** |
 | iPhone 17 Pro Max | 32-bit | Multimodal.cpp<br>audio.cpp | **164 ms**<br>182 ms | **2.43 GiB**<br>2.60 GiB | – |
 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **408 ms**<br>786 ms<br>554 ms | **2.52 GiB**<br>5.32 GiB<br>5.50 GiB | **13**<br>7<br>6 |
-| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp | 131 ms<br>**125 ms** | **2.46 GiB**<br>3.18 GiB | – |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **119 ms**<br>125 ms<br>249 ms | **2.42 GiB**<br>3.12 GiB<br>6.87 GiB | **158**<br>145<br>92 |
 
 ## Word timestamps
 
