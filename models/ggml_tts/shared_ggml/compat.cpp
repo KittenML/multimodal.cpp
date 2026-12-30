@@ -52,6 +52,31 @@ ggml_tensor * ggml_rope_interleaved_pairs(ggml_context * ctx, ggml_tensor * even
             ggml_add(ctx, ggml_mul(ctx, odd, cos), ggml_mul(ctx, even, sin)), 0);
 }
 
+// The shared ggml's graphs with the columns in the kernel's type `a->type`.
+ggml_tensor * mm_ggml_conv_1d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int p0, int d0) {
+    ggml_tensor * columns = ggml_im2col(ctx, a, b, s0, 0, p0, 0, d0, 0, false, a->type);  // [IC*K, OL, N]
+    ggml_tensor * result = ggml_mul_mat(ctx, ggml_reshape_2d(ctx, columns, columns->ne[0], columns->ne[1] * columns->ne[2]),
+            ggml_reshape_2d(ctx, a, a->ne[0] * a->ne[1], a->ne[2]));
+    result = ggml_reshape_3d(ctx, result, columns->ne[1], columns->ne[2], a->ne[2]);  // [OL, N, OC]
+    return ggml_cont(ctx, ggml_permute(ctx, result, 0, 2, 1, 3));                    // [OL, OC, N]
+}
+
+ggml_tensor * mm_ggml_conv_1d_dw(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int p0, int d0) {
+    ggml_tensor * rows = ggml_reshape_4d(ctx, b, b->ne[0], 1, b->ne[1], b->ne[2]);
+    ggml_tensor * columns = ggml_im2col(ctx, a, rows, s0, 0, p0, 0, d0, 0, false, a->type);
+    ggml_tensor * result = ggml_mul_mat(ctx, columns, a);
+    return ggml_reshape_3d(ctx, result, result->ne[0], result->ne[2], 1);
+}
+
+ggml_tensor * mm_ggml_conv_2d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int s1, int p0, int p1, int d0, int d1) {
+    ggml_tensor * columns = ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, true, a->type);  // [IC*KH*KW, OW, OH, N]
+    ggml_tensor * result = ggml_mul_mat(ctx,
+            ggml_reshape_2d(ctx, columns, columns->ne[0], columns->ne[3] * columns->ne[2] * columns->ne[1]),
+            ggml_reshape_2d(ctx, a, a->ne[0] * a->ne[1] * a->ne[2], a->ne[3]));
+    result = ggml_reshape_4d(ctx, result, columns->ne[1], columns->ne[2], columns->ne[3], a->ne[3]);  // [OW, OH, N, OC]
+    return ggml_cont(ctx, ggml_permute(ctx, result, 0, 1, 3, 2));                                     // [OW, OH, OC, N]
+}
+
 void ggml_concat_set_lowering(ggml_tensor *, ggml_concat_lowering) {}
 void ggml_conv_3d_concat_pad_spatial_gemm_set_lowering(ggml_tensor *, ggml_conv_3d_concat_pad_spatial_gemm_lowering) {}
 void ggml_conv_2d_direct_set_cudnn(ggml_tensor *) {}

@@ -117,3 +117,12 @@ ggml_tensor * ggml_ssm_scan(ggml_context * ctx, ggml_tensor * s, ggml_tensor * x
         ggml_tensor * B, ggml_tensor * C, ggml_tensor * ids);
 ggml_tensor * ggml_gated_delta_net(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * g,
         ggml_tensor * beta, ggml_tensor * state);
+
+// Upstream builds a convolution's columns in F16 (F32 for a BF16 kernel) and the product runs in the columns' type, so
+// an F32 kernel was rounded to F16. audio.cpp's copy built them in the kernel's own type. Only audio.cpp is redirected.
+#define ggml_conv_1d mm_ggml_conv_1d
+#define ggml_conv_1d_dw mm_ggml_conv_1d_dw
+#define ggml_conv_2d mm_ggml_conv_2d
+ggml_tensor * mm_ggml_conv_1d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int p0, int d0);
+ggml_tensor * mm_ggml_conv_1d_dw(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int p0, int d0);
+ggml_tensor * mm_ggml_conv_2d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int s1, int p0, int p1, int d0, int d1);

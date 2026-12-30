@@ -124,7 +124,9 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   check_cxx_symbol_exists(ggml_round_bf16 ggml.h MM_GGML_HAS_ROUND_BF16)
   unset(CMAKE_REQUIRED_LIBRARIES)
   if(MM_GGML_HAS_ROUND_BF16)
-    mm_add_test(mm_ggml_speech_ops_test SOURCES ggml_speech_ops_test.cc LIBS ggml::ggml LABELS gpu)
+    mm_add_test(mm_ggml_speech_ops_test SOURCES ggml_speech_ops_test.cc ../models/ggml_tts/shared_ggml/compat.cpp
+      LIBS ggml::ggml LABELS gpu)
+    set_tests_properties(mm_ggml_speech_ops_test PROPERTIES SKIP_RETURN_CODE 77)  # no GPU
   endif()
 endif()
 
