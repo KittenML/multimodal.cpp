@@ -15,7 +15,7 @@ namespace {
 using Json = nlohmann::json;
 
 size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
-  return static_cast<const vc::FileRange*>(source)->read(offset, output, length);
+  return static_cast<vc::FileRange*>(source)->read(offset, output, length);
 }
 
 int64_t key(const gguf_context* gguf, const char* name, gguf_type type) {

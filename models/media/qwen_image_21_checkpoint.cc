@@ -61,7 +61,7 @@ struct Shard {
 
 struct WeightLocation {
   ggml_tensor* tensor;
-  const vc::FileRange* file;
+  vc::FileRange* file;
   uint64_t offset;
   size_t bytes;
   ggml_type stored;  // the type of the bytes in the file

@@ -236,7 +236,7 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     uint64_t last;
   };
   std::map<std::string, Record> records;
-  const vc::FileRange file(checkpoint);
+  vc::FileRange file(checkpoint);
   const auto size = std::filesystem::file_size(checkpoint);
   if (!storage_->context || !file) throw std::runtime_error("could not open Qwen Image 2.1 VAE checkpoint");
   if (checkpoint.extension() == ".gguf") {

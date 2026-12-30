@@ -57,7 +57,7 @@ class Sha256 {
     return std::string(out, 64);
   }
   static std::string file(const std::string& path, bool* ok) {
-    const vc::FileRange f(path);
+    vc::FileRange f(path);
     Sha256 s;
     std::vector<char> b(1 << 20);
     uint64_t done = 0;

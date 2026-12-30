@@ -183,7 +183,7 @@ struct GgmlAsr::Impl {
     const int64_t id = gguf_find_tensor(gg, name.c_str());
     if (id < 0) fail("missing tensor " + name);
     if (ggml_nbytes(ggml_get_tensor(meta, name.c_str())) != bytes) fail("size mismatch " + name);
-    const vc::FileRange file(std::filesystem::u8path(path));
+    vc::FileRange file(std::filesystem::u8path(path));
     if (!file) fail("cannot open");
     if (file.read(gguf_get_data_offset(gg) + gguf_get_tensor_offset(gg, id), dst, bytes) != bytes)
       fail("read failed " + name);

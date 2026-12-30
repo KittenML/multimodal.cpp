@@ -91,7 +91,7 @@ inline void extract_gguf_file(const std::filesystem::path& pack, const std::stri
   const auto index = static_cast<size_t>(found - names.begin());
   const auto begin = offsets[index], end = offsets[index + 1];
   if (begin > end || end > bytes) throw fail("bad embedded file range");
-  const FileRange file(pack);
+  FileRange file(pack);
   std::ofstream to(out, std::ios::binary | std::ios::trunc);
   std::vector<char> block(1 << 20);
   for (uint64_t at = begin; at < end;) {

@@ -87,7 +87,7 @@ class DeviceTensors {
     std::vector<float> host;  // kept only for small tensors we read on the host
   };
   void load(const std::string& path, const std::string& prefix_filter, bool keep_host_small = true) {
-    const vc::FileRange f(path);
+    vc::FileRange f(path);
     if (!f) throw std::runtime_error("cannot open " + path);
     uint64_t hlen = 0;
     if (f.read(0, &hlen, 8) != 8 || hlen > f.size()) throw std::runtime_error("truncated " + path);

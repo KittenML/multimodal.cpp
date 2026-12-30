@@ -44,7 +44,7 @@ double tenths(size_t samples) {
 std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path) {
   try {
     std::string bytes;
-    vc::FileRange(path).read_all(bytes);
+    if (!vc::FileRange(path).read_all(bytes)) throw std::runtime_error("cannot read " + path);
     uint64_t length = 0;  // safetensors: the length of a JSON header, the header, the numbers (little-endian)
     if (bytes.size() < sizeof length) throw std::runtime_error("cannot read " + path);
     std::memcpy(&length, bytes.data(), sizeof length);

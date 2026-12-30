@@ -82,7 +82,7 @@ TEST(parts_of_a_file_come_out_whole_and_in_few_reads) {
   other = std::move(moved);
   CHECK(other.read(0, part.data(), 3) == 3);
 
-  const vc::FileRange missing(dir / "missing.bin");
+  vc::FileRange missing(dir / "missing.bin");
   CHECK(!missing);
   CHECK(missing.read(0, part.data(), 1) == 0);
   CHECK(!missing.read_all(part));

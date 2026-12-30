@@ -176,7 +176,7 @@ bool regular_file(const fs::path& path) {
 }
 
 std::string sha256(const fs::path& path, const DownloadOptions& options) {
-  const vc::FileRange input(path);
+  vc::FileRange input(path);
   vcvn::Sha256 digest;
   std::vector<char> block(1 << 20);
   std::uint64_t done = 0;

@@ -59,19 +59,20 @@ class FileRange {
   uint64_t size() const { return size_; }
 
   // Copies `bytes` bytes at `offset` to `out` and returns how many there were: fewer when the file ends or a read
-  // fails, none without a file. One thread at a time: the position is shared on Windows.
-  size_t read(uint64_t offset, void* out, size_t bytes) const {
+  // fails, none without a file. Not const: a read moves the file's position on Windows, so each thread needs an object
+  // of its own.
+  size_t read(uint64_t offset, void* out, size_t bytes) {
     if (file_ == -1) return 0;  // Windows ends a process that reads from an invalid file
 #ifdef _WIN32
     if (_lseeki64(file_, static_cast<int64_t>(offset), SEEK_SET) == -1) return 0;
 #endif
     size_t done = 0;
     while (done < bytes) {
+      const size_t piece = std::min(bytes - done, size_t{8} << 20);  // macOS refuses a read of more than 2 GB
 #ifdef _WIN32
-      constexpr size_t kPiece = size_t{8} << 20;
-      const auto got = _read(file_, static_cast<char*>(out) + done, static_cast<unsigned>(std::min(bytes - done, kPiece)));
+      const auto got = _read(file_, static_cast<char*>(out) + done, static_cast<unsigned>(piece));
 #else
-      const auto got = ::pread(file_, static_cast<char*>(out) + done, bytes - done, static_cast<off_t>(offset + done));
+      const auto got = ::pread(file_, static_cast<char*>(out) + done, piece, static_cast<off_t>(offset + done));
       if (got < 0 && errno == EINTR) continue;
 #endif
       if (got <= 0) break;
@@ -82,7 +83,7 @@ class FileRange {
 
   // Replaces `out`, a std::string or a std::vector of bytes, with the whole file. False when it cannot be read.
   template <class Bytes>
-  bool read_all(Bytes& out) const {
+  bool read_all(Bytes& out) {
     if (!*this) return false;
     out.resize(static_cast<size_t>(size_));
     return read(0, out.data(), out.size()) == out.size();

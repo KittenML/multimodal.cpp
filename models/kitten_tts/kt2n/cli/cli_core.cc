@@ -133,7 +133,7 @@ std::string read_file(const fs::path& path, const char* what) {
 }
 
 std::string file_sha256(const fs::path& path) {
-  const vc::FileRange in(path);
+  vc::FileRange in(path);
   if (!in) bundle_error("cannot read asset: " + path.string());
   Sha256 hash;
   std::vector<char> buffer(1 << 20);

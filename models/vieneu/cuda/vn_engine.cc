@@ -73,7 +73,7 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
     if (prop.major < 8) return "vieneu-cuda needs compute capability 8.0+ (bf16 tensor cores); device is " +
                                std::to_string(prop.major) + "." + std::to_string(prop.minor);
   }
-  const vc::FileRange f(std::filesystem::u8path(path));
+  vc::FileRange f(std::filesystem::u8path(path));
   if (!f) return "cannot open pack " + path;
   char pre[16] = {};
   f.read(0, pre, 16);
