@@ -120,6 +120,11 @@ if [[ $variant == patched ]]; then
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
       "$tool_dir/ggml_cuda_report_failure.patch"
   fi
+  if [[ $backend == cuda ]]; then
+    # Flash attention adds V*softmax in FP16: 13% off at 32k keys (long generations) without this.
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
+      "$tool_dir/audiocpp_ggml_cuda_flash_f32_sums.patch"
+  fi
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
