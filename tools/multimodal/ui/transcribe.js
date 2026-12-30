@@ -464,7 +464,8 @@ const toneColor = emotion => /^(Happ|Amusement|Excitement|Tenderness)/.test(emot
   /^(Surpris|Embarrassment|Anxiety)/.test(emotion) ? "alert" : "plain";
 function expression(text, annotations) {
   if (!Array.isArray(annotations)) return esc(text);
-  let html = "", events = "", offset = 0, previous = "";
+  let html = "", events = "", offset = 0, previous = "", open = ""; // `open`: the tone of the underline that is not closed yet
+  const shut = () => { if (open) html += "</span>"; open = ""; };
   for (const entry of annotations) {
     const event = entry?.["nv-event"];
     if (typeof event === "string" && event) {
@@ -477,18 +478,23 @@ function expression(text, annotations) {
     if (typeof word !== "string" || !word) continue;
     const at = text.indexOf(word, offset);
     if (at < 0) return esc(text); // a partial snapshot whose markers do not fit its text
-    html += esc(text.slice(offset, at)) + events;
+    const gap = esc(text.slice(offset, at)) + events;
     events = "";
     const labels = [entry.emotion, entry.delivery].filter(name => typeof name === "string" && name && name !== "Neutral");
     const tone = labels.map(name => t(name)).join(" · ");
     const color = tone && toneColor(entry.emotion);
+    if (tone !== open || gap.includes("asr-mark")) shut(); // a pause or a new tone ends the underline
+    html += gap;
     if (tone && previous !== tone) html += badge("asr-tone asr-" + color, tone);
     previous = tone;
     const level = [1, 2, 3].includes(entry.emphasis) ? entry.emphasis : 0;
     const spoken = level ? `<strong>${esc(word)}</strong><sup class="asr-mark" role="img" aria-label="${esc(t("Emphasis level {0} of 3", level))}" data-level="${level}"></sup>` : esc(word);
-    html += tone ? `<span class="asr-styled asr-${color}">${spoken}</span>` : spoken;
+    if (tone && !open) html += `<span class="asr-styled asr-${color}">`;
+    open = tone;
+    html += spoken;
     offset = at + word.length;
   }
+  shut();
   return html + esc(text.slice(offset)) + events;
 }
 

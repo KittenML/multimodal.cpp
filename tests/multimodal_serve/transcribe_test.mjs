@@ -163,6 +163,7 @@ reset();
   assert.match(paperHeading(take, true, false), /Accent · american english/);
   assert.equal(html.match(/Happy · Calm/g).length, 1); // the same tone continues past the pause
   assert.match(html, /aria-label="Long pause"/);
+  assert.equal(html.match(/asr-styled/g).length, 2); // one underline on each side of the pause, not one for each word
   assert.match(html, /aria-label="Chuckle"/);
   assert.match(html, /<strong>will<\/strong><sup .*data-level="2"/);
   assert.equal(html.split("<p ")[1].replace(/^[^>]*>/, "").replace(/<[^>]*>/g, ""), text);
