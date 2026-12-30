@@ -511,6 +511,13 @@ class WholeRuns(unittest.TestCase):
         root = self.home / "models/org/repo/rev"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
+    def test_plan_preserves_previous_results(self):
+        models = {"mine": listed_model(q8=["G/mine-q8.gguf"])}
+        code, rows = self.run_check(models, "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertTrue(rows)
+        self.assertEqual(self.run_check(models, "--plan"), (0, rows))
+
     def test_delete_weights_removes_only_what_the_run_downloaded(self):
         models = {"mine": listed_model(q8=["G/mine-q8.gguf", "G/tokens.json"], f32=["G/mine-f32.gguf", "G/tokens.json"]),
                   "whisper-turbo": listed_model(q8=["W/judge.gguf"])}

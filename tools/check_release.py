@@ -1242,7 +1242,6 @@ def main():
     kept = {options.judge, *FIXTURE_VOICES}
     kept_files = {f for m in kept & set(models) for p in models[m]["manifest"].get("precisions", {}).values()
                   for f in p.get("files", [])}
-    checker = Checker(package, models, options)
     wanted = lambda case: cases is None or case in cases
 
     if options.plan:
@@ -1255,6 +1254,7 @@ def main():
         print(f"{total / 1e9:.0f} GB at most; files shared between precisions are counted each time")
         return 0
 
+    checker = Checker(package, models, options)
     # The catalog offers a model only where it runs.
     for name, info in models.items():
         runs = any(info["offered"].values())
