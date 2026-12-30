@@ -154,26 +154,23 @@ class Dictionary {
     return at == phrases_.end() ? nullptr : at->second;
   }
 
+  bool tag_needed(std::string_view spelling) const {
+    const auto* entry = find_word(spelling);
+    if (entry) return entry->is_object() && can_tag(*entry);
+    if (spelling.find('-') == std::string_view::npos || spelling.starts_with('-') || spelling.ends_with('-')
+        || spelling.find("--") != std::string_view::npos) return false;
+    while (!spelling.empty()) {
+      const auto dash = spelling.find('-');
+      if (tag_needed(spelling.substr(0, dash))) return true;
+      if (dash == std::string_view::npos) break;
+      spelling.remove_prefix(dash + 1);
+    }
+    return false;
+  }
+
   std::optional<std::string> word(std::string_view spelling, std::string_view pos, std::string_view next) const {
     std::vector<std::string_view> suffixes;
-    const Value* entry = nullptr;
-    while (true) {
-      auto at = words_.find(spelling);
-      if (at == words_.end()) at = words_.find(lower(spelling));
-      if (at != words_.end()) {
-        entry = at->second;
-        break;
-      }
-      const auto folded = lower(spelling);
-      constexpr std::array<std::string_view, 4> endings{"'s", "'ll", "'d", "'ve"};
-      const auto ending = std::find_if(endings.begin(), endings.end(), [&](auto suffix) {
-        return folded.size() > suffix.size() && folded.ends_with(suffix);
-      });
-      if (ending == endings.end()) break;
-      suffixes.push_back(*ending);
-      spelling.remove_suffix(ending->size());
-    }
-
+    const auto* entry = find_word(spelling, &suffixes);
     std::string reading;
     if (entry && entry->is_string()) {
       reading = entry->as_string();
@@ -212,12 +209,29 @@ class Dictionary {
   }
 
  private:
+  const Value* find_word(std::string_view& spelling, std::vector<std::string_view>* removed = nullptr) const {
+    constexpr std::array<std::string_view, 4> endings{"'s", "'ll", "'d", "'ve"};
+    while (true) {
+      if (auto at = words_.find(spelling); at != words_.end()) return at->second;
+      const auto folded = lower(spelling);
+      if (auto at = words_.find(folded); at != words_.end()) return at->second;
+      const auto ending = std::find_if(endings.begin(), endings.end(), [&](auto suffix) {
+        return folded.size() > suffix.size() && folded.ends_with(suffix);
+      });
+      if (ending == endings.end()) return nullptr;
+      if (removed) removed->push_back(*ending);
+      spelling.remove_suffix(ending->size());
+    }
+  }
+
+  static bool can_tag(const Value& entry) {
+    constexpr std::array<std::string_view, 7> non_pos{"STRONG", "CONSONANT", "VOWEL", "ARGUE", "DRAIN", "SEW", "None"};
+    return std::none_of(non_pos.begin(), non_pos.end(), [&](auto label) { return entry.get(label) != nullptr; });
+  }
+
   static const Value* heteronym(const Value& entry, std::string_view spelling, std::string_view pos,
                                 std::string_view next) {
-    constexpr std::array<std::string_view, 7> non_pos{"STRONG", "CONSONANT", "VOWEL", "ARGUE", "DRAIN", "SEW", "None"};
-    if (std::any_of(non_pos.begin(), non_pos.end(), [&](auto label) { return entry.get(label) != nullptr; })) {
-      return nullptr;
-    }
+    if (!can_tag(entry)) return nullptr;
     const auto reading = [&](std::string_view tag) {
       const auto* value = entry.get(tag);
       return value && value->is_string() ? value : nullptr;
@@ -273,6 +287,10 @@ struct EnglishTokens::Data {
     }
   }
 
+  const Dictionary& dictionary(std::string_view variety) const {
+    return variety == "en-GB" || variety == "en-AU" ? gb : us;
+  }
+
   kt2n::textplan::Tokenizer literal;
   Dictionary us;
   Dictionary gb;
@@ -286,8 +304,15 @@ EnglishTokens::EnglishTokens(std::string_view tokenizer_json, std::string_view f
                              std::string_view us_dictionary, std::string_view gb_dictionary)
     : data_(std::make_shared<Data>(tokenizer_json, kt2n::json::parse(frontend_pin), us_dictionary, gb_dictionary)) {}
 
+bool EnglishTokens::requires_pos(std::span<const EnglishPart> parts, std::string_view variety) const {
+  const auto& dictionary = data_->dictionary(variety);
+  return std::any_of(parts.begin(), parts.end(), [&](const EnglishPart& part) {
+    return starts_word(part.text) && dictionary.tag_needed(part.text);
+  });
+}
+
 std::vector<int32_t> EnglishTokens::encode(std::span<const EnglishPart> parts, std::string_view variety) const {
-  const auto& dictionary = variety == "en-GB" || variety == "en-AU" ? data_->gb : data_->us;
+  const auto& dictionary = data_->dictionary(variety);
   std::vector<int32_t> output{data_->language};
   if (auto var = data_->varieties.find(std::string(variety)); var != data_->varieties.end()) output.push_back(var->second);
 

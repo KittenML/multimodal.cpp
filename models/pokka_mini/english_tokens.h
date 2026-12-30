@@ -22,6 +22,7 @@ class EnglishTokens {
  public:
   EnglishTokens(std::string_view tokenizer_json, std::string_view frontend_pin,
                 std::string_view us_dictionary, std::string_view gb_dictionary);
+  bool requires_pos(std::span<const EnglishPart> parts, std::string_view variety) const;
   std::vector<int32_t> encode(std::span<const EnglishPart> parts, std::string_view variety) const;
 
  private:
