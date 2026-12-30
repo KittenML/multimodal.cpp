@@ -668,6 +668,8 @@ header{padding:0 10px;gap:8px}
 .io #stage>img{background:var(--soft)}
 .io #stage:fullscreen>video{height:100vh}
 .io #stage>.wait{justify-self:center}
+/* A made picture leaves room below it for its facts, the prompt and Generate in a window 900 px high. */
+@media(min-width:861px){.io #stage>button img{max-height:clamp(220px,calc(100dvh - 500px),580px)}}
 .sample-line,.sample-choices{display:flex;align-items:center;gap:8px;width:100%;padding:8px 0;background:var(--card)}
 .sample-line{color:var(--dim);font-size:13px;line-height:1.4;flex-wrap:wrap}
 .sample-line>span{flex:1 1 150px}
