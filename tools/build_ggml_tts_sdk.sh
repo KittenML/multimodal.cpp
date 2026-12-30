@@ -23,9 +23,14 @@ flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=
        -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF)
 # OmniVoice: short sentences without a voice need at least 2.5 s of audio tokens, or they often come out as noise.
 if [[ ";$models;" == *";omnivoice;"* ]]; then
+  # duration_sec and speed set the pace of long text once, not once more for every chunk after the first.
+  patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-long-text-length.patch")
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-short-text.patch")
   # OmniVoice drew its position noise in an order that followed the thread count, so a seed's audio did too.
   patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-thread-order.patch")
+  # One CFG layout per request under flash attention, batched requests, reference encoders loaded on first use (GPU),
+  # and an error, not a crash, for an answer too long to decode or too large to allocate.
+  patches+=("$tool_dir/../models/ggml_tts/sdk-omnivoice-speed.patch")
 fi
 # Drama 3: about a sentence per generation and a limit on runs of known silent frames, so long text loses fewer
 # sentences.

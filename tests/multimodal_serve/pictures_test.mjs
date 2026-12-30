@@ -405,3 +405,50 @@ page.usePicture(failedPreview, "again");
 await settle();
 assert.notEqual(S.takes.at(-1), failedPreview);
 assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+
+// The Images and Video screens have separate opt-ins. Only local Wan text-to-video offers a still.
+page.setPreview(true);
+Object.assign(S, {kind: "video", video: {model: wan.id, refs: {}}});
+assert.match(page.drawShapes(wan), /id="video-preview"/);
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
+assert.doesNotMatch(page.drawShapes(distilled), /id="video-preview"/);
+globalThis.inCloud = () => true;
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview"/);
+globalThis.inCloud = () => false;
+page.setPreview(true);
+await page.addRefs([new File(["x"], "frame.png", {type: "image/png"})], "image");
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview"/);
+globalThis.manifest = async () => wan;
+globalThis.params = () => ({width: 768, height: 448});
+await make(success);
+assert.ok(JSON.parse(bodies.at(-1)).inputs.image);
+assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+page.unref("video", "image", 0);
+page.drawRefs(wan);
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
+S.kind = "image";
+assert.match(page.drawShapes(unsized), /id="image-preview" checked/);
+S.kind = "video";
+
+// Paint a progress PNG into the selected clip's canvas, then keep only the MP4.
+const stageQuery = globalThis.$, saved = [], beforePreview = draws;
+globalThis.$ = (query, root) => query === "#stage canvas" ? previewCanvas : stageQuery(query, root);
+globalThis.keep = async (_, file) => saved.push(file.type);
+page.setPreview(true);
+const clip = await make(() => {
+  running = panel.innerHTML;
+  return [{step: 1, steps: 2, preview_b64: "AA=="}, ...success()];
+});
+assert.match(running, /canvas width="768" height="448"/);
+assert.match(panel.innerHTML, /<video /);
+assert.equal(draws, beforePreview + 1);
+assert.deepEqual(saved, ["video/mp4"]);
+assert.equal(JSON.parse(bodies.at(-1)).preview, true);
+assert.equal(JSON.parse(bodies.at(-1)).params.stream, true);
+assert.ok(clip.done && !Object.hasOwn(clip, "preview"));
+assert.doesNotMatch(page.drawShapes(wan), /id="video-preview" checked/);
+answers.push(success);
+page.usePicture(clip, "again");
+await settle();
+assert.notEqual(S.takes.at(-1), clip);
+assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);

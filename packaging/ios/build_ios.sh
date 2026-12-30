@@ -142,7 +142,7 @@ ggml-tts)
   # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-stream-stateful breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-short-text omnivoice-thread-order drama-long-text cpu-attention-chunks}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-stream-stateful breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-long-text-length omnivoice-short-text omnivoice-thread-order drama-long-text cpu-attention-chunks}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
@@ -214,7 +214,7 @@ qwen-native)
   clone https://github.com/ServeurpersoCom/qwentts.cpp.git 2edb35f87b709a070b2d5379f77e5c52a1daa585 "$S/qwentts"
   # iOS starts the talker KV cache at 256 tokens and grows it as needed. Metal uses mapped weights,
   # and A19 GPUs use im2col codec convolutions. The existing environment overrides still apply.
-  for p in min_new_tokens cpu_mapped_weights_ios kv_grow_ios codec_im2col reference_codec_tail; do
+  for p in min_new_tokens cpu_mapped_weights_ios kv_grow_ios codec_im2col reference_codec_tail sampler_draw; do
     git -C "$S/qwentts" apply -R --check "$repo/tools/qwen_tts_$p.patch" 2>/dev/null ||
       git -C "$S/qwentts" apply "$repo/tools/qwen_tts_$p.patch"
   done
