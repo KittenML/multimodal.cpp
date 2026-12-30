@@ -53,15 +53,19 @@ int main(int argc, char** argv) {
     const auto& omni = find(catalog, "omnivoice");
     require(!omni.params.contains("duration_sec"),
             "OmniVoice does not keep to a length, so it should not offer one");
-    const auto& seed = omni.params.at("seed");
-    require(seed.flag == "--seed" && seed.server == "seed" && seed.def.is_null() &&
-                mm::validate_request(omni, {{"seed", 4294967295LL}}, {{"text", "Hello."}}, "tts").empty() &&
-                mm::validate_request(omni, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts")
-                        .find("0-4294967295") != std::string::npos &&
-                !mm::validate_request(omni, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty(),
-            "OmniVoice accepts an optional unsigned 32-bit seed");
-    require(mm::render_show(omni).find("0 to 4294967295") != std::string::npos,
-            "OmniVoice should display the exact seed range");
+    for (const char* id : {"omnivoice", "breeze"}) {
+      const auto& model = find(catalog, id);
+      const auto& seed = model.params.at("seed");
+      const auto seed_error = [&](int64_t value) {
+        return mm::validate_request(model, {{"seed", value}}, {{"text", "Hello."}}, "tts");
+      };
+      require(seed.flag == "--seed" && seed.server == "seed" && seed.def.is_null() &&
+                  seed_error(0).empty() && seed_error(4294967295LL).empty() && !seed_error(-1).empty() &&
+                  seed_error(4294967296LL).find("0-4294967295") != std::string::npos,
+              model.id + " should accept an optional unsigned 32-bit seed");
+      require(mm::render_show(model).find("0 to 4294967295") != std::string::npos,
+              model.id + " should display the exact seed range");
+    }
     const auto& turbo_clone = find(catalog, "chatterbox-turbo-clone");
     const auto& clone_seed = turbo_clone.params.at("seed");
     const auto clone_error = [&](int64_t value) {

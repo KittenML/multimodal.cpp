@@ -18,6 +18,7 @@
   "params": {
     "reference_text": {"type": "string", "server": "reference_text"},
     "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct"},
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
     "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
     "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
     "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
