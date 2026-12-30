@@ -180,7 +180,14 @@
     "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
     "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf": "4e6dd4ce13307da7de7ac87012e6bf100ce2fea7",
     "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf": "4e6dd4ce13307da7de7ac87012e6bf100ce2fea7",
-    "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac"
+    "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
