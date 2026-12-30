@@ -169,6 +169,7 @@ reset();
   assert.equal(html.split("<p ")[1].replace(/^[^>]*>/, "").replace(/<[^>]*>/g, ""), text);
   assert.doesNotMatch(paperLine(line, 0, true, true), /asr-mark/);
   assert.match(saveMenu(), /Text with emotion markers/);
+  assert.match(saveMenu(), /Everything, with times and markers/);
   assert.equal(FILES.txt(take), text + "\n");
   assert.equal(FILES.markers(take), enrich_text + "\n");
   assert.equal(copyText(take), enrich_text); // the emotion-aware view is shown first

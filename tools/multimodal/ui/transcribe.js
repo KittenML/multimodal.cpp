@@ -635,7 +635,7 @@ export function saveMenu() {
   const files = [];
   if (take.lines.length) files.push(["txt", markers ? t("Clean text") : t("Text")]);
   if (markers) files.push(["markers", t("Text with emotion markers"), "txt"]);
-  if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")], ["json", t("Everything, with times")]);
+  if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")], ["json", markers ? t("Everything, with times and markers") : t("Everything, with times")]);
   files.push(["sound", t("The sound"), take.format]);
   return files.map(([kind, name, format = kind]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${esc(format.toUpperCase())}</small></button>`).join("");
 }

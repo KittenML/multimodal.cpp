@@ -440,6 +440,7 @@ const translations = {
   "This browser cannot play the video. Save the file instead.": ["Este navegador no puede reproducir el vídeo. Guarda el archivo.", "此浏览器无法播放该视频。请保存文件。", "يتعذّر على هذا المتصفح تشغيل الفيديو. احفظ الملف بدلًا من ذلك."],
   "This browser cannot play {0}. Save the file instead.": ["Este navegador no puede reproducir {0}. Guarda el archivo.", "此浏览器无法播放 {0}。请保存文件。", "لا يدعم هذا المتصفح تشغيل {0}. احفظ الملف لتشغيله لاحقًا."],
   "This file is empty.": ["El archivo está vacío.", "文件是空的。", "هذا الملف فارغ."],
+  "Everything, with times and markers": ["Todo, con tiempos y marcas de emoción", "全部内容、时间戳及情感标注", "كل المحتوى مع التوقيت وعلامات المشاعر"],
   "This file is too large.": ["El archivo es demasiado grande.", "文件太大。", "هذا الملف كبير جدًا."],
   "This line's audio is missing from the recording.": ["Falta el audio de esta línea en la grabación.", "录音中缺少这一行的音频。", "صوت هذا السطر مفقود من التسجيل."],
   "This model cannot be downloaded here.": ["No se puede descargar este modelo aquí.", "无法在此设备上下载该模型。", "لا يمكن تنزيل هذا النموذج هنا."],
