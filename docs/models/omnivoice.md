@@ -1,5 +1,7 @@
 # OmniVoice text-to-speech
 
+The weights are for non-commercial use only. See [Licences](../licences.md).
+
 ## Run it
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
@@ -9,11 +11,9 @@ multimodal pull omnivoice
 multimodal serve
 ```
 
-On Linux x86-64, CPU runs use up to 20 threads, one per available physical core. Other CPUs use 2. The CPU [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
-
 ### Text to speech
 
-Use a full sentence for speech without a voice reference or description. For a short phrase, try [describing a voice](#voice-design) or [adding a reference recording](#voice-cloning).
+Use a full sentence. For a short phrase, [describe a voice](#voice-design) or [add a recording](#voice-cloning).
 
 ```sh
 multimodal run omnivoice 'Hello there. Welcome aboard, and thank you for travelling with us today.' --seed 42 -o speech.wav
@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-The seed is optional. On the same computer, the same seed gives the same audio at any `--threads`.
+`speed` makes it slower or faster, from 0.5 to 2: `--set speed=0.9`, or `"speed":0.9` over HTTP.
 
 ### Languages
 
@@ -60,13 +60,11 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-OmniVoice uses your recording to reproduce a voice. Save a mono PCM WAV up to 60 seconds long as `reference.wav` and save its exact words as `reference.txt`.
+Save a mono PCM WAV of up to 60 seconds as `reference.wav`, and its exact words as `reference.txt`. The HTTP example uses `jq`.
 
 ```sh
 multimodal run omnivoice 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
-
-The HTTP example uses `jq`.
 
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
@@ -77,12 +75,10 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks short requests that arrive together in one batch: as many as the GPU finishes in about a second, at most 8, so a small card may take them one at a time. Send requests in parallel; there is nothing to set. A long text, and a request that sets `duration_sec`, is spoken on its own; so is every request when `session_options` sets `mem_saver`. On these GPUs one sentence lasts at most 399 s; a longer one is refused.
-
-The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 8 short requests together. A seed then no longer gives exactly the same sound.
 
 ## Precision and memory
 
-The pack uses `q8_0` weights under a [non-commercial licence](../licences.md). Peak memory varies by device. The first voice cloning request loads the voice encoder, so it takes a moment longer and the GPU uses about 0.4 GB more from then on.
+The pack uses `q8_0` weights, a 1.4 GB download. It takes about 1.8 GB on a CPU and 2.2 GB on a GPU, and 0.4 GB more after the first clone.
 
 To transcribe a reference locally, use a [source build](../build.md#development-builds) with the Whisper plugin and set the model option `reference_transcriber_pack` to a Whisper GGUF.
