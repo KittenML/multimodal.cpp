@@ -315,6 +315,8 @@ Model load_model(const std::filesystem::path& path) {
 
 std::string target_cpu_platform;
 unsigned target_cpus = 0;
+unsigned target_quota = 0;
+unsigned target_cores = 0;
 
 unsigned available_cpus() {
   if (target_cpus) return target_cpus;
@@ -327,11 +329,15 @@ unsigned available_cpus() {
   return logical ? logical : 4;
 }
 
-unsigned within_quota(unsigned cpus) { return target_cpus ? cpus : cgroup_cpus(cpus, "/"); }
+unsigned within_quota(unsigned cpus) {
+  if (!target_cpus) return cgroup_cpus(cpus, "/");
+  return target_quota ? std::min(cpus, target_quota) : cpus;
+}
 
 // Physical cores among the CPUs this process may use. Dense matrix kernels gain nothing from the second hardware thread
 // of a core, and AMX tiles lose time when both threads share the tile unit.
 unsigned available_cores() {
+  if (target_cpus && target_cores) return target_cores;
 #if defined(__linux__)
   cpu_set_t set;
   CPU_ZERO(&set);
@@ -363,6 +369,10 @@ unsigned cpu_limit(std::string_view limit) {
   }
   // "cores:8": one thread for each physical core, at most 8.
   if (limit.starts_with("cores:")) return std::min(cpu_limit("cores"), cpu_limit(limit.substr(6)));
+  // "quota:4": one thread for each physical core, within a container's CPU quota, at most 4. Keep the two threads these
+  // runners start with when two CPUs can run them (a 2-core machine, or a quota that rounds down to one CPU).
+  if (limit.starts_with("quota:"))
+    return std::min(std::max(cpu_limit("cores"), cpu_limit("2")), cpu_limit(limit.substr(6)));
   unsigned cpus = available_cpus();
   // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
   constexpr unsigned max_threads = 128;
@@ -639,9 +649,11 @@ std::vector<const Model*> Catalog::all() const {
   return result;
 }
 
-void set_target_platform(std::string_view cpu_platform, unsigned cpus) {
+void set_target_platform(std::string_view cpu_platform, unsigned cpus, unsigned quota, unsigned cores) {
   target_cpu_platform = cpu_platform;
   target_cpus = cpus;
+  target_quota = quota;
+  target_cores = cores;
 }
 
 unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {

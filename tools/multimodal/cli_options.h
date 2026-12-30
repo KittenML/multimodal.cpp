@@ -109,8 +109,8 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
                                               const std::filesystem::path& files_dir, std::string_view display_id);
 // Puts --offload into a runner's model entry, and the placement that Wan needs on a small Radeon card.
 void set_offload(json& entry, const json& offload, const Device& device);
-// Whether a load would stream beside what the card already holds instead of failing: FLUX.2 on NVIDIA with less free
-// memory than it needs.
+// Whether a load would stream beside what the card already holds instead of failing: a runner that streams by itself
+// (FLUX.2, Z-Image) on an NVIDIA card with less free memory than it needs.
 bool streams_on_a_full_card(const Model&, const Precision&, const Device&);
 // Whether --offload auto would add offload to this configuration: its runner reads the option on this device and does
 // not offload already.

@@ -554,7 +554,7 @@ new file mode 100644
 index 0000000..b2c5ff4
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,1472 @@
+@@ -0,0 +1,1474 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "fattn-h.cuh"
@@ -1484,8 +1484,10 @@ index 0000000..b2c5ff4
 +static int mmh_try_heads(ggml_backend_cuda_context & ctx, const mmh_graph & graph, const int i) {
 +    const ggml_tensor * norm = graph.node(i);
 +    const ggml_tensor * src  = norm->src[0];
-+    if (src->ne[0] != 128 || src->ne[3] != 1 || !graph.rows(src) || !ggml_is_contiguous(src) || !graph.is(i, GGML_OP_RMS_NORM) || !graph.passes(i) ||
-+            !graph.is(i + 1, GGML_OP_MUL) || graph.node(i + 1)->src[0] != norm || !graph.row(graph.node(i + 1)->src[1], 128)) {
++    // passes() goes last: it reads the rest of the graph, and a decode captures its graph again as its context grows
++    if (src->ne[0] != 128 || src->ne[3] != 1 || !graph.rows(src) || !ggml_is_contiguous(src) || !graph.is(i, GGML_OP_RMS_NORM) ||
++            !graph.is(i + 1, GGML_OP_MUL) || graph.node(i + 1)->src[0] != norm || !graph.row(graph.node(i + 1)->src[1], 128) ||
++            !graph.is(i + 2, GGML_OP_ROPE) || ggml_get_op_params_i32(graph.node(i + 2), 2) != GGML_ROPE_TYPE_NORMAL || !graph.passes(i)) {
 +        return 0;
 +    }
 +    mmh_ropes ropes{};

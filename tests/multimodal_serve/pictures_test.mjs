@@ -301,12 +301,12 @@ Object.assign(globalThis, {
   $: (query, root) => root === panel ? inPanel(query) : root ? query === "img" ? null : pick : query === "#stage" ? panel : query === "#text" ? prompt
     : query === "#picture-failure" ? message : query.startsWith("#t-") ? pick : query === "#create" || query === "#results" ? view : element,
   document: {getElementById: () => row, createElement: () => ({setAttribute() {}}), querySelectorAll: () => [], get activeElement() { return active; }},
-  requestAnimationFrame: draw => draw(), current: () => S.takes.find(t => t.id === S.on), select: take => { S.image.on = take?.id; page.drawStage(); },
+  requestAnimationFrame: draw => draw(), current: () => S.takes.find(t => t.id === S.on), select: take => { S[S.kind].on = take?.id; page.drawStage(); },
   manifest: async () => zimage, base64: bytes => Buffer.from(bytes).toString("base64"), keep: async () => {}, soundOf: async () => new Blob(["x"]), clock: () => "0 s",
   params: () => ({width: 512, height: 512}), api: async (_, {body}) => { bodies.push(JSON.stringify(body)); return answers.shift()(); },
   eventsOf: async function* (events) { yield* events; },
 });
-Object.defineProperty(S, "on", {get: () => S.image.on});
+Object.defineProperty(S, "on", {get: () => S[S.kind].on});
 Object.assign(S, {kind: "image", takes: [], runOn: {}, values: {}, before: {}, image: {model: zimage.id, refs: {image: [{name: "a.png", blob: new Blob(["x"])}]}}});
 const settle = () => new Promise(done => setTimeout(done, 20));
 const failure = () => [{type: "error", error: {code: "media_generation_failed", message: "Out of memory."}}];
@@ -344,6 +344,35 @@ for (const [top, reveals] of [[500, 1], [650, 1], [800, 0]]) {
   loaded?.();
   assert.equal(scrolled, reveals, `tile at ${top}`);
 }
+
+// A failed local clip keeps its prepared frame and seed even after the form changes.
+const imageMocks = {manifest: globalThis.manifest, params: globalThis.params, placed: globalThis.placed};
+Object.assign(S, {kind: "video", takes: [], video: {model: wan.id, refs: {image: [{name: "kite.png", blob: new Blob(["x"])}]}}});
+Object.assign(globalThis, {
+  manifest: async () => wan, params: () => ({width: 768, height: 448, frames: 49, seed: 42}),
+  placed: (m, set) => ({name: m.name, set, device: "cuda:0"}),
+});
+const failedClip = await make(failure);
+assert.match(panel.innerHTML, /Out of memory[^]*data-tool="retry"/);
+const original = bodies.at(-1);
+assert.equal(JSON.parse(original).params.seed, 42);
+assert.ok(JSON.parse(original).inputs.image);
+prompt.value = "a different clip";
+S.video.refs = {};
+globalThis.params = () => ({seed: 99});
+answers.push(failure);
+const beforeRetry = bodies.length;
+page.usePicture(failedClip, "retry");
+page.usePicture(failedClip, "retry");
+await settle();
+assert.equal(bodies.length, beforeRetry + 1);
+assert.equal(bodies.at(-1), original);
+assert.ok(!S.takes.includes(failedClip));
+assert.equal(prompt.value, "a different clip");
+await make(() => [{step: 1, steps: 2}]);
+assert.equal(S.takes.length, 0, "a lost connection never offers a retry");
+S.kind = "image";
+Object.assign(globalThis, imageMocks);
 
 // "Unknown" is only for an answer that had started.
 for (const [answer, said] of [

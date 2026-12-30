@@ -203,6 +203,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(mm_nemotron_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_ast_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_ast_gguf.py")
   set_tests_properties(mm_ast_converter PROPERTIES LABELS cpu TIMEOUT 30)
+  add_test(NAME mm_whisper_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_gguf.py")
+  set_tests_properties(mm_whisper_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
@@ -319,6 +321,7 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   target_include_directories(mm_bundled_dlls_test PRIVATE "${catalog_source}")
   mm_add_test(mm_media_fields_test SOURCES media_fields_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
   target_include_directories(mm_media_fields_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
+  target_compile_definitions(mm_media_fields_test PRIVATE MM_CATALOG_DIR="${PROJECT_SOURCE_DIR}/models/catalog")
   if(Python3_Interpreter_FOUND)
     add_test(NAME mm_catalog_config_test COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}"

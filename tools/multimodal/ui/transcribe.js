@@ -157,7 +157,10 @@ const forget = take => { drop(take); records("readwrite", (takes, sounds) => { t
 
 // Words while the microphone is on. Where that does not work, the connection closes and the recording is sent after Stop.
 function listen(take, m) {
-  const socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream"), early = [];
+  let socket;
+  try { socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream"); }
+  catch { return null; } // The browser blocked live transcription. Send the recording on Stop.
+  const early = [];
   const {"timestamp_granularities[]": times, ...rest} = fields(m, take.set);
   const last = new Promise(done => {
     socket.onmessage = ({data}) => { const event = JSON.parse(data); try { if (hear(take, event)) done(true); } catch { socket.close(); } };

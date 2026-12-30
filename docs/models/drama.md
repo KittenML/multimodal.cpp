@@ -9,7 +9,7 @@ multimodal pull drama
 multimodal serve
 ```
 
-On a CPU the model computes on 2 threads unless `--threads` says otherwise. The CPU [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+On a Linux x86-64 CPU the model computes on one thread for each physical core, from 2 to 4; other CPUs use 2. `--threads` overrides this. The CPU [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
 
 ### Text to speech
 

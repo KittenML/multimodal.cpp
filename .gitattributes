@@ -8,6 +8,7 @@
 /tools/edge_wan_t5_phase_pin.patch -text
 /models/ggml_tts/sdk-apple-cpu-sgemm.patch -text
 /models/ggml_tts/sdk-breeze-cuda-decode.patch -text
+/models/ggml_tts/sdk-cpu-attention-chunks.patch -text
 /models/ggml_tts/sdk-cpu-kernels.patch -text
 /models/ggml_tts/sdk-kokoro-ios.patch -text
 /models/ggml_tts/sdk-kokoro-ios-serial.patch -text
