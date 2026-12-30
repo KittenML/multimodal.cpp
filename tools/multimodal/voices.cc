@@ -116,8 +116,11 @@ VoiceFields voice_fields(const Model& model) {
 
 bool built_in_voice(const Model& model, const std::string& name) {
   const auto voice = model.params.find("voice");
-  return voice != model.params.end() &&
-         std::find(voice->second.values.begin(), voice->second.values.end(), name) != voice->second.values.end();
+  if (voice == model.params.end()) return false;
+  if (std::ranges::find(voice->second.values, name) != voice->second.values.end()) return true;
+  for (const auto& [tag, precision] : model.precisions)
+    if (std::ranges::find(precision.voices, name) != precision.voices.end()) return true;
+  return false;
 }
 
 }  // namespace mm

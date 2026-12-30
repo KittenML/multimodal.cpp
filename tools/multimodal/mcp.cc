@@ -159,7 +159,7 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto& usual = device.backend;
   if (!chosen) {
     try {
-      tag = select_precision(*model, "", device).tag;  // what `run` takes on this GPU
+      tag = precision_to_run(*model, "", device).tag;
     } catch (const CliError&) {
       tag = default_precision(*model, usual);  // no precision runs here: the downloaded ones decide
     }

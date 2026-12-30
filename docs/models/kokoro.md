@@ -26,6 +26,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 OpenAI's voice names also work on their own: `alloy`, `echo`, `fable`, `onyx` and `nova` select the Kokoro voice with the same name, and `shimmer` selects `af_bella`. On `/v1/audio/speech`, OpenAI's other voice names, such as `ash` and `coral`, get the default `af_heart`. Kokoro also answers to the model name `tts-1`, so OpenAI clients need only a new base URL.
 
+### Local weights
+
+For a local Kokoro-82M GGUF, use its precision tag and keep the matching `my-voice.gguf.sha256` alongside it. The CLI starts a private runner for this command.
+
+```sh
+multimodal run kokoro:f32 Hello --set weights=./my-voice.gguf -o hello.wav
+```
+
+To convert a compatible fine-tune, put `config.json` and `voices/*.pt` (including `af_heart.pt`) beside the checkpoint. From this repository, use [audio.cpp at the pinned commit](https://github.com/0xShug0/audio.cpp/tree/b913f2e4cfc731eb97712af5545d80f3dbd68cad) and Python 3.11 with PyTorch 2.8, NumPy 1.26.4 and gguf 0.19.0. The converter writes both files.
+
+```sh
+python3 models/kokoro/tools/kokoro_gguf.py --sdk ../audio.cpp --local ./model/voice.pth --out my-voice.gguf
+```
+
 ### Voice blending
 
 Join voice names with `+` to blend them.
@@ -107,8 +121,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 ## Precisions and memory
 
 `f32` is the default. CPU, CUDA, ROCm and iPhone (with Metal) also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. On CPU the default uses up to about 1 GB of host memory on Linux and 1.8 GB on a Mac for one request at a time (about 2 GB on a Mac for long texts at speed 0.5). It uses device memory on CUDA and ROCm as requests need it (we measured up to 3.5 GB on CUDA, and 5.5 GB for long texts at speed 0.5; up to 2.1 GB on ROCm, those texts included; these are measurements, not limits), or 0.95 GB of process memory on Metal. On an iPhone 17 Pro, `f32-multilingual` reached the default memory limit of one app (3,376 MiB): it ran, with no headroom under that limit. The test app did not have Apple's increased memory limit, which the CLI's signing asks for.
-
-In v0.1.5, a single `f32` CPU request reached 4.6 GiB of process footprint on an Apple M6. [Memory measurements](https://github.com/KittenML/multimodal.cpp/issues/608)
 
 On a Mac with SME2 (M4 and later) the CPU path runs large convolutions on the chip's matrix unit. `KITTEN_ACCEL_SGEMM=0` turns that off; on an M6 it is slower without it (about 580 to 600 ms against 356 ms median).
 

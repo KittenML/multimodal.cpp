@@ -112,7 +112,12 @@ struct FluxImage3Text::Model {
         // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
-        embedding(weights.at(shape.prefix + "embed_tokens.weight")), parameters(context(1 << 20)),
+        embedding([&]() -> const MiniMaxH3Weight& {
+          // Z-Image Turbo's pack, which FLUX.2 may load, has the same Qwen3-4B under names without "model.".
+          if (shape.prefix == "model." && weights.contains("embed_tokens.weight")) shape.prefix.clear();
+          return weights.at(shape.prefix + "embed_tokens.weight");
+        }()),
+        parameters(context(1 << 20)),
         buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
         scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {
@@ -132,6 +137,14 @@ struct FluxImage3Text::Model {
     // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
     prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type);
     publisher_rounding = is_cpu_backend(stream_device ? stream_device : device) && !prequantized && !float32 && !q8 && !float32_compute;
+    // FP32 compute (FLUX.3 on a GPU) copies each matmul's weights to FP32, which ggml's GPU backends cannot do for
+    // K-quantized blocks (Q4_K): those matrices multiply at their stored type.
+    if (prequantized && !is_cpu_backend(stream_device ? stream_device : device)) {
+      const auto stored = weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type;
+      if (stored == GGML_TYPE_Q2_K || stored == GGML_TYPE_Q3_K || stored == GGML_TYPE_Q4_K || stored == GGML_TYPE_Q5_K ||
+          stored == GGML_TYPE_Q6_K)
+        this->float32_compute = false;
+    }
     if (prequantized && (float32 || q8))
       throw std::invalid_argument("FLUX text GGUF " + checkpoint.filename().string() + " is already quantized (" +
                                   ggml_type_name(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type) +

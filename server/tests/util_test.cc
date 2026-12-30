@@ -995,6 +995,15 @@ static void preview_test() {
   CHECK(vc::preview_png(latent, 8, 2, 2, {2, 1, weights, 0}) == vc::base64(vc::encode_png(rgb, 2, 2, 3)));
 }
 
+// Pick the upper left, centre (second channel) and lower right cells as we slide across and start a new row.
+static void preview_neighbours_test() {
+  const float latent[] = {1, 2, 3, 4, 5, 6, 99, 99, 11, 12, 13, 14, 15, 16};
+  float weights[3 * 19] = {};  // nine cells, two channels and a bias
+  weights[0] = weights[19 + 9] = weights[38 + 16] = 1;
+  const uint8_t rgb[] = {1, 11, 5, 1, 12, 6, 2, 13, 6, 1, 14, 5, 1, 15, 6, 2, 16, 6};
+  CHECK(vc::preview_png(latent, 8, 3, 2, {2, 1, weights}) == vc::base64(vc::encode_png(rgb, 3, 2, 3)));
+}
+
 // libpng reads back the pixels of pictures with one strip and with several.
 static void png_test() {
   std::mt19937 random(1);
@@ -1319,6 +1328,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
   preview_test();
+  preview_neighbours_test();
   png_test();
   png_text_test();
 #endif

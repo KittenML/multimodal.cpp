@@ -24,7 +24,8 @@
     "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
     "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
     "max_tokens": {"type": "int", "min": 1, "max": 2147483647, "server": "max_tokens"},
-    "repetition_penalty": {"type": "float", "min": 0, "server": "repetition_penalty"}
+    "repetition_penalty": {"type": "float", "min": 0, "server": "repetition_penalty"},
+    "max_batch": {"type": "int", "min": 1, "max": 8, "server": "max_batch", "load": true}
   },
   "outputs": {
     "sample_rate": 24000,
@@ -42,7 +43,8 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {"memory_gb": 4.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 4.4},
-        "cuda": {"memory_gb": 5.05, "minimum_gb": 3.6, "memory_gb_source": "measured"},
+        "cuda": {"memory_gb": 6.1, "minimum_gb": 3.6, "memory_gb_source": "measured"},
+        "cuda-windows": {"memory_gb": 5.05, "minimum_gb": 3.6, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 4.85, "minimum_gb": 3.45, "memory_gb_source": "measured"}
       },
       "server_config": {
@@ -53,7 +55,7 @@
         "dtype": "fp32+fp32-codec",
         "quant": "none",
         "plugin": "qwen3-tts-base-native",
-        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
           "other": {"dtype": "fp32"}
@@ -67,7 +69,8 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cpu": {"memory_gb": 2.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.7},
-        "cuda": {"memory_gb": 4.13, "minimum_gb": 2.49, "memory_gb_source": "measured"},
+        "cuda": {"memory_gb": 4.9, "minimum_gb": 2.49, "memory_gb_source": "measured"},
+        "cuda-windows": {"memory_gb": 4.13, "minimum_gb": 2.49, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.69, "minimum_gb": 2.33, "memory_gb_source": "measured"}
       },
       "server_config": {
@@ -80,7 +83,7 @@
         "plugin": "qwen3-tts-base-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$backend": {
-          "cuda": {"dtype": "bf16+fp32", "quant": "none"},
+          "cuda": {"max_inflight": 8, "options": {"max_batch": 8}, "dtype": "bf16+fp32", "quant": "none"}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}},
           "rocm": {"max_inflight": 8, "options": {"max_batch": 8}, "dtype": "bf16+fp32", "quant": "none"},
           "metal": {"dtype": "bf16+fp32", "quant": "none"}
         }
@@ -111,7 +114,8 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {"memory_gb": 1.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.9},
-        "cuda": {"memory_gb": 3.95, "minimum_gb": 1.97, "memory_gb_source": "measured"},
+        "cuda": {"memory_gb": 4.65, "minimum_gb": 2.3, "memory_gb_source": "measured"},
+        "cuda-windows": {"memory_gb": 3.95, "minimum_gb": 2.3, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.67, "minimum_gb": 1.82, "memory_gb_source": "measured"}
       },
       "server_config": {
@@ -122,7 +126,7 @@
         "dtype": "q8_0+fp32-codec",
         "quant": "q8_0",
         "plugin": "qwen3-tts-base-native",
-        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
           "linux-x86_64": {"dtype": "fp32", "quant": "q8_0-talker"},

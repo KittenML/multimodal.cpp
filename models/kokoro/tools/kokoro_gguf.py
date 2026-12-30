@@ -4,6 +4,9 @@ inference).
 
   python3 kokoro_gguf.py --sdk AUDIO_CPP_CHECKOUT --publisher KOKORO_SNAPSHOT --out kokoro-f32.gguf [--multilingual]
 
+For a fine-tune, replace --publisher KOKORO_SNAPSHOT with --local path/to/checkpoint.pth.
+Put config.json and voices/*.pt beside the checkpoint. Its SHA-256 identifies the local revision.
+
 It runs audio.cpp's own converter (tools/gguf/kokoro_tts_convert.py at the SDK checkout, unmodified on disk) with
 every tensor kept in FP32, so the kokoro-ggml route (audio.cpp kokoro_tts GGUF loader) reads it as is, and the
 hand-kernel fast paths (models/kokoro/gguf_pack.cc) derive their layouts from the same publisher tensors. Contents:
@@ -89,10 +92,21 @@ def digest(path):
 def main():
     ap = ArgumentParser(description=__doc__)
     ap.add_argument("--sdk", type=Path, required=True)
-    ap.add_argument("--publisher", type=Path, required=True)
+    source_group = ap.add_mutually_exclusive_group(required=True)
+    source_group.add_argument("--publisher", type=Path)
+    source_group.add_argument("--local", type=Path, help="Kokoro-82M checkpoint beside config.json and voices/")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--multilingual", action="store_true", help="embed eSpeak-ng data and UniDic (Japanese)")
     a = ap.parse_args()
+    checksum = Path(str(a.out) + ".sha256")
+    receipt_file = a.out.with_suffix(".provenance.json")
+    if a.local:
+        # The SDK writes this temporary sibling before renaming it to the requested output.
+        for path in (a.out, a.out.with_suffix(".gguf.partial"), checksum, receipt_file):
+            if path.exists() or path.is_symlink():
+                ap.error(f"{path} already exists, choose a new --out path")
+    directory = a.local.parent if a.local else a.publisher
+    revision = digest(a.local) if a.local else REVISION
     source = a.sdk / "tools/gguf/kokoro_tts_convert.py"
     sdk_hash = check_output(["git", "-C", str(a.sdk), "rev-parse", "HEAD"], text=True).strip()
     original = source.read_text()
@@ -114,15 +128,16 @@ def main():
 
     def with_revision(*args, **kw):
         config, voices, files, weights = stock_source(*args, **kw)
-        files["multimodal/revision"] = REVISION.encode()
+        files["multimodal/revision"] = revision.encode()
         return config, voices, files, weights
 
     ns["load_official_source"] = with_revision
-    if a.out.exists():
+    if a.out.exists() and not a.local:
         a.out.unlink()
-    ns["convert"](a.publisher, a.out, "f32", False, a.sdk / "model_specs/kokoro_tts.json", a.multilingual)
+    checkpoint = (a.local.name,) if a.local else ()
+    ns["convert"](directory, a.out, "f32", False, a.sdk / "model_specs/kokoro_tts.json", a.multilingual, *checkpoint)
     saved = gguf_tensors(a.out)
-    model = ns["load_official_weights"](a.publisher)
+    model = ns["load_official_weights"](directory, *checkpoint)
     if len(saved) != len(model):
         raise ValueError("different source and export tensor counts")
     for index, name in enumerate(sorted(model)):
@@ -131,12 +146,12 @@ def main():
         if kind != 0 or not np.array_equal(data.reshape(tensor.shape), tensor):
             raise ValueError(f"FP32 exported tensor differs: {name}")
     pack = digest(a.out)
-    Path(str(a.out) + ".sha256").write_text(pack + "\n")
-    receipt = {"publisher": "hexgrad/Kokoro-82M", "revision": REVISION, "engine_source": sdk_hash,
+    checksum.write_text(pack + "\n")
+    receipt = {"publisher": None if a.local else "hexgrad/Kokoro-82M", "revision": revision, "engine_source": sdk_hash,
                "stock_converter_sha256": digest(source), "export_converter_sha256": sha256(adapted.encode()).hexdigest(),
-               "pack_sha256": pack, "f32_tensors_equal": len(model), "voices": len(list((a.publisher / "voices").glob("*.pt"))),
+               "pack_sha256": pack, "f32_tensors_equal": len(model), "voices": len(list((directory / "voices").glob("*.pt"))),
                "g2p_tables": tables, "multilingual_resources": a.multilingual}
-    a.out.with_suffix(".provenance.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    receipt_file.write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt), flush=True)
 
 

@@ -1,7 +1,7 @@
 // Fetch models in parallel, but do not publish model controls before saved takes are restored.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const source = readFileSync(new URL('../../tools/multimodal/ui/app.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../../tools/multimodal/ui/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n'); // Git on Windows
 const refresh = source.slice(source.indexOf('let refreshing = null;'), source.indexOf('async function useDevice('));
 const boot = source.slice(source.indexOf('const restored = records('), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
 assert.ok(refresh.indexOf('api("/v1/models")') < refresh.indexOf('await restored;') && refresh.indexOf('await restored;') < refresh.indexOf('S.models ='));
@@ -25,3 +25,151 @@ for (const failed of [false, true]) {
   assert.equal(S.speech.text, failed ? 'The kettle is on. Come sit down, and tell me about your trip.' : undefined);
 }
 console.log('PASS model fetch runs during restore without publishing controls early');
+
+// An input event includes deleting the last character before the first screen is drawn.
+const editor = source.slice(source.indexOf('function claimDraft('), source.indexOf('function show(kind)'));
+const start = new Function('S', 'box', 'location', 'PAGES', 'ASK', editor + '\nreturn {claimDraft, switchDraft}');
+for (const [hash,kind] of [['','speech'], ['#images','image'], ['#video','video']]) {
+  for (const entry of ['typed', 'cleared', 'prefilled', 'untouched']) {
+    const state = {speech: {}, image: {}, video: {}};
+    const box = {value: entry === 'prefilled' ? 'Mine' : ''};
+    const {claimDraft, switchDraft} = start(state, box, {hash}, {images: ['', 'image'], video: ['', 'video']}, state);
+    if (entry === 'typed' || entry === 'cleared') {
+      box.value = entry === 'typed' ? 'Mine' : '';
+      claimDraft();
+    }
+    // Leaving Speech while the history read is pending saves even an empty edit.
+    const restore = new AsyncFunction('records', 'refresh', 'S', 'FIRST_MODEL', boot);
+    let release;
+    const disk = new Promise(resolve => { release = resolve; });
+    const pending = restore(() => disk, () => {}, state, {});
+    if (entry !== 'untouched') switchDraft(kind === 'speech' ? 'video' : 'speech');
+    release([]);
+    await pending;
+    const expected = entry === 'untouched' ? state[kind].text ?? '' : entry === 'cleared' ? '' : 'Mine';
+    switchDraft(kind);
+    assert.equal(box.value, expected, [hash,entry].join(' '));
+    switchDraft(kind === 'speech' ? 'video' : 'speech');
+    switchDraft(kind);
+    assert.equal(box.value, expected);
+  }
+}
+
+// A result keeps the device that made it. On a computer without that device, it opens on Automatic.
+{
+  const code = source.slice(source.indexOf("async function useDevice("), source.indexOf("async function choose("));
+  const asked = [], notes = [], S = {models: new Map([["kokoro", {id: "kokoro", name: "Kokoro", devices: ["cpu"]}]]), runOn: {}};
+  const useDevice = new Function("S", "location", "drawPulls", "api", "note", "t", "changingDevice", code + "return useDevice;")(
+    S, {hash: "#create"}, () => {}, async path => { asked.push(path); throw Error("no such device"); }, text => notes.push(text), text => text, () => false);
+  assert.notEqual(await useDevice("kokoro", "cuda:0"), false);
+  assert.deepEqual([asked, notes, S.runOn], [[], [], {}]);
+  assert.equal(await useDevice("kokoro", "cpu"), false); // a real switch that fails still keeps the previous choice
+  assert.deepEqual(S.runOn, {});
+}
+console.log("PASS a saved device that is gone falls back to Automatic");
+
+// A result made on a device that has gone since is made again without naming it: the server would answer 400.
+{
+  const helper = source.slice(source.indexOf("const sentDevice = "), source.indexOf("\n", source.indexOf("const sentDevice = ")));
+  const remake = source.slice(source.indexOf("async function remakeLine("), source.indexOf("function editedScript("));
+  const S = {models: new Map([["kokoro", {devices: ["cpu"]}]])};
+  const run = new AsyncFunction("S", "manifest", "refRole", "makeLine", "take", `${helper}\n${remake}\nreturn remakeLine(take, {voice: ""}, null);`);
+  for (const [device, sent] of [["cuda:7", undefined], ["cpu", "cpu"], [undefined, undefined]]) {
+    const take = {model: "kokoro", key: "kokoro:f32", device, set: {}, lineEdit: {params: {}}};
+    const body = await run(S, async () => ({}), () => null, (m, body) => body, take);
+    assert.equal(body.device, sent, String(device));
+  }
+  for (const name of ["app.js", "pictures.js"]) // every other request goes through the same helper
+    assert.doesNotMatch(readFileSync(new URL(`../../tools/multimodal/ui/${name}`, import.meta.url), "utf8"), /\{device: take\.device\}(?! : \{\})/, name);
+  assert.doesNotMatch(readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8"), /take\.device \? \[`-/); // nor in the command that is shown
+}
+console.log("PASS a result from a device that is gone is made again without it");
+
+// A hidden tab gives its event stream back, but the server of a model run must not end while the page is open.
+{
+  const code = source.slice(source.indexOf("setInterval(() => { if (document.hidden)"), source.indexOf("setupLanguage();\n"));
+  const asked = [], document = {hidden: false};
+  let tick, wait;
+  new Function("setInterval", "document", "fetch", code)((run, ms) => { tick = run; wait = ms; }, document, async path => { asked.push(path); throw Error("no server"); });
+  tick();
+  assert.deepEqual(asked, []);
+  document.hidden = true;
+  tick();
+  assert.deepEqual([asked, wait <= 120_000], [["/health"], true]);
+}
+console.log("PASS a hidden tab keeps the server of a model run");
+
+// Only the server of a model run asks for the lock that keeps a hidden tab awake, and the page takes it once.
+{
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>")), locks = [];
+  let stream;
+  const follow = new Function("EventSource", "navigator", "active", "progress", "S", code + "\nreturn follow;")(
+    function () { return stream = {close() {}}; }, {locks: {async request(name, {mode}) { locks.push(mode); }}}, () => true, () => {}, {pulls: {"a:b": {state: "queued"}}});
+  follow();
+  await stream.onmessage({data: JSON.stringify({type: "pull", model: "a:b", state: "queued"})});
+  assert.deepEqual(locks, []);
+  for (let i = 0; i < 2; i++) { follow(); await stream.onmessage({data: '{"type":"temporary"}'}); }
+  assert.deepEqual(locks, ["shared"]);
+}
+console.log("PASS only the page of a model run stays awake");
+
+// Download and generate: with another task open when the download ends, nothing starts and the page says why.
+{
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
+  for (const [kind, told, from = "image"] of [["speech", true], ["video", true], ["image", false], ["image", true, "speech"], ["speech", true, "transcription"]]) {
+    const notes = [], created = [], stream = {};
+    const S = {pulls: {"klein:q2_k": {state: "downloading"}}, kind, page: kind === "image" ? "images" : kind, model: kind === "image" ? "klein" : "other",
+      job: null, after: {key: "klein:q2_k", kind: from, ...from === "image" && {sameDraft: () => true}}, image: {cloud: false}};
+    new Function("EventSource", "S", "active", "refresh", "refreshing", "drawPulls", "note", "t", "changingDevice", "keyOf", "PICTURES", "ready", "pageOf", "create",
+      `${code}\nfollow();`)(function () { return stream; }, S, p => p?.state === "downloading", async () => {}, null, () => {}, text => notes.push(text), text => text,
+      () => false, id => `${id}:q2_k`, {image: "", video: ""}, () => true, () => "images", () => created.push(1));
+    await stream.onmessage({data: JSON.stringify({type: "pull", model: "klein:q2_k", state: "done"})});
+    assert.deepEqual([notes.length === 1, created.length], [told, told ? 0 : 1], `${from}, now ${kind}`);
+    if (told) assert.match(notes[0], from === "transcription" ? /Open Transcribe/ : /press Generate/);
+  }
+}
+console.log("PASS a finished download says so on another task");
+
+// Files that waited for a download which ended on another screen start when Transcribe opens, once.
+{
+  const code = source.slice(source.indexOf("function show(kind)"), source.indexOf("function route()"));
+  const names = "$ $$ hush switchDraft box ASK openLibrary drawTiles PAGES PICTURES layout grow drawBox select current tick".split(" ");
+  for (const [kind, here, cloud, starts] of [["transcription", true, false, 1], ["transcription", false, false, 0], ["transcription", true, true, 0], ["speech", true, false, 0]]) {
+    const el = {setAttribute() {}}, S = {kind: "image", page: "transcribe", model: "parakeet", takes: [], transcription: {}, files: Object.assign(["talk.wav"], {cloud})};
+    let started = 0;
+    const stubs = {$: () => el, $$: () => [], box: el, ASK: {}, PAGES: {transcribe: ["Transcribe"]}, PICTURES: {image: "", video: ""}};
+    const show = new Function("S", "ready", "useFiles", ...names, code + "\nreturn show;")(S, () => here, () => { started++; S.files = []; }, ...names.map(name => stubs[name] ?? (() => {})));
+    show(kind); show(kind);
+    assert.equal(started, starts, `${kind}, model ${here ? "here" : "missing"}${cloud ? ", for Cloud" : ""}`);
+  }
+}
+console.log("PASS waiting files start when their screen opens");
+
+// A reload keeps what was typed on each screen; a box left empty stays empty, and no sample comes back over it.
+{
+  const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const texts'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
+  const editor = source.slice(source.indexOf("function claimDraft("), source.indexOf("function show(kind)"));
+  let full = false;
+  const session = new Map(), sessionStorage = {getItem: key => session.get(key) ?? null, removeItem: key => session.delete(key),
+    setItem(key, value) { if (full) throw new Error("full"); session.set(key, value); }};
+  const open = async () => {
+    const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
+    const {switchDraft} = new Function("S", "box", "location", "PAGES", "ASK", editor + "\nreturn {switchDraft}")(S, box, {hash: ""}, {}, ASK);
+    await new AsyncFunction("addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", keep)(
+      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1});
+    return {box, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
+  };
+  // Firefox would put the text of the screen that was open last into the box.
+  assert.match(readFileSync(new URL("../../tools/multimodal/ui/index.html", import.meta.url), "utf8"), /<textarea id="text"[^>]*autocomplete="off"/);
+  let page = await open();
+  assert.match(page.show("speech"), /^The kettle/);
+  page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.leave();
+  page = await open();
+  assert.deepEqual(["speech", "image", "video"].map(page.show), ["", "a red kite", "waves"]);
+  full = true;
+  page.leave();
+  assert.equal(session.has("drafts"), false); // no older text comes back when the new one does not fit
+  session.set("drafts", "not JSON");
+  assert.match((await open()).show("speech"), /^The kettle/);
+}
+console.log("PASS typed text survives a reload");

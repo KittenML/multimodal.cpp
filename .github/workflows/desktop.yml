@@ -34,3 +34,4 @@ jobs:
       build_os: ${{ matrix.build_os }}
       check_os: ${{ matrix.check_os }}
       bundles: ${{ matrix.bundles }}
+    secrets: inherit # the signing secrets named in desktop/README.md, once there are any

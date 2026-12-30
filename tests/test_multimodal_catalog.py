@@ -38,6 +38,16 @@ def check_memory_peak(model, tag, target, peak):
         raise ValueError(f"{model}:{tag}: invalid {target} minimum_gb")
 
 
+def check_kitten_voices(manifests, root):
+    """The GGUF runner refuses a voice that its own list lacks, so that list and the catalog's must agree."""
+    source = (root / "models/ggml_tts/plugin.cc").read_text()
+    listed = re.search(r"kitten_voices\{(.*?)\};", source, re.S)
+    names = re.findall(r'"(\w+)"', listed[1]) if listed else []
+    for tag, precision in manifests["kitten-tts-2-gguf"]["precisions"].items():
+        if sorted(names) != sorted(precision.get("voices", [])) or names[:1] != ["Bruno"]:
+            raise ValueError(f"kitten-tts-2-gguf:{tag}: the catalog's voices differ from the ggml_tts plugin's")
+
+
 def check_gpu_packages(manifests, packaging, sources):
     """What the catalog offers on a GPU needs a GPU runner with that plugin in the package, not only the CPU runner."""
     systems = {"linux-x64": "linux-x86_64", "macos-arm64": "darwin-arm64", "windows-x64": "windows"}
@@ -170,7 +180,7 @@ def check_manifests(manifests, checksums, runners_path):
                 raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
                                  "measure latency and memory on the other CPU platforms first")
             for backend, peak in precision.get("memory_by_backend", {}).items():
-                if backend not in precision["backends"]:
+                if backend.removesuffix("-windows") not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
                 check_memory_peak(model, tag, backend, peak)
             cuda_platforms = set(precision.get("backend_platforms", {}).get("cuda") or PLATFORMS)
@@ -353,6 +363,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

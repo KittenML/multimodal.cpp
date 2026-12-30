@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {t} from './english_test.mjs';
 
 const ui = new URL('../../tools/multimodal/ui/', import.meta.url);
 const voices = readFileSync(new URL('voices.js', ui), 'utf8');
@@ -11,6 +12,7 @@ const provenance = voices.slice(voices.indexOf('const savedVoiceTokens ='), voic
 const helpers = app.slice(app.indexOf('const withoutReference ='), app.indexOf('// The names that a line')) ;
 const queue = app.slice(app.indexOf('const speechQueue = []'), app.indexOf('async function checkSavedVoices'));
 const context = vm.createContext({
+  t,
   S: {speech: {model: 'qwen', job: {}}, manifests: {qwen: {id: 'qwen', params: {voice: {values: []}, ref_text: {server: 'reference_text'}, x_vector_only: {server: 'control.x_vector_only_mode'}, speed: {type: 'float'}}}}, ref: {name: 'Unrelated.wav'}, refText: 'unrelated'},
   box: {value: 'Studio: First\nOther: Second', focus() {}},
   micOpen: () => false, keyOf: x => x, refRole: () => 'ref_audio',

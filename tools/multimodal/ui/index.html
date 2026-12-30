@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#141415">
 <link rel="preload" href="/ui/figtree.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/ui/style.css">
+<link rel="modulepreload" href="/ui/i18n.js">
 <link rel="modulepreload" href="/ui/transcribe.js">
 <link rel="modulepreload" href="/ui/voices.js">
 <link rel="modulepreload" href="/ui/pictures.js">
@@ -22,8 +23,15 @@
 <nav id="sidebar" aria-label="Screens">
 <div class="brand"><img class="cat" src="/ui/kitten.svg" alt=""><span><b>KittenML</b><small>Multimodal.cpp</small></span></div>
 <div id="tabs"></div>
+<label class="item language"><i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></i>
+<select id="ui-language" aria-label="Interface language" title="Interface language">
+<option value="en" lang="en">English</option>
+<option value="es" lang="es">Español</option>
+<option value="zh-Hans" lang="zh-Hans">简体中文</option>
+<option value="ar" lang="ar" dir="rtl">العربية</option>
+</select></label>
 <div class="foot">
-<button type="button" class="item" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg></i><span><b>0 MB</b><small>Memory</small></span></button>
+<button type="button" class="item" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg></i><span><b>0 MB</b><small data-i18n>Memory</small></span></button>
 <button type="button" id="theme" data-act="theme"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16z" fill="currentColor"/><circle cx="12" cy="12" r="8"/></svg></button>
 </div>
 </nav>
@@ -32,40 +40,52 @@
 <header>
 <button type="button" id="side" data-act="side" aria-controls="sidebar" aria-label="Show or hide the sidebar" title="Show or hide the sidebar"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.500 18V6A1.5 1.5 0 0 1 5 4.5zM9.5 4.5v15"/></svg></button>
 <hr><b id="where"></b>
-<a id="recording" class="chip" href="#transcribe" aria-label="Recording. Return to Transcribe" title="Return to Transcribe" hidden>Recording</a>
-<button type="button" id="search" data-menu="go" aria-haspopup="dialog" aria-expanded="false" title="Go to a screen, model or voice (Ctrl+K)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l4.5 4.5M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg><span>Go to</span><kbd>Ctrl K</kbd></button>
+<button type="button" id="run-target" data-menu="hardware" aria-haspopup="dialog" aria-controls="menu" aria-expanded="false" title="Choose hardware" data-i18n>Hardware</button>
+<a id="recording" class="chip" href="#transcribe" aria-label="Recording. Return to Transcribe" title="Return to Transcribe" hidden data-i18n>Recording</a>
+<button type="button" id="search" data-menu="go" aria-haspopup="dialog" aria-expanded="false" title="Go to a screen, model or voice (Ctrl+K)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l4.5 4.5M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg><span data-i18n>Go to</span><kbd>Ctrl K</kbd></button>
 </header>
-<p id="offline" role="alert" hidden>The server is not answering. Start it again with <code>multimodal serve</code>.</p>
+<p id="offline" role="alert" hidden><span data-i18n>The server is not answering. Start it again with</span> <code dir="ltr">multimodal serve</code>.</p>
 <section id="create" aria-label="Create">
 <div class="page">
-<div class="head"><div><p class="eyebrow">Playground</p><h1></h1><p class="about"></p></div><div class="switch" id="switch"></div></div>
+<div class="head"><div><h1></h1><p class="about"></p></div><div class="switch" id="switch"></div></div>
 <section id="cloud" class="card" aria-label="KittenML Cloud" hidden></section>
 <div class="card studio">
 <form id="left">
-<div class="ph"><h2></h2></div>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech image video" rows="3"></textarea><div id="refs" data-for="image video" hidden></div></div>
+<div class="ph"><h2></h2>
+<div id="script-tools" data-for="speech" hidden>
+<small id="script-count"></small>
+<button type="button" id="script-pause" aria-label="Add pause of 1 second" title="Add pause of 1 second" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h8M7 8v8m9-10v12m5-12v12"/></svg><span data-i18n>Add pause</span></button>
+<button type="button" id="script-clear" disabled data-i18n>Clear</button>
+</div></div>
+<section id="recorder" data-for="transcription" aria-label="Microphone" hidden>
+<div class="capture"><div id="mic-action"></div><div class="mic-info" role="status"><strong id="mic-title"></strong><p id="mic-help"></p></div><span id="transcribe-time">0:00</span></div>
+<svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
+<div id="transcribe-microphone"></div>
+</section>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div id="refs" data-for="image video" hidden></div><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea></div>
 <p class="words" id="cast" hidden></p>
-<div id="transcribe-microphone" data-for="transcription" hidden></div>
-<button type="button" class="chip" id="line-mode" data-act="speak-lines" hidden>Make editable lines</button>
+<button type="button" class="chip" id="line-mode" data-act="speak-lines" hidden data-i18n>Make editable lines</button>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>
+<div id="speech-progress" hidden><strong role="status"></strong><span></span><time></time></div>
 <div id="bar"></div>
 </form>
+<aside id="media-options" tabindex="-1" aria-label="Generation settings" hidden><div class="ph"><h2 data-i18n>Settings</h2><button type="button" class="chip" id="media-return" data-i18n>Back to controls</button></div></aside>
 <div id="output">
-<div class="ph"><h2>Output</h2></div>
-<div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title">Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1">Recording lines</h2><p class="dim" role="status"></p><ol></ol></section></div>
+<div class="ph"><h2 data-i18n>Output</h2></div>
+<div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title" data-i18n>Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1" data-i18n>Recording lines</h2><p class="dim" role="status"></p><ol></ol></section></div>
 <figure id="stage" data-for="image video" hidden></figure>
-<article id="paper" data-for="transcription" hidden></article>
+<article id="paper" data-empty="Your transcript will appear here" data-for="transcription" hidden></article>
 </div>
-<details id="settings"><summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><i>settings</i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary><div id="fields"></div></details>
+<details id="settings"><summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><i data-advanced="Advanced" data-i18n>settings</i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary><div id="fields"></div></details>
 </div>
 <div id="results" class="card" tabindex="-1" role="group" aria-label="History">
-<div class="ph"><h2>History</h2></div>
+<div class="ph"><h2 data-i18n>History</h2></div>
 <div id="library" role="group" aria-label="Earlier results" hidden></div>
-<div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
+<div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden data-i18n>Show earlier</button></div>
 <div data-for="image video" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
 <div id="transcripts" data-for="transcription" hidden></div>
-<div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2>Type something and hear it</h2><p>Everything runs on this computer.</p></div>
+<div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2 data-i18n>Type something and hear it</h2><p data-i18n>Everything runs on this computer.</p></div>
 </div>
 </div>
 </section>
@@ -73,11 +93,32 @@
 <noscript>This page needs JavaScript.</noscript>
 </main>
 <footer id="player" aria-label="Player" hidden></footer>
-<div popover="auto" id="voice-sheet" role="dialog" aria-label="Voice"><div class="ph"><h2>Voice</h2><button type="button" class="chip" popovertarget="voice-sheet" popovertargetaction="hide">Close</button></div></div>
+<div popover="auto" id="voice-sheet" role="dialog" aria-label="Voice"><div class="ph"><h2 data-i18n>Voice</h2><input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices" hidden><button type="button" class="chip" popovertarget="voice-sheet" popovertargetaction="hide" data-i18n>Close</button></div></div>
 <div popover="manual" id="menu" role="dialog" tabindex="-1"></div>
+<dialog id="how-model" aria-labelledby="how-heading">
+  <div class="how-head"><h2 id="how-heading"></h2><button type="button" class="chip" data-how-close autofocus data-i18n>Close</button></div>
+  <div id="how-body"></div>
+</dialog>
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
-<form method="dialog" class="fields words"><h2 id="speech-line-editor-title">Edit line</h2><label>Line text<textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip">Redo with this text</button><button type="button" class="chip" id="speech-line-cancel">Cancel</button></div></form>
+<form method="dialog" class="fields words"><h2 id="speech-line-editor-title" data-i18n>Edit line</h2><label><span data-i18n>Line text</span><textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip" data-i18n>Redo with this text</button><button type="button" class="chip" id="speech-line-cancel" data-i18n>Cancel</button></div></form>
+</dialog>
+<dialog id="change-language" aria-labelledby="change-language-question">
+<div class="fields words"><h2 id="change-language-question" data-i18n>Reload to change languages? Unsaved work will be lost.</h2><div class="chips"><button type="button" class="chip" value="reload" data-i18n>Reload</button><button type="button" class="chip" autofocus data-i18n>Cancel</button></div></div>
 </dialog>
 <p id="note" role="status"></p>
+<div popover="manual" id="asr-tip" role="tooltip"></div>
+<dialog id="access-dialog" aria-labelledby="access-heading" aria-describedby="access-note">
+  <header><span dir="ltr">KittenML Cloud</span><button type="button" aria-label="Close" id="access-close">×</button></header>
+  <h2 id="access-heading" data-i18n>Request early access</h2>
+  <p id="access-note" data-i18n>Cloud is invite only. Use it when a model won’t fit on your device or takes too long to run.</p>
+  <form method="dialog" autocomplete="off">
+    <label><span data-i18n>Email</span><input type="email" dir="ltr" placeholder="you@example.com" required maxlength="254" autofocus></label>
+    <label><span data-i18n>What would you like to run? (optional)</span><textarea rows="3" dir="auto" placeholder="For example, transcribe long interviews" maxlength="500"></textarea></label>
+    <p id="access-error" role="alert" hidden></p>
+    <p id="access-consent" data-i18n>KittenML will use your email to send you an invite.</p>
+    <button type="submit" aria-describedby="access-consent" data-i18n>Request access</button>
+  </form>
+  <button type="button" id="access-done" aria-describedby="access-note" hidden data-i18n>Done</button>
+</dialog>
 </body>
 </html>

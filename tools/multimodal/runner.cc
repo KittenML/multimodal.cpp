@@ -269,6 +269,8 @@ std::string missing_library(std::string_view line) {
     return {};
 }
 
+constexpr std::string_view scratch_full = "not enough disk space for temporary model weights";
+
 std::string runner_log_error(const fs::path& path) {
     std::ifstream log(path);
     std::string line, best;
@@ -293,6 +295,10 @@ std::string runner_log_error(const fs::path& path) {
             }
             if (candidate && event != entry.end() && *event == "start_failed") candidate = 4;
         } else {
+            // The later start_failed event only says that the model could not load.
+            if (mentions(line, "cannot write the converted weights to the temporary folder "
+                               "(ED_MAPPED_SCRATCH_DIR, default /var/tmp): No space left on device"))
+                return std::string(scratch_full);
             const auto text = lower(line);
             if (!missing_library(line).empty() || mentions(text, "unsupported type combination")) candidate = 4;
             else if (memory_failure(text)) candidate = 3;
@@ -311,24 +317,34 @@ std::string runner_log_error(const fs::path& path) {
 }
 
 RunnerError describe_failure(const fs::path& log, std::string_view model, bool loading,
-                             std::string_view exit_detail, std::string message) {
+                             std::string_view exit_detail, std::string message, bool local_weights = false) {
     if (message.empty()) {
         message = loading ? "runner exited before it was healthy" : "runner exited before completing inference";
         message += exit_detail;
     }
     const auto text = lower(message);
     // The error that names a failed load often leaves out why: only an earlier line of the log says that memory ran out.
-    const bool oom = memory_failure(text) || (loading && runner_out_of_memory(log));
+    const bool oom = message != scratch_full && (memory_failure(text) || (loading && runner_out_of_memory(log)));
     if (oom && !mentions(text, "memory")) message += ": out of memory";
     std::string hint;
-    if (const auto library = missing_library(message); !library.empty()) {
+    if (message == scratch_full) {
+        hint = "free disk space or set ED_MAPPED_SCRATCH_DIR to a folder on a drive with more room";
+    } else if (const auto library = missing_library(message); !library.empty()) {
         hint = "restore the missing runtime library " + library + " beside the runner";
     } else if (exit_detail == " (exit 127)" || exit_detail == " (exit 3221225781)") {
         hint = "restore the runner's bundled runtime libraries or reinstall its archive";
+    } else if (local_weights && !oom && mentions(text, "kokoro gguf") &&
+               (mentions(text, "sha-256") || mentions(text, ".sha256"))) {
+        hint = "keep the matching .gguf.sha256 file beside your local Kokoro GGUF";
+    } else if (local_weights && !oom && mentions(text, "gguf lacks") && mentions(text, "whisper.")) {
+        hint = "set weights to a compatible Whisper Turbo GGUF";
+    } else if (local_weights && !oom && mentions(text, "not a kokoro gguf")) {
+        hint = "set weights to a compatible Kokoro-82M GGUF";
     } else if (mentions(text, "pack revision") || mentions(text, "checksum") || mentions(text, "sha-256") ||
                (mentions(text, ".gguf") && (mentions(text, "invalid") || mentions(text, "could not open") ||
                                            mentions(text, "no such file")))) {
-        hint = "verify that the model files match this catalog revision with multimodal pull " + std::string(model);
+        hint = local_weights ? "check that the file given by --set weights matches this model and precision"
+                             : "verify that the model files match this catalog revision with multimodal pull " + std::string(model);
     } else if (mentions(text, "nvidia driver r570 or newer")) {  // the KittenTTS GPU engine; its models all run on a CPU
         hint = "to run it on the processor, choose Run on: Processor in Settings, or add --device cpu in a terminal";
     } else if (mentions(text, "compute capability") || mentions(text, "requires gfx") ||
@@ -876,7 +892,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     while (!cancelled() && Clock::now() < deadline) {
         if (!runner_alive(handle)) {
             throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
-                                   handle.process_->exit_detail, runner_log_error(handle.log_path));
+                                   handle.process_->exit_detail, runner_log_error(handle.log_path), options.local_weights);
         }
         const auto result = health.Get("/health");
         if (result && result->status == 200 && runner_alive(handle)) return handle;
@@ -887,7 +903,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     auto message = runner_log_error(handle.log_path);
     if (!runner_alive(handle) || memory_failure(lower(message))) {
         throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
-                               handle.process_->exit_detail, std::move(message));
+                               handle.process_->exit_detail, std::move(message), options.local_weights);
     }
     throw RunnerError("runner '" + runner + "' did not become healthy within " +
                           std::to_string(options.load_timeout.count()) + " s", handle.log_path);

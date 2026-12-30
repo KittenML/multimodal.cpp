@@ -56,11 +56,11 @@ It lists the missing build tools, then installs them with `sudo apt-get` or `bre
 On Windows, one line in PowerShell builds and installs just what you need:
 
 ```powershell
-$env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1 | iex
+$env:MULTIMODAL_ONLY='kokoro'; & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-`kokoro` can be any model name, or any runner from the table below, that has a Windows build. It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag from `v0.1.5` on (`v0.1.5` takes runner names only) or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first Kokoro CPU build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, `--only video`, and the `winget` commands the script prints.
+`kokoro` can be any model name, or any runner from the table below, that has a Windows build. It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag, such as `v0.1.7`, or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first Kokoro CPU build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, `--only video`, and the `winget` commands the script prints.
 
 To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 

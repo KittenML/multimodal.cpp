@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nlohmann/json.hpp>
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -32,6 +34,9 @@ struct DownloadOptions {
   std::function<void(std::uint64_t)> on_bytes;  // bytes of this pull present so far, over all its files
 };
 
+// Native Kokoro checks the sidecar itself. Check here for the GGML runner, once per local pack load.
+bool prepare_local_kokoro(nlohmann::json& entry, const std::filesystem::path& pack);
+
 struct PullResult {
   bool downloaded = false;
   std::uintmax_t bytes = 0;
@@ -39,11 +44,13 @@ struct PullResult {
 
 std::string format_size(std::uintmax_t bytes);
 // An exclusive lock on the file at `path`, held until the result is gone. While another process holds it this waits,
-// until `options.interrupted` says to give up with a DownloadError.
-std::shared_ptr<void> lock_file(const std::filesystem::path& path, const DownloadOptions& options);
+// until `options.interrupted` says to give up with a DownloadError. A `shared` lock waits only for an exclusive one.
+std::shared_ptr<void> lock_file(const std::filesystem::path& path, const DownloadOptions& options, bool shared = false);
 std::filesystem::path multimodal_home();
 std::filesystem::path release_files_dir(const std::filesystem::path& home);
 bool files_cached(const std::filesystem::path& files_dir, const std::vector<std::string>& files);
+// Whether nothing of this precision, with its own text encoder, is left to download.
+bool cached(const Precision& precision, const std::filesystem::path& files_dir);
 // The precision, or its copy with another text encoder, whose files are all downloaded. Null when none is.
 const Precision* cached_variant(const std::filesystem::path& files_dir, const Precision& precision);
 // The weights are here: downloaded, or converted on this computer.

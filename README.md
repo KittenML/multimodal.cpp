@@ -60,7 +60,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 - **OpenAI-compatible API** for speech, transcription, images and video.
 - **Works with [Open WebUI and llama-swap](docs/apps.md)**, and with Claude and Cursor through [`multimodal mcp`](docs/cli.md#use-from-an-assistant).
 - **Voice for [Home Assistant](docs/home-assistant.md)**, through the Wyoming protocol proxy wyoming_openai.
-- **[Built-in web page](docs/ui.md)** served by `multimodal serve`.
+- **[Built-in web page](docs/ui.md)**, opened by `multimodal run`.
 - **Models load on demand** and unload when idle.
 
 ### Install and hardware
@@ -75,7 +75,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 
 On Linux or macOS, install and generate `hello.wav`. For Windows, see the [Windows guide](docs/hardware/windows.md).
 
-The installer needs `curl`. The Linux CPU downloads need glibc 2.36 or newer, for example Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04; the CUDA and ROCm downloads, and every download up to v0.1.4, need 2.38. On older systems, [build from source](docs/build.md).
+The installer needs `curl`. The Linux CPU downloads need glibc 2.36 or newer, for example Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04; the CUDA and ROCm downloads need 2.38. On older systems, [build from source](docs/build.md).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh
@@ -84,13 +84,13 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run whisper-turbo hello.wav
 ```
 
-The last command writes the speech back as text. Each model is downloaded on its first run. To use them from a browser or an API client, start the server.
+The last command writes the speech back as text. Each model is downloaded on its first run. To use them in your browser, open the page:
 
 ```sh
-multimodal serve
+multimodal run
 ```
 
-Open http://127.0.0.1:8000 to download models, make speech, pictures and videos, and transcribe recordings. See [Local page](docs/ui.md).
+It opens a page, normally at http://127.0.0.1:8000, where you can download models, make speech, pictures and videos, and transcribe recordings. See [Local page](docs/ui.md). For apps and API clients, start the server with [`multimodal serve`](docs/server.md).
 
 <p align="center">
   <picture>

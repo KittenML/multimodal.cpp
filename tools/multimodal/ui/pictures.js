@@ -1,21 +1,23 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {t} from "./i18n.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
-export const PICTURES = {image: "Describe a picture and see it", video: "Describe a scene and watch it"};
-const SHAPES = [["Square", 1], ["Landscape", 4 / 3], ["Portrait", 3 / 4], ["Wide", 16 / 9], ["Tall", 9 / 16]];
+export const PICTURES = {image: t("Describe a picture and see it"), video: t("Describe a scene and watch it")};
+const SHAPES = [["Square", 1, t("Square")], ["Landscape", 4 / 3, t("Landscape")], ["Portrait", 3 / 4, t("Portrait")], ["Wide", 16 / 9, t("Wide")], ["Tall", 9 / 16, t("Tall")]];
 const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // the page's sides are multiples of 32, or of a model's larger step; lengths are one frame plus a multiple of 8
 const PIXELS = 160e6; // the most a video may have in all its frames
 const queue = [];
 // Keep only request settings and references to the already prepared Blobs in this tab.
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
 let now = null; // the one the model is working on
+export const picturesBusy = () => !!now || queue.length > 0;
 const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
 const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}};
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
-addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
+addEventListener("beforeunload", event => { if (picturesBusy()) event.preventDefault(); });
 
 // Size and length
 const ORDER = ["image", "mask", "end_image", "audio"]; // the server lists them by name
@@ -34,7 +36,8 @@ const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXEL
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
 const canPreview = (m, there) => !there && m.kind === S.kind &&
-  (S.kind === "video" ? ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"].includes(m.id) : ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id))
+  (S.kind === "video" ? ["wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled"]
+    : ["flux-2-klein-4b", "flux-3-image-klein", "z-image-turbo", "qwen-image-2.1", "qwen-image-2.1-turbo"]).includes(m.id)
   && !Object.values(S[S.kind].refs).some(list => list.length);
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
   if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
@@ -48,6 +51,7 @@ function giveShapeBack(m) { // no picture is left, also after a reload: unless a
   delete S.before[m.id];
   if (was) for (const side of ["width", "height"]) if (was[side] === undefined) delete S.values[m.id][side]; else set(m, {[side]: was[side]});
 }
+const ltr = text => `\u2066${text}\u2069`; // or Arabic shows 768 x 448 as 448 x 768
 const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
   const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && Math.min(value(m, "frames"), longest(m, w, h));
@@ -57,9 +61,9 @@ export function drawShapes(m) {
   const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
   const preview = canPreview(m, inCloud(m.id))
-    ? `<label class="check"><input type="checkbox" id="${S.kind}-preview" ${previews[S.kind].enabled ? "checked" : ""}> Show rough preview${S.kind === "video" ? " frame" : ""} while generating</label>` : "";
-  return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
-    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? "Automatic" : size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
+    ? `<label class="check"><input type="checkbox" id="${S.kind}-preview" ${previews[S.kind].enabled ? "checked" : ""}> ${S.kind === "video" ? t("Show rough preview frame while generating") : t("Show rough preview while generating")}</label>` : "";
+  return `<h2>${t("Shape")}</h2><div class="cards shapes">${SHAPES.map(([name, ratio, label]) => `<button type="button" id="s-${name}" title="${esc(label)}" aria-label="${esc(label)}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b dir="ltr">${({Square:"1:1",Landscape:"4:3",Portrait:"3:4",Wide:"16:9",Tall:"9:16"})[name]}</b></button>`).join("")}</div>
+    <div class="pair"><label>${t("Size")}<select id="size">${sizes.map(size => `<option value="${size.trim() === "x" ? "Automatic" : size}" ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? t("Automatic") : ltr(size)}</option>`).join("")}</select></label>${lengths ? `<label>${t("Length")}<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${t("{0} seconds", (n / fps).toFixed(1))}</option>`).join("")}</select></label>` : `<label>${t("How many")}<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
 }
 export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
@@ -91,17 +95,17 @@ export function resetPreview(kind = S.kind) {
 }
 
 // What a picture starts from
-const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "mask" ? "Mask" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
+const slot = (kind, role, input) => isSound(input) ? t("Sound") : role === "mask" ? t("Mask") : role === "end_image" ? t("Last frame") : kind === "video" ? t("First frame") : t("Add a picture");
 export function drawRefs(m) {
   const {refs} = S[S.kind];
   if (!pictured(S.kind)) giveShapeBack(m);
   $("#refs").innerHTML = roles(m).map(([role, input]) => {
     const have = refs[role] ?? [], most = input.max_items ?? 1, name = slot(S.kind, role, input);
-    return have.slice(0, most).map((ref, i) => `<div class="shot">${ref.url ? `<img src="${ref.url}" alt="${esc(ref.name)}">` : `${icon("speech")}<span>${esc(ref.name)}</span>`}<button type="button" data-unref="${role} ${i}" aria-label="Remove ${esc(ref.name)}" title="Remove">${icon("close")}</button></div>`).join("")
+    return have.slice(0, most).map((ref, i) => `<div class="shot">${ref.url ? `<img src="${ref.url}" alt="${esc(ref.name)}">` : `${icon("speech")}<span>${esc(ref.name)}</span>`}<button type="button" data-unref="${role} ${i}" aria-label="${esc(t("Remove {0}", ref.name))}" title="${t("Remove")}">${icon("close")}</button></div>`).join("")
       + (have.length < most ? `<label class="shot">${icon(isSound(input) ? "speech" : "image")}<span>${name}</span><input type="file" data-ref="${role}" aria-label="${name}" accept="${isSound(input) ? "audio/*,video/*" : "image/*"}" ${most > 1 ? "multiple" : ""}></label>` : "");
   }).join("");
 }
-const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: "That file could not be read as a picture.", hint: "Try a PNG, JPEG or WebP file."}; });
+const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: t("That file could not be read as a picture."), hint: t("Try a PNG, JPEG or WebP file.")}; });
 // In a single-file slot the last choice wins, even if an older file finishes decoding later.
 const latest = new WeakMap();
 let selection = 0;
@@ -117,14 +121,14 @@ export async function addRefs(files, role, order = ++selection) {
       const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
       // A mask goes only where it was put: another picture replaces the first one.
       const to = role ?? (fits.find(([name, input]) => name !== "mask" && (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
-      if (!to) throw {message: "This model cannot use that file.", hint: "Choose another model, or continue without it."};
-      const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || "Picture", blob: file};
+      if (!to) throw {message: t("This model cannot use that file."), hint: t("Choose another model, or continue without it.")};
+      const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || t("Picture"), blob: file};
       const list = at.refs[to] ??= [];
       if (most === 1 && latest.get(list) > order) continue;
       if (most === 1) latest.set(list, order);
       stale = () => at.refs[to] !== list || (most === 1 && latest.get(list) !== order);
       if (isSound(m.inputs[to])) {
-        await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
+        await decode(file, 48000).catch(() => { throw {message: t("That file could not be read as sound."), hint: t("Try a WAV or MP3 file.")}; });
         if (stale()) continue;
       } else {
         const image = await drawn(file), ratio = image.width / image.height;
@@ -137,7 +141,7 @@ export async function addRefs(files, role, order = ++selection) {
         if (!pictured(kind)) takeShape(m, ratio);
         if (saved?.settings?.seed === Number(seed) && S.values[m.id]?.seed === seed) {
           delete S.values[m.id].seed;
-          note("Seed cleared, so that the picture can change.");
+          note(t("Seed cleared, so that the picture can change."));
         }
         ref.url = URL.createObjectURL(file);
       }
@@ -182,7 +186,7 @@ export async function takeFiles(files, role) {
   $("#text").value = saved.prompt;
   grow();
   drawBox();
-  note(saved.images ? "Settings are back. Add the pictures it was made from." : "Settings are back. Add it again to work from the picture.");
+  note(saved.images ? t("Settings are back. Add the pictures it was made from.") : t("Settings are back. Add it again to work from the picture."));
 }
 export function unref(kind, role, i) {
   const [ref] = S[kind].refs[role].splice(i, 1);
@@ -206,6 +210,19 @@ function cut(image, from, high, w, h) { // the middle of the picture, in the sha
 }
 
 // The queue
+// A download can outlast work on the prompt or attachments. A newly chosen file
+// counts immediately, even before decoding finishes and it appears in refs.
+export function sameDraftAfterDownload() {
+  const {kind} = S, at = S[kind], {model} = at;
+  const state = () => JSON.stringify([selection, $("#text").value, S.values[model], S.runOn[model], previews[kind].enabled]);
+  const files = () => Object.values(at.refs).flat();
+  const draft = state(), original = files();
+  return () => {
+    const current = files();
+    return S.kind === kind && at.model === model && state() === draft &&
+      original.length === current.length && original.every((file, i) => file === current[i]);
+  };
+}
 const chance = () => Math.floor(Math.random() * 2 ** 31);
 export async function create() {
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
@@ -231,6 +248,7 @@ export async function create() {
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
+  if (take.kind === "video") take.silent = silentVideo(take); // History can open before the model loads.
   if (take.preview) previewTakes.add(take);
   delete take.preview;
   S.takes.push(take);
@@ -255,7 +273,7 @@ async function work() {
   try {
     const m = replay && !take.cloud ? null : await manifest(take.model); // Cloud's request is built from the model each time
     const fields = replay ? null
-      : {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}};
+      : {model: take.key, ...sentDevice(take), prompt: take.text, params: {...take.set, stream: true}};
     const roles = replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
       ({role, multiple: m.inputs[role].max_items > 1, blobs: list.map(ref => ref.blob)}));
     if (!replay && (take.kind === "image" || !take.cloud)) snapshot = {settings: JSON.stringify(fields), roles};
@@ -286,7 +304,7 @@ async function work() {
       tell();
     }
     abortIfStopped(job);
-    if (!last?.b64_json) throw {message: "The model stopped before the end.", hint: "Try again, or choose a smaller size."};
+    if (!last?.b64_json) throw {message: t("The model stopped before the end."), hint: t("Try again, or choose a smaller size.")};
     const file = new Blob([Uint8Array.from(atob(last.b64_json), c => c.charCodeAt(0))], {type: take.kind === "video" ? "video/mp4" : "image/png"});
     abortIfStopped(job);
     take.took = performance.now() - job.began;
@@ -302,14 +320,14 @@ async function work() {
   } catch (error) {
     const cancelled = error.name === "AbortError" || job.stop.signal.aborted;
     const offer = snapshot && !cancelled && !replay && !last?.b64_json && terminal?.code === "media_generation_failed";
-    if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? "Video generation failed." : "Picture generation failed.")});
+    if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed."))});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
     }
     giveBack(take.kind, take.text);
     if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json
-      ? {message: "The picture outcome is unknown.", hint: "The connection ended without a result or a confirmed generation error."}
+      ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : error.message ? error : {message: String(error), hint: ""};
   }
   clearInterval(watch);
@@ -319,10 +337,11 @@ async function work() {
   drawQueue();
   if (take.done || failed.has(take)) redraw(take, take.done);
   if (S.kind === take.kind) drawBox();
+  else if (!picturesBusy()) drawDock();
   work();
 }
 const abortIfStopped = job => {
-  if (job.stop.signal.aborted) throw new DOMException("The request was cancelled.", "AbortError");
+  if (job.stop.signal.aborted) throw new DOMException(t("The request was cancelled."), "AbortError");
 };
 export async function paintPreview(canvas, encoded, signal, current) {
   let bitmap;
@@ -374,11 +393,17 @@ async function lastFrame(file) {
 
 // Results
 function state(take) {
-  if (now?.take !== take) return now && now.take.kind !== take.kind ? `Waiting for the ${now.take.kind === "image" ? "picture" : "video"} to finish` : "Waiting"; // the other screen's job
-  if (!now.step) return `${take.cloud ? cloud.status?.state === "starting" ? "Cloud is starting" : "Waiting for a free GPU" : now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
-  if (now.step === now.steps) return `${now.preview ? "Rough preview, " : ""}Finishing`;
+  if (now?.take !== take) return now && now.take.kind !== take.kind ? now.take.kind === "image" ? t("Waiting for the picture to finish") : t("Waiting for the video to finish") : t("Waiting");
+  if (!now.step) {
+    const elapsed = clock((performance.now() - now.began) / 1000);
+    if (take.cloud) return cloud.status?.state === "starting" ? t("Cloud is starting, {0}", elapsed) : t("Waiting for a free GPU, {0}", elapsed);
+    return now.cold ? t("Loading the model, {0}", elapsed) : t("Starting, {0}", elapsed);
+  }
+  const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step, now.steps);
+  const status = now.preview ? t("Rough preview, {0}", step) : step;
+  if (now.step === now.steps) return status;
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
-  return `${now.preview ? "Rough preview, " : ""}Step ${now.step} of ${now.steps}` + (left >= 90 ? `, ${Math.round(left / 60)} min left` : left >= 1 ? `, ${Math.round(left)} s left` : "");
+  return left >= 90 ? t("{0}, {1} min left", status, Math.round(left / 60)) : left >= 1 ? t("{0}, {1} s left", status, Math.round(left)) : status;
 }
 function tell() {
   if (!now) return;
@@ -387,13 +412,13 @@ function tell() {
   // What the others wait for changes when a job ends, so their words are told again too.
   for (const other of queue) for (const el of document.querySelectorAll(`[data-of="${other.id}"]:not(progress)`)) el.textContent = state(other);
 }
-const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="Progress"></progress>`;
-const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : failed.has(take) ? "Failed" : waiting(take);
+const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="${t("Progress")}"></progress>`;
+const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : failed.has(take) ? t("Failed") : waiting(take);
 function tile(take) {
   const el = document.createElement("li");
   el.id = "t-" + take.id;
-  const label = failed.has(take) ? `${take.text}, failed` : take.text;
-  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(label)}" title="${esc(take.text)}">${inside(take)}${star(take)}${take.seconds ? `<small>${take.seconds.toFixed(1)} s</small>` : ""}</button>`;
+  const label = failed.has(take) ? t("{0}, failed", take.text) : take.text;
+  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(label)}" title="${esc(take.text)}">${inside(take)}${star(take)}${take.seconds ? `<small>${t("{0} s", take.seconds.toFixed(1))}</small>` : ""}</button>`;
   $("img", el)?.addEventListener("load", event => URL.revokeObjectURL(event.target.src));
   if (take.id === S.on) el.setAttribute("aria-current", "true");
   return el;
@@ -409,7 +434,7 @@ export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...lis
 function drawQueue() {
   const n = [...now ? [now.take] : [], ...queue].filter(take => take.kind === S.kind).length, button = $("#cancel-all");
   button.hidden = n < 2;
-  button.textContent = `Cancel all ${n}`;
+  button.textContent = t("Cancel all {0}", n);
 }
 export function cancelAll() {
   // The waiting ones first, so that none of them starts, the newest of them first, so that its words are the ones given back.
@@ -439,36 +464,224 @@ function revealRetryFocus(take) {
     if (current() === take && tile?.contains(focused)) focused.scrollIntoView({block: "nearest", inline: "nearest"});
   });
 }
+function silentVideo(take) {
+  if (take.silent != null) return take.silent;
+  if (take.set?.audio != null) return !take.set.audio;
+  const params = S.manifests[take.model]?.params;
+  return !!params && (!params.audio || params.audio.default === false);
+}
+// Use the browser's controls until there is a timeline, and again in full screen.
+export function enhanceVideo(film, fps = Number(film.dataset.fps), silent = false) {
+  if (film.nextElementSibling?.classList.contains("clip-controls")) return;
+  film.controls = true;
+  const bar = document.createElement("div");
+  bar.className = "clip-controls";
+  bar.hidden = true;
+  bar.dir = "ltr";
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", t("Video playback"));
+  const seek = document.createElement("input"), time = document.createElement("span"), speed = document.createElement("select");
+  Object.assign(seek, {type: "range", min: 0, step: "any"});
+  seek.setAttribute("aria-label", t("Video position"));
+  speed.setAttribute("aria-label", t("Playback speed"));
+  for (const rate of [.25, .5, 1, 1.5, 2]) speed.add(new Option(rate + "×", rate));
+  speed.value = film.playbackRate;
+  speed.onchange = () => { film.playbackRate = Number(speed.value); };
+  const button = (label, symbol, action) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.title = label;
+    el.setAttribute("aria-label", label);
+    el.innerHTML = symbol;
+    el.onclick = action;
+    bar.append(el);
+    return el;
+  };
+  const glyph = path => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+  bar.append(seek);
+  const toggle = () => film.paused ? film.play().catch(() => note(t("Press play to try again."))) : film.pause();
+  const play = button(t("Play"), icon("play"), toggle);
+  let frame;
+  const tick = () => {
+    if (film.paused || !film.isConnected) return;
+    sync();
+    frame = requestAnimationFrame(tick);
+  };
+  const state = () => {
+    play.setAttribute("aria-label", play.title = film.paused ? t("Play") : t("Pause"));
+    play.innerHTML = icon(film.paused ? "play" : "pause");
+    cancelAnimationFrame(frame);
+    tick();
+  };
+  const byFrame = Number.isFinite(fps) && fps > 0;
+  function step(delta) {
+    film.pause();
+    const next = byFrame ? (Math.floor(film.currentTime * fps + .001) + delta) / fps : film.currentTime + delta / 10;
+    film.currentTime = Math.max(0, Math.min(next, film.duration));
+  }
+  button(byFrame ? t("Previous frame") : t("Back 0.1 seconds"), glyph("M5 5v14M19 5 9 12l10 7z"), () => step(-1));
+  button(byFrame ? t("Next frame") : t("Forward 0.1 seconds"), glyph("M19 5v14M5 5l10 7-10 7z"), () => step(1));
+  bar.append(time, speed);
+  if (!silent) {
+    const mute = button(t("Mute"), "", () => { film.muted = !film.muted; });
+    const sound = () => {
+      mute.setAttribute("aria-label", mute.title = film.muted ? t("Unmute") : t("Mute"));
+      mute.innerHTML = glyph("M3 9h4l5-4v14l-5-4H3z" + (film.muted ? "M16 9l6 6m0-6-6 6" : "M15 9q3 3 0 6M18 6q6 6 0 12"));
+    };
+    film.addEventListener("volumechange", sound);
+    sound();
+  }
+  const sync = () => {
+    if (bar.hidden || !Number.isFinite(film.duration)) return;
+    seek.value = film.currentTime;
+    time.textContent = t("{0} / {1} s", film.currentTime.toFixed(2), film.duration.toFixed(2));
+    seek.setAttribute("aria-valuetext", time.textContent);
+  };
+  const layout = () => {
+    bar.hidden = film.controls = !Number.isFinite(film.duration) || film.duration <= 0 || document.fullscreenElement === film || !!film.webkitDisplayingFullscreen;
+    if (!bar.hidden) { seek.max = film.duration; sync(); }
+  };
+  if (film.requestFullscreen || film.webkitEnterFullscreen) {
+    button(t("Full screen"), glyph("M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"), async () => {
+      try {
+        bar.hidden = film.controls = true;
+        if (film.requestFullscreen) await film.requestFullscreen(); else film.webkitEnterFullscreen();
+      } catch { layout(); note(t("Full screen is unavailable.")); }
+    });
+  }
+  seek.oninput = () => { film.currentTime = seek.valueAsNumber; };
+  film.addEventListener("click", () => { if (!film.controls) toggle(); });
+  for (const event of ["play", "pause"]) film.addEventListener(event, state);
+  for (const event of ["timeupdate", "seeking"]) film.addEventListener(event, sync);
+  for (const event of ["durationchange", "loadedmetadata", "fullscreenchange", "webkitendfullscreen"]) film.addEventListener(event, layout);
+  film.addEventListener("ratechange", () => { speed.value = film.playbackRate; });
+  film.after(bar);
+  state(); layout();
+}
 let shown = "";
+// Keep examples separate from generation history.
+const examples = {
+  image: [
+    ["lake", t("Mountain sunset"), t("A small sailboat on a mountain lake at sunset.")],
+    ["sign", t("Garden sign"), t("A wooden sign that says HELLO in a sunny garden")],
+    ["breezy-kite", t("Red kite"), t("A red kite above a green field under a deep blue sky.")]
+  ],
+  video: [
+    ["flight", t("Drifting kite"), t("A red paper kite with a long ribbon tail sways in a deep blue sky above a wide grassy field. Realistic documentary footage, natural colours, soft light.")],
+    ["orchard", t("Apple blossoms"), t("Pink apple blossoms on branches sway gently in spring sunshine, a background of green grass moving in the breeze. The camera follows the wind.")]
+  ]
+};
+const selectedExample = {image: 0, video: 0};
+// Keep the original draft while trying several prompts. An edit starts a new draft.
+const sampleDraft = {};
+function syncSampleDraft() {
+  const {kind} = S;
+  if (!(kind in examples)) return;
+  const text = $("#text").value;
+  if (sampleDraft[kind]?.applied !== text) delete sampleDraft[kind];
+  const undo = $("#stage [data-undo-prompt]");
+  if (!undo) return;
+  undo.hidden = !sampleDraft[kind];
+  $("#stage [data-use-prompt]").hidden = !undo.hidden && text === examples[kind][selectedExample[kind]][2];
+}
+function showExample(el, kind, position) {
+  let restored = !position;
+  const list = examples[kind], index = selectedExample[kind], [file, title, prompt] = list[index];
+  const video = kind === "video";
+  el.innerHTML = (video ? `<video class="sample-media" playsinline controls loop preload="metadata" poster="/ui/examples/${file}.webp" aria-label="${esc(title)}"></video>`
+    : `<img class="sample-media" alt="${esc(prompt)}" src="/ui/examples/${file}.webp">`) +
+    `<div class="sample-line"><span><strong>${video ? t("Silent example") : t("Saved example")}</strong> ${esc(prompt)}</span>
+      <button type="button" class="chip" data-undo-prompt hidden title="${t("Restore previous prompt")}">${t("Undo")}</button>
+      <button type="button" class="chip" data-use-prompt>${t("Use prompt")}</button></div>
+    <div class="sample-choices" role="group" aria-label="${video ? t("Compare clips at the same time") : t("Sample images")}">${list.map(([file, title],i) =>
+      `<button type="button" aria-pressed="${i === index}" data-example="${i}">${video ? `<b>${i ? "B" : "A"}</b>` : `<img alt="" src="/ui/examples/${file}.webp">`}<span>${esc(title)}</span></button>`).join("")}</div>`;
+  if (video) {
+    const film = $("video", el);
+    enhanceVideo(film, 24, true);
+    fetch(`/ui/examples/${file}.webm`).then(response => {
+      if (!response.ok) throw Error();
+      return response.blob();
+    }).then(blob => {
+      if (!film.isConnected) return;
+      if (shown) URL.revokeObjectURL(shown);
+      if (position) film.addEventListener("loadedmetadata", () => {
+        film.playbackRate = position.playbackRate;
+        film.currentTime = Math.min(position.currentTime, film.duration);
+        restored = true;
+      }, {once:true});
+      film.src = shown = URL.createObjectURL(blob);
+    }).catch(() => { if (film.isConnected) film.replaceWith(t("This clip is unavailable.")); });
+  }
+  const input = $("#text");
+  input.addEventListener("input", syncSampleDraft);
+  syncSampleDraft();
+  function replace(text, selection) {
+    input.setRangeText(text, 0, input.value.length, "end");
+    if (selection) input.setSelectionRange(...selection);
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+    input.focus();
+  }
+  $("[data-use-prompt]", el).onclick = () => {
+    if (input.value === prompt) return input.focus();
+    syncSampleDraft();
+    sampleDraft[kind] ??= {text: input.value, selection: [input.selectionStart, input.selectionEnd, input.selectionDirection]};
+    sampleDraft[kind].applied = prompt;
+    replace(prompt);
+  };
+  $("[data-undo-prompt]", el).onclick = () => {
+    syncSampleDraft();
+    const draft = sampleDraft[kind];
+    if (!draft) return;
+    delete sampleDraft[kind];
+    replace(draft.text, draft.selection);
+  };
+  for (const button of el.querySelectorAll("[data-example]")) button.onclick = () => {
+    const next = Number(button.dataset.example);
+    if (next === index) return;
+    const film = video && $("video", el);
+    // Pause on the same frame, even when switching again before the clip loads.
+    if (film) {
+      film.pause();
+      if (restored && film.readyState >= 1) {
+        const {currentTime, playbackRate} = film;
+        position = {currentTime, playbackRate};
+      }
+    }
+    selectedExample[kind] = next;
+    showExample(el, kind, position);
+    $('[aria-pressed=true]',el)?.focus({preventScroll:true});
+  };
+}
 export async function drawStage(fresh) {
   const take = current(), el = $("#stage"), url = shown, focus = el.contains(document.activeElement);
-  if (!take) el.replaceChildren();
-  else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">Retry</button><button type="button" class="chip" data-tool="dismiss-failure">Dismiss</button></div>`;
+  if (!take) { if (examples[S.kind]) showExample(el, S.kind); else el.replaceChildren(); }
+  else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">${t("Retry")}</button><button type="button" class="chip" data-tool="dismiss-failure">${t("Dismiss")}</button></div>`;
   else if (!take.done) {
     const side = previewTakes.has(take) ? 1024 : undefined; // FLUX.2 with automatic size and no reference
-    el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
+    el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${esc(state(take))}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">${t("Cancel")}</button></div></div><p>${esc(take.text)}</p>`;
   } else {
     const file = await soundOf(take).catch(() => null);
     const data = file && take.kind === "video" && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
-    if (!file) { revealRetry.delete(take); el.innerHTML = "<p>This one is no longer in the browser.</p>"; }
+    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; }
     else {
       shown = data ? "" : URL.createObjectURL(file);
-      el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
+      el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
       if (revealRetry.delete(take)) (film ?? $("img", el))?.addEventListener(film ? "loadedmetadata" : "load", () => revealRetryFocus(take), {once: true});
       if (film) {
-        film.onerror = () => { if (film.isConnected) el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
+        film.onerror = () => { if (film.isConnected) el.innerHTML = `<p>${t("This browser cannot play the video. Save the file instead.")}</p>`; };
         film.src = data || shown;
+        enhanceVideo(film, Number(take.set?.fps ?? S.manifests[take.model]?.params.fps?.default), silentVideo(take));
         if (fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
       }
     }
   }
-  if (focus) $("#picture-failure,button,video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry
+  if (focus) $("#picture-failure,button:not([hidden]),video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
-export const pictureTools = take => tool("again", "Make another") + tool("edit", "Change the prompt") + (take.kind === "image" ? tool("image", "Use as a reference") + tool("video", "Make a video from it") : tool("next", "Continue from the last frame")) + tool("save", `Save ${take.format.toUpperCase()}`);
-export const pictureFacts = take => [take.name, `${take.width} x ${take.height}`, take.seconds && `${take.seconds.toFixed(1)} s long`, take.set.steps && `${take.set.steps} steps`, `seed ${take.set.seed}`, take.took && `made in ${(take.took / 1000).toFixed(1)} s`].filter(Boolean).join(", ");
+export const pictureTools = take => tool("again", t("Make another")) + tool("edit", t("Change the prompt")) + (take.kind === "image" ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : tool("next", t("Continue from the last frame"))) + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
+export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
 
 // Returns nothing where the common tools of every result do the work.
 const start = (kind, blob, name) => { // from a result
@@ -506,8 +719,8 @@ export function usePicture(take, name) {
     retrying.delete(take);
     if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
-    if (take.cloud && !cloud.opened) note("Open KittenML Cloud from the model list first.");
-    else if (!S.models.has(take.model) || !take.cloud && !has(take.model, take.key.split(":")[1])) note("Download that model again first.");
+    if (take.cloud && !cloud.opened) note(t("Open KittenML Cloud from the model list first."));
+    else if (!S.models.has(take.model) || !take.cloud && !has(take.model, take.key.split(":")[1])) note(t("Download that model again first."));
     else { moveToCloud(take); add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}}); }
   } else if (name === "edit") edit(take);
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
@@ -515,14 +728,15 @@ export function usePicture(take, name) {
     if (name === "save") download(file, take.text.slice(0, 40), take.format);
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
     else await start(name, file, "picture.png");
-  }).catch(() => note("This one is no longer in the browser."));
+  }).catch(() => note(t("This one is no longer in the browser.")));
   else return;
   return true;
 }
 async function edit(take) {
   resetPreview(take.kind);
-  if (!S.models.has(take.model)) return note("That model is not in this version.");
-  if (take.cloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
+  if (!S.models.has(take.model)) return note(t("That model is not in this version."));
+  if (take.cloud && !cloud.opened) return note(t("Open KittenML Cloud from the model list first."));
+  if (!take.cloud && await useDevice(take.model, take.device) === false) return;
   const at = S[take.kind];
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
@@ -532,8 +746,7 @@ async function edit(take) {
   await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
   where(take.model, !!take.cloud);
-  if (!take.cloud) await useDevice(take.model, take.device);
-  await choose(take.model);
+  if (await choose(take.model) === false) return;
   $("#text").value = take.text;
   grow();
   drawBox();
@@ -541,8 +754,8 @@ async function edit(take) {
 }
 export function pictureCommand(take, m, view) {
   const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
-  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...take.device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
-  const body = {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
+  const body = {model: take.key, ...sentDevice(take), prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
   return curlJson("/v1/generate", body);
 }

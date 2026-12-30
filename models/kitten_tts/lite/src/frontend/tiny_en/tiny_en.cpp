@@ -1486,7 +1486,7 @@ std::unique_ptr<EnglishFrontend> EnglishFrontend::load(const std::string& g2p_di
         // loaded here, not on first use as in Python: errors show at load, and the first unknown word is not slow
         if (!I.bart.load(I.bart_dir, err)) return nullptr;
         I.bart_loaded = true;
-        tts_normalize("warm 1");   // builds the normaliser's regular expressions now, not on the first call
+        tts_normalize("warm 1/2"); // builds the normaliser's regular expressions now, not on the first call
     }
     for (auto& e : I.gold.e) {
         if (e.dict < 0) continue;

@@ -27,6 +27,11 @@ REFERENCE_HINT = "use a reference between 5 and 60 seconds"
 
 def fake_runner():
     mode = os.environ["MM_TEST_RUNNER_MODE"]
+    if mode == "scratch":
+        print("[error] cannot write the converted weights to the temporary folder "
+              "(ED_MAPPED_SCRATCH_DIR, default /var/tmp): No space left on device", file=sys.stderr)
+        print(json.dumps({"event": "start_failed", "error": "could not load model components"}), file=sys.stderr)
+        return 1
     if mode == "vram":  # the load runs out of device memory; the reason stands only in the log
         print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
         print(json.dumps({"event": "start_failed", "error": "pipeline load failed"}), file=sys.stderr, flush=True)
@@ -35,6 +40,10 @@ def fake_runner():
         description = f"model kokoro: mm_model_load(kokoro) failed (10 internal_error): {PACK_ERROR}"
         print(json.dumps({"event": "start_failed", "error": {"pack": description, "gpu": GPU_ERROR, "driver": DRIVER_ERROR}[mode]}),
               file=sys.stderr, flush=True)
+        return 1
+    if mode in ("checksum", "wrong-model"):
+        error = "kokoro GGUF: SHA-256 mismatch for my.gguf" if mode == "checksum" else "GGUF lacks int32 whisper.n_vocab"
+        print(json.dumps({"event": "start_failed", "error": error}), file=sys.stderr, flush=True)
         return 1
     if mode == "library":
         print("multimodal-server: error while loading shared libraries: libsoxr.so.0: cannot open shared object file",
@@ -144,6 +153,8 @@ def test(executable, backend="cpu"):
             manifest(catalog, model, "speech", "/v1/audio/speech", ["tts"],
                      {"text": {"main": True, "types": ["txt"]}},
                      {"instructions": {"type": "string", "flag": "--instructions"}}, ["wav"])
+        manifest(catalog, "whisper-turbo", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+                 {"audio": {"main": True, "types": ["wav"]}}, {}, ["text"])
         manifest(catalog, "clone", "speech", "/v1/audio/speech", ["clone"],
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
@@ -214,6 +225,8 @@ def test(executable, backend="cpu"):
                                   env=dict(env, MM_TEST_RUNNER_MODE=mode, **extra), timeout=15, check=False)
 
         for mode, code, error, hint in [
+            ("scratch", 4, "kokoro could not load: not enough disk space for temporary model weights",
+             "free disk space or set ED_MAPPED_SCRATCH_DIR"),
             ("pack", 4, "kokoro could not load: " + PACK_ERROR, "catalog revision with multimodal pull kokoro"),
             ("library", 4, "kokoro could not load: multimodal-server: error while loading shared libraries: libsoxr.so.0",
              "missing runtime library libsoxr.so.0"),
@@ -232,6 +245,17 @@ def test(executable, backend="cpu"):
             assert "check the request" not in result.stderr and "[0x1000]" not in result.stderr, result.stderr
             assert lines[-1].startswith("runner log: "), result.stderr
 
+        (root / "my.gguf").write_bytes(b"fixture")
+        for mode, model, source, hint in [
+            ("checksum", "kokoro", "hello", ".gguf.sha256"),
+            ("wrong-model", "whisper-turbo", "input.wav", "Whisper Turbo GGUF"),
+            ("library", "kokoro", "hello", "missing runtime library libsoxr.so.0"),
+            ("vram", "kokoro", "hello", "free device memory"),
+        ]:
+            result = cli(mode, model, source, "--device", "cpu", "--set", "weights=my.gguf")
+            assert result.returncode == 4 and hint in result.stderr.splitlines()[1], result
+            assert "multimodal pull" not in result.stderr, result
+
         # --offload auto is named only where it would add offload, and only when the command did not set --offload.
         def hints(model, *args, device="cuda:0"):
             found = []
@@ -248,13 +272,13 @@ def test(executable, backend="cpu"):
             "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
             "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
         ]
-        for model in ("qwen-f32", "ltx", "flux3"):
+        for model in ("ltx", "flux3"):
             assert hints(model) == offload_hints, (model, hints(model))
             for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
                 assert not any("--offload" in line for line in without), (model, without)
         # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and Z-Image
-        # on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
-        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0")):
+        # and Qwen Image on NVIDIA (Metal never names --offload auto). The fake models are not offered on ROCm.
+        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("z-image", "cuda:0"), ("qwen-f32", "cuda:0")):
             assert hints(model, device=device) == [
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",

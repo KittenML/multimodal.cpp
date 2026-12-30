@@ -2,22 +2,23 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/pictures.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const manifest = id => JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
 const distilled = manifest("ltx-2.5-distilled");
 const wan = manifest("wan2.2-ti2v-5b");
 const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.id]: wan}, models: new Map([[distilled.id, distilled], [wan.id, wan]])};
 const choose = async id => { S.video.model = id; };
-Object.assign(globalThis, {S, choose, drawBox() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
+Object.assign(globalThis, {S, choose, drawBox() {}, drawDock() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
 const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id,
+  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, setPreview, takeFiles, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, sameDraftAfterDownload, setPreview, takeFiles, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -52,6 +53,7 @@ S.image = {model: klein.id, refs: {}};
 S.values[klein.id] = {};
 setPreview(false);
 assert.match(drawShapes(klein), /type="checkbox" id="image-preview"/);
+assert.match(drawShapes(klein), /id="s-Wide"[^>]*aria-label="Wide"[^]*?>16:9<\/b>/);
 assert.doesNotMatch(drawShapes(klein), /data-param="preview"/);
 assert.doesNotMatch(drawShapes(klein), /id="image-preview" checked/);
 setPreview(true);
@@ -198,10 +200,32 @@ assert.ok(S.values[unsized.id].height > 64);
 const zimage = manifest("z-image-turbo");
 S.manifests[zimage.id] = zimage;
 Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: zimage.id, refs: {}}});
+assert.match(drawShapes(zimage), /id="image-preview"/);
+assert.doesNotMatch(drawShapes(zimage), /id="image-preview" checked/);
+globalThis.inCloud = () => true;
+assert.doesNotMatch(drawShapes(zimage), /id="image-preview"/);
+globalThis.inCloud = () => false;
 for (const name of ["first.png", "second.png"]) await addRefs([new File(["x"], name, {type: "image/png"})]);
+assert.doesNotMatch(drawShapes(zimage), /id="image-preview"/);
 assert.deepEqual(Object.keys(S.image.refs), ["image"]);
 assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
 for (const role of ["image", "mask"]) if (S.image.refs[role]) unref("image", role, 0);
+assert.match(drawShapes(zimage), /id="image-preview"/);
+
+// A download only starts generation for the same draft. A file choice counts even while decoding.
+S.runOn = {};
+element.value = "a boat";
+const beforeText = sameDraftAfterDownload();
+assert.ok(beforeText());
+element.value = "another boat";
+assert.ok(!beforeText());
+const beforeSize = sameDraftAfterDownload();
+pickSize(zimage, {count: 2});
+assert.ok(!beforeSize());
+const beforeDevice = sameDraftAfterDownload();
+S.runOn[zimage.id] = "cpu";
+assert.ok(!beforeDevice());
+delete S.runOn[zimage.id];
 
 // A slow first picture cannot replace the newer choice or come back after that choice is removed.
 for (const remove of [false, true]) {
@@ -209,10 +233,14 @@ for (const remove of [false, true]) {
   const first = new File(["a"], "first.png", {type: "image/png"});
   let finishFirst;
   globalThis.createImageBitmap = file => file === first ? new Promise(resolve => { finishFirst = resolve; }) : decode(file);
+  const beforeFile = sameDraftAfterDownload();
   const pending = addRefs([first], "image");
+  assert.ok(!beforeFile());
   await addRefs([new File(["b"], "second.png", {type: "image/png"})], "image");
   assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
+  const withFile = sameDraftAfterDownload();
   if (remove) unref("image", "image", 0);
+  assert.equal(withFile(), !remove);
   finishFirst({width: 100, height: 1600, close() {}});
   await pending;
   globalThis.createImageBitmap = decode;
@@ -376,8 +404,10 @@ assert.equal(active, message);
 assert.match(panel.innerHTML, /Out of memory[^]*data-tool="retry"[^]*data-tool="dismiss-failure"/);
 answers.push(failure);
 page.usePicture(take, "retry");
+assert.ok(page.picturesBusy());
 page.usePicture(take, "retry"); // a second press is ignored
 await settle();
+assert.ok(!page.picturesBusy());
 assert.equal(bodies.length, 2);
 assert.equal(bodies[1], bodies[0]);
 assert.ok(!S.takes.includes(take), "a failed retry is not offered again");
@@ -441,6 +471,34 @@ for (const [answer, said] of [
   assert.equal(S.image.problem.message, said);
 }
 
+// Qwen previews are opt-in for one local text-to-image request.
+const success = () => [{b64_json: "eA=="}];
+for (const id of ["qwen-image-2.1", "qwen-image-2.1-turbo"]) {
+  const m = manifest(id);
+  S.manifests[id] = m;
+  globalThis.manifest = async () => m;
+  S.image = {model: id, refs: {}};
+  assert.match(page.drawShapes(m), /id="image-preview"/);
+  assert.doesNotMatch(page.drawShapes(m), /id="image-preview" checked/);
+  page.setPreview(true);
+  await make(success);
+  const body = JSON.parse(bodies.at(-1));
+  assert.equal(body.model, id);
+  assert.equal(body.preview, true);
+  assert.equal(body.params.stream, true);
+  await make(success);
+  assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+  globalThis.inCloud = () => true;
+  assert.doesNotMatch(page.drawShapes(m), /id="image-preview"/);
+  globalThis.inCloud = () => false;
+  page.setPreview(true);
+  S.image.refs.image = [{name: "kite.png", blob: new Blob(["x"])}];
+  assert.doesNotMatch(page.drawShapes(m), /id="image-preview"/);
+  await make(success);
+  assert.ok(JSON.parse(bodies.at(-1)).inputs.image);
+  assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
+}
+
 // FLUX.2 uses a square preview at automatic size. A retry or a repeat needs no preview.
 S.models.set(unsized.id, unsized);
 S.image = {model: unsized.id, refs: {}};
@@ -452,7 +510,6 @@ const failedPreview = await make(() => { running = panel.innerHTML; return failu
 assert.match(running, /canvas width="1024" height="1024"/);
 assert.equal(JSON.parse(bodies.at(-1)).preview, true);
 assert.doesNotMatch(page.drawShapes(unsized), /id="image-preview" checked/);
-const success = () => [{b64_json: "eA=="}];
 answers.push(success);
 page.usePicture(failedPreview, "retry");
 await settle();
@@ -515,7 +572,12 @@ assert.notEqual(S.takes.at(-1), clip);
 assert.equal(JSON.parse(bodies.at(-1)).preview, undefined);
 
 // Only a large video on WebKitGTK needs a copy for playback. A late read must not replace another result.
-const gtk = {platform: "Linux x86_64", vendor: "Apple Computer, Inc."}, film = {};
+const gtk = {platform: "Linux x86_64", vendor: "Apple Computer, Inc."};
+const film = {paused: true, playbackRate: 1, addEventListener() {}, after(bar) { this.bar = bar; }};
+Object.assign(globalThis, {
+  Option: class {}, cancelAnimationFrame() {},
+  document: {...document, createElement: () => ({children: [], add() {}, setAttribute() {}, append(...items) { this.children.push(...items); }})},
+});
 Object.defineProperty(globalThis, "navigator", {value: gtk, configurable: true});
 let selected = {kind: "video", done: true}, read;
 Object.assign(globalThis, {
@@ -536,6 +598,7 @@ for (const [size, vendor, platform, copy] of [
   assert.equal(Boolean(read), copy);
   if (copy) { read.result = "data:video/mp4;base64,AQ=="; read.onloadend(); }
   await drawing;
+  assert.ok(film.controls && film.bar.hidden, "native playback stays available before metadata arrives");
   assert.match(film.src, copy ? /^data:video\/mp4/ : /^blob:/);
 }
 const stale = drawStage();
@@ -545,3 +608,75 @@ read.result = "data:video/mp4;base64,Ag==";
 read.onloadend();
 await stale;
 assert.equal(film.src, "data:video/mp4;base64,AQ==");
+
+// The result keeps the sound setting used for generation, independent of the current model.
+const mute = () => film.bar.children.find(child => child.title === "Mute");
+globalThis.soundOf = async () => new Blob(["video"], {type: "video/mp4"});
+assert.equal(clip.silent, true);
+for (const [take, silent] of [
+  [clip, true],
+  [{model: wan.id, set: {}}, true],
+  [{model: distilled.id, set: {}}, false],
+  [{model: distilled.id, set: {audio: false}}, true],
+  [{model: distilled.id, set: {audio: true}}, false],
+]) {
+  selected = {kind: "video", done: true, ...take};
+  await drawStage();
+  assert.equal(page.pictureFacts(selected).includes("No audio"), silent);
+  assert.equal(Boolean(mute()), !silent);
+  if (!silent) {
+    mute().onclick();
+    assert.equal(film.muted, true);
+    mute().onclick();
+    assert.equal(film.muted, false);
+  }
+}
+selected = null;
+
+// Trying several examples can restore the original prompt and selection. Typing starts a new draft.
+{
+  const use = {}, undo = {}, other = {dataset: {example: "1"}, focus() {}};
+  const input = {
+    value: "my draft", selectionStart: 2, selectionEnd: 5, selectionDirection: "backward",
+    setRangeText(text) { this.value = text; }, setSelectionRange(...range) { this.range = range; },
+    addEventListener(_, listener) { this.sync = listener; }, dispatchEvent() { this.sync(); }, focus() {},
+  };
+  S.kind = "image";
+  const count = S.takes.length;
+  stage.querySelectorAll = () => [other];
+  globalThis.$ = query => query === "#stage" ? stage : query === "#text" ? input : query.endsWith("[data-undo-prompt]") ? undo
+    : query.endsWith("[data-use-prompt]") ? use : other;
+  await drawStage();
+  assert.match(stage.innerHTML, /src="\/ui\/examples\/lake\.webp"/);
+  assert.ok(undo.hidden);
+  use.onclick();
+  assert.match(input.value, /sailboat/);
+  assert.ok(use.hidden && !undo.hidden);
+  other.onclick();
+  use.onclick();
+  assert.match(input.value, /wooden sign that says HELLO/);
+  undo.onclick();
+  assert.equal(input.value, "my draft");
+  assert.deepEqual(input.range, [2, 5, "backward"]);
+  use.onclick();
+  input.value = "a new idea";
+  input.sync();
+  assert.ok(undo.hidden && !use.hidden);
+
+  S.kind = "video";
+  const clips = [], query = globalThis.$;
+  globalThis.$ = name => name === "video" ? film : query(name);
+  globalThis.fetch = path => { clips.push(path); return new Promise(() => {}); };
+  film.pause = () => {};
+  await drawStage();
+  assert.match(stage.innerHTML, /Silent example/);
+  assert.ok(!mute());
+  use.onclick();
+  assert.match(input.value, /red paper kite/);
+  other.onclick();
+  assert.ok(!mute());
+  use.onclick();
+  assert.match(input.value, /apple blossoms/);
+  assert.deepEqual(clips, ["/ui/examples/flight.webm", "/ui/examples/orchard.webm"]);
+  assert.equal(S.takes.length, count);
+}

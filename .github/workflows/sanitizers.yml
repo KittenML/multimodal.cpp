@@ -1,0 +1,64 @@
+name: Sanitizers
+
+# The test suite under the sanitizers. Unlike the jobs of ci.yml they also start for a change to a test. A change to only
+# the files below does not start them; tests.yml runs the tests that read those files.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - docs/**
+      - desktop/**
+      - .github/workflows/desktop*.yml
+      - .github/workflows/docs.yml
+      - install.*
+      - packaging/**
+      - tools/check_release.py
+      - tools/package_*
+      - tools/multimodal/ui/**  # compiled in as bytes
+      - models/catalog/**
+      - models/kyutai/**
+      - models/mithi/**
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizers:
+    # AddressSanitizer with UBSan, and ThreadSanitizer, over the tests that need no model files: the command line,
+    # multimodal serve and the shared core.
+    name: sanitizers (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [cpu-asan, cpu-tsan]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {fetch-depth: 2}  # for kernel-tests
+      - uses: ./.github/actions/kernel-tests
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
+      - uses: ./.github/actions/ccache
+        with:
+          name: ${{ matrix.preset }}
+      # ThreadSanitizer cannot place its shadow memory with the runner kernel's default address randomisation.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build build/${{ matrix.preset }} --parallel 4
+      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4 -E "$SKIP_TESTS"
+        env:
+          ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
+          TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
+          UBSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report:print_stacktrace=1
+      # A sanitizer only changes the exit code of the process it is in, and tests do not check the exit code of the
+      # servers they stop, so any report file fails the job.
+      - if: ${{ !cancelled() }}
+        run: |
+          if compgen -G 'sanitizer-report.*' >/dev/null; then cat sanitizer-report.* | head -2000; exit 1; fi

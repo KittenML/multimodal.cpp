@@ -15,4 +15,7 @@ struct Letters {
 // `text` is UTF-8 without URLs and e-mail addresses (both front ends take those out first).
 std::string spoken_numbers(const std::string& text, const Letters& letters);
 
+// "1/2" or "15/16", in lowest terms. "50/60 Hz", "5/10 mg", "24/7" and "10/12" are two numbers.
+bool is_fraction(const std::string& numerator, const std::string& denominator);
+
 }  // namespace kt_numbers

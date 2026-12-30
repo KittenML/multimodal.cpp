@@ -23,6 +23,9 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > fox.png
 ```
 
+For text to image, select **Show rough preview while generating** on the local page. Over HTTP, add
+`"stream":true,"preview":true` to receive a small PNG in `preview_b64` at each step.
+
 ## Image to image and inpainting
 
 Give a picture and the model redraws it from part of the way through its schedule, as the publisher's
@@ -171,7 +174,7 @@ multimodal run z-image 'A red fox in fresh snow at sunrise' --size 512x512 -o fo
   pipeline with everything on the card runs out of memory there too).
 - `bf16` and `f16` do not fit a 16 GB AMD card by default; with `--offload auto` they do.
 - On an NVIDIA or AMD GPU with too little free memory for `bf16` (about 21 GB) and enough for `q8_0`, a model named
-  without a precision takes `q8_0`, unless `bf16` is already downloaded.
+  without a precision takes `q8_0`, unless `bf16` is already downloaded, or only `q4_k` is.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
 - On an ARM64 Linux CPU the default is `q4_k`, so that it fits a 16 GB machine: a 1024x1024 picture takes about 13 GiB of
   memory (`q8_0` 16 GiB, `bf16` 21 GiB) and about 54 minutes on 8 Neoverse V3 cores.
