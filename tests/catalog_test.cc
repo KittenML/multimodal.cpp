@@ -423,6 +423,8 @@ int main(int argc, char** argv) {
               "MiniMax-H3 on CUDA should keep the runner's own thread count");
       require(mm::runner_config(h3, h3.precisions.at(tag), "rocm", path).at("models").at(0).at("options").at("offload") == "auto",
               "MiniMax-H3 on AMD GPUs should stream the layers that do not fit");
+      require(h3.precisions.at(tag).memory_by_backend.contains("rocm"),
+              "serve should not budget MiniMax-H3 on AMD GPUs as an unmeasured runner");
     }
     mm::set_target_platform("", 0);
 #endif

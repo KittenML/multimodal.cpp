@@ -1462,24 +1462,25 @@ class MiniMaxH3ImageRuntime::Impl {
       for (const auto* key : kImageKeys)
         if (rank(layer) < count) stay.insert(kImagePrefix + std::to_string(layer) + "." + key);
     // The refiner's matrices are not packed: a graph multiplies with them, not the block kernels.
-    // An offload on AMD locks them only where that much memory is free: asked for more than the computer can give, the
-    // driver stalls it instead of refusing.
-    bool lock = true;
-    if (offload_budget_mib_ >= 0 && layers_ && is_rocm(ggml_backend_get_device(backend_.get()))) {
+    // An offload on AMD locks no more than is free beside kHostRoom: asked for more than the computer can give, the driver
+    // stalls it instead of refusing.
+    const bool radeon_offload = offload_budget_mib_ >= 0 && is_rocm(ggml_backend_get_device(backend_.get()));
+    size_t limit = SIZE_MAX;
+    if (radeon_offload) {
       const std::string cgroup = "/sys/fs/cgroup/memory.";
-      std::ifstream meminfo("/proc/meminfo"), limit(cgroup + "max"), used(cgroup + "current"), cache(cgroup + "stat");
-      lock = vc::whisper::available_host_bytes(meminfo, limit, used, cache) > (kLayerCount - count) * layers_->layer_bytes() + kHostRoom;
+      std::ifstream meminfo("/proc/meminfo"), most(cgroup + "max"), used(cgroup + "current"), cache(cgroup + "stat");
+      const size_t free = vc::whisper::available_host_bytes(meminfo, most, used, cache);
+      limit = free > kHostRoom ? free - kHostRoom : 0;
     }
-    if (lock) try {
+    try {
       transformer_.pin(pinned_host_, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; },
-                       true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); });
-      return;
-    } catch (const CannotPageLock&) {
-      if (offload_budget_mib_ < 0) throw;
+                       true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); }, limit);
+    } catch (const CannotPageLock& error) {
+      // There the streamed layers then come from the file, more slowly.
+      if (!radeon_offload) throw;
       transformer_.unpin();
+      std::fprintf(stderr, "note: %s; the streamed layers are read from the file, which is slower\n", error.what());
     }
-    // An offload does without: the streamed layers then come from the file, more slowly.
-    std::fprintf(stderr, "note: not enough host memory to page-lock the streamed layers; they are read from the file, which is slower\n");
   }
 
   // With all denoising layers on the device (--offload none), text layers stay there too, in the memory that those and `other`
