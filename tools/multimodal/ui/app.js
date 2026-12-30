@@ -1590,7 +1590,7 @@ function drawVoices() {
   if (S.kind in PICTURES) { if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); } return; }
   $("#voice-find").hidden = all.length <= 12;
   $("#voice-find").value = "";
-  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name)}</b> <small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : ""));
   drawCast();
 }
 function filterVoices(text) {
@@ -2558,9 +2558,27 @@ sheet.addEventListener("toggle", ({newState}) => {
   if (newState === "open") {
     const search = $("#voice-find");
     if (search.value) { search.value = ""; filterVoices(""); }
-    $('#voices [aria-pressed="true"]')?.scrollIntoView({block: "nearest"});
+    const chosen = $('#voices [aria-pressed="true"]');
+    chosen?.scrollIntoView({block: "nearest"});
+    // A keyboard goes on inside the sheet. A touch screen gets no search focus: that would raise its keyboard.
+    (matchMedia("(pointer:fine)").matches && !search.hidden ? search : chosen)?.focus({preventScroll: true});
   }
   else { stopMic(); quiet(); } // a microphone does not go on where nobody sees it
+});
+// In the voice list, Enter in the search takes the first match and the arrows move between voices.
+sheet.addEventListener("keydown", event => {
+  if (event.isComposing) return;
+  const search = $("#voice-find"), cards = $$("[data-voice]").filter(card => !card.hidden), at = cards.indexOf(event.target);
+  if (event.target === search) {
+    if (event.key === "Enter") { event.preventDefault(); if (search.value.trim()) cards[0]?.click(); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); cards[0]?.focus(); }
+    return;
+  }
+  if (at < 0 || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  const columns = cards.filter(card => card.offsetTop === cards[0].offsetTop).length, rtl = document.dir === "rtl" ? -1 : 1;
+  const step = {ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -rtl, ArrowRight: rtl}[event.key];
+  (cards[at + step] ?? (event.key === "ArrowUp" && !search.hidden ? search : null))?.focus();
 });
 addEventListener("hashchange", route);
 addEventListener("pagehide", () => { if (S.transcription.opening) { cancelOpening(); drawBox(); } });

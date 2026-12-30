@@ -258,6 +258,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #voice-sheet .ph{position:sticky;top:0;z-index:1;margin-bottom:14px;background:var(--card)}
 #voice-sheet #voice-find{flex:1;max-width:240px}
 #voice-sheet .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+#voice-sheet .cards b{overflow-wrap:anywhere} /* long names wrap: cut off, two of them look the same */
 #voice-sheet .cards [aria-pressed=true]{background:var(--soft)}
 #voice-sheet .cards [aria-pressed=true] .glyph{display:none}
 #voice-sheet .cards [aria-pressed=true]::after{content:"\2713" / "";display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;background:var(--act);color:var(--on);font-size:12px}
