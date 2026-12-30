@@ -99,3 +99,25 @@ console.log("PASS a result from a device that is gone is made again without it")
   }
 }
 console.log("PASS a finished download says so on another task");
+
+// A reload keeps what was typed on each screen; a box left empty stays empty, and no sample comes back over it.
+{
+  const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const texts'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
+  const editor = source.slice(source.indexOf("function claimDraft("), source.indexOf("function show(kind)"));
+  const session = new Map(), sessionStorage = {getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value)};
+  const open = async () => {
+    const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
+    const {switchDraft} = new Function("S", "box", "location", "PAGES", "ASK", editor + "\nreturn {switchDraft}")(S, box, {hash: ""}, {}, ASK);
+    await new AsyncFunction("addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", keep)(
+      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1});
+    return {box, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
+  };
+  let page = await open();
+  assert.match(page.show("speech"), /^The kettle/);
+  page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.leave();
+  page = await open();
+  assert.deepEqual(["speech", "image", "video"].map(page.show), ["", "a red kite", "waves"]);
+  session.set("drafts", "not JSON");
+  assert.match((await open()).show("speech"), /^The kettle/);
+}
+console.log("PASS typed text survives a reload");

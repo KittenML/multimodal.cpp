@@ -2603,6 +2603,15 @@ setupLanguage();
 theme();
 side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
+// A reload keeps what was typed on each screen, in this tab. A box left empty stays empty.
+addEventListener("pagehide", () => {
+  const texts = Object.fromEntries(Object.keys(ASK).map(kind => [kind, S.typing === kind ? box.value : S[kind].text]));
+  try { sessionStorage.setItem("drafts", JSON.stringify(texts)); } catch { /* private window */ }
+});
+try {
+  const texts = JSON.parse(sessionStorage.getItem("drafts"));
+  for (const kind in ASK) if (typeof texts?.[kind] === "string") S[kind].text = texts[kind];
+} catch { /* nothing to bring back */ }
 const restored = records("readonly", takes => takes.getAll()).catch(() => []).then(kept => {
   S.takes = kept;
   for (const kind in FIRST_MODEL) S[kind].on = kept.findLast(t => t.kind === kind)?.id;
