@@ -38,6 +38,7 @@ on:
       - '!server/tests/**'
       - server/tests/fuzz_*
       - server/tests/util_test.cc
+      - '!verify/*.py'
   workflow_dispatch:
 
 concurrency:

@@ -393,6 +393,7 @@ void follow_log(StopToken stop, const fs::path& path, bool all) {
 // Whether the runner has written to its log that it listens. `line` keeps the unfinished last line for the next call.
 bool says_ready(std::istream& log, std::string& line) {
     for (; next_line(log, line); line.clear()) {
+        line.erase(0, line.find('{'));  // text without a line end can stand before it
         const auto entry = nlohmann::json::parse(line, nullptr, false);
         if (entry.is_object() && entry.contains("event") && entry["event"] == "ready") return true;
     }

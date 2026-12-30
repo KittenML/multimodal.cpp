@@ -253,7 +253,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     // Runners up to 0.1.7 only write the line, and on a full disk only the sign arrives.
-    if (!fs::exists(state / "no-ready-line")) std::cout << R"({"event": "ready", "model": ")" << id << "\"}" << std::endl;
+    if (!fs::exists(state / "no-ready-line")) std::cout << R"(loading ... {"event": "ready", "model": ")" << id << "\"}" << std::endl;
     if (!fs::exists(state / "no-ready-sign")) vc::say_ready();
     std::thread([state] {
       while (fs::exists(state) && !fs::exists(state / "stop")) std::this_thread::sleep_for(20ms);

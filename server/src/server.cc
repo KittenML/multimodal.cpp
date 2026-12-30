@@ -2833,7 +2833,7 @@ int main(int argc, char** argv) {
   };
   signals.async_wait(on_signal);
   vc::log_json({{"event", "ready"}, {"host", o.host}, {"port", o.port}, {"threads", o.threads}});
-  vc::say_ready();
+  if (exit_on_stdin_eof) vc::say_ready();
   std::vector<std::thread> pool;
   for (int i = 1; i < o.threads; ++i) pool.emplace_back([&] { srv.ioc.run(); });
   srv.ioc.run();

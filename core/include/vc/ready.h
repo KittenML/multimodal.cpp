@@ -22,7 +22,7 @@ inline void say_ready() {
 }
 #else
 inline void say_ready() {
-  // Fails, and nothing is lost, when a person or an older program started the runner: then the input is not a socket.
+  // Fails, and nothing is lost, when a server up to 0.1.7 started the runner: then the input is not a socket.
   if (send(STDIN_FILENO, "1", 1, 0) < 0) return;
 }
 #endif
