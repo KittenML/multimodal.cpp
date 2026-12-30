@@ -511,7 +511,7 @@ HTTP errors have an `error` object with a human-readable `message`, a `hint` for
 | 400 | A field is wrong or not known. The message names it |
 | 404 | No model with this name |
 | 408 | `upload_timeout`: the upload stood still for 60 seconds |
-| 409 | The model to delete is loaded or downloading |
+| 409 | The model to delete is loaded or downloading, or a voice with this name exists |
 | 413 | Too large. The request body limit is 25 MiB, for speech 9 MiB, for a [recording](#post-v1audiotranscriptions) more |
 | 415 | JSON without `Content-Type: application/json` |
 | 429 | 512 requests are waiting. Try again after `Retry-After` |
