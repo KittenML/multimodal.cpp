@@ -1616,11 +1616,24 @@ function layout(kind) {
   if (picture) $("#output").append($("#player"));
   else (kind === "speech" ? $("#bar") : $("#paper")).before($("#player"));
 }
+// The editor accepts input while the catalog and saved takes are loading.
+function claimDraft() {
+  if (S.typing) return;
+  const kind = PAGES[location.hash.slice(1)]?.[1];
+  S.typing = kind in ASK ? kind : "speech";
+}
+if (box.value) claimDraft();
+function switchDraft(kind) {
+  if (S.typing === kind) return;
+  if (S.typing) S[S.typing].text = box.value;
+  S.typing = kind;
+  box.value = S[kind].text ?? "";
+}
 function show(kind) { // every kind shares one layout
   if (S.kind !== kind) hush();
   S.kind = kind;
   for (const el of $$("[data-for]")) el.hidden = !el.dataset.for.split(" ").includes(kind);
-  if (S.typing !== kind) { if (S.typing) S[S.typing].text = box.value; S.typing = kind; box.value = S[kind].text ?? ""; }
+  switchDraft(kind);
   box.placeholder = ASK[kind] ?? "";
   box.setAttribute("aria-label", box.placeholder);
   openLibrary();
@@ -1780,7 +1793,7 @@ document.addEventListener("click", async event => {
 });
 document.addEventListener("input", ({target: el}) => {
   const name = el.dataset.param;
-  if (el === box) grow();
+  if (el === box) { claimDraft(); grow(); }
   else if (el.dataset.line) correct(el);
   else if (el.id === "volume") setVolume(Number(el.value) / 100);
   else if (el.id === "look") search(el.value);

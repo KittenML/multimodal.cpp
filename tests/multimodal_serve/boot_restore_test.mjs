@@ -25,3 +25,24 @@ for (const failed of [false, true]) {
   assert.equal(S.speech.text, failed ? 'The kettle is on. Come sit down, and tell me about your trip.' : undefined);
 }
 console.log('PASS model fetch runs during restore without publishing controls early');
+
+// An input event includes deleting the last character before the first screen is drawn.
+const editor = source.slice(source.indexOf('function claimDraft('), source.indexOf('function show(kind)'));
+const start = new Function('S', 'box', 'location', 'PAGES', 'ASK', editor + '\nreturn {claimDraft, switchDraft}');
+for (const [hash,kind] of [['','speech'], ['#images','image'], ['#video','video']]) {
+  for (const entry of ['typed', 'cleared', 'prefilled', 'untouched']) {
+    const state = {speech: {text: 'Example'}, image: {}, video: {}};
+    const box = {value: entry === 'prefilled' ? 'Mine' : ''};
+    const {claimDraft, switchDraft} = start(state, box, {hash}, {images: ['', 'image'], video: ['', 'video']}, state);
+    if (entry === 'typed' || entry === 'cleared') {
+      box.value = entry === 'typed' ? 'Mine' : '';
+      claimDraft();
+    }
+    const expected = entry === 'untouched' ? state[kind].text ?? '' : box.value;
+    switchDraft(kind);
+    assert.equal(box.value, expected, [hash,entry].join(' '));
+    switchDraft(kind === 'speech' ? 'video' : 'speech');
+    switchDraft(kind);
+    assert.equal(box.value, expected);
+  }
+}
