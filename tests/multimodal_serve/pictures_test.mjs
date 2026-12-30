@@ -247,6 +247,24 @@ finishRead(await madeWith(28).arrayBuffer());
 await older;
 assert.equal(S.values[klein.id].seed, 37);
 
+// The first picture may also be an ordinary input to a single-file slot.
+for (const decodeFirst of [true, false]) {
+  S.image = {model: zimage.id, refs: {}};
+  S.values = {};
+  element.value = "";
+  const decode = globalThis.createImageBitmap;
+  let finish;
+  globalThis.createImageBitmap = () => new Promise(resolve => { finish = resolve; });
+  const first = addRefs([new File(["x"], "first.png", {type: "image/png"})], "image");
+  const second = takeFiles([madeWith(43)], "image");
+  if (!decodeFirst) await second;
+  finish({width: 200, height: 100});
+  await Promise.all([first, second]);
+  globalThis.createImageBitmap = decode;
+  assert.equal(S.values[klein.id]?.seed, 43);
+  assert.equal(S.image.refs.image?.length ?? 0, 0);
+}
+
 // A typed seed is text, a restored one a number; the page says when it clears one.
 for (const [kind, seed, left] of [["image", 7, undefined], ["image", "7", undefined], ["image", 8, 8], ["image", "", ""], ["video", 7, 7]]) {
   const m = kind === "image" ? klein : wan;

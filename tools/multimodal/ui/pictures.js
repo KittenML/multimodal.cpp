@@ -156,11 +156,15 @@ async function settingsIn(file) {
 // Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
 // With either there, it is a picture to work from, as any other.
 export async function takeFiles(files, role) {
-  const {kind} = S, order = ++selection;
+  const order = ++selection;
   const canRestore = () => order === selection && S.kind === "image" && files.length === 1 &&
     !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
-  const saved = canRestore() && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
-  if (kind !== S.kind) return;
+  if (!canRestore()) return addRefs(files, role, order);
+  // Claim the slot before looking for saved settings. An older decode must not fill it meanwhile.
+  const {refs, model} = S.image, to = role ?? "image";
+  if (!(S.manifests[model].inputs[to]?.max_items > 1)) latest.set(refs[to] ??= [], order);
+  const saved = await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
+  if (S.kind !== "image" || refs !== S.image.refs) return;
   if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role, order);
   if (!canRestore()) return;
   await choose(saved.model, canRestore);
@@ -172,6 +176,7 @@ export async function takeFiles(files, role) {
     if ((p.type === "int" || p.type === "float" ? Number.isFinite(v) : typeof v === (p.type === "bool" ? "boolean" : "string")) && !(v > p.max || v < p.min)) set[name] = v;
   }
   if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
+  S.image.refs = {}; // discard pending reads from the old form
   S.values[m.id] = set;
   $("#text").value = saved.prompt;
   grow();
