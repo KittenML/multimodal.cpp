@@ -123,3 +123,34 @@ for (const action of ["save", "not now", "switch model", "choose local"]) {
   await pending;
   assert.equal(state.video.cloud, action === "save", action);
 }
+
+// Only send the files that were visible when the Cloud dialog opened.
+const offer = source.slice(source.indexOf("function offerCloud("), source.indexOf("function suggestCloud("));
+for (const change of ["none", "added", "replaced", "removed", "reordered", "role", "voice"]) {
+  const form = {}, dialog = {showModal() { this.open = true; }, close() { this.open = false; }};
+  const nodes = {form, "#cloud-once-key": {parentElement: {}}}, sent = [], notes = [];
+  const frames = change === "added" ? [] : [{name: "a"}, {name: "b"}];
+  const state = {...S, kind: change === "voice" ? "speech" : "video", ref: {}, video: {refs: {image: frames}}};
+  const cloud = {models: new Set([S.model])};
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const show = runInNewContext(offer + "\nofferCloud", {
+    S: state, box, store: {get() {}}, cloud, cloudDialog: dialog, $: key => nodes[key] ??= {},
+    cloudReady: () => !!cloud.status, inCloud: () => false, saveKey: () => pending,
+    runOnce: () => sent.push(true), note: message => notes.push(message)
+  });
+  show();
+  form.onsubmit({preventDefault() {}});
+  if (change === "added") frames.push({});
+  if (change === "replaced") frames[0] = {name: "a"};
+  if (change === "removed") frames.pop();
+  if (change === "reordered") frames.reverse();
+  if (change === "role") state.video.refs = {end_image: frames};
+  if (change === "voice") state.ref = {};
+  cloud.status = {};
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dialog.open, false, change);
+  assert.equal(sent.length, change === "none" ? 1 : 0, change);
+  assert.equal(notes.length, change === "none" ? 0 : 1, change);
+}

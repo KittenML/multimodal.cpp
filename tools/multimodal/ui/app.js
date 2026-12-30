@@ -1364,7 +1364,19 @@ function offerCloud(local = "") {
   if (S.kind !== "transcription" && !input.trim()) return box.focus();
   if (!local && cloudReady() && cloud.models.has(model)) return runOnce();
   const form = $("form", cloudDialog), field = $("#cloud-once-key"), submit = $("[type=submit]", form), message = $("#cloud-message");
-  const current = () => cloudDialog.open && form.onsubmit === confirm && model === S.model && input === box.value && !S.job && !inCloud(model);
+  // A file chosen before the dialog opened can finish decoding while we check the key.
+  const {kind} = S, files = () => kind === "speech" ? [S.ref, S.refText] :
+    Object.entries(S[kind].refs).flatMap(([role, refs]) => [role, ...refs]);
+  const selected = files();
+  function current() {
+    if (!cloudDialog.open || form.onsubmit !== confirm) return false;
+    const now = files();
+    if (kind === S.kind && model === S.model && input === box.value && !S.job && !inCloud(model) &&
+        now.length === selected.length && now.every((item, i) => item === selected[i])) return true;
+    cloudDialog.close();
+    note("The inputs changed. Review them and try again.");
+    return false;
+  }
   function confirm(event) { event.preventDefault(); if (!submit.disabled && current()) check(true); }
   async function check(confirmed) {
     submit.disabled = true;
