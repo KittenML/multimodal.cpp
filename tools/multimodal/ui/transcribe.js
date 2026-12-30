@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -680,6 +680,5 @@ export function transcriptCommand(take, m, view) {
   if (view === "Command") return ["multimodal run", take.key, ...said(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
   const upload = quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`);
-  const curl = navigator.userAgent.includes("Windows") ? "curl.exe" : "curl"; // in Windows PowerShell "curl" is something else
-  return [`${curl} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
+  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
 }

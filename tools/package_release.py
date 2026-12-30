@@ -166,6 +166,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_cuda_im2col_bf16.patch")
         # Speech decoders' transposed convolutions find the taps of an output sample once, as audio.cpp's ggml did.
         patches.append(ROOT / "tools" / "ggml_cuda_conv_transpose_1d_taps.patch")
+        # Fuse the scale after SwiGLU and the modulation after weighted RMS normalization.
+        patches.append(ROOT / "tools" / "ggml_cuda_dit_fusions.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):

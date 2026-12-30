@@ -162,6 +162,26 @@ bool terminal(FILE* file) {
 #endif
 }
 
+// Windows consoles start in an old code page, where "Zoë.wav" and "CPU…" come out garbled. The console belongs to the
+// shell and keeps its code page after the program, so the one it had comes back at the end.
+struct ConsoleText {
+#ifdef _WIN32
+  static inline std::atomic<UINT> before{0};
+  static void restore() { if (const auto page = before.exchange(0)) SetConsoleOutputCP(page); }
+  ConsoleText() {
+    const auto page = GetConsoleOutputCP();
+    if (page == 0 || page == CP_UTF8 || (!terminal(stdout) && !terminal(stderr))) return;
+    // Ctrl-C reaches this only when nothing else handles it, just before Windows ends the program.
+    SetConsoleCtrlHandler([](DWORD) -> BOOL { restore(); return FALSE; }, TRUE);
+    before = page;
+    SetConsoleOutputCP(CP_UTF8);
+  }
+  ~ConsoleText() { std::cout.flush(); restore(); }
+#else
+  static void restore() {}
+#endif
+};
+
 // A person typed this command: it leads its terminal's foreground job. Not so in a script, under timeout or make, or
 // with &. A container may have a terminal that nobody types into (docker run -t without -i), and Windows cannot tell.
 bool typed_at_a_shell() {
@@ -592,7 +612,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     else std::cout << render_show(*model);
     return 0;
   }
-  auto device = select_device(options.device, model, tag, options.text_encoder);
+  auto device = select_device(options.device, model, tag, options.text_encoder, false, options.command == "run" || listening);
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
@@ -691,6 +711,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (options.command == "run") {
     const auto voiced = with_saved_voice(*model, request_options);
     params = parse_params(*model, voiced.params);
+    use_listed_voice(*model, params, &precision);
     prompt = prepare_inputs(*model, voiced, inputs, &live);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
@@ -853,6 +874,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
   } else if (listening) {
     params = parse_params(*model, options.params);
+    use_listed_voice(*model, params);
     if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
       throw CliError(1, error, params_hint(*model));
     if (params.contains("diarizer"))
@@ -1576,6 +1598,7 @@ void leave_folder() {
 
 int main(int argc, char** argv) {
   using namespace mm;
+  [[maybe_unused]] ConsoleText console;
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--check-cuda-runtime")
       return check_cuda_runtime() ? 0 : 1;
@@ -1637,7 +1660,7 @@ int main(int argc, char** argv) {
     }
     std::signal(SIGINT, on_interrupt);
     if (options.command == "listen")  // Ctrl-C ends the listening; a second one does not wait for the last words
-      std::signal(SIGINT, [](int) { if (stop_requested.exchange(1)) std::_Exit(130); });
+      std::signal(SIGINT, [](int) { if (stop_requested.exchange(1)) { ConsoleText::restore(); std::_Exit(130); } });
     std::signal(SIGTERM, on_interrupt);
 #ifdef SIGBREAK
     std::signal(SIGBREAK, on_interrupt);

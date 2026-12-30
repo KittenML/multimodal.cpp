@@ -364,6 +364,34 @@ int main() {
         }
     ok &= check("upsampling convolution", g.run(gpu, out), want, 5e-3);
   }
+  // Marking an intermediate as an output keeps its kernel separate for the FP32 reference.
+  for (const int64_t width : {4608, 4609}) {  // vector path and unaligned fallback
+    Values packed = random(2 * width * kRows);
+    const auto swiglu = [&](bool separate) {
+      Graph g;
+      auto* x = g.input(GGML_TYPE_F32, {2 * width, kRows, 1}, packed);
+      auto* hidden = ggml_swiglu(g.ctx, x);
+      if (separate) ggml_set_output(hidden);
+      return g.run(gpu, ggml_scale_bias(g.ctx, hidden, 1.f / 64, 0.125f));
+    };
+    ok &= check("scaled SwiGLU", swiglu(false), swiglu(true), 0);
+
+    Values x = random(width * kRows), w = random(width), gate = random(width), residual = random(width * kRows);
+    for (const bool add : {false, true}) {
+      const auto modulated = [&](bool separate) {
+        Graph g;
+        auto* input = g.input(GGML_TYPE_F32, {width, kRows, 1}, x);
+        auto* weight = g.input(GGML_TYPE_F32, {width, 1, 1}, w);
+        auto* scale = g.input(GGML_TYPE_F32, {width, 1, 1}, gate);
+        auto* norm = ggml_mul(g.ctx, ggml_rms_norm(g.ctx, input, kEps), weight);
+        auto* result = ggml_mul(g.ctx, norm, scale);
+        if (separate) ggml_set_output(norm);
+        if (add) result = ggml_add(g.ctx, g.input(GGML_TYPE_F32, {width, kRows, 1}, residual), result);
+        return g.run(gpu, result);
+      };
+      ok &= check(add ? "modulated RMS + residual" : "modulated RMS", modulated(false), modulated(true), 0);
+    }
+  }
   ggml_backend_free(gpu);
   return ok ? 0 : 1;
 }

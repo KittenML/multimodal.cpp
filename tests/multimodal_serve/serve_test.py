@@ -168,7 +168,7 @@ class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
-                 short_card=False, whisper_weights=False,
+                 short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, without_runners=(), several=False):
         self.cli = cli
         self.release = release
@@ -376,6 +376,8 @@ class Router:
             env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
             if card_mib:  # both cards with this much memory
                 env["MM_SERVE_TEST_CARD_MIB"] = str(card_mib)
+        if visible:  # a list of cards, and those that CUDA then counts
+            env["CUDA_VISIBLE_DEVICES"], env["MULTIMODAL_TEST_CUDA_ORDER"] = visible
         if driver or short_card:
             env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
         if mirror:
@@ -432,14 +434,19 @@ class Router:
         path = self.state / f"start-{RUNNERS[model]}"
         return list(map(int, path.read_text().splitlines())) if path.exists() else []
 
-    @staticmethod
-    def healthy(port, timeout=0.3):
+    def healthy(self, port, timeout=0.3):
+        """Whether the server that this test started at this port answers. The port of a runner that has ended can go to a
+        program of another test, so each fake runner names the state folder of its test."""
         try:
             with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)) as conn:
                 conn.request("GET", "/health")
-                return conn.getresponse().status == 200
-        except OSError:
+                response = conn.getresponse()
+                answer = json.loads(response.read())
+        except (OSError, http.client.HTTPException, ValueError):
             return False
+        is_runner = any(port in self.starts(model) for model in RUNNERS)
+        owner = self.state.name if is_runner else None
+        return response.status == 200 and isinstance(answer, dict) and answer.get("state") == owner
 
     def request(self, path, body=None, content_type="application/json", timeout=20):  # a busy Windows runner can take over 8 s
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)) as conn:
@@ -1221,6 +1228,11 @@ def playground(router):
 
     stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
 
+    def first_event(page):
+        with closing(http.client.HTTPConnection("127.0.0.1", page.port, timeout=10)) as conn:
+            conn.request("GET", "/v1/events")
+            return json.loads(conn.getresponse().readline().removeprefix(b"data: "))["type"]
+
     @contextmanager
     def start(*args, **changes):
         with socket.socket() as free:
@@ -1256,17 +1268,23 @@ def playground(router):
         process.send_signal(stop)
         output = process.communicate(timeout=6)[0]
         assert process.returncode == 130 and url[:-1] in output and "Ctrl+C" in output, output
+        assert "GET /" not in output, output  # its files do not push the address off the terminal
     log.unlink()
     with start("run", "--no-ui") as (process, page):
         assert get(page, "/")[0] == 404 and get(page, "/v1/models")[0] == 200
         process.send_signal(stop)
         assert "open " not in process.communicate(timeout=6)[0]
+    with start("run", "-v", "--no-ui") as (process, page):
+        assert get(page, "/v1/models")[0] == 200
+        process.send_signal(stop)
+        assert "GET /v1/models" in process.communicate(timeout=6)[0]
     with start("run", SSH_CONNECTION="remote") as (_, page):
         assert get(page, "/")[0] == 200
     with start("serve") as (_, page):
-        assert get(page, "/")[0] == 200
+        assert get(page, "/")[0] == 200 and first_event(page) == "loaded"
     assert not log.exists()
     with start("--run-playground") as (process, page):
+        assert first_event(page) == "temporary"
         with events(page):
             time.sleep(1.3)
             assert router.healthy(page.port) and log.read_text().splitlines() == [f"http://127.0.0.1:{page.port}/"]
@@ -1282,6 +1300,15 @@ def playground(router):
             router.mirror.flow.set()
         assert process.wait(timeout=8) == 0
         assert (router.files / Mirror.asset).read_bytes() == Mirror.payload
+    if hasattr(signal, "SIGSTOP"):  # the computer sleeps: the page gets its time again, then the server ends as before
+        with start("--run-playground") as (process, _):
+            time.sleep(0.3)
+            process.send_signal(signal.SIGSTOP)
+            time.sleep(1.5)
+            process.send_signal(signal.SIGCONT)
+            time.sleep(0.5)
+            assert process.poll() is None, "the server ended as soon as the computer woke up"
+            assert process.wait(timeout=5) == 0
 
 
 def run_playground(router):
@@ -1621,29 +1648,41 @@ def memory_batch(router):
                "ltx": lambda: expect_error(clip(router), 503)}
         loads = lambda: sum(len(router.starts(model)) for model in RUNNERS)
         # Requests that take turns in arriving are answered model by model.
+        began = time.monotonic()
         together = [pool.submit(ask[model]) for _ in range(6) for model in (VOICE, "flux", "whisper")]
         for request in together:
             request.result()
         assert loads() <= 9, f"{loads()} loads for {len(together)} requests"
+        pace = (time.monotonic() - began) / loads()
 
-        # Nobody waits for longer than the turns of the others take, however many requests these get.
-        before, slowest, served = loads(), dict.fromkeys(ask, 0), dict.fromkeys(ask, 0)
-        until = time.monotonic() + 8
+        # Nobody waits for longer than the turns of the others take, however many requests these get. A turn is counted by
+        # its load, because a busy computer stretches its seconds. A request is answered in the next turn of its model,
+        # the fourth at most, or in the one after that if this turn is too short for all eight users. Two more can start
+        # while the turns are counted. Three turns of every model take about as long as 13 loads above took, and 25 if the
+        # turns are four times too long.
+        turns = lambda: {model: len(router.starts(model)) for model in ask}
+        before, until = turns(), time.monotonic() + max(14, 22 * pace)
+        rounds = lambda: min(count - before[model] for model, count in turns().items())
+        waited, served = dict.fromkeys(ask, 0), dict.fromkeys(ask, 0)
 
         def user(model):
-            while time.monotonic() < until:
-                began = time.monotonic()
+            while rounds() < 3 and time.monotonic() < until:
+                began = loads()
                 ask[model]()
-                slowest[model] = max(slowest[model], time.monotonic() - began)
+                waited[model] = max(waited[model], loads() - began)
                 served[model] += 1
 
-        for request in [pool.submit(user, model) for model, users in ((VOICE, 8), ("flux", 4), ("whisper", 1), ("ltx", 1))
-                        for _ in range(users)]:
+        users = [pool.submit(user, model) for model, count in ((VOICE, 8), ("flux", 4), ("whisper", 1), ("ltx", 1))
+                 for _ in range(count)]
+        while rounds() < 3 and time.monotonic() < until:
+            time.sleep(0.01)
+        in_time = rounds()  # the requests that are still under way take more turns
+        for request in users:
             request.result()
-        assert all(served.values()) and max(slowest.values()) < 6, (served, slowest)
-        per_load = (served[VOICE] + served["flux"]) / (loads() - before)
-        assert per_load > 1.5, (served, loads() - before)
-    print(f"answers {served}, slowest {slowest}, {loads() - before} loads")
+        assert in_time >= 3 and max(waited.values()) <= 10, (in_time, waited, served)
+        taken = loads() - sum(before.values())
+        assert (served[VOICE] + served["flux"]) / taken > 1.5, (served, taken)
+    print(f"answers {served} in {taken} turns, waited for up to {waited} turns")
 
 
 def memory_one_by_one(router):
@@ -2460,7 +2499,7 @@ def image_form(router):
     first, second = ("image[]", b"\x89PNG one", "one.png"), ("image[]", b"\x89PNG two", "two.png")
     steps = expect_ok(form(*fields, first, ("stream", b"true", None)))
     assert steps["request"]["stream"] is True, steps
-    one = expect_ok(form(*fields, ("image", first[1], "one.png")))
+    one = expect_ok(form(*fields, ("image", first[1], 'one; \\"1\\", a=b.png')))
     assert one["route"] == EDITS and not one["multipart"], one
     assert one["request"] == {"model": "fake-image", "prompt": "42", "n": 1, "image": encoded(first[1])}, one
     two = expect_ok(form(*fields, first, second))
@@ -2545,6 +2584,30 @@ def upload_headers(router):
         assert expect_error(upload(line(size, b'Content-Disposition: form-data; name="file"; filename=')), 400)
     for charset in (b"ISO-8859-1''a", b"UTF-8''"):
         expect_error(upload(b'Content-Disposition: form-data; name="file"; filename*=' + charset), 400)
+    # Inside quotes ';', '=' and ',' belong to the name. A quote reaches the runner, which takes no escapes, as %22.
+    part = lambda filename: b'Content-Disposition: form-data; name="file"; filename=' + filename
+    for filename, name in (
+        (b'"talk; part 2.wav"', "talk; part 2.wav"),
+        (b'"a=b, c=d;.wav"', "a=b, c=d;.wav"),
+        (b'"say \\"hi\\"; now.wav"', "say %22hi%22; now.wav"),
+        (b'"x\\"; name=\\"model" ; size=1', "x%22; name=%22model"),
+        (b"a=b.wav", "a=b.wav"),
+    ):
+        contents = expect_ok(upload(part(filename)))["contents"]
+        assert f'name="file"; filename="{name}"\r\n' in contents, contents[:600]
+        assert contents.count('form-data; name="model"') == 1, contents[:600]
+    for header in (
+        part(b'"open; end.wav'), part(b'"open\\"'), part(b'"a"b.wav"'), part(b'a"b.wav'), part(b'"a\rb.wav"'),
+        part(b'"a\nb.wav"'), part(b'"a\\\\b.wav"'), part(b"x; filename*=utf-8''a%0D%0AX-Smuggled:%201"),
+        b'Content-Disposition: form-data; name="file; filename=other"',
+        b'Content-Disposition: form-data; name="fi\\"le"',
+    ):
+        assert expect_error(upload(header), 400), header
+    named = b'--serve-test\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n' \
+            b'--serve-test\r\n' + part(b'"talk; \\"2\\".wav"') + b"\r\n\r\nRIFF\r\n--serve-test--\r\n"
+    for path in (ASR, "/v1/audio/translations"):
+        sent = expect_ok(router.request(path, named, "multipart/form-data; boundary=serve-test"))
+        assert 'filename="talk; %22' '2%22.wav"' in sent["contents"], sent
     expect_ok(upload(line(100), b"b" * 70))
     assert expect_error(upload(line(100), b"b" * 71), 400)["code"] == "invalid_request"
     assert router.process.poll() is None and router.healthy(router.port)
@@ -3141,6 +3204,35 @@ def devices(router):
     assert [m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["whisper:q8_0"]
     assert router.send("DELETE", "/v1/models/" + key)[0] == 200
     print("A model ran on the GPU, the processor and a second GPU without a restart")
+
+
+def devices_hidden(router):
+    """CUDA_VISIBLE_DEVICES hides the only card, which nvidia-smi still lists: the processor is used, and that is said."""
+    why = 'no graphics card is visible with CUDA_VISIBLE_DEVICES="-1"'
+    model = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert model["device"] == "cpu" and model["devices"] == ["cpu"], model
+    system = expect_ok(router.request("/v1/system"))
+    assert system["device"]["id"] == "cpu" and [d["id"] for d in system["devices"]] == ["cpu"], system
+    assert router.log.read_text().count(why) == 1, router.log.read_text()
+    expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi"}))
+    assert [m["device"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["cpu"]
+    for asked in ("cuda", "cuda:0"):
+        assert expect_error(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": asked}), 400)["message"] == why
+    for command in (["run", VOICE, "hi"], ["serve", "--port", "1"]):
+        refused = subprocess.run([str(router.cli), *command, "--device", "cuda"], capture_output=True, text=True, timeout=15,
+                                 env=router.start["env"])
+        assert refused.returncode == 2 and f"error: {why}\n" in refused.stderr, refused
+
+
+def devices_listed(router):
+    """With a list, cuda:N is the N-th card of that list, for the server as for the model's runner."""
+    system = expect_ok(router.request("/v1/system"))
+    cards = [(d["id"], d["name"], d["memory_gb"]) for d in system["devices"][:-1]]
+    assert cards == [("cuda:0", "Small GPU", 8.59), ("cuda:1", "Big GPU", 25.76)], system
+    assert system["device"]["name"] == "Small GPU", system
+    for device, sees in (("cuda:0", "1,0"), ("cuda:1", "GPU-fast")):
+        expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": device}))
+        assert (router.state / f"visible-{RUNNERS[VOICE]}").read_text().split()[-1] == sees, (device, sees)
 
 
 def devices_held(router, held, name, refused):
@@ -4186,6 +4278,8 @@ def main():
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
+        "devices_hidden": (devices_hidden, [], {"short_card": True, "visible": ("-1", "")}),
+        "devices_listed": (devices_listed, [], {"gpus": True, "visible": ("1,0", "GPU-slow,GPU-fast")}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),

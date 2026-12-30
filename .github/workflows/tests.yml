@@ -1,0 +1,61 @@
+name: Tests
+
+# The whole test suite on Linux and Windows. It reads nearly every file, so only the documentation and the desktop app
+# do not start it. docs.yml has the four tests that depend on the documentation.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore: ['**.md', docs/**, desktop/**, .github/workflows/desktop*.yml, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {fetch-depth: 2}  # for kernel-tests
+      - uses: ./.github/actions/kernel-tests
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
+      - uses: ./.github/actions/ccache
+        with:
+          name: cpu-release
+      - run: cmake --preset cpu
+      - run: cmake --build --preset cpu --parallel 4
+      - run: python3 -m unittest tests.test_sano_pack_to_gguf
+      - run: python3 verify/models.py --selftest
+      - run: ctest --preset cpu -j 4 -E "$SKIP_TESTS"
+      # A speech seed gives the same audio at any thread count: the patched ggml attention and OmniVoice's noise order.
+      - run: tools/build_ggml_tts_sdk.sh "$RUNNER_TEMP/tts-determinism" cpu "" test "omnivoice;fish_drama3"
+      - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf tests.test_vieneu_rust_build
+      - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
+      - run: python3 -m unittest tests.test_vieneu_to_gguf
+      - run: python3 -m unittest tests.test_mithi_pack_to_gguf
+      # Without models, and with the CUDA package's default device: multimodal_gpu, multimodal_errors and
+      # multimodal_runner_errors have cases for it. They need no graphics card, because a script stands in for nvidia-smi.
+      - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub -DMM_MULTIMODAL_DEFAULT_BACKEND=cuda
+      - run: cmake --build build/stub --parallel 4
+      # The tests left out here would repeat the run above. They use these two programs, which are the same in both builds,
+      # and multimodal, but have no case for this default device; mm_serve_page expects the CPU.
+      - run: |
+          for program in mm_serve_fake_runner mm_cpu_tests; do cmp build/{cpu,stub}/bin/$program; done
+          ctest --test-dir build/stub --output-on-failure -j 4 \
+            -E '^(mm_cpu_tests_|mm_serve_|multimodal_(download|list|routes)$)'
+
+  windows-cpu:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {fetch-depth: 2}  # for kernel-tests
+      - uses: ./.github/actions/kernel-tests
+      - uses: ./.github/actions/windows-vcpkg
+      - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
+      - run: cmake --build --preset windows-cpu --parallel 2
+      - run: ctest --preset windows-cpu -j 4 -E "$env:SKIP_TESTS"

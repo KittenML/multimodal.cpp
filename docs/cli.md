@@ -22,7 +22,7 @@ A file after the model name fills its main input, such as a recording to transcr
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal\|iphone` | Choose a device. GPU indices start at zero. If omitted, the CLI takes the GPU, or the CPU for a model that the GPU cannot run. |
+| `--device cpu\|cuda:N\|rocm:N\|metal\|iphone` | Choose a device. GPU indices start at zero. If omitted, the CLI takes the GPU, or the CPU for a model that the GPU cannot run. It takes the CPU too if `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides every GPU. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `auto` saves GPU memory, `none` keeps everything on the GPU, and a size such as `12GB` sets a budget. |
 | `--text-encoder NAME` | Load a smaller text encoder, such as `q8_0`, for models that list some. Also for `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
@@ -30,7 +30,7 @@ A file after the model name fills its main input, such as a recording to transcr
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
 | `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it. |
 | `-n N` | Make 1 to 10 images at once. |
-| `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
+| `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. A voice name can be in any case. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
 | `--play` | Play the speech. The `.wav` file stays. |

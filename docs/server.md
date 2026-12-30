@@ -96,7 +96,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/js
 - It is a field of the JSON body or form. For a WebSocket, send it in the first message, or in the URL if the URL has `?model=`.
 - A server started with `--device` refuses any other device.
 - Each device holds its own copy of a model, and each copy counts against `--max-memory`.
-- Cards cannot be named while `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL` is set.
+- With `CUDA_VISIBLE_DEVICES` set, you can name only the NVIDIA cards that it lists.
+- Radeon cards cannot be named while `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL` is set.
 
 ## Health and models
 
@@ -167,6 +168,8 @@ data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","
 ```
 
 The `state` of a download is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`. `done` and `total` are bytes. A failed one has an `error`.
+
+A server that `multimodal run` left open for its page first sends `{"type":"temporary"}`. It ends five minutes after the page is closed.
 
 ### Save a voice
 

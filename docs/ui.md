@@ -91,6 +91,6 @@ KittenML Cloud is by invitation. Press **Cloud access** to ask for one. This sen
 
 - Each result can be played, downloaded, edited, repeated or kept as a favourite. **Command and API request** shows how to make it without the page.
 - Your results stay in this browser: the last 500, and all favourites.
-- **Go to** (Ctrl+K) jumps to a screen, model, voice or saved settings.
+- **Go to** (Ctrl+K, ⌘K on a Mac, or the magnifying glass on a phone) jumps to a screen, model, voice or saved settings.
 - The page is in English, Español, 简体中文 and العربية. Changing the language reloads it, so save your work first.
 - Only this computer can open the page. [`multimodal serve`](server.md) hosts it too, on another port with `--port`, or not at all with `--no-ui`.

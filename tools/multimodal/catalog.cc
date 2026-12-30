@@ -558,11 +558,12 @@ std::string numeric_error(const Param& param, double value) {
 }
 
 // The three names nearest to a mistyped one: those that start with it, then the fewest edits, ignoring case.
+std::string lower(std::string text) {
+  for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
 std::vector<std::string> closest_names(const std::vector<std::string>& names, const std::string& wanted) {
-  const auto lower = [](std::string text) {
-    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-  };
   const auto typed = lower(wanted);
   std::vector<std::pair<std::size_t, std::string>> scored;
   for (const auto& name : names) {
@@ -1090,6 +1091,18 @@ json load_options(const Model& model, const json& request) {
   for (const auto& [name, param] : model.params)
     if (const auto value = param.load ? request.find(param.server) : request.end(); value != request.end()) options[param.server] = *value;
   return options;
+}
+
+void use_listed_voice(const Model& model, json& params, const Precision* precision) {
+  const auto voice = params.find("voice");
+  const auto param = model.params.find("voice");
+  if (voice == params.end() || !voice->is_string() || param == model.params.end()) return;
+  const auto& voices = precision && !precision->voices.empty() ? precision->voices : param->second.values;
+  const auto wanted = voice->get<std::string>();
+  if (contains(voices, wanted)) return;
+  const auto typed = lower(wanted);
+  const auto found = std::find_if(voices.begin(), voices.end(), [&](const auto& name) { return lower(name) == typed; });
+  if (found != voices.end()) *voice = *found;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,

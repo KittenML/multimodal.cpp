@@ -1,0 +1,35 @@
+name: Boost and nlohmann-json for Windows
+description: Installs them with vcpkg in build/vcpkg, from the binary cache when possible.
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: pwsh
+      # vcpkg checks each binary's ABI itself; a new runner image has a new compiler, so it gets its own entry.
+      run: '"key=vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: .vcpkg-binary
+        key: ${{ steps.key.outputs.key }}
+    - shell: pwsh
+      run: |
+        $binary = New-Item -ItemType Directory -Force .vcpkg-binary
+        $env:VCPKG_BINARY_SOURCES = "clear;files,$($binary.FullName),readwrite"
+        git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git build/vcpkg
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        & ./build/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+          & ./build/vcpkg/vcpkg.exe install boost-asio boost-beast nlohmann-json --triplet x64-windows
+          if ($LASTEXITCODE -eq 0) { break }
+          if ($attempt -eq 3) { exit $LASTEXITCODE }
+          Start-Sleep 10
+        }
+    - if: steps.restore.outputs.cache-hit != 'true'
+      # Two jobs may save the same key; the later one only prints a warning.
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: .vcpkg-binary
+        key: ${{ steps.key.outputs.key }}

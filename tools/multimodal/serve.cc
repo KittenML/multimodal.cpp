@@ -1001,7 +1001,7 @@ struct RecentRequests {
   std::list<json> list;
 } recent;
 
-void log_request(const httplib::Request& req, const httplib::Response& res) {
+void log_request(const httplib::Request& req, const httplib::Response& res, bool only_failures) {
   const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - request_log.started);
   if (request_log.start != "-" || !request_log.cut.empty() || (res.status >= 400 && req.path.starts_with("/v1/"))) {
     const auto now = std::chrono::system_clock::now().time_since_epoch();
@@ -1023,6 +1023,10 @@ void log_request(const httplib::Request& req, const httplib::Response& res) {
   }
   // The page asks for these by itself: an open list every two seconds, and a hidden tab every minute.
   if ((req.path == "/v1/requests" || req.path == "/health") && res.status == 200) return;
+  if (only_failures && res.status < 400 && request_log.cut.empty()) {
+    request_log = {};
+    return;
+  }
   std::ostringstream out;
   out << log_field(req.method) << ' ' << log_field(req.path)
       << "  model=" << log_field(request_log.model) << "  runner=" << request_log.start
@@ -1228,8 +1232,9 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     if (recording) fields.push_back(recording);
     for (const auto& field : form) fields.push_back(&field);
     for (const auto* field : fields) {
-        if (field->name.empty() || field->name.find_first_of("\r\n\"\\") != std::string::npos ||
-            field->filename.find_first_of("\r\n\"\\") != std::string::npos ||
+        // A runner reads names between quotes and takes no escapes. A quote in a file name is sent on as %22, below.
+        if (field->name.empty() || field->name.find_first_of("\r\n\"\\;") != std::string::npos ||
+            field->filename.find_first_of("\r\n\\") != std::string::npos ||
             field->content_type.find_first_of("\r\n") != std::string::npos)
             invalid_proxy_input("invalid multipart metadata", "use valid form field names and filenames");
     }
@@ -1244,7 +1249,11 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     std::string body;
     if (recording) body.reserve(recording->content.size() + 4096);
     for (const auto* field : fields) {
-        body += httplib::detail::serialize_multipart_formdata_item_begin(*field, boundary);
+        auto filename = field->filename;
+        for (auto at = filename.find('"'); at != std::string::npos; at = filename.find('"', at + 3))
+            filename.replace(at, 1, "%22");  // as browsers write it
+        body += httplib::detail::serialize_multipart_formdata_item_begin(
+            httplib::MultipartFormData{field->name, {}, std::move(filename), field->content_type}, boundary);
         body += field->content;
         body += httplib::detail::serialize_multipart_formdata_item_end();
     }
@@ -3134,7 +3143,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   }
 #endif
   // The default precision follows the memory that is free now, before this server's own models take some.
-  note_free_memory(select_device(args.device));
+  const auto usual = select_device(args.device);
+  note_free_memory(usual);
+  if (!usual.cpu_reason.empty()) std::cerr << "note     models run on the CPU: " << usual.cpu_reason << '\n';
   if (args.device.empty()) {
     for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
     if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
@@ -3255,7 +3266,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (req.method == "POST") downstream_stream->upload_pause = upload_pause_limit();
     return httplib::Server::HandlerResponse::Unhandled;
   });
-  server.set_logger(log_request);
+  // `multimodal run` is for a person who looks at the page: a line for every file of it would push its address off the
+  // terminal. `-v` shows them all.
+  const bool only_failures = playground == Playground::foreground && !args.no_ui && !args.verbose;
+  server.set_logger([only_failures](const auto& req, const auto& res) { log_request(req, res, only_failures); });
   server.set_exception_handler([](const auto&, auto& res, std::exception_ptr) {
     error_response(res, 500, "could not process the request",
                    "check the router configuration and logs", "router_error");
@@ -3956,6 +3970,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
             events += "data: " + json_text(event) + "\n\n";
             last = std::move(event);
           };
+          if (background) send("temporary", {{"type", "temporary"}});  // its page has to say that it is open, also when hidden
           json loaded = runners.loaded();
           for (auto& model : loaded) {  // leave out what changes all the time
             model.erase("expires_in");
@@ -4072,7 +4087,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         return;
       }
     }
-    auto last_busy = Clock::now();
+    auto last_busy = Clock::now(), looked = last_busy;
     while (!stop.stop_requested()) {
       if (interrupted.test(std::memory_order_relaxed)) {
         runners.close();
@@ -4081,8 +4096,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       }
       if (background) {
         const auto now = Clock::now();
-        if (pulls.busy()) last_busy = now;
+        // After a sleep of the computer, a hidden tab needs up to a minute to say that it is open.
+        if (pulls.busy() || (now - looked) * 5 > playground_idle) last_busy = now;
         else if (now - last_busy >= playground_idle && server.stop_if_idle(now - playground_idle)) return;
+        looked = now;
       }
       runners.expire();
       std::this_thread::sleep_for(50ms);
