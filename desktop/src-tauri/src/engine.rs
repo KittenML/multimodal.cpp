@@ -414,7 +414,8 @@ fn held(lock: &Path) -> bool {
     if !file.metadata().is_ok_and(|about| std::os::unix::fs::MetadataExt::uid(&about) == unsafe { libc::geteuid() }) {
         return false; // a MULTIMODAL_HOME that others write to
     }
-    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+    // Shared: a lock of its own, even for a moment, would turn away a server that starts right then.
+    matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
 }
 
 pub enum Port {
@@ -587,6 +588,10 @@ mod tests {
         assert!(!held(&path));
         let server = fs::File::create(&path).unwrap();
         assert!(!held(&path), "the file a server that has ended leaves");
+        let looking = fs::File::open(&path).unwrap();
+        looking.lock_shared().unwrap();
+        assert!(!held(&path), "another look at the same time is no server");
+        drop(looking);
         server.lock().unwrap();
         assert!(held(&path));
         drop(server);
