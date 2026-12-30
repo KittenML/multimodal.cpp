@@ -48,11 +48,15 @@ inline void sum_attention_in_float32(ggml_backend* backend, ggml_tensor* attenti
     throw std::runtime_error("GGML refused FP32 sums");
 }
 
+inline int64_t float32_attention_chunk(int64_t keys, int64_t heads) {
+  return std::max<int64_t>(1, (int64_t(1) << 29) / keys / heads);
+}
+
 // Attention with FP32 keys, values and sums where GGML's flash attention rounds FP32 keys and values to FP16 (CUDA and
 // ROCm): matmuls and softmax, a part of the queries at a time, so that no score matrix is over 2^29 values (2 GiB).
 // query, key [head, tokens, heads] and value [tokens, head, heads] -> [head, queries, heads].
 inline ggml_tensor* float32_attention(ggml_context* c, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
-  const int64_t queries = query->ne[1], chunk = std::max<int64_t>(1, (int64_t(1) << 29) / (key->ne[1] * key->ne[2]));
+  const int64_t queries = query->ne[1], chunk = float32_attention_chunk(key->ne[1], key->ne[2]);
   auto* scaled = ggml_scale(c, query, 1.0f / std::sqrt(float(query->ne[0])));
   std::vector<ggml_tensor*> parts;
   for (int64_t at = 0; at < queries; at += chunk) {

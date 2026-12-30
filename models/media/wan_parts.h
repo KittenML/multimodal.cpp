@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -111,8 +113,32 @@ class Weights {
 
 // A graph with its own memory: allocate once, then set inputs and compute as often as needed.
 struct Graph {
-  Context context = new_context();
-  ggml_cgraph* graph = ggml_new_graph_custom(context.get(), kGraph, false);
+  explicit Graph(size_t capacity = kGraph) {
+    if (capacity == kGraph) {
+      context = new_context();
+    } else {
+      const size_t tensor_bytes = ggml_tensor_overhead();
+      const size_t graph_bytes = ggml_graph_overhead_custom(capacity, false);
+      if (capacity > (std::numeric_limits<size_t>::max() - graph_bytes) / tensor_bytes)
+        throw std::overflow_error("Wan graph metadata is too large");
+      const size_t bytes = capacity * tensor_bytes + graph_bytes;
+      // GGML aborts if its internal arena allocation fails. Own the larger arena here so allocation can throw.
+      arena.reset(::operator new(bytes, std::align_val_t{GGML_MEM_ALIGN}));
+      context.reset(ggml_init({bytes, arena.get(), true}));
+      if (!context) throw std::runtime_error("Wan graph context allocation failed");
+    }
+    graph = ggml_new_graph_custom(context.get(), capacity, false);
+  }
+
+ private:
+  struct FreeArena {
+    void operator()(void* ptr) const { ::operator delete(ptr, std::align_val_t{GGML_MEM_ALIGN}); }
+  };
+  std::unique_ptr<void, FreeArena> arena;
+
+ public:
+  Context context{nullptr, &ggml_free};
+  ggml_cgraph* graph;
   Allocator memory{nullptr, &ggml_gallocr_free};
 
   void allocate(ggml_backend* backend, GpuScratch& scratch) {

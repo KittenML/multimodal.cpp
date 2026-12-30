@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string_view>
 
@@ -106,21 +107,48 @@ struct Dit {
   Linear rotated(const std::string& name) { return {reordered(name + ".weight", true), reordered(name + ".bias", false)}; }
 };
 
+// GGML's CUDA and ROCm flash attention rounds FP32 keys and values to FP16.
+bool attention_rounds_keys(ggml_backend* backend) {
+  const std::string_view name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+  return name == "CUDA" || name == "ROCm";
+}
+
+size_t denoise_graph_capacity(const Dit& dit, int64_t tokens, CpuGemm cpu, bool fused, bool rounds_keys) {
+  if (cpu != CpuGemm::none || fused || !rounds_keys) return wan::kGraph;
+  const uint64_t exact_blocks = std::count_if(dit.blocks.begin(), dit.blocks.end(), [](const Block& block) {
+    return block.self.v.weight->type == GGML_TYPE_F32;
+  });
+  if (!exact_blocks) return wan::kGraph;
+
+  // The ordinary graph uses up to 31 fixed and 98 per-block tensors, outside the split attention bodies.
+  // Each split attention adds one scale, four tensors per part, and parts - 1 concat tensors.
+  constexpr uint64_t fixed = 64, per_block = 128, per_part = 5;
+  constexpr uint64_t limit = std::numeric_limits<int>::max();
+  if (dit.blocks.size() > (limit - fixed) / per_block) throw std::overflow_error("Wan graph has too many tensors");
+  const uint64_t base = fixed + per_block * dit.blocks.size();
+  const auto parts = [&](int64_t keys) { return 1 + uint64_t(tokens - 1) / float32_attention_chunk(keys, dit.heads); };
+  const uint64_t split_parts = parts(tokens) + parts(kContext);
+  if (split_parts > (limit - base) / (per_part * exact_blocks))
+    throw std::overflow_error("Wan graph has too many tensors");
+  return std::max(wan::kGraph, size_t(base + per_part * exact_blocks * split_parts));
+}
+
 // The graph of one transformer call: patches [64, tokens] and the prompt's states in, the velocity [64, tokens] out.
 // fused: CUDA's fused kernels (dit_ops.h) with 16-bit activations; then `cosine` holds cos and sin, [128, tokens].
 struct Denoise {
+  const bool rounds_keys;
   wan::Graph g;
   ggml_tensor *patches, *context, *frequency, *cosine, *sine = nullptr, *result;
   ggml_context* c = g.context.get();
   CpuGemm cpu = CpuGemm::none;
   ggml_backend* device;
-  bool rounds_keys;  // CUDA and ROCm: GGML's flash attention rounds FP32 keys and values to FP16
   // The fused blocks' activations: F16 for F16 weights, else BF16, as the publisher's pipeline at that precision.
   ggml_type act = GGML_TYPE_BF16;
 
-  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused, ggml_backend* backend) : cpu(kernel), device(backend) {
-    const std::string_view name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(device)));
-    rounds_keys = name == "CUDA" || name == "ROCm";
+  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused, ggml_backend* backend)
+      : rounds_keys(attention_rounds_keys(backend)),
+        g(denoise_graph_capacity(dit, tokens, kernel, fused, rounds_keys)),
+        cpu(kernel), device(backend) {
     if (dit.blocks.front().self.q.weight->type == GGML_TYPE_F16) act = GGML_TYPE_F16;
     patches = wan::input(c, GGML_TYPE_F32, kPatch, tokens);
     context = wan::input(c, GGML_TYPE_F32, kText, kContext);
