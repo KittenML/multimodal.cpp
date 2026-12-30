@@ -366,7 +366,8 @@ def hooked(path):
     assert done == "TITLE E2E done", done
     assert app.said("TITLE E2E note Saved to Downloads"), "the page was not told that the file was saved"
     opened = [line for line in app.lines if line.startswith("BROWSER ")]
-    assert opened == ["BROWSER https://example.com/e2e_blank", "BROWSER https://example.com/e2e"], opened
+    assert opened == ["BROWSER https://example.com/new", "BROWSER https://example.com/same", "BROWSER mailto:e2e@example.com",
+                      "BROWSER http://127.0.0.1:8765/"], opened
     wait("the events", 30, lambda: len(events) >= 5)
     another_program()
     time.sleep(8)

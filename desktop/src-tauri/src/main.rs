@@ -6,6 +6,7 @@ mod engine;
 mod track;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,17 @@ struct Shared {
     engine: engine::Owned,
     /// For "Report a problem…": the last thing that failed, in the app or on the server's page.
     last_error: Mutex<Option<String>>,
+    /// The port of the server whose page the window shows, else 0.
+    port: AtomicU16,
+}
+
+/// Whether an address belongs in the window: the app's own pages, its server's, and what a page makes itself.
+fn inside(url: &tauri::Url, port: u16) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri" | "blob" | "data" | "about", _) | ("http", Some("tauri.localhost")) => true,
+        ("http", Some("127.0.0.1")) => url.port_or_known_default() == Some(port),
+        _ => false,
+    }
 }
 
 #[tauri::command]
@@ -195,6 +207,7 @@ const OWN_PAGE: &str = if cfg!(windows) { "http://tauri.localhost/" } else { "ta
 /// stopped.
 fn show(window: &WebviewWindow, shared: &Shared, port: u16, tracker: &track::Tracker) -> String {
     let base = format!("http://127.0.0.1:{port}");
+    shared.port.store(port, Ordering::Relaxed);
     if let Err(error) = window.navigate(tauri::Url::parse(&base).expect("a loopback address")) {
         return error.to_string();
     }
@@ -220,6 +233,7 @@ fn show(window: &WebviewWindow, shared: &Shared, port: u16, tracker: &track::Tra
             });
         }
     }
+    shared.port.store(0, Ordering::Relaxed);
     "The engine stopped.".to_string()
 }
 
@@ -303,6 +317,7 @@ fn main() {
                 answers,
                 engine: engine::Owned::default(),
                 last_error: Mutex::default(),
+                port: AtomicU16::new(0),
             });
             app.manage(shared.clone());
 
@@ -348,14 +363,16 @@ fn main() {
                 }
             });
 
-            // The window is for the app and its server's page. Links to other sites open in the person's browser.
-            let elsewhere = |url: &tauri::Url| {
-                let site = matches!(url.scheme(), "http" | "https") && !matches!(url.host_str(), Some("127.0.0.1" | "tauri.localhost"));
-                if site {
+            // Links to other sites open in the person's browser, and mail in their mail program. Any other kind does nothing.
+            let shown = shared.clone();
+            let stays = move |url: &tauri::Url| {
+                let inside = inside(url, shown.port.load(Ordering::Relaxed));
+                if !inside && matches!(url.scheme(), "http" | "https" | "mailto") {
                     engine::browse(url.as_str());
                 }
-                site
+                inside
             };
+            let also = stays.clone();
             // Named only where files do go there: without such a folder they land elsewhere, and nothing is said.
             let downloads = app.path().download_dir().ok();
             let saving = Mutex::new(HashSet::new()); // macOS does not say at the end where a file went
@@ -364,9 +381,9 @@ fn main() {
                 .inner_size(1200.0, 800.0)
                 .min_inner_size(360.0, 480.0) // as narrow as the page goes
                 .disable_drag_drop_handler() // the page takes dropped files itself
-                .on_navigation(move |url| !elsewhere(url))
+                .on_navigation(stays)
                 .on_new_window(move |url, _| {
-                    elsewhere(&url);
+                    also(&url);
                     NewWindowResponse::Deny
                 })
                 .on_download(move |page, event| {
@@ -421,4 +438,19 @@ fn main() {
         tauri::RunEvent::Exit => app.state::<Arc<Shared>>().engine.stop(),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_shows_only_the_app_and_its_server() {
+        let inside = |url: &str| super::inside(&tauri::Url::parse(url).unwrap(), 8001);
+        for own in ["http://127.0.0.1:8001/#models", super::OWN_PAGE, "tauri://localhost/", "blob:http://127.0.0.1:8001/1", "about:blank"] {
+            assert!(inside(own), "{own}");
+        }
+        for other in ["https://example.com", "http://127.0.0.1:8000/", "http://127.0.0.1/", "https://127.0.0.1:8001/", "http://localhost:8001/",
+                      "http://127.0.0.1.example.com:8001/", "mailto:me@example.com", "file:///etc/passwd", "javascript:alert(1)"] {
+            assert!(!inside(other), "{other}");
+        }
+    }
 }
