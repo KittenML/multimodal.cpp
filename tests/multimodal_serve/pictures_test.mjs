@@ -255,12 +255,14 @@ for (const decodeFirst of [true, false]) {
   const decode = globalThis.createImageBitmap;
   let finish;
   globalThis.createImageBitmap = () => new Promise(resolve => { finish = resolve; });
-  const first = addRefs([new File(["x"], "first.png", {type: "image/png"})], "image");
+  const files = [new File(["x"], "first.png", {type: "image/png"})];
+  if (!decodeFirst) files.push(new File(["y"], "other.png", {type: "image/png"}));
+  const first = addRefs(files, "image");
+  globalThis.createImageBitmap = decode;
   const second = takeFiles([madeWith(43)], "image");
   if (!decodeFirst) await second;
   finish({width: 200, height: 100});
   await Promise.all([first, second]);
-  globalThis.createImageBitmap = decode;
   assert.equal(S.values[klein.id]?.seed, 43);
   assert.equal(S.image.refs.image?.length ?? 0, 0);
 }

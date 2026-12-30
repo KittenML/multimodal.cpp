@@ -107,12 +107,13 @@ const latest = new WeakMap();
 let selection = 0;
 // With no role, the first free place takes the file.
 export async function addRefs(files, role, order = ++selection) {
-  const {kind} = S, at = S[kind], m = S.manifests[at.model];
+  const {kind} = S, at = S[kind], {refs} = at, m = S.manifests[at.model];
   let stale = () => false;
   at.problem = null;
   resetPreview(kind);
   try {
     for (const file of files) {
+      if (at.refs !== refs) return; // a saved picture restored a different form
       const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
       // A mask goes only where it was put: another picture replaces the first one.
       const to = role ?? (fits.find(([name, input]) => name !== "mask" && (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
