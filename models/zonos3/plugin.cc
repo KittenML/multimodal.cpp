@@ -41,7 +41,8 @@ using Row = std::array<int32_t, kColumns>;
 using Codes = std::array<int32_t, kCodebooks>;
 
 constexpr int kSilenceRows = 3;  // the publisher's default silence prefill (0.2 s), never emitted
-constexpr int kMaxFrames = 2000;
+constexpr int kDefaultFrames = 2000;
+constexpr int kMaxContext = 32768;
 constexpr int kEosRows = kCodebooks + 1;
 constexpr int kRepetitionCodebooks = 6, kRepetitionWindow = 96;
 constexpr int kMaxChunk = 15;
@@ -83,7 +84,7 @@ struct Job {
   uint64_t seed = 0;
   float temperature = 0.75f, top_p = 0.69f, min_p = 0.0f, repetition = 2.4f;
   int top_k = 80;
-  int max_tokens = kMaxFrames;
+  int max_tokens = kDefaultFrames;
   int64_t deadline_ns = 0, submitted_ns = 0;
   std::atomic<int> cancelled{0};
 };
@@ -346,7 +347,7 @@ class Instance final : public vc::ModelInstance {
     }
     if (s.present & MM_SAMPLER_HAS_MAX_NEW_TOKENS) {
       if (s.max_new_tokens < 1) return bad("max_new_tokens");
-      job.max_tokens = static_cast<int>(std::min<int64_t>(s.max_new_tokens, kMaxFrames));
+      job.max_tokens = static_cast<int>(std::min<int64_t>(s.max_new_tokens, kMaxContext));
     }
     return Status::Ok();
   }
@@ -418,6 +419,8 @@ class Instance final : public vc::ModelInstance {
       }
       row[static_cast<size_t>(cb)] = draw(l, job, s.rng);
     }
+    // At the start of the delayed stream, the later codebooks are still padding. Keep the same sampler draws.
+    for (int cb = kSilenceRows + total + 1; cb < kCodebooks; ++cb) row[static_cast<size_t>(cb)] = kAudioPad;
     s.last = row;
     Codes codes;
     std::copy_n(row.begin(), kCodebooks, codes.begin());
@@ -744,7 +747,7 @@ class Plugin final : public vc::ModelPlugin {
       if (key == "codec" && value.is_string()) codec = path(value.str);
       else if (key == "speaker" && value.is_string()) speaker = path(value.str);
       else if (key == "batch" && whole(1, 256)) slots = static_cast<int>(value.num);
-      else if (key == "context" && whole(256, 32768)) context = static_cast<int>(value.num);
+      else if (key == "context" && whole(256, kMaxContext)) context = static_cast<int>(value.num);
       else if (key == "threads" && whole(1, 512)) threads = static_cast<int>(value.num);
       else
         return Status::Error(MM_ERR_INVALID_ARGUMENT,

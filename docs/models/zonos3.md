@@ -68,6 +68,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 ```
 
 The settings and their defaults are `temperature` (0.75; 0 always takes the most likely sound), `top_k` (80, 0 is off), `top_p` (0.69), `min_p` (0, off), `repetition_penalty` (2.4) and `max_new_tokens` (2000, about two minutes of speech; a second of speech takes 15).
+For longer speech, set `max_new_tokens` to a higher frame count. The prompt and generated frames share the model's context.
 
 ### Streaming
 
