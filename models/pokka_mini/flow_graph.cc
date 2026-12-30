@@ -13,6 +13,7 @@ namespace {
 
 using detail::linear;
 using detail::norm;
+using detail::projection_weights;
 using detail::tensor;
 using detail::weight;
 
@@ -31,7 +32,7 @@ ggml_tensor* timestep(ggml_context* graph, ggml_context* weights, int index, flo
   if (!matrix(frequencies, frequencies->ne[0], 1)) throw std::runtime_error("invalid Pokka timestep frequencies");
   auto* angles = ggml_scale(graph, frequencies, t);
   auto* harmonics = ggml_concat(graph, ggml_cos(graph, angles), ggml_sin(graph, angles), 0);
-  const auto hidden_width = weight(weights, name + ".mlp.2.weight")->ne[0];
+  const auto hidden_width = projection_weights(weights, name + ".mlp.2.weight", 0, kFlowWidth)->ne[0];
   auto* features = ggml_silu(graph, linear(graph, weights, harmonics, name + ".mlp.0", hidden_width));
   features = linear(graph, weights, features, name + ".mlp.2", kFlowWidth);
 
@@ -77,7 +78,7 @@ ggml_tensor* build_flow_step(ggml_context* graph, ggml_context* weights, ggml_te
     const auto name = "flow.res_blocks." + std::to_string(layer);
     auto* mods = linear(graph, weights, cond, name + ".adaLN_modulation.1", 3 * kFlowWidth);
     auto* activated = modulate(graph, norm(graph, weights, h, name + ".in_ln"), mods);
-    const auto hidden_width = weight(weights, name + ".mlp.2.weight")->ne[0];
+    const auto hidden_width = projection_weights(weights, name + ".mlp.2.weight", 0, kFlowWidth)->ne[0];
     auto* hidden = ggml_silu(graph, linear(graph, weights, activated, name + ".mlp.0", hidden_width));
     auto* result = linear(graph, weights, hidden, name + ".mlp.2", kFlowWidth);
     h = ggml_add(graph, h, ggml_mul(graph, result, mod_part(graph, mods, 2)));

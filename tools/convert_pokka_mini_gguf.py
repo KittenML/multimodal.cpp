@@ -11,8 +11,9 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import tempfile
 
-from safetensors_to_gguf import ALIGN, string, tensors, write_gguf
+from safetensors_to_gguf import ALIGN, TYPES, string, tensors, write_gguf
 
 
 MODEL_REVISION = "1d01f1defb43f71f35869675f0dd00be3a366ed1"
@@ -23,6 +24,8 @@ MODEL_SHA256 = "7ed3b89841d080bc12fe9cdf1b2c2b47812770260621230a49b4df662ae39d8d
 VOCOS_SHA256 = "a9763eb8bdb44ec7db29d720e96906fc105bb5517e1f85347e246bb5b812f3ef"
 VOICES_DIR = "pokka-mini-q8/voices"
 LATENT_WIDTH = 32
+STORAGE_TYPES = {"f32": 0, "f16": 1, "q8_0": 7}
+F32_PROJECTIONS = {"lm.speaker_proj_weight", "lm.input_linear.weight", "lm.out_eos.weight"}
 
 VOICE_SHA256 = {
     "en-au-m": "55945123010e36f855275dfdda94ac04ca15f609497daad2ef555a25b3fef396",
@@ -115,7 +118,7 @@ def pack_voices(snapshot):
     }
 
 
-def pack_metadata(snapshot, registry):
+def pack_metadata(snapshot, registry, precision):
     frontend = snapshot / "frontend"
     pin_json = read_blob(frontend / "frontend-pin.json", "3f8ebb3e40feb55cc3bc48feadc7e10d109447b3").decode("utf-8")
     pin = json.loads(pin_json)
@@ -141,6 +144,7 @@ def pack_metadata(snapshot, registry):
     }
     kv = [
         ("general.alignment", 4, struct.pack("<I", ALIGN)),
+        ("general.file_type", 4, struct.pack("<I", STORAGE_TYPES[precision])),
         ("pokka_mini.layout_version", 4, struct.pack("<I", 1)),
     ]
     kv.extend((key, 8, string(value)) for key, value in strings.items())
@@ -204,10 +208,55 @@ def validate_layout(selected, arch, vocos):
             raise ValueError(f"{component}: expected {expected} blocks, found {actual}")
 
 
+def matrix_precision(name, spec, precision):
+    if name == "lm.conditioner.embed.weight":
+        return "F16"
+    if len(spec["shape"]) != 2 or not name.endswith(".weight") or name in F32_PROJECTIONS:
+        return spec["dtype"]
+    if precision == "f16" or name.startswith("vocos."):
+        return "F16"
+    if name.startswith(("lm.", "flow.")) and spec["shape"][-1] % 32 == 0:
+        return "Q8_0"
+    return spec["dtype"]
+
+
+def retype_matrices(selected, staging, precision):
+    import numpy as np
+
+    from gguf_retype import BLOCK, TARGETS, encode, to_f32
+
+    kinds = {"F32": TARGETS["f32"], "F16": TARGETS["f16"], "BF16": TARGETS["bf16"], "Q8_0": TARGETS["q8_0"]}
+    result = []
+    with staging.open("wb") as staged:
+        for name, spec, path, base in selected:
+            target = matrix_precision(name, spec, precision)
+            if target == spec["dtype"]:
+                result.append((name, spec, path, base))
+                continue
+            begin, end = spec["data_offsets"]
+            with path.open("rb") as f:
+                f.seek(base + begin)
+                raw = f.read(end - begin)
+            if len(raw) != end - begin:
+                raise ValueError(f"{name}: incomplete checkpoint tensor")
+            dims = tuple(reversed(spec["shape"]))
+            data = encode(to_f32(np.frombuffer(raw, dtype=np.uint8), kinds[spec["dtype"]], dims), kinds[target])
+            block, nbytes = BLOCK[kinds[target]]
+            expected = dims[0] * dims[1] // block * nbytes
+            if data.nbytes != expected:
+                raise ValueError(f"{name}: unexpected {target} size {data.nbytes}, expected {expected}")
+            offset = staged.tell()
+            staged.write(data.tobytes())
+            converted = {**spec, "dtype": target, "data_offsets": [offset, offset + expected]}
+            result.append((name, converted, staging, 0))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="local bgub/pokka snapshot")
     parser.add_argument("output", type=Path, help="output GGUF file")
+    parser.add_argument("--precision", choices=tuple(STORAGE_TYPES), default="f32")
     args = parser.parse_args()
     if args.output.suffix != ".gguf":
         parser.error("output must use the .gguf extension")
@@ -215,10 +264,15 @@ def main():
     try:
         selected = pack_model(args.snapshot)
         voices, registry = pack_voices(args.snapshot)
-        kv, arch, vocos = pack_metadata(args.snapshot, registry)
+        kv, arch, vocos = pack_metadata(args.snapshot, registry, args.precision)
         selected.extend(voices)
         validate_layout(selected, arch, vocos)
-        write_gguf(args.output, sorted(selected), kv)
+        if args.precision == "f32":
+            write_gguf(args.output, sorted(selected), kv)
+        else:
+            with tempfile.TemporaryDirectory(dir=args.output.parent, prefix="pokka-matrices-") as temporary:
+                staged = retype_matrices(selected, Path(temporary) / "weights.bin", args.precision)
+                write_gguf(args.output, sorted(staged), kv, types={**TYPES, "Q8_0": 8})
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 

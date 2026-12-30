@@ -12,6 +12,7 @@ namespace {
 
 using detail::linear;
 using detail::project;
+using detail::projection_weights;
 using detail::tensor;
 
 constexpr int64_t kWidth = 640;
@@ -71,7 +72,7 @@ ggml_tensor* transformer(ggml_context* graph, ggml_cgraph* execution, ggml_conte
     const auto name = "lm.block." + std::to_string(layer);
     const auto attention_name = name + ".self_attn";
     auto* h = rms_norm(graph, weights, x, name + ".norm1.weight");
-    auto* w = tensor(weights, attention_name + ".in_proj.weight", kWidth, 2 * (kWidth + kKvWidth));
+    auto* w = projection_weights(weights, attention_name + ".in_proj.weight", kWidth, 2 * (kWidth + kKvWidth));
     auto* qgkv = project(graph, w, h);
     auto* k = rotate(graph, weights, slice(graph, qgkv, 2 * kWidth, kKvWidth), positions,
                      attention_name + ".k_norm.weight");
@@ -95,15 +96,15 @@ ggml_tensor* transformer(ggml_context* graph, ggml_cgraph* execution, ggml_conte
     auto* a = attend(graph, q, cache_span(graph, cache.keys[layer], 0, seen),
                      cache_span(graph, cache.values[layer], 0, seen));
     auto* gate = ggml_sigmoid(graph, ggml_cont(graph, slice(graph, qgkv, kWidth, kWidth)));
-    auto* o = tensor(weights, attention_name + ".out_proj.weight", kWidth, kWidth);
+    auto* o = projection_weights(weights, attention_name + ".out_proj.weight", kWidth, kWidth);
     a = project(graph, o, ggml_mul(graph, a, gate));
     x = ggml_add(graph, x, rms_norm(graph, weights, a, name + ".norm1_post.weight"));
 
     h = rms_norm(graph, weights, x, name + ".norm2.weight");
-    auto* expansion = tensor(weights, name + ".linear1.weight", kWidth, 2 * kFfnWidth);
+    auto* expansion = projection_weights(weights, name + ".linear1.weight", kWidth, 2 * kFfnWidth);
     h = project(graph, expansion, h);
     auto* active = ggml_silu(graph, ggml_cont(graph, slice(graph, h, 0, kFfnWidth)));
-    auto* reduce = tensor(weights, name + ".linear2.weight", kFfnWidth, kWidth);
+    auto* reduce = projection_weights(weights, name + ".linear2.weight", kFfnWidth, kWidth);
     h = project(graph, reduce, ggml_mul(graph, active, slice(graph, h, kFfnWidth, kFfnWidth)));
     x = ggml_add(graph, x, rms_norm(graph, weights, h, name + ".norm2_post.weight"));
   }
@@ -136,9 +137,11 @@ ggml_tensor* build_lm_prefill(ggml_context* graph, ggml_cgraph* execution, ggml_
 
   auto* start = tensor(weights, "lm.bos_before_voice", kWidth);
   auto* speaker = project(graph, tensor(weights, "lm.speaker_proj_weight", kLatentWidth, kWidth), voice);
-  auto* text = ggml_get_rows(graph, tensor(weights, "lm.conditioner.embed.weight", kWidth, kVocabulary + 1), tokens);
+  auto* embedding = projection_weights(weights, "lm.conditioner.embed.weight", kWidth, kVocabulary + 1);
+  if (embedding->type == GGML_TYPE_Q8_0) throw std::runtime_error("Pokka Mini requires an F32 or F16 embedding table");
+  auto* text = ggml_get_rows(graph, embedding, tokens);
   // The dense publisher CPU loader and the peer round each embedding row to F16.
-  text = ggml_cast(graph, ggml_cast(graph, text, GGML_TYPE_F16), GGML_TYPE_F32);
+  if (embedding->type == GGML_TYPE_F32) text = ggml_cast(graph, ggml_cast(graph, text, GGML_TYPE_F16), GGML_TYPE_F32);
   auto* prefix = ggml_concat(graph, ggml_concat(graph, start, speaker, 1), text, 1);
   transformer(graph, execution, weights, cache, prefix, positions, 0, true);
   return prefix;
