@@ -679,7 +679,7 @@ export async function drawStage(fresh) {
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
 export const pictureTools = take => tool("again", t("Make another")) + tool("edit", t("Change the prompt")) + (take.kind === "image" ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : tool("next", t("Continue from the last frame"))) + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
-export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), `${take.width} x ${take.height}`, take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
+export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && `${take.width} x ${take.height}`, take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
 
 // Returns nothing where the common tools of every result do the work.
 const start = (kind, blob, name) => { // from a result
