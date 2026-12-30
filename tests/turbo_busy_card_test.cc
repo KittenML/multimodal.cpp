@@ -1,12 +1,16 @@
-// Chatterbox Turbo on NVIDIA has to load right while another program keeps the card busy. usage: turbo_busy_card_test MODEL.gguf (or MM_TURBO_GGUF). Skips without a model or a card.
+// Chatterbox Turbo on NVIDIA has to load right while another program keeps the card busy, and invalid numbers must not
+// become a sound. usage: turbo_busy_card_test MODEL.gguf (or MM_TURBO_GGUF). Skips without a model or a card.
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <vector>
 
 #include "common.h"
@@ -68,6 +72,16 @@ int main(int argc, char** argv) {
   }
   const turbo::Pack pack(model);
   int problems = 0;
+
+  turbo::S3Gen vocoder(pack, 1, 2);
+  turbo::RenderJob invalid;
+  invalid.mel.assign(80 * 50, std::numeric_limits<float>::quiet_NaN());
+  vocoder.vocode(invalid);
+  if (std::all_of(invalid.wav.begin(), invalid.wav.end(), [](float v) { return std::isfinite(v); })) {
+    std::printf("FAIL: the vocoder made a sound from invalid numbers\n");
+    ++problems;
+  }
+
   const std::vector<float> quiet = spectrogram(pack);
   if (write(start[1], "g", 1) != 1) return 1;
   sleep(2);  // until the other program computes

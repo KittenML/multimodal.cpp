@@ -186,7 +186,7 @@ __global__ void k_istft16(const float* __restrict__ x, float* __restrict__ y, in
 #pragma unroll
     for (int f = 0; f <= 8; ++f) {
       float mag = expf(x[(size_t)f * F + m]);
-      mag = fminf(mag, 100.0f);
+      mag = mag > 100.0f ? 100.0f : mag;  // unlike fminf, keeps NaN for the check in engine.cc
       const float ph = sinf(x[(size_t)(9 + f) * F + m]);
       const float re = mag * cosf(ph), im = mag * sinf(ph);
       const int k = (f * n) & 15;
@@ -200,7 +200,7 @@ __global__ void k_istft16(const float* __restrict__ x, float* __restrict__ y, in
     env = fmaf(w, w, env);
   }
   float o = env > 1e-11f ? acc / env : 0.f;
-  o = fminf(fmaxf(o, -0.99f), 0.99f);
+  o = o > 0.99f ? 0.99f : o < -0.99f ? -0.99f : o;  // keeps NaN
   if (t < nfade) o = o * fade[t];
   y[t] = o;
 }
