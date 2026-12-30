@@ -49,9 +49,16 @@ inline ggml_tensor* norm(ggml_context* c, ggml_tensor* x, ggml_tensor* weight) {
   return ggml_mul(c, ggml_rms_norm(c, x, kEps), weight);
 }
 
+// weight x [width, tokens, batch] as one product: a batched matmul reads the weight once per batch on CUDA.
+inline ggml_tensor* matmul(ggml_context* c, ggml_tensor* weight, ggml_tensor* x) {
+  if (x->ne[2] == 1) return ggml_mul_mat(c, weight, x);
+  auto* flat = ggml_mul_mat(c, weight, ggml_reshape_2d(c, x, x->ne[0], x->ne[1] * x->ne[2]));
+  return ggml_reshape_3d(c, flat, flat->ne[0], x->ne[1], x->ne[2]);
+}
+
 inline ggml_tensor* mlp(ggml_context* c, const Mlp& m, ggml_tensor* x) {
-  auto* gate = ggml_silu(c, ggml_mul_mat(c, m.gate, x));
-  return ggml_mul_mat(c, m.down, ggml_mul(c, gate, ggml_mul_mat(c, m.up, x)));
+  auto* gate = ggml_silu(c, matmul(c, m.gate, x));
+  return matmul(c, m.down, ggml_mul(c, gate, matmul(c, m.up, x)));
 }
 
 // Heads of [width, tokens, batch] as [kHead, heads, tokens, batch].
@@ -73,7 +80,7 @@ inline ggml_tensor* rotate(ggml_context* c, ggml_tensor* x, ggml_tensor* cosine,
 // Query or key heads of [width, tokens, batch], normalised and rotated (cosine null: not rotated).
 inline ggml_tensor* query_heads(ggml_context* c, ggml_tensor* weight, ggml_tensor* scale, ggml_tensor* x, ggml_tensor* cosine,
                                 ggml_tensor* sine) {
-  auto* h = norm(c, split_heads(c, ggml_mul_mat(c, weight, x)), scale);
+  auto* h = norm(c, split_heads(c, matmul(c, weight, x)), scale);
   return cosine ? rotate(c, h, cosine, sine) : h;
 }
 

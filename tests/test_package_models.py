@@ -196,6 +196,8 @@ GAPS = {
 
     ("ios-arm64", "z-image-turbo", "bf16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "f32"),  # CLI: runs on CPU only on linux-x86_64
+
+    ("ios-arm64", "ace-step-1.5", "f32"),  # a 9 GB transformer and a 7 GB planner do not fit a phone
     ("ios-arm64", "z-image-turbo", "f16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64

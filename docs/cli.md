@@ -83,6 +83,7 @@ See [`serve` options](server.md#server-options) for the server.
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
 | `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. See [Image and video settings](#image-and-video-settings). |
 | `-n N` | For images, make 1 to 10 at once, each with the next seed. `-o kite.png` writes `kite.png`, `kite-2.png`, `kite-3.png` and so on. |
+| `--lyrics TEXT`, `--duration SECONDS` | Set the words and length of a song ([ACE-Step](models/ace-step.md)). |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `-y`, `--yes` | For `run` and `pull`: download without asking. |

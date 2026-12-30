@@ -235,9 +235,9 @@ struct Planner::Impl {
           return ggml_set_rows(c, rows_of, flat, at);
         };
         auto* k = store(query_heads(c, layer.self.k, layer.self.norm_k, h, cosine, sine), lm_keys(i));
-        auto* v = store(split_heads(c, ggml_mul_mat(c, layer.self.v, h)), lm_values(i));
+        auto* v = store(split_heads(c, matmul(c, layer.self.v, h)), lm_values(i));
         auto* attended = attend(c, q, cached(k), cached(v), mask);
-        x = ggml_add(c, x, ggml_mul_mat(c, layer.self.out, attended));
+        x = ggml_add(c, x, matmul(c, layer.self.out, attended));
         x = ggml_add(c, x, mlp(c, layer.mlp, norm(c, x, layer.norm2)));
       }
       auto* last = ggml_cont(c, ggml_view_2d(c, x, x->ne[0], sequences, x->nb[2], (count - 1) * x->nb[1]));
