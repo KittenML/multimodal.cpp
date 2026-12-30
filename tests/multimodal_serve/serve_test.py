@@ -1235,6 +1235,7 @@ def playground(router):
         process.send_signal(stop)
         output = process.communicate(timeout=6)[0]
         assert process.returncode == 130 and url[:-1] in output and "Ctrl+C" in output, output
+        assert "GET /" not in output, output  # its files do not push the address off the terminal
     log.unlink()
     with start("run", "--no-ui") as (process, page):
         assert get(page, "/")[0] == 404 and get(page, "/v1/models")[0] == 200

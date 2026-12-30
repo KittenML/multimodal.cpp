@@ -2624,6 +2624,11 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => { if (document.hidden) fetch("/health").catch(() => {}); }, 60_000);
 
 setupLanguage();
+if (/^(Mac|iP)/.test(navigator.platform)) { // Cmd+K works everywhere the key is there, and is written so on a Mac
+  const go = document.getElementById("search");
+  go.title = go.title.replace("Ctrl+K", "⌘K");
+  go.querySelector("kbd").textContent = "⌘K";
+}
 theme();
 side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
