@@ -29,9 +29,16 @@ The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/b
 | Linux ARM64 | CPU with NEON. |
 | Apple silicon | Metal and CPU in one download. |
 
-When an NVIDIA or AMD GPU is there without a working driver, the installer and `multimodal` say so and print the command that fixes it. `--backend cuda` then stops before downloading, and `multimodal run` refuses a GPU model; `multimodal pull` still downloads it. After installing a driver, run the installer again to get the GPU package. When the NVIDIA driver is loaded and only `nvidia-smi` fails or does not answer, they say that and go on.
+If your GPU has no working driver, the installer says so and prints the command that fixes it. Then run the installer again.
 
-Linux packages need a 64-bit system. The CPU downloads need glibc 2.36 or newer, such as Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04. The CUDA and ROCm downloads need glibc 2.38 or newer, such as Debian 13 or Ubuntu 24.04, so on Debian 12 with a GPU the installer says so and takes the CPU download. On older systems [build from source](build.md). macOS packages need macOS 15 or later.
+| Download | Needs |
+|---|---|
+| Linux, CPU | A 64-bit system with glibc 2.36 or newer, such as Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04 |
+| Linux, CUDA or ROCm | glibc 2.38 or newer, such as Debian 13 or Ubuntu 24.04 |
+| Mac | macOS 15 or later |
+| All x86-64 computers | A CPU with AVX2 |
+
+For an older system or CPU, [build from source](build.md).
 
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 
@@ -47,21 +54,19 @@ Run in PowerShell on x64 Windows.
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 ```
 
-The installer picks CUDA when `nvidia-smi` lists a GPU of compute capability 8.9 or newer (RTX 40 series, L4) and CPU otherwise. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. See the [Windows guide](hardware/windows.md) for GPU requirements and models.
+The installer picks CUDA for an RTX 40 series, L4 or newer GPU, and CPU otherwise. It installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. See the [Windows guide](hardware/windows.md).
 
 ## Android and iPhone
 
 On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md).
 
-For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. The desktop package includes the runner app. A Linux computer needs glibc 2.38 or newer for this. See the [iPhone guide](hardware/iphone.md).
+For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. See the [iPhone guide](hardware/iphone.md).
 
 ## What's included
 
-Each download includes the CLI, model runtimes, eSpeak NG with its data and LGPL FFmpeg. OpenMP libraries are included where needed. CUDA and ROCm packages also include CPU support. The CUDA installer downloads a separate runtime when compatible CUDA libraries are missing. The ROCm archive includes its GPU libraries. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
+Each download includes the CLI, the model runtimes, eSpeak NG and FFmpeg. CUDA and ROCm downloads also run on the CPU. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
 
-x86-64 downloads require AVX2. For an older CPU, see [Build from source](build.md#cpu). CPU and Metal need no separate driver. For GPU drivers, WSL2 setup and supported GPU generations, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
-
-GPU support depends on the model and GPU architecture. Use `--device cpu` to select a CPU build of the model if available.
+For GPU drivers, WSL2 and supported GPUs, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
 
 ## After installing
 
@@ -86,7 +91,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-In PowerShell, request the WAV file with `Invoke-WebRequest`.
+In PowerShell, use `Invoke-WebRequest`.
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/v1/audio/speech' -Method Post -ContentType 'application/json; charset=utf-8' -Body '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' -OutFile hello.wav
