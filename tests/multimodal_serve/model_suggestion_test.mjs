@@ -112,6 +112,23 @@ console.log("PASS first-run model suggestion boundaries");
   }
 }
 console.log("PASS the chosen text encoder");
+
+// Save graphics memory: a model that is too large for the card fits, and its request says how.
+{
+  const p = {id: "q8", available: true, memory_gb: 16, offload: "8GB"}, S = {models: new Map([["klein", {id: "klein", device: "cuda:0", pulled_precisions: ["q8"], default_precision: "q8", precisions: [p]}]]),
+    computer: {device: {id: "cuda:0", memory_gb: 12}, ram_gb: 64, disk_free_gb: 100}, pulls: {}, picked: {}, runOn: {}, values: {}};
+  const page = runInNewContext(source.slice(start, end) + "\n({short, offloadField})", {S, store, WORDLESS: [], console, t});
+  const now = () => [!page.short(S.models.get("klein"), p), page.offloadField("klein").offload];
+  assert.deepEqual(now(), [false, undefined]); // off: the server's own setting
+  S.values.klein = {offload: true};
+  assert.deepEqual(now(), [true, "8GB"]);
+  S.computer.device.memory_gb = 6; // too small for that size as well
+  assert.deepEqual(now(), [false, "8GB"]);
+  S.computer.device.memory_gb = 12;
+  delete p.offload; // on the processor, say, where a request with it would change nothing
+  assert.deepEqual(now(), [false, undefined]);
+}
+console.log("PASS saving graphics memory");
 // A locally prepared pack can run even though the page cannot download it.
 const setup = runInNewContext("needsSetup", context);
 const prepared = {id: "f32", available: true, needs_conversion: true};

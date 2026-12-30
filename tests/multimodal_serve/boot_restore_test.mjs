@@ -78,6 +78,8 @@ console.log("PASS a saved device that is gone falls back to Automatic");
     const take = {model: "kokoro", key: "kokoro:f32", device, set: {}, lineEdit: {params: {}}};
     const body = await run(S, async () => ({}), () => null, (m, body) => body, take);
     assert.equal(body.device, sent, String(device));
+    assert.equal("offload" in body, false);
+    assert.equal((await run(S, async () => ({}), () => null, (m, body) => body, {...take, offload: "8GB"})).offload, "8GB");
   }
   for (const name of ["app.js", "pictures.js"]) // every other request goes through the same helper
     assert.doesNotMatch(readFileSync(new URL(`../../tools/multimodal/ui/${name}`, import.meta.url), "utf8"), /\{device: take\.device\}(?! : \{\})/, name);

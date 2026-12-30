@@ -138,6 +138,9 @@ function tagOf(id) {
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
 const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
+// Save graphics memory: a part of the model waits in main memory. The server says with which size, for models where it helps.
+const saves = (id, p) => S.values[id]?.offload === true && p.offload || "";
+const offloadField = (id, offload = saves(id, precisionOf(id))) => offload ? {offload} : {};
 function deviceName(id) {
   if (id === "cpu") return t("Processor");
   const all = S.computer?.devices ?? [], d = all.find(x => x.id === id) ?? (S.computer?.device.id === id ? S.computer.device : null), same = all.filter(x => x.id !== "cpu" && x.name === d?.name); // a Mac's chip is both
@@ -163,7 +166,7 @@ function short(m, p, memoryOnly = false) {
   const c = S.computer, key = jobOf(m.id, p);
   if (!c) return "";
   const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
-  const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
+  const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, all = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9, need = card && saves(m.id, p) ? Math.min(all, parseFloat(p.offload)) : all;
   if (have && need > have * 1.05 && !(card && at !== "metal" && c.offload)) return at === "metal" ? t("Needs about {0} of memory, and the GPU of this Mac can use {1}.", gb(need), gb(have)) : card
     ? t("Needs about {0} of memory, and this graphics card has {1}.", gb(need), gb(have))
     : t("Needs about {0} of memory, and this computer has {1}.", gb(need), gb(have));
@@ -249,7 +252,7 @@ const refresh = () => refreshing ??= (async () => {
 })();
 const changingDevice = id => !!id && S.deviceChange?.id === id;
 // A saved result can name hardware that has gone since. It is then made again on Automatic.
-const sentDevice = take => S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {};
+const sentDevice = take => ({...S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {}, ...take.offload && {offload: take.offload}});
 async function useDevice(id, device, wanted = () => true) {
   S.deviceChange?.controller.abort();
   if (device && !S.models.get(id).devices.includes(device)) device = ""; // a saved result can name hardware that has gone since
@@ -956,7 +959,7 @@ function speechTake(m, key, text, lines, format) {
 // Where a job goes is settled when the user starts it: a caller that waits for something first says it in `there`.
 export const placed = (m, set, there = inCloud(m.id)) => there
   ? {cloud: true, name: m.name + " (Cloud)", set: cloudSet(m, set)}
-  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id)};
+  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id)};
 async function speechInputs(m, reference, words) {
   const role = refRole(m);
   if (!reference || !role) return undefined;
@@ -1201,7 +1204,7 @@ const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.jso
   const {key, model} = job.take, m = S.models.get(model);
   if (!m) return;
   const place = sentDevice(job.take).device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
-  const held = data.find(x => x.id === key && x.device === place);
+  const held = data.find(x => x.id === key && x.device === place && x.offload === job.take.offload);
   if (!["loading", "busy"].includes(held?.state)) job.cold = held?.state !== "idle"; // else it is for another request, and nobody says when this one starts
 }, () => {});
 // The live list says when the load has ended. Until it has the model, the answer above stands.
@@ -1209,7 +1212,7 @@ function isLoading({take, cold}) {
   if (take.cloud) return false;
   const model = S.models.get(take.model);
   const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
-  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device);
+  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device && m.offload === take.offload);
   return loaded ? loaded.state === "loading" : cold;
 }
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
@@ -1753,7 +1756,8 @@ function drawDock() {
   const warn = !remote && !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
   const suggestion = !remote && !failed && !active(job) && modelSuggestion(S.kind);
   const other = warn && fitting(model);
-  const alert = $("#alert"), html = failed ? problem(failed) : suggestion ? `<div class="suggestion"><p class="warn">${esc(short(S.models.get(m.id), p))}</p><button type="button" class="chip" id="suggest-try" data-suggest="${esc(suggestion.id)}">${esc(t("Try {0}", suggestion.name))}</button><button type="button" class="chip" id="suggest-dismiss" data-act="suggest-dismiss" aria-label="${t("Dismiss suggestion")}">${t("Dismiss")}</button></div>` : warn ? `<div class="suggestion"><p class="warn">${esc(warn)}</p>${other ? `<button type="button" class="chip" id="use-precision" data-use-precision="${esc(other.id)}">${esc(t("Use {0}", other.id))}</button>` : ""}</div>` : "";
+  const saver = !remote && p.offload && !saves(m.id, p) ? `<button type="button" class="chip" data-act="save-memory">${t("Save graphics memory")}</button>` : "";
+  const alert = $("#alert"), html = failed ? problem(failed) + (/memory/i.test(failed.message) && !/(runner|main) memory/i.test(failed.message) ? saver : "") : suggestion ? `<div class="suggestion"><p class="warn">${esc(short(S.models.get(m.id), p))}</p><button type="button" class="chip" id="suggest-try" data-suggest="${esc(suggestion.id)}">${esc(t("Try {0}", suggestion.name))}</button>${saver}<button type="button" class="chip" id="suggest-dismiss" data-act="suggest-dismiss" aria-label="${t("Dismiss suggestion")}">${t("Dismiss")}</button></div>` : warn ? `<div class="suggestion"><p class="warn">${esc(warn)}</p>${other ? `<button type="button" class="chip" id="use-precision" data-use-precision="${esc(other.id)}">${esc(t("Use {0}", other.id))}</button>` : ""}${short(model, p, true) ? saver : ""}</div>` : "";
   const message = setup && !S.problem && job?.state !== "failed" ? "" : html;
   if (alert.innerHTML !== message) swap(alert, message);
   // On a phone the message can stand below the screen.
@@ -2074,6 +2078,7 @@ function modelFields(m, order) {
   }
   return main + (more ? `<details id="asr-options" ${$("#asr-options")?.open ? "open" : ""}><summary>${t("Advanced settings")}${icon("down")}</summary><div>${more}</div></details>` : "");
 }
+const saving = (id, p = precisionOf(id)) => p.offload ? `<label class="check"><input type="checkbox" id="f-offload" data-param="offload" aria-describedby="offload-help" ${saves(id, p) ? "checked" : ""}> ${t("Save graphics memory")}</label><p class="dim" id="offload-help">${t("Slower, but needs less graphics memory: a part of the model waits in main memory.")}</p>` : "";
 function settingsHTML(m) {
   const entry = S.models.get(m.id), remote = inCloud(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !fixed(m.params[name]) && name !== "frames" && !fromVideo(m, name) && (!remote || cloudTakes(m, name)));
   const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice" && name !== "text_encoder");
@@ -2082,7 +2087,7 @@ function settingsHTML(m) {
   const format = S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>${t("File type")}<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`;
   const speech = S.kind === "speech";
   const controls = speech ? speechControls(m, order, format, device, set)
-    : `${modelFields(m, order)}${translates(m) && !remote ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> ${t("Translate to English")}</label>` : ""}${device}${format}`;
+    : `${modelFields(m, order)}${translates(m) && !remote ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> ${t("Translate to English")}</label>` : ""}${device}${remote ? "" : saving(m.id)}${format}`;
   return `<div class="fields">${saved.length ? `<h2>${t("Saved settings")}</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${controls}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? t("Play while it is made") : t("Show words as they come")}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="${t("Name of these settings")}" placeholder="${t("Name these settings")}" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">${t("Save")}</button></div>${!speech && set || saved.some(p => p.name === S.preset) ? `<div class="chips">${!speech && set ? `<button type="button" class="chip" data-act="defaults">${t("Use the defaults")}</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">${esc(t("Delete {0}", S.preset))}</button>` : ""}</div>` : ""}</div>`;
 }
 // Ctrl+K: every screen, model, voice and saved set of settings by its name.
@@ -2221,7 +2226,7 @@ async function showHow(id, remote) {
   const commands = [`multimodal show ${quote(id)}`];
   if (p.available || other || p.missing_runner) {
     if (!installed) commands.push(`multimodal pull ${quote(key)}${encoder} --device ${quote(device)}`);
-    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}`);
+    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}`);
   }
   const missing = !other && p.missing_runner;
   const state = other ? t("Choose {0} under Run on, in Settings.", deviceName(other))
@@ -2658,6 +2663,7 @@ document.addEventListener("click", async event => {
     list.dispatchEvent(new Event("change", {bubbles: true}));
     $("#c-precision")?.focus();
   }
+  else if (d.act === "save-memory") { (S.values[S.model] ??= {}).offload = true; S.problem = null; drawBox(); $("#go")?.focus(); }
   else if (d.act === "suggest-dismiss") { S[S.kind].suggestionDismissed = true; drawDock(); $("#c-model")?.focus(); }
   else if (d.open) use(d.open, !!d.cloud);
   else if (d.filter) { S.exactModel = ""; S.filter = d.filter; only("[data-filter]", button); drawRows(); }
@@ -2821,6 +2827,7 @@ document.addEventListener("change", ({target: el}) => {
   if (S.kind === "transcription" && S.manifests[S.model]) { drawDrop(); drawRecorder(S.manifests[S.model], active(S.pulls[keyOf(S.model)])); }
   const choice = $("#stream-row"); // the file type and the precision decide whether it shows
   if (choice) choice.hidden = !streamShown(S.manifests[S.model]);
+  if (el.id === "f-offload") drawDock(); // whether the model fits
 });
 async function changeDevice(id, device, beside) { // `beside`: chosen in the settings panel
   const changed = await useDevice(id, device);

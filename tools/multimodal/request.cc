@@ -271,6 +271,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     fields["model"] = server ? server->model : model.server_model;
     if (server && !server->device.empty()) fields["device"] = server->device;
     if (server && !server->text_encoder.empty()) fields["text_encoder"] = server->text_encoder;
+    if (server && !server->offload.empty()) fields["offload"] = server->offload;
     const auto main = main_input(model, inputs);
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";

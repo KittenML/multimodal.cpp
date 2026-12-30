@@ -175,7 +175,7 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False):
+                 real=(), larger=None, two_precisions=False, streams=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -357,6 +357,16 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"].update(backends=["cpu", "metal"], default_on=["cpu", "metal"])
             path.write_text(json.dumps(manifest))
+        if streams:  # the image model on a card, with a runner that reads "offload", and a file that `run` can check
+            path = self.catalog / "flux.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["q8_0"].update(
+                default_on=["cpu", "cuda"], runner=RUNNERS["flux"], files=[Mirror.asset],
+                server_config={"kind": "image", "backend": "flux2-klein" if streams is True else streams},
+                memory_by_backend={"cuda": {"memory_gb": 12, "memory_gb_source": "measured"}})
+            path.write_text(json.dumps(manifest))
+            if "flux" not in missing:
+                (self.files / Mirror.asset).write_bytes(Mirror.payload)
         if old_card:  # the speech model with a precision for the processor, and one for cards newer than these two
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -895,6 +905,120 @@ def server_text_encoder(router):
             if line.startswith(b"data: "):
                 seen.append(json.loads(line[6:]).get("model"))
     assert not [name for name in seen if str(name).startswith("flux")], seen
+
+
+def offload(router, own):
+    """A request can ask for less graphics memory than the server's own --offload, `own`, and never for more."""
+    def draw(**more):
+        return router.request("/v1/generate", {"model": "flux", "prompt": "a kite", **more})
+
+    def loaded():
+        written = max((router.home / "runners").glob("serve-*flux-q8_0-*.json"), key=lambda path: path.stat().st_mtime_ns)
+        return json.loads(written.read_text())["models"][0].get("options", {}).get("offload")
+
+    def listed(query=""):
+        return {m["id"]: m["precisions"][0].get("offload") for m in expect_ok(router.request("/v1/models" + query))["data"]}
+
+    # The list says where a request can save a graphics card's memory, which is not where the server does it by itself.
+    assert listed() == {VOICE: None, "whisper": None, "ltx": None, "flux": None if own else "8GB"}, listed()
+    assert not any(listed("?device=cpu").values())
+    port = expect_ok(draw())["port"]
+    assert loaded() == own
+    budget = lambda gb: {"device_budget_mib": int(gb * 1e9 / 2**20)}
+    for value, name, option in ("6.9GB", "6GB", budget(6)), ("1M", "1GB", budget(1)):
+        reply = expect_ok(draw(offload=value))
+        assert "offload" not in reply["request"] and loaded() == option, (value, reply, loaded())
+        assert not router.healthy(port), "the card holds two copies of one precision"
+        port = reply["port"]
+        assert expect_ok(draw(offload=name))["port"] == port, "the same setting loaded the model again"
+        [held] = expect_ok(router.request("/v1/models/loaded"))["data"]
+        assert held["offload"] == name, held
+        [title, row] = router_cli(router, "ps").splitlines()
+        assert title.split()[-1] == "OFFLOAD" and row.split()[-1] == name, (title, row)
+    # Nothing, and what allows as much as the server's own or more, is the server's own.
+    port = expect_ok(draw())["port"]
+    for value in (None, "", "auto", "900GB", "14GB") + (("9GB", "8GB") if isinstance(own, dict) else ()):
+        assert expect_ok(draw(offload=value))["port"] == port and loaded() == own, (value, loaded())
+    # Many sizes are few copies: each one stays in the server's list.
+    expect_ok(draw(offload="7GB"))
+    files = set((router.home / "runners").glob("serve-*flux-q8_0-*.json"))
+    for mib in range(6700, 7600, 50):
+        expect_ok(draw(offload=f"{mib}MiB"))
+    assert set((router.home / "runners").glob("serve-*flux-q8_0-*.json")) == files
+    # An upload takes the field too.
+    form = b"".join(b'--t\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % field
+                    for field in ((b"model", b"flux"), (b"prompt", b"a kite"), (b"offload", b"7GB")))
+    form += b'--t\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\n\r\nPNG\r\n--t--\r\n'
+    edited = expect_ok(router.request(EDITS, form, "multipart/form-data; boundary=t"))
+    assert "offload" not in edited["request"] and loaded() == budget(7), edited
+    # `run` names its own with the request to a server that has none, and otherwise loads the model itself.
+    starts = len(router.starts("flux"))
+    said = subprocess.run([str(router.cli), "run", "flux", "a kite", "--offload", "6GB", "-o", str(router.state / "kite.png")],
+                          capture_output=True, text=True, timeout=15, env=router.start["env"]).stderr
+    assert ("using    multimodal serve" in said) == (not own) and "did not take it" not in said, said
+    assert loaded() == budget(7 if own else 6), loaded()
+    starts = len(router.starts("flux"))
+    # A model without the option does what "auto" and "none" ask for already: no second copy.
+    for value in ("auto", "none", None):
+        expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", "offload": value}))
+    # Refused, with the loaded runner left alone.
+    for path, body, message in ((SPEECH, {"model": VOICE, "input": "hi", "offload": "8GB"}, f"{VOICE} does not support offload"),
+                                ("/v1/generate", {"model": "ltx", "prompt": "hi", "offload": "8GB"}, "ltx does not support offload"),
+                                (IMAGES, {"model": "flux", "prompt": "hi", "offload": "none"}, "a request can only lower the graphics memory"),
+                                (IMAGES, {"model": "flux", "prompt": "hi", "offload": "12"}, "invalid offload size '12'"),
+                                (IMAGES, {"model": "flux", "prompt": "hi", "offload": 12}, "offload must be a string")):
+        refused = expect_error(router.request(path, body), 400)
+        assert refused["message"] == message and refused["code"] == "invalid_request" and refused["hint"], refused
+    assert len(router.starts("flux")) == starts and len(router.starts(VOICE)) == 1 and not router.starts("ltx")
+    print("A request chose how much of a model stays on the card")
+
+
+def offload_unchanged(router, values, own):
+    """Each of `values` allows what the server's own setting, `own`, does or more: it is that setting, and loads nothing."""
+    draw = lambda **more: expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "a kite", **more}))
+    port = draw()["port"]
+    for value in values:
+        assert draw(offload=value)["port"] == port, (value, "loaded the model again")
+        assert runner_options(router, "flux") == own, (value, runner_options(router, "flux"))
+    print("A request that allows more than the server's own setting changed nothing")
+
+
+def offload_lowers(router, asked, budget):
+    """A size below what the engine would take without it reaches the engine, whatever memory the model is said to need."""
+    expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "a kite", "offload": asked}))
+    assert runner_options(router, "flux")["offload"] == {"device_budget_mib": budget}, runner_options(router, "flux")
+    print("A request chose a size where the engine has no limit of its own")
+
+
+def offload_limited(router):
+    """The size of the page's switch is one that the server takes as it is: here its --max-memory."""
+    size = {m["id"]: m["precisions"][0].get("offload") for m in expect_ok(router.request("/v1/models"))["data"]}["flux"]
+    assert size == "6GB", size
+    expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "a kite", "offload": size}))
+    [held] = expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert held["offload"] == size, held
+    print("The page offered a size below the limit of the server")
+
+
+def offload_fixed(router):
+    """FLUX.3 on an NVIDIA GPU keeps to no size: a request gets the answer of `run`, and the server counts the whole model."""
+    refused = expect_error(router.request(IMAGES, {"model": "flux", "prompt": "a kite", "offload": "8GB"}), 400)
+    assert refused["message"] == "flux does not support offload 8GB on NVIDIA GPUs", refused
+    said = subprocess.run([str(router.cli), "run", "flux", "a kite", "--offload", "8GB", "-o", str(router.state / "kite.png")],
+                          capture_output=True, text=True, timeout=15, env=router.start["env"])
+    assert said.returncode == 1 and "flux does not support --offload 8GB on NVIDIA GPUs" in said.stderr, said
+    assert not router.starts("flux")
+    expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "a kite"}))
+    [held] = expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert "offload" not in held and held["memory_gb"] > 12 and "OFFLOAD" not in router_cli(router, "ps"), held
+    print("A size that the engine does not keep to is refused, and counts for nothing")
+
+
+def offload_offered(router):
+    """The page offers to save memory where nobody noted what the model needs."""
+    listed = {m["id"]: m["precisions"][0].get("offload") for m in expect_ok(router.request("/v1/models?device=cuda:0"))["data"]}
+    assert listed["flux"] == "8GB" and not listed["ltx"], listed
+    print("A model of unknown memory has the switch")
 
 
 def idle(router):
@@ -6038,6 +6162,33 @@ def page_old_card(router):
                      .filter(path => ['/v1/generate', '/v1/models/pull'].includes(path)))""") == "[]"
 
 
+def page_offload(router):
+    """A model that does not fit the card: the page offers to stream its weights, and names that in the request."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    small = "document.querySelector('#alert').textContent.includes('this graphics card has 8.6 GB')"
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        until(f"{small} && document.querySelector('#f-offload')?.checked === false")
+        until("(document.querySelector('#alert [data-act=save-memory]').click(), true)")
+        until(f"!({small}) && !document.querySelector('[data-act=save-memory]') && document.querySelector('#f-offload').checked")
+        until("(document.querySelector('#f-offload').click(), true)")  # off again: the server's own setting
+        until(f"{small} && !!document.querySelector('[data-act=save-memory]')")
+        until("(document.querySelector('#f-offload').click(), true)")
+        until(f"!({small})")
+        (router.files / Mirror.asset).write_bytes(Mirror.payload)
+        until("(window.old = true, location.reload(), true)")
+        until("!window.old && !!document.querySelector('#go[data-act=create]') && !!document.querySelector('#f-offload')")
+        until("(box => box.checked || (box.click(), false))(document.querySelector('#f-offload'))")
+        until("(document.querySelector('#c-model').click(), document.querySelector('#menu [data-how-model=flux]').click(), true)")
+        until("document.querySelector('#how-body').textContent.includes(' --device cuda:0 --offload 8GB')")
+        until("(document.querySelector('#how-model').close(), true)")
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("""(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))""")
+        sent = json.loads(until("window.sent"))
+        assert (sent["model"], sent["offload"]) == ("flux:q8_0", "8GB"), sent
+
+
 def page_no_gpu(router):
     """nvidia-smi fails on a CUDA package: the server still names the GPU's precision as the default, and the page offers
     the one that runs."""
@@ -6089,6 +6240,12 @@ def main():
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
+        "offload": (lambda router: offload(router, None), [], {"gpus": True, "streams": True}),
+        "offload_served": (lambda router: offload(router, "auto"), ["--offload", "auto"], {"gpus": True, "streams": True}),
+        "offload_limited": (offload_limited, ["--max-memory", "6GB"], {"gpus": True, "streams": True}),
+        "offload_offered": (offload_offered, [], {"gpus": True, "server_config": {"kind": "image", "backend": "edge-wan"}, "needs": 0}),
+        "offload_fixed": (offload_fixed, ["--offload", "8GB"], {"gpus": True, "streams": "flux-image-3"}),
+        "offload_size": (lambda router: offload(router, {"device_budget_mib": 7629}), ["--offload", "8GB"], {"gpus": True, "streams": True}),
         "websocket": (websocket, [], {}),
         "image_form": (image_form, [], {}),
         "share_device": (share_device, [], {}),
@@ -6109,6 +6266,15 @@ def main():
                                    ["--offload", "auto", "--max-memory", "30GiB"], {**ltx, "needs": 40}),
         "offload_auto_unknown": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 8192}}),
                                  ["--offload", "auto", "--max-memory", "8GiB"], {**zimage, "needs": 0}),
+        "offload_own_limit": (lambda router: offload_unchanged(router, ("40GB", "26GB", "auto"), {"max_vram_gb": 23.3, "offload": "auto"}),
+                              ["--offload", "auto", "--max-memory", "40GB"], {**ltx, "needs": 23.25}),
+        "offload_own_budget": (lambda router: offload_unchanged(router, ("100GB", "16GB", "auto"), {"offload": {"device_budget_mib": 14336}}),
+                               ["--max-memory", "14GiB"], h3),
+        # MiniMax-H3 fills the free memory of the card, and with "none" the video engine keeps no limit.
+        "offload_fills": (lambda router: offload_lowers(router, "7GB", 6675), [], {**h3, "needs": 5}),
+        "offload_none": (lambda router: offload_lowers(router, "7GB", 6675), ["--offload", "none"], {**ltx, "needs": 5}),
+        "offload_rounded": (lambda router: offload_unchanged(router, ("300MB", "1GB", "auto"), {"offload": {"device_budget_mib": 476}}),
+                            ["--offload", "500MB"], {**zimage, "needs": 12}),
         "offload_auto_fits": (lambda router: h3_budget(router, {"offload": "auto"}),
                               ["--offload", "auto", "--max-memory", "8GiB"], {**zimage, "needs": 5}),
         "port_taken": (port_taken, [], {}),
@@ -6152,6 +6318,7 @@ def main():
         "page": (page, [], {"missing": {"ltx"}}),
         "virtual_mac": (virtual_mac, [], {"virtual_mac": True, "mirror": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
+        "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),

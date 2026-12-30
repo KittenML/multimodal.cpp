@@ -1024,7 +1024,7 @@ json offload_value(const std::string& value) {
   if (value.empty()) return nullptr;
   if (value == "auto" || value == "none") return value;
   const auto units = value.find_first_not_of("0123456789.");
-  if (units == std::string::npos) usage("invalid offload size '" + value + "'", "use --offload auto, none or a size such as 8GB");
+  if (units == std::string::npos) usage("invalid offload size '" + value + "'", "use auto, none or a size such as 8GB");
   std::string unit = value.substr(units);
   for (auto& ch : unit) if (ch >= 'a' && ch <= 'z') ch += 'A' - 'a';
   std::istringstream amount(value.substr(0, units));
@@ -1039,8 +1039,8 @@ json offload_value(const std::string& value) {
                           : unit == "M" || unit == "MIB" ? 1
                           : unit == "K" || unit == "KIB" ? 1.0 / 1024 : 0;
   const double mib = std::floor(quantity * multiplier);
-  if (!amount || !amount.eof() || mib < 1 || mib >= static_cast<double>(INT64_MAX)) {
-    usage("invalid offload size '" + value + "'", "use --offload auto, none or a size such as 8GB");
+  if (!amount || !amount.eof() || mib < 1 || mib > 1 << 30) {  // 1 PiB
+    usage("invalid offload size '" + value + "'", "use auto, none or a size such as 8GB");
   }
   return {{"device_budget_mib", static_cast<int64_t>(mib)}};
 }
@@ -1129,7 +1129,51 @@ bool reads_offload(const std::string& runner) {
          runner == "ideogram4";
 }
 
+// Those that take much less with a size. On an NVIDIA GPU they also move by themselves what does not fit.
+bool moves_parts(const std::string& runner) {
+  return runner == "flux2-klein" || runner == "z-image" || runner == "edge-wan" || runner == "edge-ltx";
+}
+
 }  // namespace
+
+// For a runner_config that is read only for its settings. An absolute folder needs no current directory, which a
+// server can lose while it runs.
+static const char* const no_files = "/";
+
+std::string request_offload(const std::string& asked, const json& server, double limit_gib, bool limited, const Model& model,
+                            const Precision& precision, const Device& device) {
+  const auto value = offload_value(asked);
+  if (value.is_null() || value == server) return "";
+  if (value == "none")
+    throw CliError(1, "a request can only lower the graphics memory", "leave out offload, or start the server with --offload none");
+  // What the model takes without a request, in GiB: what it needs, the limit that the video engine keeps, the server's own.
+  const auto config = runner_config(model, precision, device.backend, no_files).at("models").at(0);
+  const auto runner = config.at("backend").get<std::string>();
+  const auto options = config.value("options", json::object());
+  const bool video = runner == "edge-wan" || runner == "edge-ltx";
+  const bool fills = runner == "minimax-h3-image";  // all the free memory, or its budget
+  double usual = std::numeric_limits<double>::infinity();
+  if (!fills && !(video && server == "none")) {  // with "none" the video engine has no limit
+    if (const double needs = memory_gb(precision, device.backend); needs > 0) usual = needs + runner_context_gib;
+    if (const double own = video ? options.value("max_vram_gb", 21.0) : 0; own > 0) usual = std::min(usual, own);
+  }
+  if (limited && (server == "auto" || fills)) usual = std::min(usual, limit_gib);
+  if (value == "auto") {
+    const bool same = options.value("offload", json()) == "auto" || (moves_parts(runner) && (video || device.backend == "cuda"));
+    return server.is_object() || (server.is_null() && same && (!limited || limit_gib >= usual)) ? "" : asked;
+  }
+  if (server.is_object()) usual = std::min(usual, server["device_budget_mib"].get<double>() / 1024);
+  const double size = value["device_budget_mib"].get<double>() / 1024;
+  // Whole GB, because each size is a copy of its own in the server.
+  const int gb = std::max(1, static_cast<int>(std::min(size, limit_gib) * gib_in_gb + 0.01));
+  return size >= usual || gb / gib_in_gb >= usual ? "" : std::to_string(gb) + "GB";
+}
+
+std::string saving_offload(const Model& model, const Precision& precision, const Device& device) {
+  const double needs = memory_gb(precision, device.backend) * gib_in_gb;  // 0: nobody noted it
+  if ((device.backend != "cuda" && device.backend != "rocm") || (needs > 0 && needs <= 8)) return "";
+  return moves_parts(runner_config(model, precision, device.backend, no_files).at("models").at(0).at("backend")) ? "8GB" : "";
+}
 
 std::vector<Choice> device_choices() {
   static Kept<std::vector<Choice>> choices;
@@ -1297,10 +1341,6 @@ std::string gpu_note() {
 // Whether `a` keeps more of the original weights than `b`. Peak memory does not say so: some have no figure, and the
 // smaller of two can peak higher.
 static bool finer(const Precision& a, const Precision& b) { return download_size(a.files) > download_size(b.files); }
-
-// For a runner_config that is read only for its settings. An absolute folder needs no current directory, which a
-// server can lose while it runs.
-static const char* const no_files = "/";
 
 bool streams_by_default(const Precision& precision, const std::string& backend) {
   // Only the options, layered as runner_config layers them: the server asks this of every precision for each listing.
@@ -1605,13 +1645,13 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
 }
 
 bool check_offload(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
-                   std::string_view display_id) {
+                   std::string_view display_id, const std::string& option) {
   const auto runner = runner_config(model, precision, device.backend, no_files).at("models").at(0).at("backend").get<std::string>();
   // On NVIDIA GPUs FLUX.3 keeps off the card what it can by itself, whatever the size.
   const bool fixed = runner == "flux-image-3" && device.backend == "cuda", reads = reads_offload(runner);
   if (offload.empty() || offload == "auto" || offload == "none" || (reads && !fixed)) return reads;
-  throw CliError(1, std::string(display_id) + " does not support --offload" + (fixed ? " " + offload + " on NVIDIA GPUs" : ""),
-                 fixed ? "leave out --offload, or use --offload none" : "leave out --offload");
+  throw CliError(1, std::string(display_id) + " does not support " + option + (fixed ? " " + offload + " on NVIDIA GPUs" : ""),
+                 "leave out " + option + (fixed && option == "--offload" ? ", or use --offload none" : ""));
 }
 
 bool offload_size_helps(json config, const Device& device) {

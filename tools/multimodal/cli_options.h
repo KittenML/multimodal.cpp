@@ -91,6 +91,12 @@ json system_info(const Device& device, const std::filesystem::path& home);
 // serve's budget without --max-memory, in GiB, for a server that was started with --device `requested` (empty: none).
 double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
+// What a request that asks for `asked` gets, or "" for what the server gives the model without it: a request can only lower that.
+// `limited`: the user chose the server's `limit_gib`.
+std::string request_offload(const std::string& asked, const json& server, double limit_gib, bool limited, const Model& model,
+                            const Precision& precision, const Device& device);
+// The --offload size that lowers the graphics memory of this model on this device, or "".
+std::string saving_offload(const Model& model, const Precision& precision, const Device& device);
 // --text-encoder and the text_encoder request field: the precision with that text encoder, or an error naming them.
 const Precision& select_text_encoder(const Model& model, const Precision& precision, const std::string& name);
 // Without a precision, the model's default, or a smaller verified one when the default does not fit the GPU: `why`
@@ -126,9 +132,9 @@ void set_offload(json& entry, const json& offload, const Device& device);
 // Whether a load would stream beside what the card already holds instead of failing: a runner that streams by itself
 // (FLUX.2, Z-Image, Qwen Image) on an NVIDIA card with less free memory than it needs.
 bool streams_on_a_full_card(const Model&, const Precision&, const Device&);
-// Whether this model takes --offload. Refuses a size that it cannot keep to on this device.
+// Whether this model takes --offload. Refuses a size that it cannot keep to on this device. `option`: what the user called it.
 bool check_offload(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
-                   std::string_view display_id);
+                   std::string_view display_id, const std::string& option = "--offload");
 // Whether an out-of-memory hint names --offload 8GB: this runner reads the option on this device, and does not move all
 // it can by itself.
 bool offload_size_helps(json config, const Device& device);

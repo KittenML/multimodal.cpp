@@ -143,6 +143,19 @@ def serve_and_stream(executable, root, env):
     (root / "smi" / "nvidia-smi.full").unlink()
 
 
+# An --offload that lowers the memory goes with the request to a server that was started without it.
+def serve_and_offload(executable, root, env):
+    with router(executable, root, env) as port:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=15).close()  # `run` finds it once it answers
+        for asked, offload in (("8GB", {"device_budget_mib": 7629}), ("none", None)):
+            result = subprocess.run([executable, "run", "big-klein", "hello", "--device", "cuda:0", "--offload", asked],
+                                    cwd=root, env=env, text=True, capture_output=True, timeout=15, check=False)
+            assert ("using    multimodal serve" in result.stderr) == bool(offload), result  # its runner refuses the text
+            if offload:
+                [written] = (root / "cache" / "runners").glob(f"serve-{port}-*-big-klein-f32-*.json")
+                assert json.loads(written.read_text())["models"][0]["options"]["offload"] == offload
+
+
 def serve_and_check(executable, root, env, status):
     with router(executable, root, env) as port:
         for _ in range(2):
@@ -358,6 +371,7 @@ def test(executable, backend="cpu"):
             precision["server_config"] = {"backend": "flux2-klein"}
         (catalog / "big-klein.json").write_text(json.dumps(dict(content, id="big-klein")))
         serve_and_stream(executable, root, dict(env, MM_TEST_RUNNER_MODE="voice", **card))
+        serve_and_offload(executable, root, dict(env, MM_TEST_RUNNER_MODE="voice", MM_TEST_FREE_MIB="24000", **card))
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [

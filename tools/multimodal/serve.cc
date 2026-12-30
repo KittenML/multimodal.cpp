@@ -207,6 +207,7 @@ class RunnerPool {
   struct Slot {
     std::string id, device;  // model:precision, and the device that this copy of it is on
     fs::path weights;  // a file chosen from the server's addons directory
+    std::string offload;  // what a request chose instead of the server's own
     std::string config_suffix;
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
@@ -267,7 +268,7 @@ class RunnerPool {
   }
 
   std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, bool live,
-                               std::shared_ptr<Lease> lease, const fs::path& weights) {
+                               std::shared_ptr<Lease> lease, const fs::path& weights, const std::string& offload) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     lease->live = live;
     lease->arrived = Clock::now();
@@ -280,13 +281,14 @@ class RunnerPool {
     }
     // shortcut: --max-memory stays one total, so a processor copy takes room from a card's; split it per device
     // when that unloads models that would have fitted.
-    auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible;
+    auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible + ' ' + offload;
     if (!weights.empty()) key += ' ' + utf8(weights.filename());
     Slot& slot = slots_[key];
-    if (slot.id.empty() && !weights.empty()) {
+    if (slot.id.empty() && (!weights.empty() || !offload.empty())) {
       slot.weights = weights;
+      slot.offload = offload;
       // Concurrent loads use separate configs. Never put a client's file name in the config path.
-      slot.config_suffix = "-local-" + std::to_string(slots_.size());
+      slot.config_suffix = "-" + std::to_string(slots_.size());
     }
     slot.id = id;
     slot.device = device.name;
@@ -356,7 +358,7 @@ class RunnerPool {
         const bool part = std::ranges::any_of(precision.files, [&](const auto& file) { return fs::exists(files_dir_ / file); });
         throw ServeError{503, key + (part ? " is incomplete" : " is not pulled"), pull_hint(model, precision, device), "model_not_pulled"};
       }
-      // A device holds one copy of a precision: an idle one with another text encoder makes way.
+      // A device holds one copy of a precision: an idle one with another text encoder or offload makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
       check_open();
       // A precision without a figure counts as the size of its files.
@@ -415,7 +417,8 @@ class RunnerPool {
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
         if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
-        set_offload(entry, offload, device);
+        const auto wanted = slot.offload.empty() ? offload : offload_value(slot.offload);
+        set_offload(entry, wanted, device);
         if (const auto set = load_settings_.find(model.id); set != load_settings_.end()) entry["options"].update(set->second);
         if (!load.empty()) entry["options"].update(load);  // after `serve --set`, so the request wins
         // A model loaded for `max_batch` requests at once is sent as many. One seat in the catalog means requests were never
@@ -430,10 +433,10 @@ class RunnerPool {
         if (const auto settings = entry.find("options"); limited_ && settings != entry.end() &&
             settings->value("offload", json()).is_string()) {
           const auto runner = entry.value("backend", "");
-          if (offload == "auto" && (runner == "edge-ltx" || runner == "edge-wan")) {
+          if (wanted == "auto" && (runner == "edge-ltx" || runner == "edge-wan")) {
             const double own = settings->value("max_vram_gb", 21.0);  // 0: all that is free
             (*settings)["max_vram_gb"] = own > 0 ? std::min(own, limit_) : limit_;
-          } else if (runner == "minimax-h3-image" || (offload == "auto" && (!known || slot.memory_gb >= limit_))) {
+          } else if (runner == "minimax-h3-image" || (wanted == "auto" && (!known || slot.memory_gb >= limit_))) {
             if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
             (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
           }
@@ -559,6 +562,7 @@ class RunnerPool {
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
       if (!slot.weights.empty()) entry["weights"] = utf8(slot.weights.filename());
+      if (!slot.offload.empty()) entry["offload"] = slot.offload;
       if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
       if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
@@ -1707,7 +1711,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (!inputs.is_object() || !given.is_object())
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
     if (model.kind == "image" || model.kind == "video") {
-        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "preview"};
+        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "offload", "preview"};
         for (const auto& [key, value] : body.items()) {
             const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
                                    (key == "n" && value == 1) || (key == "response_format" && value == "b64_json") ||
@@ -1943,14 +1947,14 @@ fs::path whisper_weights(const httplib::Request& request, const Model& model, st
     invalid_proxy_input("cannot read the requested Whisper weights", "put a regular GGUF file in the server's addons directory");
 }
 
-// The text_encoder field of a picture request, in a form or a JSON body.
-std::string encoder_field(const httplib::Request& request) {
+// A field that chooses the runner, text_encoder or offload, in a form or a JSON body.
+std::string runner_field(const httplib::Request& request, const std::string& name) {
     if (request.is_multipart_form_data())
-        return request.has_file("text_encoder") ? request.get_file_value("text_encoder").content : std::string();
+        return request.has_file(name) ? request.get_file_value(name).content : std::string();
     const auto body = json::parse(request.body, nullptr, false);
-    const auto found = body.is_object() ? body.find("text_encoder") : body.end();
+    const auto found = body.is_object() ? body.find(name) : body.end();
     if (!body.is_object() || found == body.end() || found->is_null()) return {};
-    if (!found->is_string()) invalid_proxy_input("text_encoder must be a name", "see the model at multimodal show");
+    if (!found->is_string()) invalid_proxy_input(name + " must be a string", name == "offload" ? "use auto or a size such as 8GB" : "see the model at multimodal show");
     return found->get<std::string>();
 }
 
@@ -2010,7 +2014,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
             // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
-            if (key == "device" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
+            if (key == "device" || key == "offload" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
@@ -2030,7 +2034,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                                                            : proxy_json(request);
     body["model"] = model.server_model;
     body.erase("device");
-    body.erase("text_encoder");  // chose the runner
+    body.erase("text_encoder");  // these two chose the runner
+    body.erase("offload");
     if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
@@ -3277,8 +3282,10 @@ std::optional<int> local_server(const CliOptions& options, const fs::path& home,
       }
       const auto held = server.value("device", std::string());
       // An iPhone is left out first: select_device() would set up this command for the phone.
-      // A text encoder that the command names goes with its request.
-      if (differs("offload") || differs("threads") || (options.text_encoder.empty() && differs("text_encoder")) || differs("environment") ||
+      // A text encoder that the command names goes with its request. So does an --offload that lowers the memory, to a server
+      // that has none of its own.
+      const bool lowers = !options.offload.empty() && options.offload != "none" && server.value("offload", json()).is_null();
+      if ((!lowers && differs("offload")) || differs("threads") || (options.text_encoder.empty() && differs("text_encoder")) || differs("environment") ||
           (!held.empty() && (iphone::requested(held) || select_device(held, &model, tag).name != device.name))) {
         why += " was started with other settings";
         continue;
@@ -3577,6 +3584,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
   // limit, and naming the device that is used anyway means the same copy of the model.
   const bool offloading = !args.offload.empty() && args.offload != "none";
+  const auto lowered = [&, limited = !args.max_memory.empty()](const std::string& asked, const Model& model, const Precision& precision,
+                                                               const Device& on) {
+    return request_offload(asked, offload, max_memory, limited, model, precision, on);
+  };
   const auto device_for = [&](const std::string& asked, const Model* model, std::string_view tag = {},
                               std::string_view encoder = {}) {
     auto usual = select_device(args.device, model, tag, encoder);
@@ -3670,6 +3681,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         const bool available = runs_on(precision, named, &missing_runner);
         json entry = {{"id", tag}, {"available", available}};
         if (missing_runner) entry["missing_runner"] = true;
+        if (const auto size = offloading ? "" : lowered(saving_offload(*model, precision, named), *model, precision, named); !size.empty())
+          entry["offload"] = size;
         if (named.name != device.name) entry["device"] = named.name;
 #ifdef __linux__
         // Only the NVIDIA build of the video engine for Linux can change a part of a video.
@@ -3816,9 +3829,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!declared.empty() && selector.find(':') == selector.npos) tag = declared;
     // One precision of the model copies voices: a request that names no precision gets that one.
     if (const auto copying = copying_precision(*model); tag.empty() && !copying.empty() && copies_voice(req, *model)) tag = copying;
-    auto encoder = model->kind == "image" ? encoder_field(req) : std::string();
+    auto encoder = model->kind == "image" ? runner_field(req, "text_encoder") : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);
+    const auto asked_offload = runner_field(req, "offload");
+    if (!asked_offload.empty()) device.keep_default = true;  // as `run --offload` does
     if (!weights.empty()) {
       if (!device.phone.empty()) invalid_proxy_input("local weights cannot be used on a phone", "choose a local device");
       device.keep_default = true;
@@ -3831,6 +3846,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!declared.empty() && declared != precision.tag)
       invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
                           "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
+    const bool offloads = check_offload(*model, precision, device, asked_offload, model->id, "offload");
     check_phone_precision(*model, precision, device, model->id);
     // A runner this CPU cannot run is refused with that reason, not as a model to pull.
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
@@ -3839,7 +3855,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
-    auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights);
+    auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights,
+                               lowered(offloads ? asked_offload : "", *model, precision, device));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto log_from_here = [](const fs::path& log) {
@@ -4082,7 +4099,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                            const std::string& asked = {},
                            const httplib::Request* download = nullptr) -> std::pair<const Model*, const Precision*> {
     const auto [model, tag] = named(selector);
-    auto encoder = download ? encoder_field(*download) : std::string();
+    auto encoder = download ? runner_field(*download, "text_encoder") : std::string();
     if (download && encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);
     device.keep_default |= !download;  // DELETE only: it names the published default. Cancel names what pull started

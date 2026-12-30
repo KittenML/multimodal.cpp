@@ -1317,8 +1317,10 @@ std::string render_loaded(const json& models) {
   std::set<std::string> ids;
   for (const auto& model : models) ids.insert(model.value("id", ""));
   const bool copies = ids.size() < models.size();
+  const bool sizes = std::ranges::any_of(models, [](const auto& model) { return model.contains("offload"); });
   std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "RAM IN USE", "STATE", "UNLOADS IN"}};
   if (copies) rows.front().push_back("DEVICE");
+  if (sizes) rows.front().push_back("OFFLOAD");
   for (const auto& model : models) {
     std::string left = "-";
     if (model.contains("expires_in")) {
@@ -1329,6 +1331,7 @@ std::string render_loaded(const json& models) {
                     model.contains("ram_gb") ? format_memory_gb(model.value("ram_gb", 0.0) / gib_in_gb) : "-",
                     model.value("state", ""), std::move(left)});
     if (copies) rows.back().push_back(model.value("device", ""));
+    if (sizes) rows.back().push_back(model.value("offload", "-"));
   }
   std::ostringstream out;
   table(out, rows);
