@@ -2,7 +2,7 @@
 
 The [web page of `multimodal serve`](../docs/ui.md) as an app. Open it: it installs the engine with [`install.sh`](../install.sh) or [`install.ps1`](../install.ps1) if it is not there, starts `multimodal serve` on `127.0.0.1` and shows the page. If your own `multimodal serve` already runs, it uses that one; a server of another user of the computer is left alone. Closing the app, or ending it by force, stops only the server it started. Download models from the page. Links to other sites open in your browser, and saved files go to your Downloads folder.
 
-When a newer engine is released, the app offers it at the next start and changes nothing before you choose **Update**. Your models, voices and history stay. The app offers no update for an engine that a package manager installed, that is in another folder or, on macOS and Linux, that was built from source.
+When a newer engine is released, the app offers it at the next start and changes nothing before you choose **Update**. Your models, voices and history stay. The app offers no update for an engine that a package manager installed, that is in another folder or that was built from source.
 
 The engine's requirements apply ([install](../docs/install.md)): macOS 15 on Apple silicon, 64-bit Windows, or x86-64 Linux with glibc 2.36 (Ubuntu 24.04, Debian 12) or newer.
 

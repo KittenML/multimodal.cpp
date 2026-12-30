@@ -327,7 +327,7 @@ fn from_release(engine: &Path, version: &str, folder: &Path) -> bool {
         return false;
     }
     if cfg!(windows) {
-        return true; // shortcut: install.ps1 leaves no sign of a build from source, so that one is offered a release too
+        return true; // install.ps1 keeps no tag. The version of what it builds from source is "local", never an old one.
     }
     // install.sh links it to lib/multimodal/releases/TAG-PACKAGE.RANDOM/bin/multimodal. A build has no tag there.
     let file = engine.canonicalize().unwrap_or_default();
@@ -502,7 +502,7 @@ mod tests {
             packages.map(|package| format!("{:064} *multimodal-v{version}-{package}\r\n", 0)).concat()
         };
         assert_eq!(newer_in(&release("0.1.10"), "0.1.6").as_deref(), Some("0.1.10"));
-        for (newest, installed) in [("0.1.6", "0.1.6"), ("0.1.6", "0.1.10"), ("0.1.6", "0.1.7-dev"), ("0.1.7", "")] {
+        for (newest, installed) in [("0.1.6", "0.1.6"), ("0.1.6", "0.1.10"), ("0.1.6", "0.1.7-dev"), ("0.1.7", "local"), ("0.1.7", "")] {
             assert_eq!(newer_in(&release(newest), installed), None, "{newest} {installed}");
         }
         assert_eq!(newer_in("00 multimodal-v0.1.7-other-cpu.tar.gz\n", "0.1.6"), None, "it has no package to install here");
