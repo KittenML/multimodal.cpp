@@ -1806,13 +1806,15 @@ def recording_weights(router):
         (addons / name).write_bytes(whisper_gguf(ftype=7))
     (addons / "half.gguf").write_bytes(whisper_gguf(ftype=1))
     (addons / "moonshine.gguf").write_bytes(whisper_gguf(architecture=b"moonshine_streaming"))
+    (addons / "reordered.gguf").write_bytes(whisper_gguf(architecture=b"moonshine_streaming", file_type=2, architecture_last=True))
     (router.files / WEIGHTS["whisper"]).unlink()
     starts = router.starts("whisper")
     model = b"whisper-turbo:q8_0"
     for name in ("", "missing.gguf", "wrong.bin", ".hidden.gguf", "./mine.gguf", "../addons/mine.gguf", r".\mine.gguf", str(mine)):
         expect_error(recording(router, model=model, weights=[name]), 400)
     assert "f16" in expect_error(recording(router, model=model, weights=["half.gguf"]), 400)["message"]
-    assert "Whisper Turbo" in expect_error(recording(router, model=model, weights=["moonshine.gguf"]), 400)["hint"]
+    for name in ("moonshine.gguf", "reordered.gguf"):
+        assert "Whisper Turbo" in expect_error(recording(router, model=model, weights=[name]), 400)["hint"]
     expect_error(recording(router, model=model, weights=[mine.name, mine.name]), 400)
     expect_error(recording(router, model=b"other-asr:q8_0", weights=[mine.name]), 400)
     try:
