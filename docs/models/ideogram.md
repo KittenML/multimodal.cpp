@@ -1,43 +1,36 @@
 # Ideogram 4.6 dev image generation
 
-Text to image and editing by instruction with [ideogram-ai/Ideogram-4.6-dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev),
-in `bf16`, `fp8`, `q8_0` and `q4_k`. Verified on an NVIDIA RTX 4090, RTX 3060 (12 GB) and RTX 4060 Ti (8 GB), an AMD
-Radeon RX 7900 XTX, Linux x86-64 and ARM64 CPUs, a 16 GB M6 Mac and a 12 GB Galaxy S25 (the last two with `q4_k` and
-`--text-encoder q4_k`). It has not yet been run on Windows. It does not run on an iPhone: the app cannot map the
-transformer and the text encoder together, even with both at `q4_k`.
-
-The weights are **not open source**: they are under the
-[Ideogram Non-Commercial Model Agreement](../licences.md#ideogram-46). Read it before you use the model, and do not offer
-it as a hosted service.
+The weights are **not open source**. They are under the [Ideogram Non-Commercial Model Agreement](../licences.md#ideogram-46): read it first, and do not offer the model as a hosted service.
 
 ## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
 ```sh
 multimodal pull ideogram-4.6-dev
 multimodal serve
 ```
 
+The HTTP examples use `jq` to extract PNGs.
+
+### Text to image
+
 ```sh
-multimodal run ideogram-4.6-dev 'A red fox in fresh snow at sunrise' --size 1024x1024 --seed 42 -o fox.png
+multimodal run ideogram-4.6-dev 'A red fox in fresh snow at sunrise' -o fox.png
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"ideogram-4.6-dev","prompt":"A red fox in fresh snow at sunrise","size":"1024x1024","seed":42}' \
+  -d '{"model":"ideogram-4.6-dev","prompt":"A red fox in fresh snow at sunrise"}' \
   | jq -er .image_b64 | base64 -d > fox.png
 ```
 
-A 16 GB Mac needs `--text-encoder q4_k`: the default BF16 text encoder does not fit.
+The model draws best from the publisher's [JSON caption](https://github.com/ideogram-oss/ideogram4.6/blob/main/docs/prompting.md). Write it yourself and pass it as the prompt: a plain prompt is used as it is.
 
-```sh
-multimodal pull ideogram-4.6-dev:q4_k --text-encoder q4_k
-multimodal run ideogram-4.6-dev:q4_k --text-encoder q4_k 'A red fox in fresh snow at sunrise' --size 1024x1024 --seed 42 -o fox.png
-```
+### Image editing
 
-## Editing
-
-Give one to ten pictures and say what to change:
+Give one to ten pictures and say what to change.
 
 ```sh
 multimodal run ideogram-4.6-dev 'Make the hat bright red' --in image=wizard.png -o red-hat.png
@@ -49,63 +42,38 @@ curl -fsS http://127.0.0.1:8000/v1/images/edits \
   | jq -er .image_b64 | base64 -d > red-hat.png
 ```
 
-Without a size the result keeps the first picture's, as the publisher does; a picture over 4096 on a side is scaled down
-to fit. When the result has the size of the first picture, the parts the edit did not change are restored from it
-(`snapback`, the publisher's default).
+### Generation settings
 
-With `bf16` on a 24 GB card, 2048x1536 works for a new picture and for an edit. A 2048x2048 picture, or editing a
-3072x2048 one at any size, runs out of graphics memory: scale large photos down first.
+Set these with `--set name=value`, or under the same name in the HTTP request.
 
-## Differences from the publisher's script
-
-- **No prompt expansion.** The publisher's `run_inference.py` rewrites a plain prompt into a structured JSON caption with
-  another language model ("magic prompt") before drawing, which gives better pictures. This engine feeds your prompt to the
-  model as written. You can write the [JSON caption](https://github.com/ideogram-oss/ideogram4.6/blob/main/docs/prompting.md)
-  yourself and pass it as the prompt.
-- **No safety screening.** The publisher's script can screen prompts and pictures with a hosted moderation service; this
-  engine does not. The agreement makes you responsible for suitable safety measures.
-- A seed draws a different picture than in PyTorch: the starting noise is not the same.
-- There is no inpainting mask, LoRA or guidance.
-
-## Settings
-
-| Setting | Default | Meaning |
+| Setting | What it does | Default |
 |---|---|---|
-| `size`, `width`, `height` | 1024, or the first picture's | 256 to 4096, multiples of 16 |
-| `steps` | 12 | denoising steps |
-| `seed` | 42 | same seed, same picture; -1 draws one |
-| `n` (`-n`) | 1 | up to ten pictures of one prompt, each with the next seed |
-| `mu`, `std`, `alpha` | 1.25, 2.25, 0.25 | the publisher's noise schedule |
-| `snapback` | true | restore what an edit did not change |
+| `size`, or `width` and `height` | 256 to 4096, multiples of 16 | 1024x1024, or the size of the first picture |
+| `steps` | Denoising steps, 1 to 100 | 12 |
+| `seed` | Same seed, same picture; -1 picks one | 42 |
+| `n` (`-n`) | Up to ten pictures, each with the next seed | 1 |
+| `snapback` | Puts back the parts of the first picture that the edit did not change | true |
+| `mu`, `std`, `alpha` | The publisher's noise schedule | 1.25, 2.25, 0.25 |
+
+The publisher's script can also screen prompts and pictures for safety. Multimodal.cpp does not: the agreement makes you responsible for suitable safety measures.
 
 ## Precision and memory
 
-Peak graphics memory on an RTX 4090 at 1024x1024:
+`bf16` is the default. Choose another with a suffix, such as `ideogram-4.6-dev:q4_k`.
 
-| Precision | Transformer file | Peak |
-|---|---|---|
-| `bf16` | 17.3 GiB | 19.7 GiB |
-| `fp8` | 8.7 GiB | 11.1 GiB |
-| `q8_0` | 9.4 GiB | 11.8 GiB |
-| `q4_k` | 5.3 GiB | 20.5 GiB |
+| Precision | Download | GPU memory at 1024x1024 | Smallest card |
+|---|---|---|---|
+| `bf16` | 34 GB | 19.7 GiB | 24 GB |
+| `q8_0` | 26 GB | 11.8 GiB | 24 GB; 12 GB at 512x512 |
+| `fp8` | 25 GB | 11.1 GiB | 12 GB |
+| `q4_k` | 21 GB | 20.5 GiB, or less on a smaller card | 12 GB; 8 GB at 512x512 |
 
-The text encoder is `bf16` whatever the transformer's precision (14.1 GiB). When it does not fit beside the transformer,
-it is streamed from system memory, which needs that much free RAM. `q4_k` peaks higher than `q8_0` on a 24 GB card because
-everything fits on it, so nothing is streamed. `--text-encoder q8_0` or `q4_k` loads a smaller encoder, which changes the
-pictures, `q4_k` more than `q8_0`.
+- The text encoder also needs 14 GB of free main memory on a smaller card. `--text-encoder q8_0` or `q4_k` loads a smaller one, which changes the pictures, `q4_k` more than `q8_0`.
+- A 16 GB Mac or a 12 GB phone needs `q4_k` for both. On the phone, add `--size 256x256`.
 
-The transformer itself stays on the card whole, so a smaller card takes only the smaller files:
+```sh
+multimodal run ideogram-4.6-dev:q4_k --text-encoder q4_k 'A red fox in fresh snow at sunrise' -o fox.png
+```
 
-| Graphics memory | 512x512 | 1024x1024 |
-|---|---|---|
-| 24 GB | every precision | every precision |
-| 12 GB (RTX 3060) | `fp8`, `q8_0`, `q4_k` | `fp8`, `q4_k` |
-| 8 GB (RTX 4060 Ti) | `q4_k` | none |
-
-stable-diffusion.cpp also streams the transformer and runs every precision on the 12 GB card.
-
-On GeForce RTX 30, 40 and 50 cards the `bf16` and `fp8` matrix products add their sums in F16 with every input row
-scaled, which is faster and keeps the pictures about as close to the publisher's as F32 sums do.
-
-`fp8` is the publisher's [FP8 release](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-fp8); the other precisions are
-made from the `bf16` weights. `q4_k` pictures are good but their composition differs from `bf16`'s.
+- A 24 GB card runs out of memory above 2048x1536.
+- It runs on NVIDIA, AMD (ROCm), CPUs, Apple silicon and Android, not on an iPhone. It is not verified on Windows.
