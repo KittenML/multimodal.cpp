@@ -92,7 +92,8 @@ void start_playground() noexcept try {
   STARTUPINFOW start{};
   start.cb = sizeof(start);
   PROCESS_INFORMATION process{};
-  if (CreateProcessW(program.c_str(), command, nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+  // A console without a window: model runners share it. Without any console, each of them would open a window.
+  if (CreateProcessW(program.c_str(), command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
                      nullptr, nullptr, &start, &process)) {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
