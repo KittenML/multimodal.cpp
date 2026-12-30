@@ -128,7 +128,7 @@ async function useFile(file, mic, there) {
   if (at.job) return note(t("Stop the other recording first, or wait for it."));
   if (!ready(at.model, there)) { S.files = Object.assign([file, ...more.splice(0)], {cloud: there}); at.problem = null; away = false; return drawBox(); } // they start by themselves after the download
   const labels = !there && speakerProblem(S.manifests[at.model]);
-  if (labels) { more = []; S.files = []; at.problem = labels; drawBox(); return null; }
+  if (labels) { more = []; S.files = []; at.problem = labels; select(undefined, "transcription"); drawBox(); return null; }
   const take = Object.assign(begin(file.name, "Transcribing", there), {mic}), {signal} = at.job.stop;
   try {
     if (!file.size) throw {message: t("This file is empty."), hint: t("Choose an audio or video file.")};
@@ -155,9 +155,13 @@ async function useFile(file, mic, there) {
     at.job = null;
     if (signal.aborted) more = []; // Stop ends them all
     away = more.length > 0 && at.on !== take.id;
+    const shown = at.on === take.id;
     drop(take);
     if (error.code === "invalid_audio") error = {...error, hint: t("Choose an audio or video file.")}; // the server's hint names a request field
-    if (error.name !== "AbortError" && !signal.aborted) at.problem = error.message ? error : {message: String(error), hint: ""};
+    if (error.name !== "AbortError" && !signal.aborted) {
+      at.problem = error.message ? error : {message: String(error), hint: ""};
+      if (shown) select(undefined, "transcription"); // an older transcript must not pass for this file's
+    }
     drawBox();
   }
 }
@@ -172,6 +176,7 @@ export async function again(take) {
   if (!sound) return note(t("This sound is no longer in the browser."));
   const made = await useFile(new File([sound], take.mic ? "Recording.wav" : take.voice), take.mic, there);
   if (made?.lines.length && !take.lines.length) forget(take);
+  else if (!made && at.problem) select(take); // the error is about this one, so it stays
 }
 const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); }).catch(() => {}); drawBox(); };
 

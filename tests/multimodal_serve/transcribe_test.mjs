@@ -198,7 +198,10 @@ reset();
   assert.equal(sent.length, 0);
   assert.equal(S.transcription.problem.message, "This file is empty.");
   answer = () => { throw {code: "invalid_audio", message: "Not audio", hint: "Check the value of 'file'."}; };
+  const before = S.takes.at(-1) ?? {id: 1};
+  S.transcription.on = before.id;
   await useFiles([files[0]]);
+  assert.equal(S.transcription.on, undefined); // the older transcript is not shown beside the error
   assert.deepEqual([S.transcription.problem.message, S.transcription.problem.hint], ["Not audio", "Choose an audio or video file."]);
   answer = () => ({text: "words"});
   S.transcription.problem = null;
