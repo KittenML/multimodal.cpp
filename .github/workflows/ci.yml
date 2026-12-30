@@ -315,7 +315,7 @@ jobs:
           cmake --build build/image-server-tests --parallel 4 --target \
             mm_util_test mm_image_settings_test mm_qwen_image_cpu_weights_test mm_qwen_image_prefix_test mm_qwen_image_text_lock_test \
             mm_flux2_klein_test mm_ideogram4_test mm_flux_cpu_q8_test mm_flux_fused_block_test mm_flux_conditioning_test \
-            mm_minimax_h3_weights_test mm_phase_memory_test mm_ggml_weight_stream_test mm_wan_text_test
+            mm_minimax_h3_weights_test mm_phase_memory_test mm_ggml_weight_stream_test mm_wan_text_test mm_wan_settings_test
           # Compile the hardware-only tests here. This runner has no GPU.
           cmake --build build/image-server-tests --parallel 4 --target \
             mm_dit_ops_gpu_test mm_flux_fused_gpu_test mm_cuda_attention_gpu_test mm_lent_blocks_gpu_test \
@@ -324,7 +324,7 @@ jobs:
           # The SDK's dynamic CPU backends are discovered beside the test executables.
           cp -- build/ggml-sdk/bin/libggml-cpu-*.so build/image-server-tests/bin/
           ctest --test-dir build/image-server-tests -j 4 --no-tests=error --output-on-failure \
-            -R '^(server_util|image_settings|qwen_image_cpu_weights|qwen_image_prefix|qwen_image_text_lock|flux2_klein|ideogram4|flux_cpu_q8|flux_fused_block|flux_conditioning|minimax_h3_weights|phase_memory|ggml_weight_stream|wan_text)$'
+            -R '^(server_util|image_settings|qwen_image_cpu_weights|qwen_image_prefix|qwen_image_text_lock|flux2_klein|ideogram4|flux_cpu_q8|flux_fused_block|flux_conditioning|minimax_h3_weights|phase_memory|ggml_weight_stream|wan_text|wan_settings)$'
       - name: Compile the KittenTTS 2 engine on this ggml
         if: runner.os != 'Windows'
         run: |

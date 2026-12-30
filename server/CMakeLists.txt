@@ -370,7 +370,7 @@ if(MM_BUILD_TESTS)
     add_test(NAME gguf_quantize COMMAND mm_gguf_quantize_test)
     set_tests_properties(gguf_quantize PROPERTIES LABELS "cpu;server")
   endif()
-  if(MM_SERVER_WITH_MINIMAX_H3_IMAGE)
+  if(MM_SERVER_WITH_WAN OR MM_SERVER_WITH_MINIMAX_H3_IMAGE)
     add_executable(mm_wan_text_test tests/wan_text_test.cc)
     if(NOT MM_SERVER_WITH_WAN)  # the host builds it then
       target_sources(mm_wan_text_test PRIVATE "${media_root}/wan_text.cc")
