@@ -143,19 +143,20 @@
         "VoxCPM2-GGUF/voxcpm2-bf16.gguf",
         "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
       ],
-      "memory_gb": 6.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 5.2,
+      "memory_gb_source": "measured",
       "memory_by_backend": {
         "cpu": {
           "memory_gb": 6.0,
           "memory_gb_source": "estimate"
         },
         "cuda": {
-          "memory_gb": 6.5,
-          "memory_gb_source": "estimate"
+          "memory_gb": 5.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
         },
         "rocm": {
-          "memory_gb": 6.5,
+          "memory_gb": 5.2,
           "memory_gb_source": "estimate"
         },
         "metal": {
@@ -196,19 +197,20 @@
         "VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
         "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
       ],
-      "memory_gb": 4.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 3.2,
+      "memory_gb_source": "measured",
       "memory_by_backend": {
         "cpu": {
           "memory_gb": 4.0,
           "memory_gb_source": "estimate"
         },
         "cuda": {
-          "memory_gb": 4.5,
-          "memory_gb_source": "estimate"
+          "memory_gb": 3.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
         },
         "rocm": {
-          "memory_gb": 4.5,
+          "memory_gb": 3.2,
           "memory_gb_source": "estimate"
         },
         "metal": {
@@ -249,19 +251,20 @@
         "VoxCPM2-GGUF/voxcpm2-f16.gguf",
         "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
       ],
-      "memory_gb": 6.5,
-      "memory_gb_source": "estimate",
+      "memory_gb": 5.2,
+      "memory_gb_source": "measured",
       "memory_by_backend": {
         "cpu": {
           "memory_gb": 6.0,
           "memory_gb_source": "estimate"
         },
         "cuda": {
-          "memory_gb": 6.5,
-          "memory_gb_source": "estimate"
+          "memory_gb": 5.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
         },
         "rocm": {
-          "memory_gb": 6.5,
+          "memory_gb": 5.2,
           "memory_gb_source": "estimate"
         },
         "metal": {
@@ -302,19 +305,20 @@
         "VoxCPM2-GGUF/voxcpm2-f32.gguf",
         "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
       ],
-      "memory_gb": 11.0,
-      "memory_gb_source": "estimate",
+      "memory_gb": 9.5,
+      "memory_gb_source": "measured",
       "memory_by_backend": {
         "cpu": {
           "memory_gb": 10.5,
           "memory_gb_source": "estimate"
         },
         "cuda": {
-          "memory_gb": 11.0,
-          "memory_gb_source": "estimate"
+          "memory_gb": 9.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
         },
         "rocm": {
-          "memory_gb": 11.0,
+          "memory_gb": 9.5,
           "memory_gb_source": "estimate"
         },
         "metal": {
