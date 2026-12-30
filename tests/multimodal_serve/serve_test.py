@@ -73,7 +73,7 @@ def write_manifests(catalog):
             "schema": "multimodal.model.v1",
             "id": model,
             "aliases": aliases,
-            "name": model,
+            "name": "Qwen3-TTS 12Hz CustomVoice" if model == VOICE else model,
             "kind": kind,
             "runner": RUNNERS[model],
             "server_model": RUNNERS[model],
@@ -3040,10 +3040,12 @@ def page_cloud_stop(router):
             wrong.append(("the end of a download sent its text to Cloud", sent()))
 
         # The model name and the destination must fit beside each other even on a phone.
-        until.send("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True})
-        until("innerWidth === 390 && !!document.querySelector('#c-model .tag')")
-        assert until("""String([...document.querySelectorAll('#c-model span, #c-model .tag')].every(
-            el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1))""") == "true", "clipped model or destination"
+        for width in (390, 320):
+            until.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+            until(f"innerWidth === {width} && !!document.querySelector('#c-model .tag')")
+            fits = until("""String([...document.querySelectorAll('#c-model span, #c-model .tag')].every(
+                el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1))""")
+            assert fits == "true", f"clipped model or destination at {width}px"
         until.send("Emulation.clearDeviceMetricsOverride", {})
 
         def queue_up():  # while Cloud starts, one request of each kind waits and another waits behind it

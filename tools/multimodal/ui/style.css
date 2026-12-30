@@ -121,6 +121,7 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 #text::placeholder,input::placeholder{color:var(--dim)}
 #bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:auto -18px -16px;padding:12px 18px;border-top:1px solid var(--line)}
 #bar>:not(#c-model),#c-model .tag{flex:none}
+#c-model span{white-space:normal;overflow-wrap:anywhere;line-height:1.25}
 #bar:empty{display:none}
 #bar .end{margin-left:auto}
 #bar>.chip{min-height:40px;border:1px solid var(--edge);background:var(--card);box-shadow:var(--lift)}
