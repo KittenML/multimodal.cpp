@@ -296,7 +296,7 @@ void Backbone::output(Call& call, ggml_tensor* hidden, std::vector<float>& logit
   call.graph->output(out, &logits);
 }
 
-void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logits) {
+bool Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logits, const std::function<bool()>& stop) {
   const int n = prompt.length();
   if (n > context_) throw std::invalid_argument("the prompt is longer than the model context");
   if (slot >= slots_) throw std::invalid_argument("bad stream slot");
@@ -307,48 +307,66 @@ void Backbone::prefill(int slot, const Prompt& prompt, std::vector<float>& logit
     ggml_backend_tensor_memset(l.state, 0, static_cast<size_t>(slot) * l.state->nb[3], l.state->nb[3]);
     ggml_backend_tensor_memset(l.history, 0, static_cast<size_t>(slot) * l.history->nb[2], l.history->nb[2]);
   }
-  Call call;
-  call.graph = graph_.get();
-  call.c = call.graph->begin();
-  call.n = n;
-  call.first_slot = slot;
-  call.cached = std::min(context_, (n + 255) / 256 * 256);
-  call.positions.resize(static_cast<size_t>(n));
-  for (int t = 0; t < n; ++t) call.positions[static_cast<size_t>(t)] = t;
-  call.mask.assign(static_cast<size_t>(call.cached) * kGroup * n, 0.0f);
-  for (int t = 0; t < n; ++t)
-    for (int j = 0; j < kGroup; ++j)
-      std::fill_n(call.mask.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(t * kGroup + j) * call.cached + t + 1),
-                  call.cached - t - 1, -std::numeric_limits<float>::infinity());
-
-  // [speaker][conditions][text and silence rows], each summed embedding replaced by its special row
-  ggml_context* c = call.c;
-  ggml_tensor* x = nullptr;
-  const auto add_rows = [&](ggml_tensor* rows) { x = x ? ggml_concat(c, x, rows, 1) : rows; };
-  if (!prompt.speaker.empty()) {
-    ggml_tensor* embedding = call.graph->input(GGML_TYPE_F32, {kSpeakerDim, 1}, prompt.speaker.data());
-    add_rows(ggml_add(c, ggml_mul_mat(c, pack_.at("speaker_proj.weight"), embedding), pack_.at("speaker_proj.bias")));
-  }
-  for (int i = 0; i < 3; ++i) {
-    ggml_tensor* id = call.graph->input(GGML_TYPE_I32, {1}, &prompt.buckets[static_cast<size_t>(i)]);
-    add_rows(ggml_get_rows(c, pack_.at("cond_embd." + std::to_string(i) + ".weight"), id));
-  }
   const size_t m = prompt.rows.size();
+  const int prefix = n - static_cast<int>(m);  // the speaker and condition rows
   std::vector<int32_t> ids(kColumns * m);
   for (size_t t = 0; t < m; ++t)
     for (int cb = 0; cb < kColumns; ++cb) ids[static_cast<size_t>(cb) * m + t] = prompt.rows[t][static_cast<size_t>(cb)];
-  ggml_tensor* sum = nullptr;
-  for (int cb = 0; cb < kColumns; ++cb) {
-    ggml_tensor* table = pack_.at(cb < kCodebooks ? "audio_embd." + std::to_string(cb) + ".weight" : "text_embd.weight");
-    ggml_tensor* column = call.graph->input(GGML_TYPE_I32, {static_cast<int64_t>(m)}, ids.data() + cb * m);
-    ggml_tensor* rows = ggml_get_rows(c, table, column);
-    sum = sum ? ggml_add(c, sum, rows) : rows;
+
+  // A long prompt goes in as chunks that continue each other through the KV cache and the recurrent state: the
+  // attention scores hold a chunk's rows times all rows so far, which for 3,500 rows at once is 1.6 GB.
+  constexpr int kChunk = 512;
+  for (int start = 0; start < n; start += kChunk) {
+    if (start && stop && stop()) return false;
+    const int count = std::min(kChunk, n - start);
+    Call call;
+    call.graph = graph_.get();
+    call.c = call.graph->begin();
+    call.n = count;
+    call.first_slot = slot;
+    call.cached = std::min(context_, (start + count + 255) / 256 * 256);
+    call.positions.resize(static_cast<size_t>(count));
+    for (int t = 0; t < count; ++t) call.positions[static_cast<size_t>(t)] = start + t;
+    call.mask.assign(static_cast<size_t>(call.cached) * kGroup * count, 0.0f);
+    for (int t = 0; t < count; ++t)
+      for (int j = 0; j < kGroup; ++j)
+        std::fill_n(call.mask.begin() +
+                        static_cast<ptrdiff_t>(static_cast<size_t>(t * kGroup + j) * call.cached + start + t + 1),
+                    call.cached - start - t - 1, -std::numeric_limits<float>::infinity());
+
+    // [speaker][conditions][text and silence rows], each summed embedding replaced by its special row
+    ggml_context* c = call.c;
+    ggml_tensor* x = nullptr;
+    const auto add_rows = [&](ggml_tensor* rows) { x = x ? ggml_concat(c, x, rows, 1) : rows; };
+    if (!start) {
+      if (!prompt.speaker.empty()) {
+        ggml_tensor* embedding = call.graph->input(GGML_TYPE_F32, {kSpeakerDim, 1}, prompt.speaker.data());
+        add_rows(
+            ggml_add(c, ggml_mul_mat(c, pack_.at("speaker_proj.weight"), embedding), pack_.at("speaker_proj.bias")));
+      }
+      for (int i = 0; i < 3; ++i) {
+        ggml_tensor* id = call.graph->input(GGML_TYPE_I32, {1}, &prompt.buckets[static_cast<size_t>(i)]);
+        add_rows(ggml_get_rows(c, pack_.at("cond_embd." + std::to_string(i) + ".weight"), id));
+      }
+    }
+    const int first = std::max(start - prefix, 0), rows = start + count - prefix - first;
+    ggml_tensor* sum = nullptr;
+    for (int cb = 0; cb < kColumns; ++cb) {
+      ggml_tensor* table =
+          pack_.at(cb < kCodebooks ? "audio_embd." + std::to_string(cb) + ".weight" : "text_embd.weight");
+      ggml_tensor* column = call.graph->input(GGML_TYPE_I32, {rows}, ids.data() + cb * m + first);
+      ggml_tensor* embedded = ggml_get_rows(c, table, column);
+      sum = sum ? ggml_add(c, sum, embedded) : embedded;
+    }
+    add_rows(sum);
+    ggml_tensor* hidden = forward(call, x);
+    // Every chunk asks for its last row's logits, which makes the whole chunk run; the last one's are the result.
+    output(call, ggml_view_2d(c, hidden, kDim, 1, hidden->nb[1], static_cast<size_t>(count - 1) * hidden->nb[1]),
+           logits);
+    call.graph->run();
   }
-  add_rows(sum);
-  ggml_tensor* hidden = forward(call, x);
-  output(call, ggml_view_2d(c, hidden, kDim, 1, hidden->nb[1], static_cast<size_t>(n - 1) * hidden->nb[1]), logits);
-  call.graph->run();
   position_[static_cast<size_t>(slot)] += n;
+  return true;
 }
 
 void Backbone::step(std::span<const std::array<int32_t, kColumns>> rows, std::vector<float>& logits,

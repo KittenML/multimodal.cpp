@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-Save a PCM WAV of the voice, at most 60 seconds long and at 8 to 192 kHz, as `reference.wav`. A few seconds of clear speech are enough; no transcript is needed.
+Save a PCM WAV of the voice, at most 60 seconds long and at 8 to 192 kHz, as `reference.wav`. The file can be at most 6 MB: 60 seconds fit as 16-bit mono at up to 48 kHz, while a stereo or 96 kHz recording fits about 30 seconds. A few seconds of clear speech are enough; no transcript is needed.
 
 ```sh
 multimodal run zonos3-mini 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -53,6 +53,21 @@ printf '{"model":"zonos3-mini","input":"Hello there.","response_format":"wav","r
   curl -fsS http://127.0.0.1:8000/v1/audio/speech \
     -H 'Content-Type: application/json' --data-binary @- -o clone.wav
 ```
+
+### Sampling
+
+```sh
+multimodal run zonos3-mini 'Hello there.' --set temperature=0.6 --set top_p=0.8 --seed 1 -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"zonos3-mini","input":"Hello there.","temperature":0.6,"top_p":0.8,"seed":1,"response_format":"wav"}' \
+  -o speech.wav
+```
+
+The settings and their defaults are `temperature` (0.75; 0 always takes the most likely sound), `top_k` (80, 0 is off), `top_p` (0.69), `min_p` (0, off), `repetition_penalty` (2.4) and `max_new_tokens` (2000, about two minutes of speech; a second of speech takes 15).
 
 ### Streaming
 
@@ -71,7 +86,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-`multimodal serve` speaks several requests together: up to 64 on a GPU and 8 on a CPU. Further ones wait. Each one adds about 10 MB of memory the first time that many run at once.
+On an NVIDIA or AMD GPU, `multimodal serve` speaks up to 64 requests at once and further ones wait. Each extra one adds about 35 MB of GPU memory the first time that many run together. On a CPU or a Mac it takes one request after another.
 
 ### Not supported yet
 
@@ -85,7 +100,7 @@ Text normalization, cloning from the raw reference recording (ZONOS3-Mini's `ref
 multimodal run zonos3-mini:f16 'Hello there.' -o speech.wav
 ```
 
-NVIDIA GPUs need compute capability 7.5 or newer (GeForce RTX 20 series and later, T4). Older cards, such as the GTX 10 series or V100, run the model on the CPU.
+NVIDIA GPUs need compute capability 7.5 or newer (GeForce RTX 20 series and later, T4) on Linux and 8.9 or newer (RTX 40 series and later) on Windows. With an older GPU, such as a GTX 10 series card or a V100, the model runs on the CPU.
 
 Peak memory, measured with short sentences:
 

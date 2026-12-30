@@ -121,8 +121,9 @@ class Backbone {
 
   int context() const { return context_; }
   int length(int slot) const { return position_[static_cast<size_t>(slot)]; }
-  // Runs a whole prompt into `slot` and returns the last row's logits [kCodebooks * kVocab].
-  void prefill(int slot, const Prompt& prompt, std::vector<float>& logits);
+  // Runs a whole prompt into `slot` and returns the last row's logits [kCodebooks * kVocab]. A long prompt is run in
+  // chunks; false when `stop` said so between two of them.
+  bool prefill(int slot, const Prompt& prompt, std::vector<float>& logits, const std::function<bool()>& stop = {});
   // One row per slot [0, rows.size()); logits gets [rows.size() * kCodebooks * kVocab]. `meanwhile` as in
   // Graph::compute. The graph is built once per batch width and KV span.
   void step(std::span<const std::array<int32_t, kColumns>> rows, std::vector<float>& logits,

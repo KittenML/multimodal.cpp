@@ -24,7 +24,7 @@ T = gguf.GGMLQuantizationType
 
 
 def load(path, *keys):
-    state = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+    state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     for key in keys:
         state = state[key]
     return state

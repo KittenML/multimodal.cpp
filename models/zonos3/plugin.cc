@@ -365,7 +365,7 @@ class Instance final : public vc::ModelInstance {
       int rate = 0;
       if (!vc::decode_reference_base64(value.str, raw) || !vc::decode_wav(raw, &pcm, &rate, &error) || rate < 8000 ||
           rate > 192000 || pcm.size() > static_cast<size_t>(rate) * 60)
-        return Status::Error(MM_ERR_INVALID_INPUT, "the reference must be a PCM WAV of at most 60 seconds",
+        return Status::Error(MM_ERR_INVALID_INPUT, "the reference must be a PCM WAV of at most 60 seconds and 6 MB",
                              "reference_audio_b64");
       job.reference = vc::resample(pcm, rate, 16000);
       if (job.reference.size() < 1600)
@@ -534,14 +534,18 @@ class Instance final : public vc::ModelInstance {
     sink_->publish(s.job->id, std::move(ev));
   }
 
-  // Encodes the request, prefills the backbone into `slot` and samples the first row.
+  // Encodes the request, prefills the backbone into `slot` and samples the first row. Null when the request was
+  // cancelled or ran out of time on the way.
   std::unique_ptr<Stream> open(const std::shared_ptr<Job>& job, int slot) {
     auto s = std::make_unique<Stream>();
     s->job = job;
     s->rng.seed(job->seed);
     Prompt prompt;
     prompt.speaker = job->speaker;
-    if (!job->reference.empty()) prompt.speaker = speaker_embedding(*speaker_pack_, backend_, job->reference);
+    if (!job->reference.empty()) {
+      prompt.speaker = speaker_embedding(*speaker_pack_, backend_, job->reference);
+      if (!stopped(*job).ok()) return nullptr;
+    }
     const auto ids = tokenizer_->encode(job->text);
     s->text_tokens = static_cast<int>(ids.size());
     for (int32_t id : ids) {
@@ -571,7 +575,7 @@ class Instance final : public vc::ModelInstance {
     s->decoded = kSilenceRows;
     s->drop = static_cast<int64_t>(kSilenceRows) * kSamplesPerFrame - static_cast<int64_t>(primed.size());
     std::vector<float> logits;
-    backbone_->prefill(slot, prompt, logits);
+    if (!backbone_->prefill(slot, prompt, logits, [&] { return !stopped(*job).ok(); })) return nullptr;
     sample(*s, logits.data());
     return s;
   }
@@ -638,7 +642,8 @@ class Instance final : public vc::ModelInstance {
           queued_.pop_front();
         }
       }
-      // shortcut: a new request's prefill runs between two decode steps of the others, so a long prompt delays them.
+      // shortcut: a new request's voice encoding and prefill run between two decode steps of the others, so they pause
+      // for that long (bounded by 60 s of reference and `context` rows); interleave the chunks with steps if it matters.
       for (const auto& job : admitted) {
         try {
           if (const Status s = stopped(*job); !s.ok()) {
@@ -646,6 +651,10 @@ class Instance final : public vc::ModelInstance {
             continue;
           }
           auto stream = open(job, static_cast<int>(streams.size()));
+          if (!stream) {
+            done(*job, stopped(*job));
+            continue;
+          }
           advance(*stream);
           if (stream->finished) finish(*stream);
           else streams.push_back(std::move(stream));

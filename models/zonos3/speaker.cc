@@ -40,23 +40,34 @@ struct Mect {
     ggml_tensor* y = linear(flat, name);
     return ggml_reshape_3d(c, y, y->ne[0], t, f);
   }
-  // 3x3 grouped convolution with padding 1: stack the nine shifted inputs per group, one batched product per group.
+  // 3x3 grouped convolution with padding 1 of x [channels, time, mels].
   ggml_tensor* grouped(ggml_tensor* x, const std::string& name, int st, int sf) const {
     ggml_tensor* w = at(name + ".weight");  // [9 * in per group, out per group, groups]
-    const int64_t groups = w->ne[2], per = w->ne[0] / 9;
-    const int64_t t = (x->ne[1] - 1) / st + 1, f = (x->ne[2] - 1) / sf + 1;
-    ggml_tensor* padded = ggml_pad_ext(c, x, 0, 0, 1, 1, 1, 1, 0, 0);
-    ggml_tensor* patches = nullptr;
-    for (int df = 0; df < 3; ++df)
-      for (int dt = 0; dt < 3; ++dt) {
-        ggml_tensor* shifted = strided(padded, static_cast<int64_t>(dt * padded->nb[1] + df * padded->nb[2]), t, f, st, sf);
-        shifted = ggml_reshape_3d(c, shifted, per, groups, t * f);
-        patches = patches ? ggml_concat(c, patches, shifted, 0) : shifted;
-      }
+    const int64_t groups = w->ne[2], per = w->ne[0] / 9, out = w->ne[1], channels = per * groups;
+    ggml_tensor* image = ggml_permute(c, x, 2, 0, 1, 3);  // [time, mels, channels]; nothing is moved
+    if (per == 1 && out == 1 && x->ne[1] > 1) {
+      // Depthwise: ggml's direct kernel on the channel-fastest layout, with the taps channel-fastest too, as the CPU,
+      // CUDA and Vulkan kernels read them (models/indic/ggml/src/indic_ggml.cpp). One frame is not such a layout.
+      ggml_tensor* taps = ggml_reshape_4d(c, w, 3, 3, 1, groups);
+      taps = ggml_permute(c, ggml_cont(c, ggml_permute(c, taps, 2, 3, 1, 0)), 3, 2, 0, 1);
+      ggml_tensor* y = ggml_conv_2d_dw_direct(c, taps, image, st, sf, 1, 1, 1, 1);
+      return ggml_permute(c, y, 1, 2, 0, 3);  // [channels, time, mels]
+    }
+    // Otherwise im2col writes the nine inputs of every output side by side (all channels of one group, then the next)
+    // and one batched product per group does the rest.
+    ggml_tensor* kernel = ggml_new_tensor_3d(c, GGML_TYPE_F32, 3, 3, channels);  // only its shape is read
+    ggml_tensor* patches = ggml_im2col(c, kernel, ggml_cont(c, image), st, sf, 1, 1, 1, 1, true, GGML_TYPE_F32);
+    const int64_t t = patches->ne[1], f = patches->ne[2];  // patches: [9 channels, time, mels]
+    patches = ggml_reshape_3d(c, patches, 9 * per, groups, t * f);
     patches = ggml_cont(c, ggml_permute(c, patches, 0, 2, 1, 3));  // [9 per, pixels, groups]
-    ggml_tensor* y = ggml_mul_mat(c, w, patches);                  // [out per, pixels, groups]
+    // a patch is ordered by input channel, then position; the weights by position, then channel
+    if (per > 1) {
+      ggml_tensor* by_channel = ggml_permute(c, ggml_reshape_4d(c, w, per, 9, out, groups), 1, 0, 2, 3);
+      w = ggml_reshape_3d(c, ggml_cont(c, by_channel), 9 * per, out, groups);
+    }
+    ggml_tensor* y = ggml_mul_mat(c, w, patches);  // [out, pixels, groups]
     y = ggml_cont(c, ggml_permute(c, y, 0, 2, 1, 3));
-    return ggml_reshape_3d(c, y, y->ne[0] * groups, t, f);
+    return ggml_reshape_3d(c, y, out * groups, t, f);
   }
   ggml_tensor* unit(ggml_tensor* x, const std::string& p, int st, int sf) const {
     ggml_tensor* h = ggml_relu(c, batch_norm(pointwise(grouped(x, p + "conv1", st, sf), p + "conv_pw1"), p + "bn1"));
