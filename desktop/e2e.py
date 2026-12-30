@@ -7,8 +7,8 @@
                                 server too
   python3 e2e.py hooked APP     a build with the e2e feature, a test token and POSTHOG_HOST=http://127.0.0.1:8765:
                                 what is sent and that other programs' requests are not, the off switch, Report a
-                                problem, the microphone, saving a file and saying so, reusing a running server, a server
-                                that stops
+                                problem, the microphone, links to other sites, saving a file and saying so, reusing a
+                                running server, a server that stops, a newer engine
 """
 import atexit
 import ctypes
@@ -365,6 +365,9 @@ def hooked(path):
     done = wait("the requests", 600, lambda: app.said("TITLE E2E done") or app.said("TITLE E2E error"))
     assert done == "TITLE E2E done", done
     assert app.said("TITLE E2E note Saved to Downloads"), "the page was not told that the file was saved"
+    opened = [line for line in app.lines if line.startswith("BROWSER ")]
+    assert opened == ["BROWSER https://example.com/new", "BROWSER https://example.com/same", "BROWSER mailto:e2e@example.com",
+                      "BROWSER http://127.0.0.1:8765/"], opened
     wait("the events", 30, lambda: len(events) >= 5)
     another_program()
     time.sleep(8)
@@ -413,6 +416,24 @@ def hooked(path):
     wait("the app's own page with Try again", 30, lambda: app.heard("TITLE E2E shows Something went wrong, Try again"))
     assert left - ended < 0.5, f"the server's page stayed for {left - ended:.1f} s after its server"
     app.quit()
+    if not WINDOWS:  # an old release's engine: the app offers the newest one and installs it
+        newest = ENGINE.resolve()
+        release = newest.parents[1]
+        old = release.with_name(re.sub("^v[0-9.]+", "v0.0.1", release.name)) / "bin" / "multimodal"
+        old.parent.mkdir(parents=True)
+        old.write_text(f'#!/bin/sh\n[ "$1" = --version ] && exec echo multimodal v0.0.1\nexec "{newest}" "$@"\n')
+        old.chmod(0o755)
+        ENGINE.unlink()
+        ENGINE.symlink_to(old)
+        app = App(path, "update", env)
+        offer = wait("the offer of a newer engine", 120, lambda: app.said("TITLE E2E offers "))
+        assert "You have 0.0.1." in offer, offer
+        time.sleep(1)
+        screenshot("update")
+        wait("the page of the newer engine", 900, app.page_loaded)
+        assert ENGINE.resolve() not in (old, newest), "the newer engine was not installed"
+        app.quit()
+        wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
     return {"probe": heard, "saved": saved, "events": sent}
 
 

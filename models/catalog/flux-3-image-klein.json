@@ -34,6 +34,11 @@
   },
   "outputs": {"formats": ["png"], "default": "png", "stream": false},
   "route": "/v1/images/generations",
+  "text_encoders": {
+    "bf16": {"file": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf", "memory_gb": 7.5},
+    "q8_0": {"file": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-q8_0.gguf", "memory_gb": 4.3},
+    "q4_k": {"file": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-q4_k.gguf", "memory_gb": 2.6}
+  },
   "precisions": {
     "f32": {
       "backends": ["cpu", "cuda", "rocm"],

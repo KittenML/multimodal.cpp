@@ -317,6 +317,23 @@ int main() {
     ok &= check(ggml_type_name(quant), g.run(gpu, out), want, 1e-2);
   }
 
+  // FP8 matrices with one scale a row, rebuilt as BF16 and F16: the very bits of the codes times the scales.
+  for (const ggml_type type : {GGML_TYPE_BF16, GGML_TYPE_F16}) {
+    constexpr int64_t kIn = 768, kOut = 70;
+    Graph g;
+    Values w = random(kIn * kOut), bytes(w.size()), scales = random(kOut), want(w.size());
+    for (float& v : scales) v *= 0.01f;
+    for (size_t i = 0; i < w.size(); ++i) {
+      w[i] = fp8_round(w[i] * 90);
+      bytes[i] = float(fp8_byte(w[i]));
+      const float product = w[i] * scales[i / kIn];
+      want[i] = type == GGML_TYPE_F16 ? ggml_fp16_to_fp32(ggml_fp32_to_fp16(product)) : ggml_bf16_to_fp32(ggml_fp32_to_bf16(product));
+    }
+    auto* weight = g.input(GGML_TYPE_F8_E4M3, {kIn, kOut, 1}, bytes);
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_dequant", type, {kIn, kOut, 1}, {weight, g.input(GGML_TYPE_F32, {kOut, 1, 1}, scales)});
+    ok &= check(type == GGML_TYPE_F16 ? "fp8 rows to f16" : "fp8 rows to bf16", g.run(gpu, out), want, 0);
+  }
+
   {  // the four 2x2 convolutions of a map against the 3x3 convolution of the map upsampled 2x, both with a zero border
     Graph g;
     constexpr int64_t kIn = 16, kOut = 64, kW = 11, kH = 7;

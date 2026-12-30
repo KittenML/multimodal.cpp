@@ -16,10 +16,12 @@
     "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
   },
   "params": {
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
     "reference_text": {"type": "string", "server": "reference_text"},
     "voice": {"type": "enum", "values": ["default"], "default": "default", "flag": "--voice", "server": "voice"},
     "text_chunk_mode": {"type": "enum", "values": ["sentence", "tag_aware"], "server": "control.text_chunk_mode"},
     "max_pause_frames": {"type": "int", "min": 0, "max": 100000, "server": "control.max_pause_frames"},
+    "long_take_retries": {"type": "int", "min": 0, "max": 10, "server": "control.long_take_retries"},
     "cpu_expert_layers": {"type": "int", "min": 0, "max": 40, "server": "cpu_expert_layers", "load": true}
   },
   "outputs": {

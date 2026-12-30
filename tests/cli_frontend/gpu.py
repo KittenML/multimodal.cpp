@@ -517,7 +517,7 @@ def default_precision_fits_the_card(root, catalog, env, check, binary):
     """A card too small for the default takes q8_0 and says so. Nobody who worked before gets another model."""
     fetching = "could not download '"
     picked = ("picked qwen-image-2.1:q8_0: bf16 needs about 18 GB and this GPU has {} free "
-              "(to use it anyway: qwen-image-2.1:bf16 --offload auto)")
+              "(to use it anyway: qwen-image-2.1:bf16)")
     release = json.loads((catalog.parents[1] / "tools/gguf-release.json").read_text())
     files = root / "cache/models" / release["repository"] / release["revision"]
     precisions = json.loads((catalog / "qwen-image-2.1.json").read_text())["precisions"]
@@ -558,13 +558,23 @@ esac
     keeps_bf16("run", "qwen-image-2.1", "a kite", "--offload", "auto", "-o", str(root / "kite.png"))
     card(10000, 24576)  # another program fills the card, and nothing is downloaded yet
     check(["pull", "qwen-image-2.1", "--device", "cuda:0"], 3, fetching, note=picked.format("10 GB"))
-    # --offload streams the default, whatever else is downloaded.
-    downloaded("q8_0")
-    for index in ("cuda:0", "cuda:1"):
-        result = subprocess.run(
-            [binary, "run", "qwen-image-2.1", "a kite", "--offload", "auto", "-o", str(root / "kite.png"), "--device", index],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-        assert result.returncode == 3 and "picked " not in result.stderr, (index, result)
+    # What is downloaded is used before the default, or its stand-in for this card, is downloaded: also where bf16 fits or
+    # could stream. `pull` still gets bf16.
+    kite = ["qwen-image-2.1", "a kite", "-o", str(root / "kite.png"), "--device"]
+    using = "using {}, which is downloaded; the default is {}".format
+    for only, args, note in (("f32", ["run", *kite, "cuda:0"], picked.format("10 GB")),  # larger: it may not fit
+                             ("f32", ["run", *kite, "cuda:1"], None),
+                             ("q4_k", ["run", *kite, "cuda:0"], using("q4_k", "bf16")),
+                             ("q8_0", ["run", *kite, "cuda:0", "--offload", "auto"], using("q8_0", "bf16")),
+                             ("q8_0", ["run", *kite, "cuda:1"], using("q8_0", "bf16")),
+                             ("q8_0", ["run", *kite, "cuda:0"], picked.format("10 GB")),
+                             ("q8_0", ["run", "qwen-image-2.1:bf16", *kite[1:], "cuda:1"], None),
+                             ("q8_0", ["pull", "qwen-image-2.1", "--device", "cuda:1"], None)):
+        downloaded(only)
+        result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 3, (args, result)  # the stand-in is no real file, so it is fetched again
+        notes = [line for line in result.stderr.splitlines() if line.startswith("note ")]
+        assert notes == ([f"note     {note}"] if note else []), (args, result)
     # Removal does not look at the card: without a precision it is the published default, never the downloaded q8_0.
     q8_0 = files / "Qwen-Image-2.1-GGUF/q8_0/transformer.gguf"
     result = run("rm", "qwen-image-2.1")

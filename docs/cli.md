@@ -2,6 +2,7 @@
 
 ```text
 multimodal pull <model[:precision]>
+multimodal run [--no-ui]
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
 multimodal listen --list-mics
@@ -15,7 +16,13 @@ multimodal mcp
 multimodal --version
 ```
 
-Leave off `:precision` to use the selected device's default for the model. When that default does not fit the GPU's free memory, some models take a smaller precision with checked quality instead, and `pull` and `run` say which and why. A precision that you name, a default that is already downloaded, or the default with `--offload`, is never changed, and `rm` without a precision removes the published default. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
+`multimodal run` opens the [Playground](ui.md) at http://127.0.0.1:8000. Press Ctrl+C to stop it. `multimodal run --no-ui` serves only the API.
+
+If port 8000 is in use, the Playground takes the next free port and prints its address.
+
+After a successful model run in a desktop terminal, the Playground also opens, unless another program has port 8000. Opened this way, it stops after five minutes without a connection or download. To run just the model, use `multimodal run kokoro "Hello" -o hello.wav --no-ui`. Pipes, redirected output, SSH, `--json`, `--quiet` and `--stream` leave the browser closed.
+
+Leave off `:precision` to use the selected device's default for the model. If that default is not downloaded and a smaller precision that runs on the device is, `run` uses the largest of those you have and says so. When the default does not fit the GPU's free memory, some models take a smaller precision with checked quality instead, unless you pass `--offload`, and `pull` and `run` say which and why. A precision that you name, or a default that is already downloaded, is never changed. `pull` without a precision gets the default, whatever else is downloaded, and `rm` removes the published default. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
 
 For speech, image and video models, `-` or `/dev/stdin` reads the text from standard input. Speech models also read piped input when no text is given.
 

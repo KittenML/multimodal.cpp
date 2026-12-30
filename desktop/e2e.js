@@ -30,6 +30,14 @@
       const text = document.getElementById("status").textContent + retry;
       if (text !== shown) say("shows " + (shown = text));
     }, 1000);
+    const offer = setInterval(async () => {
+      const update = document.getElementById("update");
+      if (!update || update.hidden) return;
+      clearInterval(offer);
+      say("offers " + update.textContent.replace(/\s+/g, " ").trim());
+      await sleep(3000); // e2e.py takes a picture
+      document.getElementById("now").click();
+    }, 200);
     const look = setInterval(async () => {
       const notice = document.getElementById("notice");
       if (!notice || notice.hidden) return;
@@ -65,6 +73,14 @@
       commands[command] = await window.__TAURI__.core.invoke(command).then(() => "allowed", String);
     }
     say("commands " + JSON.stringify(commands));
+    // Links to anywhere else go to the browser, which the test build only names, and this page stays.
+    for (const href of ["https://example.com/new", "https://example.com/same", "mailto:e2e@example.com", "http://127.0.0.1:8765/"]) {
+      const link = document.body.appendChild(document.createElement("a"));
+      Object.assign(link, {href, target: href.endsWith("new") ? "_blank" : "", rel: "noopener noreferrer"});
+      link.click();
+      link.remove();
+      await sleep(1000);
+    }
 
     const model = "kitten-tts-nano-0.8";
     const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
