@@ -1256,6 +1256,15 @@ def playground(router):
             router.mirror.flow.set()
         assert process.wait(timeout=8) == 0
         assert (router.files / Mirror.asset).read_bytes() == Mirror.payload
+    if hasattr(signal, "SIGSTOP"):  # the computer sleeps: the page gets its time again, then the server ends as before
+        with start("--run-playground") as (process, _):
+            time.sleep(0.3)
+            process.send_signal(signal.SIGSTOP)
+            time.sleep(1.5)
+            process.send_signal(signal.SIGCONT)
+            time.sleep(0.5)
+            assert process.poll() is None, "the server ended as soon as the computer woke up"
+            assert process.wait(timeout=5) == 0
 
 
 def run_playground(router):

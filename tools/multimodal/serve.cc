@@ -4068,7 +4068,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         return;
       }
     }
-    auto last_busy = Clock::now();
+    auto last_busy = Clock::now(), looked = last_busy;
     while (!stop.stop_requested()) {
       if (interrupted.test(std::memory_order_relaxed)) {
         runners.close();
@@ -4077,8 +4077,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       }
       if (background) {
         const auto now = Clock::now();
-        if (pulls.busy()) last_busy = now;
+        // After a sleep of the computer, a hidden tab needs up to a minute to say that it is open.
+        if (pulls.busy() || (now - looked) * 5 > playground_idle) last_busy = now;
         else if (now - last_busy >= playground_idle && server.stop_if_idle(now - playground_idle)) return;
+        looked = now;
       }
       runners.expire();
       std::this_thread::sleep_for(50ms);
