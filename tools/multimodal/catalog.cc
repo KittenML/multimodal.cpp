@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -554,6 +555,35 @@ std::string numeric_error(const Param& param, double value) {
   return {};
 }
 
+// The three names nearest to a mistyped one: those that start with it, then the fewest edits, ignoring case.
+std::vector<std::string> closest_names(const std::vector<std::string>& names, const std::string& wanted) {
+  const auto lower = [](std::string text) {
+    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const auto typed = lower(wanted);
+  std::vector<std::pair<std::size_t, std::string>> scored;
+  for (const auto& name : names) {
+    const auto known = lower(name);
+    std::vector<std::size_t> row(known.size() + 1);
+    for (std::size_t j = 0; j < row.size(); ++j) row[j] = j;
+    for (std::size_t i = 1; i <= typed.size(); ++i) {
+      auto diagonal = row[0];
+      row[0] = i;
+      for (std::size_t j = 1; j < row.size(); ++j) {
+        const auto above = row[j];
+        row[j] = std::min({above + 1, row[j - 1] + 1, diagonal + (typed[i - 1] != known[j - 1])});
+        diagonal = above;
+      }
+    }
+    scored.emplace_back(typed.size() > 2 && known.starts_with(typed) ? 0 : row.back(), name);
+  }
+  std::ranges::stable_sort(scored, {}, [](const auto& entry) { return entry.first; });
+  std::vector<std::string> best;
+  for (std::size_t i = 0; i < scored.size() && i < 3; ++i) best.push_back(scored[i].second);
+  return best;
+}
+
 std::string validate_param(const Model& model, const Param& param, const json& value, const Precision* precision) {
   if (param.status == "planned" || param.status == "future")
     return "--set " + param.name + " is " + param.status + " for " + model.id;
@@ -586,9 +616,17 @@ std::string validate_param(const Model& model, const Param& param, const json& v
   const auto& text = value.get_ref<const std::string&>();
   if (type == "enum") {
     const auto& values = param.name == "voice" && precision && !precision->voices.empty() ? precision->voices : param.values;
-    if (!contains(values, text))
-      return (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name +
-             ". Valid values: " + join(values);
+    if (!contains(values, text)) {
+      const auto refused = (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name;
+      if (param.name == "voice") {
+        for (const auto& [tag, other] : model.precisions)
+          if (contains(other.voices, text)) return refused + ". The " + tag + " precision has it";
+        // A long list hides the one that was meant.
+        if (values.size() > 12)
+          return refused + ". Closest of " + std::to_string(values.size()) + " voices: " + join(closest_names(values, text));
+      }
+      return refused + ". Valid values: " + join(values);
+    }
   }
   if (model.id == "kokoro" && param.name == "voice" && !param.values.empty()) {
     // Kokoro also accepts weighted blends such as af_heart(2)+af_bella.
@@ -1285,9 +1323,14 @@ std::string render_show(const Model& model) {
                        values, param.flag});
     }
     table(out, params);
+    std::map<std::vector<std::string>, std::string> voices;  // a list, and the precisions that have it
     for (const auto& [tag, precision] : model.precisions) {
-      if (!precision.voices.empty()) out << "\nVOICES (" << tag << ")\n" << join(precision.voices) << '\n';
+      if (precision.voices.empty()) continue;
+      auto& tags = voices[precision.voices];
+      tags += (tags.empty() ? "" : ", ") + tag;
     }
+    for (const auto& [names, tags] : voices)
+      out << "\nVOICES (" << tags << "): " << names.size() << '\n' << join(names) << '\n';
   }
   if (!model.features.empty()) {
     out << "\nFEATURES\n";
