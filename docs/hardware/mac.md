@@ -76,7 +76,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Chatterbox Turbo Clone | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 6.07 s<br>**4.58 s** |
 | Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** |
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms |
-| Whisper large-v3-turbo | Apple M6 Mac GPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 358 ms<br>562 ms<br>**320 ms** |
+| Whisper large-v3-turbo | Apple M6 Mac GPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 346 ms<br>561 ms<br>**320 ms** |
 | Qwen3-ASR 0.6B | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.92 s**<br>5.39 s<br>1.99 s |
 | Qwen3-ASR 0.6B | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.20 s**<br>1.36 s<br>2.44 s |
 | Parakeet TDT 0.6B v3 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **408 ms**<br>786 ms<br>554 ms |
