@@ -19,6 +19,8 @@ inline constexpr unsigned char mm_ui_cast[] = {
 @MM_UI_CAST@};
 inline constexpr unsigned char mm_ui_stream[] = {
 @MM_UI_STREAM@};
+inline constexpr unsigned char mm_ui_i18n[] = {
+@MM_UI_I18N@};
 inline constexpr unsigned char mm_ui_cloud[] = {
 @MM_UI_CLOUD@};
 inline constexpr unsigned char mm_ui_microphone[] = {

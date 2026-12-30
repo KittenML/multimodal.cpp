@@ -28,7 +28,8 @@
     "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
     "top_p": {"type": "float", "max": 1, "server": "top_p"},
     "max_tokens": {"type": "int", "min": 1, "max": 2147483647, "server": "max_tokens"},
-    "repetition_penalty": {"type": "float", "server": "repetition_penalty"}
+    "repetition_penalty": {"type": "float", "server": "repetition_penalty"},
+    "max_batch": {"type": "int", "min": 1, "max": 8, "server": "max_batch", "load": true}
   },
   "outputs": {
     "sample_rate": 24000,
@@ -49,7 +50,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 4.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 4.5},
         "rocm": {"memory_gb": 4.58, "minimum_gb": 3.1, "memory_gb_source": "measured"},
-        "cuda": {"memory_gb": 5.46, "minimum_gb": 3.3, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 6.0, "minimum_gb": 3.3, "memory_gb_source": "measured"},
+        "cuda-windows": {"memory_gb": 5.46, "minimum_gb": 3.3, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "qwen3-tts-custom",
@@ -59,7 +61,7 @@
         "dtype": "fp32+fp32-codec",
         "quant": "none",
         "plugin": "qwen3-tts-custom-native",
-        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {
@@ -79,7 +81,8 @@
       "memory_gb": 0.0,
       "memory_by_backend": {
         "cpu": {"memory_gb": 4.6462890625, "memory_gb_source": "measured"},
-        "cuda": {"memory_gb": 3.4, "minimum_gb": 2.13, "memory_gb_source": "measured"},
+        "cuda": {"memory_gb": 4.4, "minimum_gb": 2.13, "memory_gb_source": "measured"},
+        "cuda-windows": {"memory_gb": 3.4, "minimum_gb": 2.13, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.27, "minimum_gb": 1.98, "memory_gb_source": "measured"}
       },
       "server_config": {
@@ -90,7 +93,7 @@
         "dtype": "bf16+fp32",
         "quant": "none",
         "plugin": "qwen3-tts-custom-native",
-        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {
@@ -141,7 +144,8 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {"memory_gb": 2.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.0},
-        "cuda": {"memory_gb": 3.52, "minimum_gb": 1.61, "memory_gb_source": "measured"},
+        "cuda": {"memory_gb": 4.25, "minimum_gb": 2.0, "memory_gb_source": "measured"},
+        "cuda-windows": {"memory_gb": 3.52, "minimum_gb": 2.0, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.59, "minimum_gb": 1.5, "memory_gb_source": "measured"}
       },
       "server_config": {
@@ -152,7 +156,7 @@
         "dtype": "q8_0+fp32-codec",
         "quant": "q8_0",
         "plugin": "qwen3-tts-custom-native",
-        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {

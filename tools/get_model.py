@@ -1740,16 +1740,18 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
             if backend == "cuda" and precision_flag == "f16":
                 options["clamp_fp16"] = True
             # Requests spoken together: the precisions that passed with 8 users. F16 and 4-bit files did not.
-            together = backend == "rocm" and precision_flag not in ("f16", "q4_k")  # CUDA: slower than one at a time on slow CPUs
+            # One seat on Windows NVIDIA, written out as the catalog writes it: batching has not been built or tested there.
+            together = backend in ("rocm", "cuda") and precision_flag not in ("f16", "q4_k")
+            seats = 1 if backend == "cuda" and os.name == "nt" else 8
             if together:
-                options["max_batch"] = 8
+                options["max_batch"] = seats
             write_config(pack, destination, backend, name=model.removesuffix("-native"),
                          revision=QWEN_TTS_NATIVE_REVISION, dtype=dtype,
                          quant=quant,
                          plugin=model, filename=talker,
                          default_voice="ryan" if variant == "customvoice" else None,
                          options=options,
-                         limits={"max_inflight": 8} if together else None)
+                         limits={"max_inflight": seats} if together else None)
         pack.rename(destination)
 
 

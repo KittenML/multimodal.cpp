@@ -38,7 +38,7 @@ WEIGHTS = {
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
 PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled")
-PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein")
+PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein", "z-image-turbo")
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
     ("whisper", [], "transcription", ASR, ["transcribe", "translate"], "audio"),
@@ -166,8 +166,8 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, short_card=False, whisper_weights=False,
-                 converted_voice=None):
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
+                 short_card=False, whisper_weights=False, converted_voice=None):
         self.cli = cli
         self.release = release
         self.state = state
@@ -252,6 +252,7 @@ class Router:
             path = self.catalog / f"{configured}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
+            manifest["params"].update(params or {})
             path.write_text(json.dumps(manifest))
         if video_gb is not None:
             path = self.catalog / "ltx.json"
@@ -474,6 +475,14 @@ def healthy_within(router, port, seconds=10):
 
 def speech(router, prompt="say hello"):
     return expect_ok(router.request(SPEECH, {"model": VOICE, "input": prompt}))
+
+
+def batch_seats(router, seats):
+    """A model loaded for max_batch requests is sent as many; with one seat in the catalog it is loaded for one."""
+    speech(router)
+    entry = json.loads(next((router.home / "runners").glob(f"*{VOICE}*.json")).read_text())["models"][0]
+    assert (entry["max_inflight"], entry["options"]["max_batch"]) == (seats, seats), entry
+    print(f"A speech model set to more requests at once runs {seats}")
 
 
 def voices_disabled(router):
@@ -2853,7 +2862,7 @@ def devices_held(router, held, name, refused):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -3524,7 +3533,14 @@ def page_no_gpu(router):
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
+    def batched(seats, asked):
+        setting = {"max_inflight": seats, "options": {"max_batch": seats}}
+        knob = {"max_batch": {"type": "int", "min": 1, "max": 8, "server": "max_batch", "load": True}}
+        return ["--set", f"max_batch={asked}"], {"server_config": setting, "configured": VOICE, "params": knob}
+
     checks = {
+        "batch_seats": (lambda router: batch_seats(router, 2), *batched(4, 2)),
+        "one_batch_seat": (lambda router: batch_seats(router, 1), *batched(1, 8)),
         "routing": (routing, [], {"missing": {"ltx"}, "preview_fixture": True}),
         "preview_routing": (preview_routing, [], {"preview_fixture": True}),
         "video_preview_routing": (video_preview_routing, [], {"preview_fixture": True}),

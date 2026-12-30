@@ -302,7 +302,7 @@ index 429d540..38c51ce 100644
 +        kv_cache_free(&kv);
 +        kv = std::move(one);
 +    }
-+    // the backend's own share: captured graphs and scratch memory
++    // the backend's own share: captured graphs
 +    if (void * trim = tts_backend_proc(pt, "ggml_backend_cuda_trim")) {
 +        ((void (*)(ggml_backend_t)) trim)(pt->backend);
 +    }
@@ -344,19 +344,7 @@ index 429d540..38c51ce 100644
              if (!pipeline_codec_stream_reset(pc, staging)) {
                  return false;
              }
-@@ -1077,6 +1129,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
-     if (N == 0) {
-         return;
-     }
-+    // One request replays recorded CUDA graphs. A batch changes its width all the time, and the driver would keep the
-+    // memory of every recording, so several requests run without them.
-+    if (void * record = tts_backend_proc(pt, "ggml_backend_cuda_record_graphs")) {
-+        ((void (*)(bool)) record)(N == 1);
-+    }
-     const int hidden        = pt->talker.hidden_size;
-     const int vocab         = pt->talker.vocab_size;
-     const int num_codebooks = pt->num_code_groups;
-@@ -1331,6 +1388,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+@@ -1331,6 +1383,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
                      }
                      if (s.step >= p->max_new_tokens) {
                          s.finished = true;
@@ -368,7 +356,7 @@ index 429d540..38c51ce 100644
                      }
                  }
              }
-@@ -1391,6 +1453,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+@@ -1391,6 +1448,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
              }
          }
          if (!ok) {
@@ -376,7 +364,7 @@ index 429d540..38c51ce 100644
              qt_set_error("tts_engine_step: streaming codec decode failed");
              qt_log(QT_LOG_ERROR, "[Pipeline] streaming codec decode failed");
              for (TtsSlot & s : e->slots) {
-@@ -1436,6 +1499,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+@@ -1436,6 +1494,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
              kv_cache_copy_set(&pt->talker_kv, last, i);
              e->slots[(size_t) i] = std::move(e->slots[(size_t) last]);
          }

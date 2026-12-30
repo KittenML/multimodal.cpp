@@ -391,6 +391,12 @@ class RunnerPool {
         set_offload(entry, offload, device);
         if (const auto set = load_settings_.find(model.id); set != load_settings_.end()) entry["options"].update(set->second);
         if (!load.empty()) entry["options"].update(load);  // after `serve --set`, so the request wins
+        // A model loaded for `max_batch` requests at once is sent as many. One seat in the catalog means requests were never
+        // run together there (NVIDIA under Windows), so a larger setting does not reach the engine.
+        if (model.params.contains("max_batch") && entry.contains("max_inflight")) {
+          if (entry.at("max_inflight") == 1) entry["options"]["max_batch"] = 1;
+          else slot.seats = entry["max_inflight"] = entry.at("options").value("max_batch", slot.seats);
+        }
         // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
         // would add "options": null, which runners refuse.
         if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
@@ -1640,12 +1646,14 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
 
     if (preview) {
         const bool picture = model.kind == "image" && task == "t2i" && target == "/v1/images/generations" &&
-                             (model.server_model == "flux-2-klein-4b" || model.server_model == "flux-3-image-klein");
+                             (model.server_model == "flux-2-klein-4b" || model.server_model == "flux-3-image-klein" ||
+                              model.server_model == "z-image-turbo");
         const bool clip = model.kind == "video" && task == "t2v" && target == "/v1/clips" &&
                           (model.server_model == "wan2.2-ti2v-5b" || model.server_model == "ltx-2.5-dev" ||
                            model.server_model == "ltx-2.5-distilled");
         if (!streaming || (!picture && !clip) || (!inputs.empty() && (inputs.size() != 1 || !inputs.contains("prompt"))))
-            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B or FLUX.3 Image Klein, or text to video with Wan2.2 TI2V-5B or LTX-2.5",
+            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B, FLUX.3 Image Klein or Z-Image Turbo, "
+                                "or text to video with Wan2.2 TI2V-5B or LTX-2.5",
                                 "set params.stream to true and leave out references and masks");
         fields["preview"] = true;
     }
@@ -3242,6 +3250,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/", page(embedded(mm_ui_html), "text/html; charset=utf-8"));
     server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
+    server.Get("/ui/i18n.js", page(embedded(mm_ui_i18n), "text/javascript; charset=utf-8"));
     server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
     server.Get("/ui/voices.js", page(embedded(mm_ui_voices), "text/javascript; charset=utf-8"));
     server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));

@@ -12,6 +12,8 @@ multimodal serve
 
 Open http://127.0.0.1:8000. The sidebar has **Playground** (text to speech and speech to text), **Images**, **Video** and **Models**. A new install has no models: each screen offers one to download, and **Models** lists the rest.
 
+Choose English, Español, 简体中文 or العربية beside the globe in the sidebar. Save your work first. Changing the interface language reloads the page.
+
 ## Speech
 
 Pick a model and a voice, type the text and press **Generate**. With models that can stream, choose WAV to hear speech while it is made.
