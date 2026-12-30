@@ -368,6 +368,19 @@ Plan Planner::plan(const AceStepRequest& request, const std::function<void()>& c
     const auto force = [&](const std::string& value) {
       for (int token : encode(value)) session.append(token);
     };
+    // The publisher's own field names: each step takes the longest prefix of what is left that is a single token, which
+    // is not always the tokenizer's split ("bp" "m" ":" where it writes "b" "pm" ":").
+    const auto name_tokens = [&](std::string_view left) {
+      while (!left.empty()) {
+        size_t length = left.size();
+        std::vector<int32_t> tokens;
+        for (; length > 0; --length)
+          if ((tokens = encode(std::string(left.substr(0, length)))).size() == 1) break;
+        if (length == 0) throw std::logic_error("ACE-Step planner: no token starts a field name");
+        session.append(tokens[0]);
+        left.remove_prefix(length);
+      }
+    };
     // One of `choices`, each written as " value", then a new line.
     const auto choose = [&](const std::vector<std::string>& choices) {
       std::vector<std::vector<int32_t>> options;
@@ -416,9 +429,9 @@ Plan Planner::plan(const AceStepRequest& request, const std::function<void()>& c
       }
     } else {
       session.append(kThinkOpen);
-      force("\n");
+      name_tokens("\n");
       const auto field = [&](const std::string& name, const std::vector<std::string>& choices) {
-        force(name + ":");
+        name_tokens(name + ":");
         if (given.count(name)) {
           force(" " + given[name] + "\n");
           fields[name] = given[name];
@@ -428,7 +441,7 @@ Plan Planner::plan(const AceStepRequest& request, const std::function<void()>& c
       };
       field("bpm", range(30, 300));
       if (request.use_cot_caption) {
-        force("caption:");
+        name_tokens("caption:");
         std::string caption;
         const int backtick = encode("`").at(0);
         bool after_newline = false;
