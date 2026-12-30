@@ -37,6 +37,12 @@
         "cuda": {
           "memory_gb": 22.2,
           "memory_gb_source": "estimate"
+        },
+        "rocm": {
+          "memory_gb": 19.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak up to 2048x2048 on a 24 GB Radeon; denoising layers that do not fit stream from host memory, and 8.7 GB are enough",
+          "minimum_gb": 8.2
         }
       },
       "server_config": {
@@ -69,8 +75,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -89,6 +94,12 @@
           "memory_gb": 19.3,
           "memory_gb_source": "measured",
           "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in device memory, and 5.3 GB are enough"
+        },
+        "rocm": {
+          "memory_gb": 21.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak up to 2048x2048 on a 24 GB Radeon; denoising layers that do not fit stream from host memory, and 7.5 GB are enough",
+          "minimum_gb": 7.0
         }
       },
       "server_config": {
@@ -121,8 +132,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -137,6 +147,11 @@
         "cuda": {
           "memory_gb": 22.2,
           "memory_gb_source": "estimate"
+        },
+        "rocm": {
+          "memory_gb": 21.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak up to 2048x2048 on a 24 GB Radeon; f16 fails there with a non-finite pixel"
         }
       },
       "server_config": {
@@ -169,8 +184,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -187,6 +201,12 @@
         "cuda": {
           "memory_gb": 22.2,
           "memory_gb_source": "estimate"
+        },
+        "rocm": {
+          "memory_gb": 22.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak up to 2048x2048 on a 24 GB Radeon; denoising layers that do not fit stream from host memory, and 6.6 GB are enough",
+          "minimum_gb": 6.2
         }
       },
       "server_config": {
@@ -219,8 +239,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -238,6 +257,12 @@
         "cuda": {
           "memory_gb": 12.6,
           "memory_gb_source": "estimate"
+        },
+        "rocm": {
+          "memory_gb": 15.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak up to 2048x2048 on a 24 GB Radeon; denoising layers that do not fit stream from host memory, and 6.3 GB are enough",
+          "minimum_gb": 5.9
         }
       },
       "server_config": {
@@ -270,8 +295,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }

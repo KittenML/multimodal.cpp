@@ -120,10 +120,12 @@ void add_text_encoders(Model& model, const json& encoders) {
       if (!contains(precision.files, file)) continue;
       std::map<std::string, std::shared_ptr<const Precision>, std::less<>> others;
       precision.default_encoder = own;
+      // An encoder that streams is never whole on the device (FLUX.3), so its size does not move the peak.
+      const bool streamed = precision.server_config.value("options", json::object()).value("stream_text", false);
       for (const auto& [name, theirs] : encoders.items()) {
         if (name == own) continue;
         const auto other = theirs.at("file").get<std::string>();
-        const double more = theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
+        const double more = streamed ? 0 : theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
         auto copy = std::make_shared<Precision>(precision);
         copy->text_encoder = name;
         std::replace(copy->files.begin(), copy->files.end(), file, other);
@@ -1076,6 +1078,8 @@ std::string param_name(const Model& model, std::string_view name) {
 }
 
 void set_threads(json& model_config, int threads) {
+  // Only Turbo's ggml plugin takes a thread count. The native CUDA runner rejects unknown options.
+  if (model_config.value("name", "") == "chatterbox-turbo" && !model_config.contains("plugin")) return;
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
@@ -1220,7 +1224,9 @@ std::string render_show(const Model& model) {
   if (!model.license_url.empty()) details.push_back({"License URL", model.license_url});
   if (!model.text_encoders.empty()) details.push_back({"Text encoders", join(model.text_encoders) + " (--text-encoder)"});
   if (model.accepts_local_weights())
-    details.push_back({"Local weights", "--set weights=FILE (run only, GGUF matching the selected precision)"});
+    details.push_back({"Local weights", model.id == "kokoro"
+        ? "--set weights=FILE (run only, matching GGUF with FILE.sha256)"
+        : "--set weights=FILE (run only, GGUF matching the selected precision)"});
   table(out, details);
 
   out << "\nPRECISIONS\n";

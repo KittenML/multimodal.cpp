@@ -26,6 +26,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 OpenAI's voice names also work on their own: `alloy`, `echo`, `fable`, `onyx` and `nova` select the Kokoro voice with the same name, and `shimmer` selects `af_bella`. On `/v1/audio/speech`, OpenAI's other voice names, such as `ash` and `coral`, get the default `af_heart`. Kokoro also answers to the model name `tts-1`, so OpenAI clients need only a new base URL.
 
+### Local weights
+
+For a local Kokoro-82M GGUF, use its precision tag and keep the matching `my-voice.gguf.sha256` alongside it. The CLI starts a private runner for this command.
+
+```sh
+multimodal run kokoro:f32 Hello --set weights=./my-voice.gguf -o hello.wav
+```
+
+To convert a compatible fine-tune, put `config.json` and `voices/*.pt` (including `af_heart.pt`) beside the checkpoint. From this repository, use [audio.cpp at the pinned commit](https://github.com/0xShug0/audio.cpp/tree/b913f2e4cfc731eb97712af5545d80f3dbd68cad) and Python 3.11 with PyTorch 2.8, NumPy 1.26.4 and gguf 0.19.0. The converter writes both files.
+
+```sh
+python3 models/kokoro/tools/kokoro_gguf.py --sdk ../audio.cpp --local ./model/voice.pth --out my-voice.gguf
+```
+
 ### Voice blending
 
 Join voice names with `+` to blend them.
