@@ -23,7 +23,7 @@ Object.assign(globalThis, {
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, hear, markerTools, paperHeading, paperLine} =
+const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, hear, markerTools, paperHeading, paperLine, copyText} =
   await import("data:text/javascript," + encodeURIComponent(source + "\nexport {hear, markerTools, paperHeading, paperLine};"));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
@@ -171,6 +171,7 @@ reset();
   assert.match(saveMenu(), /Text with emotion markers/);
   assert.equal(FILES.txt(take), text + "\n");
   assert.equal(FILES.markers(take), enrich_text + "\n");
+  assert.equal(copyText(take), enrich_text); // the emotion-aware view is shown first
   assert.match(FILES.srt(take), /We can, we will!/);
   assert.doesNotMatch(FILES.vtt(take), /Happy|Calm|Chuckle/);
   assert.deepEqual(JSON.parse(FILES.json(take)).segments[0].word_level_annotations, word_level_annotations);
@@ -186,6 +187,7 @@ reset();
   assert.deepEqual(line, {start: 0, end: 3, text: "Changed.", accent: "american-english"});
   assert.doesNotMatch(saveMenu(), /emotion markers/);
   assert.equal(FILES.markers(take), "Changed.\n");
+  assert.equal(copyText(take), "Changed.");
 }
 
 // A file that is not sound is explained without the name of a request field.

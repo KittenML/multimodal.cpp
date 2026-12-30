@@ -510,6 +510,10 @@ function markerTools() {
     <details><summary aria-label="${esc(explain)}" title="${esc(explain)}">${icon("info")}<span>${explain}</span></summary><p>${t("Labels describe the tone of the words that follow. Pause markers show breaks in speech. Numbers show emphasis from 1 (light) to 3 (strong).")}</p></details></div>`;
 }
 
+const hasMarkers = take => take.lines.some(line => !line.words && line.word_level_annotations?.length);
+// Copy takes what is on the screen: the markers in the emotion-aware view, the words alone otherwise.
+export const copyText = take => (expressive && S.editing !== take.id && hasMarkers(take) ? FILES.markers : FILES.txt)(take).slice(0, -1);
+
 function paperLine(line, i, timed, edit) {
   const time = timed ? `<button type="button" data-at="${line.start}" aria-label="${esc(t("Play from {0}", clock(line.start)))}">${clock(line.start)}</button>` : "";
   const text = edit ? esc(line.text) : line.words ? line.words.map(([start, , word]) => `<span data-at="${start}">${esc(word.trimEnd())}</span>${/\s$/.test(word) ? " " : ""}`).join("") : expression(line.text, line.word_level_annotations);
@@ -557,7 +561,7 @@ export function drawPaper() {
   el.dataset.tone = take.tone;
   const searchable = !edit && !take.failed && (!take.done || take.lines.some(line => line.text.trim()));
   const find = searchable ? `<div id="transcript-find" role="search" aria-label="${esc(t("Transcript"))}" hidden><input type="search" id="find-transcript" aria-label="${esc(t("Find in transcript"))}" placeholder="${esc(t("Find in transcript"))}"><output aria-live="polite"></output><button type="button" class="chip" id="find-previous" aria-label="${esc(t("Previous match"))}">${t("Previous")}</button><button type="button" class="chip" id="find-next" aria-label="${esc(t("Next match"))}">${t("Next")}</button></div>` : "";
-  const markers = take.done && !take.failed && !edit && take.lines.some(line => !line.words && line.word_level_annotations?.length);
+  const markers = take.done && !take.failed && !edit && hasMarkers(take);
   el.innerHTML = paperHeading(take, timed, edit) + (markers ? markerTools() : "") + find + (!take.done ? `<p id="draft" dir="auto">${esc(take.text)}</p><p id="status" role="status"></p>`
     : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}${t("Transcribe again")}</button>`
     : !take.lines.length ? `<p>${t("No speech was found in this recording.")}</p>`
