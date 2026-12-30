@@ -342,6 +342,10 @@ Normalizer08::Normalizer08() {
     add(R"re(https?://\S+|www\.\S+)re", false, lit(""), true);
     add(R"re(\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b)re", true, lit(""), true);
     rules_.back().then_numbers = true;
+    // An acronym glued to a word ("KittenTTS", "ChatGPT") is two words, as espeak reads it. Before the text is
+    // lowercased, which would hide where the acronym starts. A surname such as "McDONALD" stays one word.
+    add(R"re(\b(?!Mc[A-Z]|Mac[A-Z]{4})([A-Z]?[a-z](?:[A-Za-z]*[a-z])?)([A-Z]{2,}s?)\b)re", false,
+        [](const Regex::Match& m, const U& s) { return g(m, s, 1) + " " + g(m, s, 2); });
     // expand_contractions (dict order)
     add(R"re(\bcan't\b)re", true, lit("cannot"));
     add(R"re(\bwon't\b)re", true, lit("will not"));

@@ -54,6 +54,10 @@ int main() {
       {"She woke at 5 in the morning.", "she woke at five in the morning.", "She woke at five in the morning."},
       {"Version 2.5.1 on 12/25/2026.", "version two point five point one on december twenty-fifth, twenty twenty-six.",
        "Version two point five point one on December twenty-fifth, twenty twenty-six."},
+      {"KittenTTS, ChatGPT and eGPUs.", "kitten tts, chat gpt and e gpus.", nullptr},
+      {"YouTubeTV, iPadOS and MacOS.", "youtube tv, ipad os and mac os.", nullptr},
+      {"McDOWELL met MacKENZIE.", "mcdowell met mackenzie.", nullptr},
+      {"kHz, mAh, iPhone and McDonald.", "khz, mah, iphone and mcdonald.", nullptr},
       // What is not a time, a telephone number or a house letter stays as it was.
       {"COVID-19, a 24/7 line, chapter 3:16.", "covid nineteen, a twenty-four sevenths line, chapter three sixteen.",
        "COVID-nineteen, a twenty-four sevenths line, chapter three sixteen."},
