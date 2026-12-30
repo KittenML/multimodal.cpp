@@ -100,7 +100,9 @@ for (const name of ["width", "height", "steps"]) {
 }
 S.takes = [{key: "photo:q8", done: true, took: 19000, set: {...settings}}];
 assert.equal(nudge(), false);
-S.takes = [];
+S.takes.push({...S.takes[0], set: {width: 256, height: 192, steps: 3}});
+assert.equal(nudge(), false); // still have a quick full-size run
+S.takes.shift(); // only a small test image
 assert.equal(nudge(), true);
 assert.match(offers.at(-1), /image.*CPU/);
 assert.equal(nudge(), false);
@@ -121,7 +123,7 @@ for (const name of ["width", "height", "frames", "steps"]) {
 }
 S.takes = [{key: "movie:q8", done: true, took: 19000, set: {...settings}}];
 assert.equal(nudge(), false);
-S.takes = [];
+S.takes[0].set.frames = 1;
 assert.equal(nudge(), true);
 assert.match(offers.at(-1), /CPU/);
 assert.equal(nudge(), false);

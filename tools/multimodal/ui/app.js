@@ -1420,19 +1420,18 @@ function suggestCloud() {
   if (!$("#cloud-run") || S.kind === "transcription" || !box.value.trim()) return false;
   const key = keyOf(S.model), device = S.runOn[S.model];
   if (suggested.has(key)) return false;
-  const last = S.takes.findLast(t => t.key === key && !t.cloud && t.device === device && t.done && !t.failed);
+  const local = t => t.key === key && !t.cloud && t.device === device && t.done && !t.failed;
+  const last = S.takes.findLast(local);
   const settings = params(S.manifests[S.model], true);
   const slow = last?.took >= 60000 && (S.kind === "speech" ? !last.cast && box.value.trim().length >= last.text.length
     : ["width", "height", "steps", "frames"].every(name => !last.set[name] || settings[name] >= last.set[name]));
   const m = S.models.get(S.model), p = precisionOf(S.model);
-  const firstCPU = !last && placeOf(m, p) === "cpu", pixels = settings.width * settings.height;
-  const cpuImage = firstCPU && S.kind === "image" && pixels >= 1024 * 1024 && settings.steps >= 9;
-  // Distilled has a fixed step count.
-  const cpuVideo = firstCPU && S.kind === "video" && pixels >= 768 * 448 &&
-    settings.frames >= 9 && (settings.steps == null || settings.steps >= 6);
+  // A small test tells us little about a full-size run. Distilled has a fixed step count.
+  const large = s => S.kind === "image" ? s.width * s.height >= 1024 * 1024 && s.steps >= 9
+    : S.kind === "video" && s.width * s.height >= 768 * 448 && s.frames >= 9 && (s.steps == null || s.steps >= 6);
+  const firstLarge = placeOf(m, p) === "cpu" && large(settings) && !S.takes.some(t => local(t) && t.set && large(t.set));
   const reason = short(m, p) || (slow && `Your last local run of this model took ${clock(last.took / 1000)}. Try Cloud for this run?`) ||
-    (cpuImage && "An image this size can take several minutes on a CPU. Cloud uses a GPU.") ||
-    (cpuVideo && "A video this size can take several minutes on a CPU. Cloud uses a GPU.");
+    (firstLarge && (S.kind === "image" ? "An image" : "A video") + " this size can take several minutes on a CPU. Cloud uses a GPU.");
   if (!reason) return false;
   suggested.add(key);
   offerCloud(reason);
