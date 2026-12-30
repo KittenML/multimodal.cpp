@@ -20,7 +20,8 @@ function redraw(focus = false) {
 }
 function reason(error) {
   if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") return t("Allow microphone access for this page, then try again.");
-  if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") return t("No microphone was found. Connect one and try again.");
+  // Safari answers with "Invalid constraint" on a computer without a microphone.
+  if (["NotFoundError", "DevicesNotFoundError", "OverconstrainedError"].includes(error?.name)) return t("No microphone was found. Connect one and try again.");
   return error?.message || t("Check microphone access and try again.");
 }
 document.addEventListener("click", async event => {
