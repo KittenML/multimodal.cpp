@@ -13,8 +13,7 @@ const queue = [];
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
 let now = null; // the one the model is working on
 const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
-let previewGeneration = 0;
-let previewEnabled = false;
+const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}};
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
 
@@ -34,8 +33,9 @@ function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a mode
 const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
-const canPreview = (m, there) => S.kind === "image" && !there && ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id)
-  && !Object.values(S.image.refs).some(list => list.length);
+const canPreview = (m, there) => !there && m.kind === S.kind &&
+  (S.kind === "video" ? m.id === "wan2.2-ti2v-5b" : ["flux-2-klein-4b", "flux-3-image-klein"].includes(m.id))
+  && !Object.values(S[S.kind].refs).some(list => list.length);
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
   if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
   const was = sizedBy(m) ?? {width: S.values[m.id]?.width, height: S.values[m.id]?.height};
@@ -57,7 +57,7 @@ export function drawShapes(m) {
   const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
   const preview = canPreview(m, inCloud(m.id))
-    ? `<label class="check"><input type="checkbox" id="image-preview" ${previewEnabled ? "checked" : ""}> Show rough preview while generating</label>` : "";
+    ? `<label class="check"><input type="checkbox" id="${S.kind}-preview" ${previews[S.kind].enabled ? "checked" : ""}> Show rough preview${S.kind === "video" ? " frame" : ""} while generating</label>` : "";
   return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
     <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? "Automatic" : size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
 }
@@ -77,12 +77,13 @@ export async function pickModel(id) {
   await choose(id);
   if (ratio && at.model === id) { takeShape(S.manifests[id], ratio); drawBox(); }
 }
-export function setPreview(enabled) { previewEnabled = Boolean(enabled); }
-export function resetPreview() {
-  previewEnabled = false;
-  previewGeneration++;
-  for (const take of queue) previewTakes.delete(take);
-  if (now && previewTakes.delete(now.take)) { now.preview = false; tell(); }
+export function setPreview(enabled) { previews[S.kind].enabled = Boolean(enabled); }
+export function resetPreview(kind = S.kind) {
+  previews[kind].enabled = false;
+  previews[kind].generation++;
+  for (const take of queue) if (take.kind === kind) previewTakes.delete(take);
+  if (now?.take.kind === kind && previewTakes.delete(now.take)) { now.preview = false; tell(); }
+  if (S.kind !== kind) return;
   try {
     const canvas = $("#stage canvas");
     canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
@@ -105,7 +106,7 @@ const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: "Tha
 export async function addRefs(files, role) {
   const {kind} = S, at = S[kind], m = S.manifests[at.model];
   at.problem = null;
-  if (kind === "image") resetPreview();
+  resetPreview(kind);
   try {
     for (const file of files) {
       const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
@@ -187,9 +188,9 @@ export async function create() {
   if (!text) return $("#text").focus();
   at.problem = null;
   const there = inCloud(m.id); // before the pictures are prepared: the model may be moved meanwhile
-  const requestedPreview = previewEnabled && canPreview(m, there);
-  const requestedPreviewGeneration = previewGeneration;
-  previewEnabled = false;
+  const preview = previews[kind], requestedPreview = preview.enabled && canPreview(m, there);
+  const requestedPreviewGeneration = preview.generation;
+  preview.enabled = false;
   const all = params(m, true), refs = {};
   if (!(all.seed >= 0)) all.seed = chance(); // none, or -1
   const count = kind === "image" ? howMany(m) : 1;
@@ -199,7 +200,7 @@ export async function create() {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
-    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === previewGeneration});
+    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === preview.generation});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
@@ -218,7 +219,7 @@ function add(what) {
 }
 async function work() {
   if (now || !queue.length) return;
-  const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0, previewGeneration}, watch = setInterval(tell, 500);
+  const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
   isCold(job);
   redraw(take);
   const replay = retrying.get(take);
@@ -248,7 +249,7 @@ async function work() {
       if (!event.steps) { last = event; continue; }
       if (event.preview_b64 && previewTakes.has(take)) {
         const shown = await paintPreview($("#stage canvas"), event.preview_b64, job.stop.signal, () => now === job &&
-          job.previewGeneration === previewGeneration && S.kind === "image" && S.image.model === take.model && current() === take);
+          previewTakes.has(take) && S.kind === take.kind && S[take.kind].model === take.model && current() === take);
         if (shown) { job.preview = true; tell(); }
       }
       abortIfStopped(job);
@@ -479,7 +480,7 @@ export function usePicture(take, name) {
   return true;
 }
 async function edit(take) {
-  resetPreview();
+  resetPreview(take.kind);
   if (!S.models.has(take.model)) return note("That model is not in this version.");
   if (take.cloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
   const at = S[take.kind];

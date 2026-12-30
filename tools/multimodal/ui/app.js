@@ -155,7 +155,7 @@ const refresh = () => refreshing ??= (async () => {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
       if (S.models.get(S[kind].model)?.kind !== kind) {
         const previous = S[kind].model, next = (best.find(m => m.pulled) ?? best[0])?.id;
-        if (kind === "image" && previous !== next) resetPreview();
+        if (kind in PICTURES && previous !== next) resetPreview(kind);
         S[kind].model = next;
       }
       if (S[kind].model) await manifest(S[kind].model);
@@ -184,7 +184,7 @@ async function choose(id) {
   if (elsewhere) await useDevice(id, elsewhere);
   at.problem = null;
   try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
-  if (kind === "image" && at.model !== id) resetPreview();
+  if (kind in PICTURES && at.model !== id) resetPreview(kind);
   at.model = id;
   at.chosen = true;
   store.set(kind + "-model", id);
@@ -1794,7 +1794,7 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) { const files = [...el.files]; el.value = ""; useFiles(files); }
   else if (el.id === "format") S.format = el.value;
-  else if (el.id === "image-preview") setPreview(el.checked);
+  else if (el.id === "image-preview" || el.id === "video-preview") setPreview(el.checked);
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
