@@ -226,8 +226,25 @@ struct Graph {
   ggml_cgraph* graph;
   Allocator memory{nullptr, &ggml_gallocr_free};
 
+  // Frees the graph's memory. The tensors it held are unplaced, so that the next allocation places them again: ggml's
+  // allocator takes a tensor that has an address for one that is already in memory.
+  void release() {
+    const auto unplace = [](ggml_tensor* t) {
+      if (t->buffer && ggml_backend_buffer_get_usage(t->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE)
+        t->data = nullptr, t->buffer = nullptr;
+    };
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+      auto* node = ggml_graph_node(graph, i);
+      for (auto* source : node->src)
+        if (source) unplace(source);
+      unplace(node);
+    }
+    memory.reset();
+  }
+
   // Null, or what there is no room for.
   const char* try_allocate(ggml_backend* backend, GpuScratch& scratch) {
+    release();
     memory.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!ggml_gallocr_alloc_graph(memory.get(), graph)) return "Wan graph does not fit on the device";
     if (!scratch.fits(graph)) return "Wan scratch memory does not fit on the device";
@@ -290,14 +307,14 @@ class Part {
       throw std::runtime_error(missing);
     }
     if (!lender_) {
-      graph.memory.reset();
+      graph.release();
       weights_.unload();
       if (!weights_.load(false)) throw std::runtime_error("Wan weights do not fit on the device");
       lender_ = std::make_unique<LentBlocks>(backend_, weights_.lend_source());
       if (!lender_->lend()) throw std::runtime_error("Wan weights do not fit on the device");
     }
     while (!lender_->reserve_places() || (missing = graph.try_allocate(backend_, scratch))) {
-      graph.memory.reset();
+      graph.release();
       lender_->free_places();
       if (!lender_->lend()) throw std::runtime_error(missing ? missing : "Wan weights do not fit on the device");
     }

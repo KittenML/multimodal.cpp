@@ -73,6 +73,11 @@ mm_add_test(mm_wan_prompt_clean_test SOURCES wan_prompt_clean_test.cc LABELS cpu
 target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
 target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+if(TARGET ggml::ggml)
+  mm_add_test(mm_wan_graph_test SOURCES wan_graph_test.cc LIBS ggml::ggml ggml::ggml-base LABELS cpu)
+  target_include_directories(mm_wan_graph_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media)
+  set_tests_properties(mm_wan_graph_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
