@@ -4,6 +4,8 @@ The [web page of `multimodal serve`](../docs/ui.md) as an app. Open it: it insta
 
 When a newer engine is released, the app offers it at the next start and changes nothing before you choose **Update**. Your models, voices and history stay. The app offers no update for an engine that a package manager installed, that is in another folder or that was built from source.
 
+To know this, the app asks GitHub at each start for the newest release's list of files, also with usage statistics off. GitHub then sees what it sees of any download, such as your internet address.
+
 The engine's requirements apply ([install](../docs/install.md)): macOS 15 on Apple silicon, 64-bit Windows, or x86-64 Linux with glibc 2.36 (Ubuntu 24.04, Debian 12) or newer.
 
 ## Install
@@ -52,7 +54,7 @@ npx @tauri-apps/cli@2 build
 
 ### Sign the installers
 
-The workflow signs the installers once the repository has these secrets (Settings → Secrets and variables → Actions), except in pull requests. Without them it builds as described under [Install](#install). It stops if a set is not complete.
+The workflow signs the installers once the repository has these secrets (Settings → Secrets and variables → Actions), except in pull requests. Without them it builds as described under [Install](#install). It stops if only a part of a system's secrets is there.
 
 | System | Secret | What it is |
 |---|---|---|

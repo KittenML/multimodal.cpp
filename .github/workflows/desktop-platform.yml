@@ -41,42 +41,46 @@ jobs:
       # macOS, not at all on Windows.
       - name: Installers
         run: |
+          # Whether these secrets are there. Only some of them is a mistake, which must not end in an unsigned installer.
+          given() {
+            local name missing=
+            for name; do [ -n "${!name}" ] || missing="$missing $name"; done
+            [ -n "$missing" ] || return 0
+            [ "$missing" != "$(printf ' %s' "$@")" ] || return 1
+            echo "::error::missing for signing:$missing"
+            exit 1
+          }
           set --
-          case "$RUNNER_OS:$SIGN" in
-            macOS:true)
-              if [ -n "$APPLE_CERTIFICATE" ]; then
-                : "${APPLE_CERTIFICATE_PASSWORD:?is missing}" "${APPLE_API_ISSUER:?is missing}" "${APPLE_API_KEY:?is missing}"
-                printf '%s\n' "${APPLE_API_KEY_P8:?is missing}" > "$RUNNER_TEMP/notary.p8"
-                export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8" APPLE_SIGNING_IDENTITY="Developer ID Application"
-              fi ;;
-            Windows:true)
-              if [ -n "$AZURE_CLIENT_SECRET" ]; then
-                : "${AZURE_CLIENT_ID:?is missing}" "${AZURE_TENANT_ID:?is missing}" "${AZURE_SIGNING_ENDPOINT:?is missing}"
-                : "${AZURE_SIGNING_ACCOUNT:?is missing}" "${AZURE_SIGNING_PROFILE:?is missing}"
-                cargo install --locked artifact-signing-cli@0.12.0
-                command="artifact-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Multimodal %1"
-                echo "{\"bundle\": {\"windows\": {\"signCommand\": \"$command\"}}}" > "$RUNNER_TEMP/sign.json"
-                set -- --config "$RUNNER_TEMP/sign.json"
-              fi ;;
-          esac
-          # An empty certificate is not the same as none to the Tauri tool.
-          [ -n "$APPLE_SIGNING_IDENTITY" ] || unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
+          if given APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8" APPLE_SIGNING_IDENTITY="Developer ID Application"
+          else # an empty certificate is not the same as none to the Tauri tool
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
+          fi
+          if given AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TENANT_ID AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE; then
+            cargo install --locked artifact-signing-cli@0.12.0
+            command="artifact-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Multimodal %1"
+            echo "{\"bundle\": {\"windows\": {\"signCommand\": \"$command\"}}}" > "$RUNNER_TEMP/sign.json"
+            set -- --config "$RUNNER_TEMP/sign.json"
+          fi
+          # So that a failed AppImage says why. Not where the output would show how it signs.
+          [ "$RUNNER_OS" != Linux ] || set -- --verbose
           npx --yes @tauri-apps/cli@2.13.1 build --bundles ${{ inputs.bundles }} "$@"
         env:
           # A repository variable. Without it the app sends nothing.
           POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
-          SIGN: ${{ github.event_name != 'pull_request' }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_CORE_OUTPUT: none # else the sign-in writes the subscription into this public log
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && github.event_name != 'pull_request' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && github.event_name != 'pull_request' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && github.event_name != 'pull_request' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY: ${{ runner.os == 'macOS' && github.event_name != 'pull_request' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_P8: ${{ runner.os == 'macOS' && github.event_name != 'pull_request' && secrets.APPLE_API_KEY_P8 || '' }}
+          AZURE_CLIENT_ID: ${{ runner.os == 'Windows' && github.event_name != 'pull_request' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ runner.os == 'Windows' && github.event_name != 'pull_request' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_TENANT_ID: ${{ runner.os == 'Windows' && github.event_name != 'pull_request' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_SIGNING_ENDPOINT: ${{ runner.os == 'Windows' && github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ENDPOINT || '' }}
+          AZURE_SIGNING_ACCOUNT: ${{ runner.os == 'Windows' && github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ACCOUNT || '' }}
+          AZURE_SIGNING_PROFILE: ${{ runner.os == 'Windows' && github.event_name != 'pull_request' && secrets.AZURE_SIGNING_PROFILE || '' }}
       - name: Collect the installers
         run: |
           mkdir out
