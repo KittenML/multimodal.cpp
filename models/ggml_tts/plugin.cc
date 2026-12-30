@@ -428,8 +428,8 @@ class Instance final : public vc::ModelInstance {
                                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
       request_options_.insert(name);
     }
-    // Added by sdk-drama-long-text.patch, so the option list embedded in a pack does not name it.
-    if (runtime == "fish_drama3") request_options_.insert("max_pause_frames");
+    // Added by sdk-drama-long-text.patch, so the option list embedded in a pack does not name them.
+    if (runtime == "fish_drama3") request_options_.insert({"max_pause_frames", "long_take_retries"});
     std::unique_ptr<audiocpp_options, decltype(&audiocpp_options_free)> session_options(nullptr, audiocpp_options_free);
     const auto set_session_option = [&](const char* key, const char* value) {
       if (!session_options) {
@@ -856,8 +856,9 @@ class Instance final : public vc::ModelInstance {
                 field.second.num != std::floor(field.second.num))
               return token_error();
             value = std::to_string(static_cast<int>(field.second.num));
-          } else if (field.first == "max_pause_frames" && field.second.is_number() && field.second.num >= 0 &&
-                     field.second.num <= 100000 && field.second.num == std::floor(field.second.num)) {
+          } else if (((field.first == "max_pause_frames" && field.second.num <= 100000) ||
+                      (field.first == "long_take_retries" && field.second.num <= 10)) && field.second.is_number() &&
+                     field.second.num >= 0 && field.second.num == std::floor(field.second.num)) {
             value = std::to_string(static_cast<int>(field.second.num));
           } else if (field.first == "text_chunk_mode" && std::string_view(family_.runtime_id) == "fish_drama3" &&
                      field.second.is_string() && (field.second.str == "sentence" || field.second.str == "tag_aware")) {
