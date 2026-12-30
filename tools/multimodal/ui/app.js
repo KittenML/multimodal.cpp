@@ -242,7 +242,7 @@ async function choose(id, wanted = () => true) {
 }
 
 // Downloads and loaded models belong to the server. This only follows them, so a reload or a second tab shows the same.
-let events = null;
+let events = null, awake;
 function follow() {
   events?.close();
   events = new EventSource("/v1/events");
@@ -259,6 +259,8 @@ function follow() {
   events.onerror = () => { lost = true; $("#offline").hidden = false; };
   events.onmessage = async ({data}) => {
     const event = JSON.parse(data);
+    // Edge puts a tab to sleep after 15 minutes out of sight, and its timers with it, unless the tab holds a lock.
+    if (event.type === "temporary") awake ??= navigator.locks?.request("page", {mode: "shared"}, () => new Promise(() => {}));
     if (event.type === "loaded") {
       const before = loadedOn();
       S.loaded = event;
@@ -526,43 +528,54 @@ function fields(m, set) {
 }
 // The request of a result, for a terminal or a program
 // Elsewhere than on Windows single quotes, where the shell expands nothing. Windows has two shells, so double quotes that
-// hold in both: a quote is doubled, "$" and "`" get PowerShell's backtick, and line breaks become spaces, because cmd
-// would run the next line as a command. A leading "-" is quoted too: PowerShell splits a bare one at its dot.
-// shortcut: cmd still expands %VAR% inside quotes, which no quoting stops; give Windows its own cmd form if that matters.
+// hold in both: a quote is doubled, and control characters become spaces, because cmd would run the next line as a command
+// and complete a file name at a tab. A leading "-" is quoted too: PowerShell splits a bare one at its dot.
+const windows = () => navigator.userAgent.includes("Windows"), curl = () => windows() ? "curl.exe" : "curl"; // "curl" alone is something else in PowerShell 5.1
 const quote = text => /^(?!-)[\w.:/+-]+$/.test(text) ? text
-  : navigator.userAgent.includes("Windows") ? `"${String(text).replace(/[\r\n]+/g, " ").replace(/[`$]/g, "`$&").replace(/["\u201c\u201d\u201e]/g, "$&$&")}"`
+  : windows() ? `"${String(text).replace(/[\x00-\x1f\x7f]+/g, " ").replaceAll('"', '""')}"`
   : `'${String(text).replaceAll("'", "'\\''")}'`;
-// A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option.
-const said = (text, options) => text.startsWith("-") ? [...options, "--", quote(text)] : [quote(text), ...options];
-// A copied curl command that posts JSON. On Windows no "\" may stand before a quote, so JSON's escapes are spelled out,
-// and curl is curl.exe: in Windows PowerShell "curl" is something else.
+// The two still read some signs inside quotes differently, and Windows PowerShell 5.1 loses a quote inside an argument.
+// Every PowerShell passes what follows "--%" on to cmd as it is, and cmd skips the "--%" itself, so this form holds in both.
+// A "%" stands outside the quotes, so that no %NAME% is left, and a "\" is doubled before a quote. Curly quotes become
+// straight ones: PowerShell counts them as quotes, and the classic console straightens them as it pastes.
+function inShell(line) {
+  if (!windows() || !/""|[`$\u201c\u201d\u201e]|\\"|%.*%/.test(line)) return line;
+  return "cmd --% /c " + line.replace(/[\u201c\u201d\u201e]/g, '""').replaceAll("%", '"%"').replace(/\\+(?=")/g, "$&$&");
+}
+// A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option. So does one that
+// starts with a longer dash, because the classic console of Windows shortens it as it pastes.
+const said = (text, options) => /^[-\u2013\u2014]/.test(text) ? [...options, "--", quote(text)] : [quote(text), ...options];
+// A copied curl command that posts JSON. On Windows JSON's escapes replace what a shell there reads in its own way.
 function curlJson(path, body, origin = location.origin, extra = "") {
-  const windows = navigator.userAgent.includes("Windows"), json = JSON.stringify(body);
-  return `${windows ? "curl.exe" : "curl"} ${origin}${path}${extra} -H "Content-Type: application/json" -d ${quote(windows ? json.replace(/\\(["\\])/g, (_, c) => c === '"' ? "\\u0022" : "\\u005c") : json)}`;
+  const json = JSON.stringify(body), escape = c => "\\u" + c.at(-1).charCodeAt().toString(16).padStart(4, "0");
+  return `${curl()} ${origin}${path}${extra} -H "Content-Type: application/json" -d ${quote(windows() ? json.replace(/\\["\\]|[\x7f\u201c\u201d\u201e]/g, escape) : json)}`;
 }
 // Cloud has no command line: the curl command of its request, without the user's key.
 function cloudCommand(take, m) {
   const auth = ' -H "Authorization: Bearer YOUR_KITTENML_KEY"';
-  if (take.kind === "transcription") return [`curl ${cloud.url}/v1/audio/transcriptions${auth}`, `-F model=${take.model}`, `-F file=@${quote(take.voice)}`,
+  if (take.kind === "transcription") return [`${curl()} ${cloud.url}/v1/audio/transcriptions${auth}`, `-F model=${take.model}`, `-F file=@${quote(take.voice)}`,
     ...Object.entries(take.set).map(([name, v]) => `-F ${quote(`${m.params[name]?.server || name}=${v}`)}`)].join(" ");
   const inputs = Object.fromEntries(take.ref ? [[refRole(m), "..."]] : Object.keys(take.refs ?? {}).map(role => [role, "..."]));
   const speech = take.kind === "speech", [path, body] = cloudRequest(m, {prompt: take.text, params: take.set, inputs});
-  return curlJson(path, {...body, ...speech && {response_format: take.format}, ...take.kind === "video" && {stream: true}}, cloud.url, auth) + (speech ? ` -o speech.${take.format}` : "");
+  return curlJson(path, {...body, ...speech && {response_format: take.format}, ...take.kind === "video" && {stream: true}}, cloud.url, auth) + (speech ? ` -o speech${take.part ?? ""}.${take.format}` : "");
 }
 function command(take, m) {
-  if (take.cloud && !take.cast) return cloudCommand(take, m);
+  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, part: `-${i + 1}`, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m)).join("\n");
+  return inShell(commandOf(take, m));
+}
+function commandOf(take, m) {
+  if (take.cloud) return cloudCommand(take, m);
   if (take.kind === "transcription") return transcriptCommand(take, m, S.view);
   if (take.kind in PICTURES) return pictureCommand(take, m, S.view);
-  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m).replace(/speech(\.\w+)$/, `speech-${i + 1}$1`)).join("\n");
   if (S.view === "Command") {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
     if (sentDevice(take).device) options.push(`--device ${take.device}`);
-    return ["multimodal run", take.key, ...said(take.text, [...options, "-o", "speech." + take.format])].join(" ");
+    return ["multimodal run", take.key, ...said(take.text, [...options, "-o", `speech${take.part ?? ""}.${take.format}`])].join(" ");
   }
   const body = {model: take.key, ...sentDevice(take), input: take.text, response_format: take.format, ...fields(m, take.set)};
   if (take.ref) body.reference_audio_b64 = "...";
-  return `${curlJson("/v1/audio/speech", body)} -o speech.${take.format}`;
+  return `${curlJson("/v1/audio/speech", body)} -o speech${take.part ?? ""}.${take.format}`;
 }
 
 // Results stay in this browser, on disk: the list holds text and wave heights, and a sound is read when it is played.
@@ -2611,6 +2624,11 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => { if (document.hidden) fetch("/health").catch(() => {}); }, 60_000);
 
 setupLanguage();
+if (/^(Mac|iP)/.test(navigator.platform)) { // Cmd+K works everywhere the key is there, and is written so on a Mac
+  const go = document.getElementById("search");
+  go.title = go.title.replace("Ctrl+K", "⌘K");
+  go.querySelector("kbd").textContent = "⌘K";
+}
 theme();
 side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
@@ -2637,7 +2655,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {
@@ -2703,7 +2721,9 @@ export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, 
     pending = null;
     sending(false);
     if (!accepted || request.signal.aborted) {
-      error.textContent = invalid ? t("Check your email address and try again.") : t("We couldn’t confirm your request. Please try again.");
+      error.textContent = invalid ? t("Check your email address and try again.")
+        : globalThis.navigator?.onLine === false ? t("You’re offline. Connect to the internet and try again.")
+        : t("We couldn’t confirm your request. Please try again.");
       error.hidden = false;
       (invalid ? email : submit).focus();
       return;

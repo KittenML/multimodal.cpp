@@ -99,9 +99,23 @@ console.log("PASS a result from a device that is gone is made again without it")
 }
 console.log("PASS a hidden tab keeps the server of a model run");
 
+// Only the server of a model run asks for the lock that keeps a hidden tab awake, and the page takes it once.
+{
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>")), locks = [];
+  let stream;
+  const follow = new Function("EventSource", "navigator", "active", "progress", "S", code + "\nreturn follow;")(
+    function () { return stream = {close() {}}; }, {locks: {async request(name, {mode}) { locks.push(mode); }}}, () => true, () => {}, {pulls: {"a:b": {state: "queued"}}});
+  follow();
+  await stream.onmessage({data: JSON.stringify({type: "pull", model: "a:b", state: "queued"})});
+  assert.deepEqual(locks, []);
+  for (let i = 0; i < 2; i++) { follow(); await stream.onmessage({data: '{"type":"temporary"}'}); }
+  assert.deepEqual(locks, ["shared"]);
+}
+console.log("PASS only the page of a model run stays awake");
+
 // Download and generate: with another task open when the download ends, nothing starts and the page says why.
 {
-  const code = source.slice(source.indexOf("let events = null;"), source.indexOf("const active = pull =>"));
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
   for (const [kind, told, from = "image"] of [["speech", true], ["video", true], ["image", false], ["image", true, "speech"], ["speech", true, "transcription"]]) {
     const notes = [], created = [], stream = {};
     const S = {pulls: {"klein:q2_k": {state: "downloading"}}, kind, page: kind === "image" ? "images" : kind, model: kind === "image" ? "klein" : "other",

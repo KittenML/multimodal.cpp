@@ -626,7 +626,14 @@ struct Ideogram4::Impl {
       std::vector<int32_t> place_values;  // the four position rows ggml's rope reads: t, h, w and t again
       for (const size_t axis : {0, 1, 2, 0})
         for (const auto& position : positions) place_values.push_back(position[axis]);
-      auto c = context(8192);
+      // CUDA caches captures by the first node's address. Rebuild in the same metadata arena so each
+      // request updates one denoising graph. Its device buffer still belongs to the local allocator.
+      // Keep the active graph local even if a callback issues another request on this object.
+      auto c = std::move(cuda_step_context);
+      if (c)
+        ggml_reset(c.get());
+      else
+        c = context(8192);
       auto* noisy = input_tensor(c.get(), kToken, image_tokens);
       auto* time = input_tensor(c.get(), kWidth);
       // On CUDA ggml's rope computes the same angles from the positions, and fuses with the query and key norms.
@@ -643,18 +650,19 @@ struct Ideogram4::Impl {
       auto* image = product(input, input_bias, noisy);
       image = ggml_add(c.get(), image, indicator(c.get(), image_indicator, 1));
       image = ggml_add(c.get(), image, indicator(c.get(), reference_indicator, 0));
+      auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
       auto* hidden = ggml_concat(c.get(), condition, image, 1);
       for (auto b : layers) {
         for (auto member : {&Block::q, &Block::k, &Block::v, &Block::out, &Block::w13, &Block::w2, &Block::modulation})
           b.*member = dense(c.get(), b.*member, rows);
-        hidden = run_block(c.get(), kernel, b, hidden, cosine, sine, modulation, hip, nullptr, {}, metal, places);
+        hidden = run_block(c.get(), kernel, b, hidden, cosine, sine, modulation, hip, nullptr, {}, metal, places,
+                           cuda ? graph : nullptr);
       }
       auto* last = ggml_view_2d(c.get(), hidden, kWidth, image_tokens, hidden->nb[1], conditioning * hidden->nb[1]);
       auto* final_scale = product(final_modulation, final_modulation_bias, ggml_silu(c.get(), modulation));
       auto* normed = ggml_mul(c.get(), ggml_norm(c.get(), last, 1e-6f), ggml_scale_bias(c.get(), final_scale, 1.0f, 1.0f));
       auto* velocity = product(final_out, final_bias, normed);
       ggml_set_output(velocity);
-      auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
       ggml_build_forward_expand(graph, velocity);
       // Ask for F16 sums on the products of F16 weights: the converted BF16 ones and, with FP8, the expanded rows.
       for (int i = 0; sums16 && i < ggml_graph_n_nodes(graph); ++i)
@@ -687,6 +695,7 @@ struct Ideogram4::Impl {
         log("step", start);
         if (progress) progress(r.steps - i);
       }
+      if (cuda) cuda_step_context = std::move(c);
     }
     if (cancel) cancel();
 
@@ -716,6 +725,7 @@ struct Ideogram4::Impl {
   Backend host{nullptr, &ggml_backend_free};  // holds the streamed text encoder's weights
   Weights weights;
   GpuScratch scratch;
+  Context cuda_step_context{nullptr, &ggml_free};
   bool trace, cuda = false, hip = false, metal = false, sums16 = false, one_kernel = false;
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Text> text;

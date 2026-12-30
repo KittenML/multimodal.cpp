@@ -367,11 +367,16 @@ std::vector<std::string> smi_uuids() {
   });
 }
 
-// The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: the fastest first,
-// unless CUDA_DEVICE_ORDER says otherwise. Empty when the driver cannot be asked.
-std::vector<std::string> cuda_uuids() {
-  static Kept<std::vector<std::string>> uuids;
-  return uuids([] {
+// The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: those that
+// CUDA_VISIBLE_DEVICES shows, the fastest first unless CUDA_DEVICE_ORDER says otherwise. Nothing if the driver is not
+// running or cannot be asked.
+std::optional<std::vector<std::string>> cuda_uuids() {
+  static Kept<std::optional<std::vector<std::string>>> uuids;
+  return uuids([]() -> std::optional<std::vector<std::string>> {
+    const auto slots = smi_uuids();
+    if (slots.empty()) return {};  // CUDA counts no GPU, too, when its driver is not running
+    // One GPU has no order: CUDA is not asked, unless a list can hide that GPU.
+    if (slots.size() == 1 && !std::getenv("CUDA_VISIBLE_DEVICES")) return slots;
     std::vector<std::string> found;
 #ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the driver
     if (const char* order = std::getenv("MULTIMODAL_TEST_CUDA_ORDER")) {
@@ -380,7 +385,6 @@ std::vector<std::string> cuda_uuids() {
       return found;
     }
 #endif
-    if (const auto slots = smi_uuids(); slots.size() < 2) return slots;  // one GPU has no order: the driver is left alone
 #if defined(_WIN32)
     const auto driver = LoadLibraryA("nvcuda.dll");
     const auto symbol = [&](const char* name) {
@@ -396,11 +400,14 @@ std::vector<std::string> cuda_uuids() {
     const auto count = reinterpret_cast<int (*)(int*)>(symbol("cuDeviceGetCount"));
     const auto get = reinterpret_cast<int (*)(int*, int)>(symbol("cuDeviceGet"));
     const auto uuid = reinterpret_cast<int (*)(unsigned char*, int)>(symbol("cuDeviceGetUuid"));
+    if (!init || !count || !get || !uuid) return {};
+    const int started = init(0);
+    if (started == 100 || started == 101) return found;  // no device, or a list that names one twice
     int total = 0;
-    if (!init || !count || !get || !uuid || init(0) != 0 || count(&total) != 0) return found;
+    if (started != 0 || count(&total) != 0) return {};
     for (int i = 0, device = 0; i < total; ++i) {
       unsigned char b[16] = {};
-      if (get(&device, i) != 0 || uuid(b, device) != 0) return std::vector<std::string>{};
+      if (get(&device, i) != 0 || uuid(b, device) != 0) return {};
       char text[41];
       std::snprintf(text, sizeof(text), "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
                     b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
@@ -412,9 +419,9 @@ std::vector<std::string> cuda_uuids() {
 
 std::string cuda_value(std::string_view field, int index) {
   // nvidia-smi's row for cuda:N.
-  if (const auto& cards = cuda_uuids(); index >= 0 && index < static_cast<int>(cards.size())) {
+  if (const auto cards = cuda_uuids(); cards && index < static_cast<int>(cards->size())) {
     const auto& slots = smi_uuids();
-    const auto row = std::find(slots.begin(), slots.end(), cards[index]);
+    const auto row = std::find(slots.begin(), slots.end(), cards->at(index));
     if (row != slots.end()) index = static_cast<int>(row - slots.begin());
   }
   std::istringstream rows(
@@ -464,6 +471,18 @@ void* open_hip() {
   return library;
 }
 #endif
+
+// How many GPUs HIP shows this process, or -1 if it cannot be asked.
+int rocm_count() {
+#ifdef __linux__
+  const auto hip = open_hip();
+  const auto count = hip ? reinterpret_cast<int (*)(int*)>(dlsym(hip, "hipGetDeviceCount")) : nullptr;
+  int total = 0;
+  const int error = count ? count(&total) : -1;
+  if (error == 0 || error == 100) return error ? 0 : total;  // 100: no device
+#endif
+  return -1;
+}
 
 std::string rocm_gfx(int index) {
 #ifdef __linux__
@@ -648,6 +667,34 @@ bool on_path(const char* program) {
 }
 #endif
 
+// The settings that choose which GPUs this package sees, as NAME="value".
+std::vector<std::string> gpu_lists(const std::string& backend) {
+  std::vector<std::string> names, lists;
+  if (backend == "cuda") names = {"CUDA_VISIBLE_DEVICES"};
+  if (backend == "rocm") names = {"HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"};
+  for (const auto& name : names) {
+    if (const char* value = std::getenv(name.c_str())) lists.push_back(name + "=\"" + value + '"');
+  }
+  return lists;
+}
+
+// Says that those settings hide every GPU, or "". Only a running driver can tell, as it has its own rules for such a list:
+// a Docker build has none, and downloads for the GPU that its image will run on. The first answer stays: HIP looks for the
+// driver once, so in a server that was started before the driver it goes on counting no GPU.
+std::string hidden_gpus() {
+  static Kept<std::string> hidden;
+  return hidden([]() -> std::string {
+    const auto build = build_backend();
+    const auto lists = gpu_lists(build);
+    if (lists.empty()) return {};
+    bool none = build == "cuda" && cuda_uuids() == std::vector<std::string>{};
+#ifdef __linux__
+    if (build == "rocm") none = ::access(system_path("/dev/kfd").c_str(), R_OK | W_OK) == 0 && rocm_count() == 0;
+#endif
+    return none ? "no graphics card is visible with " + joined(lists, " and ") : "";
+  });
+}
+
 // What runs the models: the graphics card, or the processor. Falls back to the backend's name.
 std::string hardware_name(const Device& device) {
   std::string name;
@@ -751,8 +798,8 @@ CliOptions parse_cli(int argc, char** argv) {
   if (listen && !options.help)
     throw CliError(1, "the microphone is not supported on Android yet", "transcribe a recording with: multimodal run <model> <file>");
 #endif
-  // Only bare `run` and `run --no-ui` start a foreground server. Inference flags still need a model.
-  const bool playground = run && (argc == 2 || (argc == 3 && options.no_ui));
+  // Only bare `run`, with --no-ui or -v at most, starts a foreground server. Inference flags still need a model.
+  const bool playground = run && argc == 2 + options.no_ui + options.verbose;
   if ((model_command || stop) && options.model.empty() && !playground && !options.help && !options.list_mics)
     usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
@@ -792,7 +839,7 @@ bool fits_main_memory(const Precision& precision) {
 }  // namespace
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag,
-                     std::string_view text_encoder, bool served) {
+                     std::string_view text_encoder, bool served, bool running) {
   const std::string build = build_backend();
   Device result;
   if (iphone::requested(requested)) {
@@ -818,6 +865,8 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
+    if (result.backend != "cpu") result.cpu_reason = hidden_gpus();
+    if (!result.cpu_reason.empty()) result.backend = "cpu";
     // The CPU takes what this GPU cannot run, a precision that has no version for it or a model that it is too old for, and
     // what the catalog keeps off a GPU that is short of memory, if main memory holds it. The download checks the disk space.
     if (model && result.backend != "cpu") {
@@ -858,6 +907,8 @@ Device select_device(const std::string& requested, const Model* model, std::stri
     throw CliError(2, device_name(result.backend) + " is not available in this package (" +
                        device_name(build) + " build)", hint);
   }
+  if (const auto hidden = running && result.backend != "cpu" ? hidden_gpus() : ""; !hidden.empty())
+    throw CliError(2, hidden, "change that setting or use --device cpu");
   result.label = device_name(result.backend);
   result.name = result.backend;
   if (result.backend == "cuda" || result.backend == "rocm") {
@@ -959,12 +1010,14 @@ std::optional<bool> architecture_fits(const Precision& precision, const Device& 
 // named targets, can run on one GPU and not on another, so for no other is one looked for.
 std::optional<Device> fitting_gpu(const Precision& precision) {
   const auto build = build_backend();
+  if (!hidden_gpus().empty()) return {};
   const bool cuda = build == "cuda" && contains(precision.backends, "cuda");
   const bool rocm = build == "rocm" && !precision.rocm_gfx.empty();
+  const auto cards = cuda ? cuda_uuids() : std::nullopt;
   for (int index = 0; cuda || rocm; ++index) {
     const auto gpu = select_device(build + ":" + std::to_string(index));
     // One that cannot be asked ends the search.
-    if (cuda ? index >= static_cast<int>(cuda_uuids().size()) : device_architecture(gpu).gfx.empty()) break;
+    if (cuda ? !cards || index >= static_cast<int>(cards->size()) : device_architecture(gpu).gfx.empty()) break;
     if (runs_on(precision, gpu)) return gpu;
   }
   return {};
@@ -990,28 +1043,19 @@ std::vector<Choice> device_choices() {
   static Kept<std::vector<Choice>> choices;
   return choices([] {
     const auto build = build_backend();
-    const auto set = [](const char* name) { return std::getenv(name) != nullptr; };
     std::vector<Choice> found;
-    // With a list of visible GPUs set, a chosen GPU's runner would get a list that replaces it, so no GPU is offered.
-    if (build == "cuda" && !set("CUDA_VISIBLE_DEVICES")) {
-      const auto& cards = cuda_uuids();
-      for (int i = 0; i < static_cast<int>(cards.size()); ++i) {
+    if (const auto cards = build == "cuda" ? cuda_uuids() : std::nullopt) {
+      for (int i = 0; i < static_cast<int>(cards->size()); ++i) {
         const Device device{"cuda", "CUDA", "cuda:" + std::to_string(i), i};
         const auto memory = cuda_memory(i);
-        found.push_back({device.name, hardware_name(device), cards[i], memory ? memory->total : 0});
+        found.push_back({device.name, hardware_name(device), cards->at(i), memory ? memory->total : 0});
       }
     }
-#ifdef __linux__
-    const bool rocm = build == "rocm" && !set("HIP_VISIBLE_DEVICES") && !set("ROCR_VISIBLE_DEVICES") &&
-                      !set("CUDA_VISIBLE_DEVICES") && !set("GPU_DEVICE_ORDINAL");
-    if (const auto hip = rocm ? open_hip() : nullptr) {
-      const auto count = reinterpret_cast<int (*)(int*)>(dlsym(hip, "hipGetDeviceCount"));
-      for (int i = 0, total = 0; count && count(&total) == 0 && i < total; ++i) {
-        const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
-        found.push_back({device.name, hardware_name(device), std::to_string(i), rocm_total_memory(i).value_or(0)});
-      }
+    // A chosen Radeon GPU's runner gets its number in a list of its own, which would replace one that is set.
+    for (int i = 0, total = build == "rocm" && gpu_lists(build).empty() ? rocm_count() : 0; i < total; ++i) {
+      const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
+      found.push_back({device.name, hardware_name(device), std::to_string(i), rocm_total_memory(i).value_or(0)});
     }
-#endif
     if (build == "metal") found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
     found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
     return found;
@@ -1057,7 +1101,7 @@ bool runs_here(const Model& model, const Precision& precision, const std::string
   // Only the devices that pull and run take: this package's GPUs, and the processor. A runner is found by name, so
   // asked about another package's GPU, runner_installed() would answer for this package's runner.
   if (phone.empty()) {
-    return runs_on(precision, select_device(build_backend())) || runs_on(precision, select_device("cpu")) ||
+    return runs_on(precision, select_device("")) || runs_on(precision, select_device("cpu")) ||
            fitting_gpu(precision).has_value();
   }
   const auto device = select_device(phone, &model, precision.tag);
@@ -1236,6 +1280,10 @@ const Precision& select_precision(const Model& model, std::string_view tag, cons
   }
   auto label = std::string(display_id.empty() ? model.id : display_id);
   if (!tag.empty()) label += ":" + std::string(tag);
+  if (!device.cpu_reason.empty()) {  // the user hid the GPU that it needs
+    throw CliError(2, label + " is not available on CPU, and " + device.cpu_reason,
+                   available.empty() ? "change that setting to use the GPU" : "available here: " + joined(available));
+  }
   const Precision* elsewhere = found != model.precisions.end() ? &found->second : nullptr;
   if (tag.empty() && !elsewhere) {
     for (const auto& [name, precision] : model.precisions)

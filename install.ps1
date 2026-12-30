@@ -3,6 +3,8 @@ param(
     [switch]$Kitten
 )
 
+# The install line of the docs runs this text in the user's own window: this block keeps its settings and names out of it.
+& {
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = 'KittenML/multimodal.cpp'
@@ -10,14 +12,17 @@ $platform = 'windows-x64'
 # Engine or model names, such as 'kokoro': build a package with only these from source, then install it.
 $only = $env:MULTIMODAL_ONLY
 
-# A source build ends a failure with a `throw`: `exit` would close the window that ran `irm ... | iex`, and the
-# message with it.
-$stopped = 'MULTIMODAL_ONLY install failed; the error is above'
+$stopped = 'the install failed; the error is above'
+
+# A file ends with an exit code. In a window `exit` would close it, and the message with it.
+function Stop-Script($Code) {
+    if ($PSCommandPath) { exit $Code }
+    throw $stopped
+}
 
 function Stop-Install($Message, $Hint, $Code = 1) {
     [Console]::Error.WriteLine("error: $Message`nhint: $Hint")
-    if ($env:MULTIMODAL_ONLY) { throw $stopped }
-    exit $Code
+    Stop-Script $Code
 }
 
 function Show-Stage($Name, $Detail) {
@@ -609,8 +614,7 @@ if ($only) {
         $built = Build-Package $backend
     } catch {
         [Console]::Error.WriteLine("error: $($_.Exception.Message)")
-        Remove-Variable only, Version -ErrorAction SilentlyContinue
-        throw $stopped
+        Stop-Script 1
     }
     $backend = $built.Backend
     $package = $built.Package
@@ -639,12 +643,12 @@ if ($only) {
         } while ($releases.Count -eq 100)
     } catch {
         [Console]::Error.WriteLine("Could not list GitHub releases for $repo; check the connection and set GH_TOKEN for private access.")
-        exit 3
+        Stop-Script 3
     }
     if (-not $selected) {
         $pin = if ($Version) { " for $Version" }
         [Console]::Error.WriteLine("No release with a $package package was found${pin}; build from source: docs/build.md")
-        exit 3
+        Stop-Script 3
     }
     $Version = $selected.tag_name
 }
@@ -732,7 +736,6 @@ try {
         throw
     }
 } catch {
-    if ($only) { Remove-Variable only, built, Version -ErrorAction SilentlyContinue }
     if ($_.Exception.Message -ceq $stopped) { throw }
     Stop-Install "could not install to $prefix" 'close running multimodal processes, check permissions, and retry'
 } finally {
@@ -771,5 +774,4 @@ $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {
     [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
 }
-# `irm ... | iex` runs in the caller's session: leave nothing behind that would pin the next install.
-if ($only) { Remove-Variable only, built, Version -ErrorAction SilentlyContinue }
+}

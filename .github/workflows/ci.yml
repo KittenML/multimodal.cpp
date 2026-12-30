@@ -1,9 +1,37 @@
 name: Build and test
 
+# Jobs that compile the programs, the C++ tests and the ggml speech and image models. A change to only the files below
+# does not start them, because they compile none of these. A job that starts to compile one must take it off the list.
+# tests.yml has the test suite, sanitizers.yml the same tests under the sanitizers, and builds.yml jobs that compile less.
 on:
   push:
     branches: [main]
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - docs/**
+      - desktop/**
+      - .github/workflows/desktop*.yml
+      - .github/workflows/docs.yml
+      - install.*
+      - packaging/**
+      - tools/check_release.py
+      - tools/package_*
+      - tools/multimodal/ui/**  # compiled in as bytes
+      - models/catalog/**
+      - models/kyutai/**
+      - models/mithi/**
+      - tests/cli_frontend/*.py
+      - tests/multimodal_serve/*.mjs
+      - tests/multimodal_serve/*.py
+      - tests/asr_*.py
+      - tests/media_progress.py
+      - tests/speech_*.py
+      - tests/test_check_release.py
+      - tests/test_install_*.py
+      - tests/test_model_docs.py
+      - tests/test_multimodal_catalog.py
+      - tests/test_package_*.py
   workflow_dispatch:
 
 concurrency:
@@ -14,141 +42,9 @@ permissions:
   contents: read
 
 jobs:
-  cpu:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
-      - uses: ./.github/actions/ccache
-        with:
-          name: cpu-release
-      - run: cmake --preset cpu
-      - run: cmake --build --preset cpu --parallel 4
-      - run: python3 -m unittest tests.test_sano_pack_to_gguf
-      - run: python3 verify/models.py --selftest
-      - run: ctest --preset cpu -j 4
-      # A speech seed gives the same audio at any thread count: the patched ggml attention and OmniVoice's noise order.
-      - run: tools/build_ggml_tts_sdk.sh "$RUNNER_TEMP/tts-determinism" cpu "" test "omnivoice;fish_drama3"
-      - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf tests.test_vieneu_rust_build
-      - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
-      - run: python3 -m unittest tests.test_vieneu_to_gguf
-      - run: python3 -m unittest tests.test_mithi_pack_to_gguf
-      - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
-      - run: cmake --build build/stub --parallel 4
-      - run: ctest --test-dir build/stub --output-on-failure -j 4
-
-  sanitizers:
-    # AddressSanitizer with UBSan, and ThreadSanitizer, over the tests that need no model files: the command line,
-    # multimodal serve and the shared core.
-    name: sanitizers (${{ matrix.preset }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [cpu-asan, cpu-tsan]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
-      - uses: ./.github/actions/ccache
-        with:
-          name: ${{ matrix.preset }}
-      # ThreadSanitizer cannot place its shadow memory with the runner kernel's default address randomisation.
-      - run: sudo sysctl vm.mmap_rnd_bits=28
-      - run: cmake --preset ${{ matrix.preset }}
-      - run: cmake --build build/${{ matrix.preset }} --parallel 4
-      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4
-        env:
-          ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
-          TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
-          UBSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report:print_stacktrace=1
-      # A sanitizer only changes the exit code of the process it is in, and tests do not check the exit code of the
-      # servers they stop, so any report file fails the job.
-      - if: ${{ !cancelled() }}
-        run: |
-          if compgen -G 'sanitizer-report.*' >/dev/null; then cat sanitizer-report.* | head -2000; exit 1; fi
-
-  fuzz:
-    # The two libFuzzer targets under AddressSanitizer and UBSan, a short run each on every change. A crash prints
-    # the input that caused it.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev
-      - run: cmake --preset cpu -B build/fuzz -DMM_MODELS=stub -DMM_SERVER_FUZZ=ON -DMM_SANITIZE=address -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
-      - run: cmake --build build/fuzz --target mm_fuzz_parsers mm_fuzz_abi --parallel 4
-      - run: build/fuzz/bin/mm_fuzz_parsers -max_total_time=120 -print_final_stats=1
-      - run: build/fuzz/bin/mm_fuzz_abi -max_total_time=120 -max_len=4096 -print_final_stats=1
-
-  proofs:
-    # CBMC proves the bounds checks of the WAV upload decoder for every upload up to 4 GiB, then shows that the proofs
-    # catch seeded bugs. What is proved and what is not: verify/README.md.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - name: CBMC 6.11.0
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/cbmc.deb" https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb
-          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" | sha256sum -c -
-          sudo apt-get update && sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
-      - run: python3 verify/proofs/run.py
-
-  kitten-cpu:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev python3-numpy
-      - uses: ./.github/actions/ccache
-        with:
-          name: kitten-cpu
-      - name: Build the KittenTTS runner
-        run: |
-          mkdir -p build
-          sdk="$PWD/build/lite-sdk"
-          cmake -S models/kitten_tts/lite -B build/lite-sdk-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DKITTEN_BUILD_C_LIBRARY=ON \
-            -DENABLE_OPENMP=ON -DKITTEN_REQUIRE_OPENMP=ON -DENABLE_NATIVE_ARCH=OFF -DENABLE_X86_AVX2=ON -DENABLE_CUDA=OFF
-          cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 4
-          cmake --build build/lite-sdk-build --target kt_x86_isa_test kt_conv1d_int8_threads_test --parallel 4
-          ctest --test-dir build/lite-sdk-build --output-on-failure
-          cmake --install build/lite-sdk-build --component c_library --prefix "$sdk"
-          cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \
-            -DMM_KITTEN_NATIVE_ROOT="$sdk"
-          cmake --build build/compact --target multimodal-server --parallel 4
-      - run: python3 -m unittest tests.test_kitten08_to_gguf tests.test_kitten_tiny_to_gguf
-      - name: Build the KittenASR runner
-        run: |
-          tools/build_kitten_asr_sdk.sh "$PWD/build/kitten-asr-sdk" cpu
-          cmake --preset cpu -B build/kitten-asr -DMM_MODELS='stub;kitten_asr' -DMM_BUILD_TESTS=OFF \
-            -DMM_KITTEN_ASR_ROOT="$PWD/build/kitten-asr-sdk"
-          cmake --build build/kitten-asr --parallel 4 --target multimodal-server
-
-  windows-cpu:
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - name: Install Windows build dependencies
-        run: |
-          $vcpkg = "$env:RUNNER_TEMP/vcpkg"
-          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git $vcpkg
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$vcpkg/bootstrap-vcpkg.bat" -disableMetrics
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            & "$vcpkg/vcpkg.exe" install boost-asio boost-beast nlohmann-json --triplet x64-windows
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($attempt -eq 3) { exit $LASTEXITCODE }
-            Start-Sleep 10
-          }
-      - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
-      - run: cmake --build --preset windows-cpu --parallel 2
-      - run: ctest --preset windows-cpu -j 4
-
   cohere:
     # Cohere Transcribe 2.0: the runner, multimodal-cli and vc-gguf-quantize against the shared ggml SDK on
-    # every CPU platform with a published lane, then the tests that need no weights. The CPU, Windows and GPU jobs above
+    # every CPU platform with a published lane, then the tests that need no weights. The CPU, Windows and GPU jobs
     # build other model sets, so a platform-only compile break in this runner reaches main without this job.
     name: cohere (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
@@ -208,40 +104,8 @@ jobs:
         if: runner.os != 'Windows'
         with:
           name: cohere-${{ matrix.name }}
-      - id: vcpkg-key
+      - uses: ./.github/actions/windows-vcpkg
         if: runner.os == 'Windows'
-        shell: pwsh
-        # vcpkg checks each binary's ABI itself; a new runner image has a new compiler, so it gets its own entry.
-        run: '"key=vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
-      - id: vcpkg-restore
-        if: runner.os == 'Windows'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .vcpkg-binary
-          key: ${{ steps.vcpkg-key.outputs.key }}
-      - name: Install Windows build dependencies
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $binary = New-Item -ItemType Directory -Force .vcpkg-binary
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$($binary.FullName),readwrite"
-          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git build/vcpkg
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & ./build/vcpkg/bootstrap-vcpkg.bat -disableMetrics
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            & ./build/vcpkg/vcpkg.exe install boost-asio boost-beast nlohmann-json --triplet x64-windows
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($attempt -eq 3) { exit $LASTEXITCODE }
-            Start-Sleep 10
-          }
-      - name: Save the vcpkg binary cache
-        if: runner.os == 'Windows' && steps.vcpkg-restore.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .vcpkg-binary
-          key: ${{ steps.vcpkg-key.outputs.key }}
       - uses: ./.github/actions/cohere-windows-llvm
         if: runner.os == 'Windows'
       - name: Build the shared ggml SDK
@@ -343,83 +207,3 @@ jobs:
             -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}
           cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server --config Release
-
-  gpu-compile:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - preset: cuda-sm86
-            image: nvcr.io/nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
-          - preset: rocm
-            image: mirror.gcr.io/rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
-    container: ${{ matrix.image }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: apt-get update && apt-get install -y build-essential cmake ninja-build libboost-dev nlohmann-json3-dev
-      - if: matrix.preset == 'rocm'
-        run: apt-get install -y --no-install-recommends rocblas-dev=5.2.0.70204-93~24.04
-      - uses: ./.github/actions/ccache
-        with:
-          name: ${{ matrix.preset }}
-      - run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=OFF
-      - run: cmake --build --preset ${{ matrix.preset }} --parallel 4
-      - name: Configure server and GPU tests
-        if: github.event_name == 'pull_request'
-        run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=ON
-      - name: Build the host fixture and GPU kernel tests
-        if: github.event_name == 'pull_request'
-        run: cmake --build --preset ${{ matrix.preset }} --parallel 4 --target mm_util_test vck_test vck_contig_wide_test
-      - name: Test host server fixture
-        if: github.event_name == 'pull_request'
-        run: ctest --test-dir build/${{ matrix.preset }} -R '^server_util$' --no-tests=error --output-on-failure
-
-  kitten-gpu-compile:
-    runs-on: ubuntu-24.04
-    container: nvcr.io/nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: apt-get update && apt-get install -y build-essential cmake ninja-build curl libboost-dev nlohmann-json3-dev
-      - uses: ./.github/actions/ccache
-        with:
-          name: kitten-gpu
-      - run: tools/build_kt2n_text_deps.sh "$PWD/build/kt2n-text"
-      - run: >-
-          cmake --preset cuda-sm86 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts'
-          -DMM_KITTEN_TTS_PLUGINS=kitten2 -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text"
-      - run: cmake --build --preset cuda-sm86 --parallel 4 --target multimodal-server
-
-  debian12-gcc12:
-    name: Debian 12 ARM64 (GCC 12)
-    runs-on: ubuntu-24.04-arm
-    container: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Install Debian build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git gcc-12 g++-12 ninja-build libboost-dev nlohmann-json3-dev
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: ./.github/actions/ccache
-        with:
-          name: debian12
-      - name: Compile the CLI and server
-        run: |
-          # Debian 12 ships CMake 3.25. Use the same Kitware archive and digest as install.sh.
-          cmake_archive=cmake-3.31.6-linux-aarch64
-          cmake_sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e
-          curl -fsSL --retry 3 "https://github.com/Kitware/CMake/releases/download/v3.31.6/$cmake_archive.tar.gz" \
-            -o "$RUNNER_TEMP/$cmake_archive.tar.gz"
-          printf '%s  %s\n' "$cmake_sha" "$RUNNER_TEMP/$cmake_archive.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$cmake_archive.tar.gz" -C "$RUNNER_TEMP"
-          export PATH="$RUNNER_TEMP/$cmake_archive/bin:$PATH"
-
-          # Both targets compile server/src/util.h, which failed on GCC 12 before #696.
-          cmake --preset cpu -B build/debian12-gcc12 -DMM_MODELS=stub -DMM_BUILD_TESTS=OFF \
-            -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
-          cmake --build build/debian12-gcc12 --target multimodal multimodal-server --parallel 4

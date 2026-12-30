@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install.ps1"
 SHELLS = [path for path in map(shutil.which, ("pwsh", "powershell")) if path]
-HARNESS = r"""
+NO_RELEASE = r"""
 $env:OS = 'Windows_NT'
 $env:PROCESSOR_ARCHITECTURE = 'AMD64'
 Remove-Item env:PROCESSOR_ARCHITEW6432, env:MULTIMODAL_ONLY, env:MULTIMODAL_VERSION, env:GH_TOKEN `
@@ -30,8 +30,19 @@ function Get-Command {
     } elseif ($Name -ne 'gh') { Microsoft.PowerShell.Core\Get-Command $Name }
 }
 function Invoke-RestMethod { @() }
+"""
+HARNESS = NO_RELEASE + r"""
 if ($env:MM_KITTEN) { & $env:MM_INSTALLER -Kitten } else { & $env:MM_INSTALLER }
 exit $LASTEXITCODE
+"""
+# The two install lines, in a window that the user goes on working in.
+WINDOW = NO_RELEASE + r"""
+$text = Get-Content -Raw -LiteralPath $env:MM_INSTALLER
+foreach ($line in { $text | Invoke-Expression }, { & ([scriptblock]::Create($text)) }) {
+    try { . $line } catch { "$_" }
+    "$ErrorActionPreference $(Test-Path Function:Stop-Install) '$repo'"
+}
+exit 7
 """
 SMI = r"""
 if ($args -contains '-L') { 'GPU 0: stand-in'; exit 0 }
@@ -52,7 +63,7 @@ foreach ($name in 'Invoke-Program', 'Get-OnlyRunners', 'Build-Package') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
-    }, $false)
+    }, $true)
     if (-not $definition) { throw "Missing production function $name" }
     Invoke-Expression $definition.Extent.Text
 }
@@ -134,7 +145,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:MM_INSTALL
 Invoke-Expression $ast.Find({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Download-Asset'
-}, $false).Extent.Text
+}, $true).Extent.Text
 [Net.WebRequest]::DefaultWebProxy = if ($env:MM_PROXY) { [Net.WebProxy]::new($env:MM_PROXY) }
     else { [Net.WebProxy]::new() }
 $only = $null; $token = $null; $repo = 'test/repo'; $Version = 'v1'
@@ -183,6 +194,17 @@ class InstallPs1Test(unittest.TestCase):
                     self.assertIn(f"No release with a {package} package was found", result.stderr)
                     said.append(result.stderr)
         return "".join(said)
+
+    @unittest.skipUnless(SHELLS, "needs PowerShell")
+    def test_a_failed_install_leaves_the_window_open_and_as_it_was(self):
+        env = dict(os.environ, MM_CAPS="no nvidia-smi", MM_INSTALLER=str(INSTALLER))
+        for shell in SHELLS:
+            with self.subTest(shell=Path(shell).name):
+                result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOW],
+                                        env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines(),
+                                 ["the install failed; the error is above", "Continue False ''"] * 2, result.stderr)
 
     def test_threshold_is_the_one_the_windows_package_is_built_for(self):
         arch = re.search(r'cuda_arch = "(\d+)" if args.platform == "windows-x64"',
