@@ -1033,8 +1033,8 @@ class Checker:
         return f"{detail}, final text {measured['wall_s'] - measured['audio_s']:.1f} s after the end", measured
 
     def stream(self, server, model, precision, audio):
-        """Sends float32 16 kHz audio as fast as it is spoken. Returns the final text, the events that came while the
-        audio was still arriving, the seconds of the session and when the last audio left."""
+        """Sends float32 16 kHz audio as fast as it is spoken. Returns the final text, timestamps of nonblank
+        live updates, the seconds of the session and when the last audio left."""
         session = WebSocket(server.port, "/v1/audio/transcriptions/stream")
         session.send(json.dumps({"type": "session.config", "session": {"model": f"{model}:{precision}"}}).encode())
         started = time.monotonic()
@@ -1054,7 +1054,12 @@ class Checker:
             check(final is not None or not closed, "the session closed without a final text")
             check(final is not None or time.monotonic() - sent < 600, "no final text 10 minutes after the end")
         seconds = round(time.monotonic() - started, 2)
-        early = [t for t, m in session.messages if t < sent and m.get("type", "").startswith("transcript.")]
+        fields = {"transcript.text.delta": "delta", "transcript.text.snapshot": "text"}
+        early = []
+        for received, message in session.messages:
+            field = fields.get(message.get("type"))
+            if received < sent and field and isinstance(message.get(field), str) and message[field].strip():
+                early.append(received)
         session.close()
         return final, early, seconds, sent
 

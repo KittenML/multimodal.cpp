@@ -375,6 +375,28 @@ class RowChecks(unittest.TestCase):
         self.assertEqual(row["result"], "FAIL")
         self.assertGreaterEqual(row.get("wall_s", 0), 0.04)
 
+    def test_live_requires_visible_text_before_the_last_audio(self):
+        check.write_wav(self.folder / "fixtures" / "long.wav", array.array("h", [0]) * 8000, 16000)
+        server = types.SimpleNamespace(process=types.SimpleNamespace(pid=1), port=1, close=lambda: None)
+        for event, result in (({"type": "transcript.text.snapshot", "text": ""}, "FAIL"),
+                              ({"type": "transcript.text.delta", "delta": "  "}, "FAIL"),
+                              ({"type": "transcript.text.delta", "delta": "The"}, "PASS"),
+                              ({"type": "transcript.text.snapshot", "text": "The"}, "PASS")):
+            checker = made_checker(self.folder, {"m": {"kind": "asr"}})
+            session = mock.Mock()
+            session.closed.is_set.return_value = False
+            session.messages = [(time.monotonic() - 1, event),
+                                (float("inf"), {"type": "transcript.text.delta", "delta": "The"}),
+                                (float("inf"), {"type": "transcript.text.done", "text": " ".join(check.LONG)})]
+            with self.subTest(event=event), mock.patch.object(check, "Server", return_value=server), \
+                    mock.patch.object(check, "Watch", return_value=types.SimpleNamespace(stop=dict)), \
+                    mock.patch.object(check, "WebSocket", return_value=session):
+                row = quiet(checker.run_case, "live", "m", "q8", "cpu")
+                self.assertEqual(row["result"], result, row)
+                self.assertIn("wall_s", row)
+                if result == "FAIL":
+                    self.assertIn("no text", row["detail"])
+
     def test_busy_cpu_alone_is_still_compared_with_the_idle_time(self):
         events = []
 
