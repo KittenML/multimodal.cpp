@@ -75,8 +75,14 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
     -H 'Content-Type: application/json' --data-binary @- -o clone.wav
 ```
 
+### Several requests at once
+
+On NVIDIA and AMD GPUs, `multimodal serve` speaks short requests that arrive together in one batch: as many as the GPU finishes in about a second, at most 8, so a small card may take them one at a time. Send requests in parallel; there is nothing to set. A long text, and a request that sets `duration_sec`, is spoken on its own; so is every request when `session_options` sets `mem_saver`. On these GPUs one sentence lasts at most 399 s; a longer one is refused.
+
+The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
+
 ## Precision and memory
 
-The pack uses `q8_0` weights under a [non-commercial licence](../licences.md). Peak memory varies by device.
+The pack uses `q8_0` weights under a [non-commercial licence](../licences.md). Peak memory varies by device. The first voice cloning request loads the voice encoder, so it takes a moment longer and the GPU uses about 0.4 GB more from then on.
 
 To transcribe a reference locally, use a [source build](../build.md#development-builds) with the Whisper plugin and set the model option `reference_transcriber_pack` to a Whisper GGUF.

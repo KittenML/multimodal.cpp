@@ -93,6 +93,7 @@ bool check(const char* name, const Values& got, const Values& want, double limit
 }  // namespace
 
 int main() {
+  ggml_backend_load_all();
   ggml_backend_t gpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
   if (gpu) {
     Graph probe;

@@ -697,6 +697,7 @@ std::unique_ptr<RenderBackend> make_l7_render(const L7RenderOptions& o, std::str
     rc.free_pe_tables = o.free_pe_tables;
     rc.pos_tables_from_pool = o.pos_tables_from_pool;
     rc.alias_workspaces = o.alias_workspaces;
+    rc.hift_in_workspace = o.hift_in_workspace;
     if (o.hift_max_b > 0) rc.hift_max_b = o.hift_max_b;
     auto r = render::Renderer::create(o.s3gen_path, rc, err);
     if (!r) return nullptr;

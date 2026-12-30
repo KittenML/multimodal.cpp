@@ -222,6 +222,7 @@ struct L7RenderOptions {
   bool free_pe_tables = false;      // free the encoder's load-time sinusoid tables
   bool pos_tables_from_pool = false;  // encoder position tables for the longest row the pool holds
                                       // (render::RendererConfig::pos_tables_from_pool)
+  bool hift_in_workspace = false;  // the HiFT handles' run scratch in the flow workspaces (render::RendererConfig)
   bool alias_workspaces = false;      // one buffer for both flow workspaces and the shared HiFT handle's scratch
                                       // (render::RendererConfig::alias_workspaces)
   bool pcm_from_pool = false;         // size the per-call PCM staging for the frames the pool can hold

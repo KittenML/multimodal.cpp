@@ -28,6 +28,8 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > kite.mp4
 ```
 
+On the local Video page, select **Show rough preview frame while generating** for the next clip. For the HTTP example above, add `"stream":true,"preview":true` and read the events instead of piping them to `jq`. Each step includes a small PNG of the approximate middle frame in `preview_b64`. This works for text to video only.
+
 ### Image to video
 
 Use a PNG or JPEG, here `first.png`, to guide the first frame on CUDA or ROCm.

@@ -155,7 +155,7 @@ const refresh = () => refreshing ??= (async () => {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
       if (S.models.get(S[kind].model)?.kind !== kind) {
         const previous = S[kind].model, next = (best.find(m => m.pulled) ?? best[0])?.id;
-        if (kind === "image" && previous !== next) resetPreview();
+        if (kind in PICTURES && previous !== next) resetPreview(kind);
         S[kind].model = next;
       }
       if (S[kind].model) await manifest(S[kind].model);
@@ -184,7 +184,7 @@ async function choose(id) {
   if (elsewhere) await useDevice(id, elsewhere);
   at.problem = null;
   try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
-  if (kind === "image" && at.model !== id) resetPreview();
+  if (kind in PICTURES && at.model !== id) resetPreview(kind);
   at.model = id;
   at.chosen = true;
   store.set(kind + "-model", id);
@@ -390,7 +390,7 @@ function field(m, name) {
   if (p.type === "bool") return `<label class="check"><input type="checkbox" ${at} ${v ? "checked" : ""}> ${esc(label(name))}</label>`;
   if (p.values) return `<label>${esc(label(name))}<select ${at}>${v === "" ? '<option value="">Automatic</option>' : ""}${p.values.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`;
   if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} min="${p.min}" max="${p.max}" step="0.05" value="${v}"></label>`;
-  if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" ? "A new one every time" : "Automatic"}"></label>`;
+  if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" && m.id !== "kokoro" ? "A new one every time" : "Automatic"}"></label>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(p.placeholder ?? (name !== "language" ? "Optional" : m.kind === "transcription" ? "Automatic, or a code such as en" : "Automatic"))}"></label>`;
 }
 // The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
@@ -1794,7 +1794,7 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) { const files = [...el.files]; el.value = ""; useFiles(files); }
   else if (el.id === "format") S.format = el.value;
-  else if (el.id === "image-preview") setPreview(el.checked);
+  else if (el.id === "image-preview" || el.id === "video-preview") setPreview(el.checked);
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);

@@ -85,10 +85,10 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Speaker diarization | Nemotron 3 Diarization |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
-| Image | FLUX.2 Klein 4B §, FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
+| Image | FLUX.2 Klein 4B §, FLUX.3 Klein, Ideogram 4.6 dev §, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
-§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`; `q4_k` made a 512x512 picture on the 12 GB Galaxy S25. With `--text-encoder q4_k`, Z-Image Turbo made a 512x512 picture on that phone too, and so did Qwen Image 2.1 Turbo with `q4_k`.
+§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`; `q4_k` made a 512x512 picture on the 12 GB Galaxy S25. With `--text-encoder q4_k`, Z-Image Turbo made a 512x512 picture on that phone too, and so did Qwen Image 2.1 Turbo with `q4_k`, and Ideogram 4.6 dev a 256x256 one with `q4_k`.
 
 ‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
 

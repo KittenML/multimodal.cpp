@@ -1,4 +1,5 @@
 #include "buffered_media_queue.h"
+#include "latent_preview.h"
 #include "ltx_weights.h"
 #include "offload_option.h"
 #include "util.h"
@@ -449,7 +450,14 @@ class EdgeVideoBackend final : public Backend {
   }
   json stats() override { return json::object(); }
 
+#ifdef ED_WAN_PREVIEW
+  bool takes_preview() const override { return !ltx_; }
+#endif
+
   Error start_media(MediaParams&& args, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    if (args.preview && (!args.reference.empty() || !args.end_reference.empty() || !args.audio_reference.empty() ||
+                         !args.video_reference.empty()))
+      return invalid_setting("preview", "previews require text to video without references");
     const bool editing = !args.video_reference.empty();
     if (editing) {
 #ifndef ED_VIDEO_RETAKE
@@ -541,7 +549,7 @@ class EdgeVideoBackend final : public Backend {
                               if (worker_.cancelled()) return json();  // the queue answers for a cancelled request
                               if (queued->failed) std::rethrow_exception(queued->failed);
                             }
-                            return run(queued->args.prompt, queued->settings, reference, end_reference, audio, queued->retake);
+                            return run(queued->args.prompt, queued->settings, reference, end_reference, audio, queued->retake, queued->args.preview);
                           }, handle, std::move(ahead));
   }
 
@@ -637,8 +645,49 @@ class EdgeVideoBackend final : public Backend {
     return {};
   }
 
+  ed_status_t generate(ed_video_generation_params_t& params, ed_video_t& video, [[maybe_unused]] bool preview) {
+#ifdef ED_WAN_PREVIEW
+    if (preview) {
+      struct Frame {
+        EdgeVideoBackend& backend;
+        std::exception_ptr error;
+      } frame{*this, {}};
+      const auto receive = [](void* opaque, int step, int steps, const float* latent, const int64_t shape[4]) noexcept {
+        auto& state = *static_cast<Frame*>(opaque);
+        if (state.error) return;
+        try {
+          // The channels span the whole clip. Take the same instant in every channel.
+          if (shape[3] != kWanPreview.channels || shape[0] < 1 || shape[1] < 1 || shape[2] < 1)
+            throw std::runtime_error("unexpected Wan preview dimensions");
+          const size_t frame_size = size_t(shape[0] * shape[1]), frames = size_t(shape[2]);
+          const auto* middle = latent + frames / 2 * frame_size;
+          state.backend.worker_.progress(step, steps, preview_png(middle, frame_size * frames, int(shape[0]), int(shape[1]), kWanPreview));
+        } catch (...) {  // Keep exceptions on this side of the C interface.
+          state.error = std::current_exception();
+          ed_context_request_cancel(state.backend.context_.get());
+        }
+      };
+      const auto status = ed_generate_video_with_preview(context_.get(), &params, &video, receive, &frame);
+      if (frame.error) std::rethrow_exception(frame.error);
+      return status;
+    }
+#endif
+    // Other requests get progress without a picture.
+    std::promise<void> finished;
+    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
+      for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
+        const int step = ed_context_progress_current_step(context_.get());
+        const int steps = ed_context_progress_total_steps(context_.get());
+        if (step > last && step <= steps) worker_.progress(last = step, steps);
+      }
+    });
+    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
+    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
+    return ed_generate_video(context_.get(), &params, &video);
+  }
+
   json run(const std::string& prompt, const json& settings, ReferenceImage& reference, ReferenceImage& end_reference,
-           const ReferenceAudio& audio, Retake& retake) {
+           const ReferenceAudio& audio, Retake& retake, bool preview) {
     ed_video_generation_params_t params{};
     ed_video_generation_params_init(&params);
     params.prompt = prompt.c_str();
@@ -718,18 +767,7 @@ class EdgeVideoBackend final : public Backend {
     params.frames_ready = [](const ed_video_t* frames, void* start) { (*static_cast<decltype(encode)*>(start))(*frames); };
     params.frames_ready_user_data = &encode;
 #endif
-    // The engine counts its steps and has no callback, so they are read while it works.
-    std::promise<void> finished;
-    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
-      for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
-        const int step = ed_context_progress_current_step(context_.get());
-        const int steps = ed_context_progress_total_steps(context_.get());
-        if (step > last && step <= steps) worker_.progress(last = step, steps);
-      }
-    });
-    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
-    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
-    const auto status = ed_generate_video(context_.get(), &params, &video);
+    const auto status = generate(params, video, preview);
     if (status != ED_STATUS_OK) {
       const auto* message = ed_get_last_error(context_.get());
       throw std::runtime_error(message ? message : "Edge-dit video generation failed");

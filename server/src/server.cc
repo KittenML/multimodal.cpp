@@ -695,8 +695,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
     if (const auto value = body.find("preview"); value != body.end() && !value->is_null()) {
       p.preview = value->get<bool>();
-      if (p.preview && (task != "image" || requires_reference || !stream))
-        return send_error(invalid("preview", "previews require streamed image generation"));
+      if (p.preview && (requires_reference || !stream))
+        return send_error(invalid("preview", "previews require streamed text to image or text to video"));
     }
     if (const auto value = body.find("embed_settings"); value != body.end() && !value->is_null()) {
       if (!value->is_boolean()) return send_error(invalid("embed_settings", "expected true or false"));
@@ -716,7 +716,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (p.preview && ((ref->is_string() && !ref->get_ref<const std::string&>().empty()) ||
                         (ref->is_array() && !ref->empty())))
-        return send_error(invalid("preview", "previews require streamed image generation without reference images"));
+        return send_error(invalid("preview", "previews require generation without reference images"));
       if (task == "image" && ref->is_array()) {
         if (ref->size() > 10) return send_error(invalid("image", "at most 10 reference images"));
         for (const auto& item : *ref) {
@@ -780,6 +780,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (!p.end_reference.empty()) expected = p.reference.empty() ? "e2v" : "flf2v";
     if (!p.audio_reference.empty()) expected = "a2v";
     if (!p.video_reference.empty()) expected = "retake";
+    if (p.preview && task == "video" && std::string_view(expected) != "t2v")
+      return send_error(invalid("preview", "previews require text to video without references"));
     const auto clip_kind = body.value("task", expected);
     if (task == "video" && clip_kind != expected)
       return send_error(invalid("task", std::string("use ") + expected + " with the supplied reference images"));
