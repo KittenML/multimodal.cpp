@@ -54,7 +54,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-KittenTTS 2 GGUF defaults to Bruno. `multimodal show kitten-tts-2-gguf` lists the 115 voices; `q8_0` and `ternary` have the same ones. The compact Nano 0.8 pack supports Jasper on Linux x86-64 and ARM64 CPU.
+KittenTTS 2 GGUF defaults to Bruno. `multimodal show kitten-tts-2-gguf` lists the 115 voices; `q8_0` and `ternary` have the same ones. The 0.8 models have Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki and Leo.
 
 ```sh
 multimodal run kitten-tts-2-gguf:q8_0 'Hello from KittenTTS.' --voice Bruno -o kitten.wav

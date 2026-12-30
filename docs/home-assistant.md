@@ -2,9 +2,9 @@
 
 Speak to [Home Assistant](https://www.home-assistant.io/) and hear it answer, with speech and transcription running on your own computer. [wyoming_openai](https://github.com/roryeckel/wyoming_openai) passes Home Assistant's voice requests (the Wyoming protocol) to `multimodal serve`.
 
-Tested with Home Assistant in Docker, wyoming_openai 0.11.0 and Multimodal.cpp 0.1.5, all on one Linux x86-64 computer with 4 CPUs and no GPU. English only. Audio was sent from files, not from a microphone, and Home Assistant was set up through its API.
+English only.
 
-You need a Linux computer with Docker on the same network as Home Assistant. It does not have to be the computer that runs Home Assistant, but only the one-computer setup was tested. The two models are about 1 GB to download.
+You need a Linux computer with Docker on the same network as Home Assistant. These steps use the computer that runs Home Assistant. The two models are about 1 GB to download.
 
 ## Start Multimodal.cpp
 
