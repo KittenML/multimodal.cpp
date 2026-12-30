@@ -91,7 +91,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 Q8_0 is the default denoiser precision. The text encoder and VAE use BF16; `--text-encoder` asks for a [smaller encoder](#smaller-text-encoder). At 1024×1024, CUDA uses about 10 GB of device memory in Q8_0 and 7.5 GB in Q4_K. ROCm uses about the same, or 7.8 GB and 5.2 GB on Radeon RX 7000 and 9000 cards with up to 24 GB.
 
-On Apple silicon, Metal runs Q8_0 and Q4_K. A 512×512 picture or edit peaked at about 6.5 GB and 4 GB of process footprint, respectively. Mapped weight files add to resident memory, so use a Mac with at least 16 GB. On a 16 GB Mac, editing with a 1024×1024 output runs out of memory in Q8_0. Use Q4_K or a smaller size. A Mac with 16 GB takes Q4_K by itself when no precision is named and Q8_0 is not downloaded. See `multimodal show flux` for other precisions.
+On Apple silicon, Metal runs Q8_0 and Q4_K. A 512×512 picture or edit peaked at about 6.5 GB and 4 GB of process footprint, respectively. Mapped weight files add to resident memory, so use a Mac with at least 16 GB. On a 16 GB Mac, editing with a 1024×1024 output runs out of memory in Q8_0. Use Q4_K or a smaller size. A smaller Mac takes Q4_K by itself when no precision is named and Q8_0 is not downloaded. See `multimodal show flux` for other precisions.
 
 When an NVIDIA card has too little memory for a request, part of the denoiser waits in system memory and is copied to the card while it runs. A tested RTX 3060 12 GB ran BF16 at 1024×1024 and a ten-reference Q8_0 edit at 512×512. A tested RTX 3070 8 GB ran Q8_0 at 1024×1024. Lent blocks need system memory, up to about 11 GB of weights in BF16 or 6 GB in Q8_0. The tested pictures matched and lending took longer.
 
