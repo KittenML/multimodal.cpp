@@ -285,6 +285,19 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
     }
 }
 
+/// Whether an X11 desktop has a compositor: it owns a selection with this name. Wayland always has one.
+#[cfg(target_os = "linux")]
+fn composited() -> Result<bool, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(true);
+    }
+    let (display, screen) = x11rb::connect(None)?;
+    let name = display.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())?.reply()?.atom;
+    let owner = display.get_selection_owner(name)?.reply()?.owner;
+    Ok(owner != 0)
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--watch") {
@@ -294,6 +307,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     if std::path::Path::new("/proc/driver/nvidia").exists() && std::env::var_os("WEBKIT_GST_DISABLE_GL_SINK").is_none() {
         std::env::set_var("WEBKIT_GST_DISABLE_GL_SINK", "1");
+    }
+    // Without a compositor, this way of drawing leaves the place of a closed menu blank.
+    #[cfg(target_os = "linux")]
+    if !composited().unwrap_or(true) && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     let app = tauri::Builder::default()
         // A second start shows the first window: two apps would share one server, and one quitting would end it.
