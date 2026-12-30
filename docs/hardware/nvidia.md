@@ -195,15 +195,15 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 512x512 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1.72 s<br>**1.61 s**<br>2.10 s |
 | Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 4.69 s<br>**4.59 s**<br>5.44 s |
 | Qwen Image 2.1 Turbo | NVIDIA RTX 4090 | 1024x1024 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **5.17 s**<br>6.45 s<br>18.0 s |
-| Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 15.5 s<br>**12.1 s**<br>24.7 s |
-| Ideogram 4.6 dev | NVIDIA RTX 3060 | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 48.5 s<br>**35.0 s** |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **11.0 s**<br>12.1 s<br>24.7 s |
+| Ideogram 4.6 dev | NVIDIA RTX 3060 | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 43.3 s<br>**35.0 s** |
 | Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.1 s**<br>11.0 s |
 | Ideogram 4.6 dev | NVIDIA RTX 3060 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 10.5 s<br>10.7 s |
 | Ideogram 4.6 dev | NVIDIA RTX 3060 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.2 s<br>**35.8 s** |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.55 s**<br>3.95 s<br>38.2 s |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **9.49 s**<br>11.1 s<br>42.7 s |
-| Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 3.46 s<br>**2.21 s**<br>3.24 s |
-| Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 10.7 s<br>**8.11 s**<br>11.6 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 2.82 s<br>**2.21 s**<br>3.24 s |
+| Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 8-bit FP8 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 9.58 s<br>**8.11 s**<br>11.6 s |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 2.37 s<br>2.40 s |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 8.94 s<br>**7.70 s** |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **1.86 s**<br>2.15 s<br>2.64 s |
