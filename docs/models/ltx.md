@@ -14,7 +14,7 @@ multimodal pull ltx-2.5-distilled
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o kite.mp4
 ```
 
-Over HTTP, with [`multimodal serve`](../server.md) running in another terminal:
+Over HTTP, with [`multimodal serve`](../server.md) running in another terminal (the examples use `jq`):
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/clips \
@@ -60,7 +60,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
 | Guidance (`ltx-2.5` only) | `--set guidance=3` | `guidance_scale` |
 | Negative prompt (`ltx-2.5` only) | `--set negative=blurry` | `negative_prompt` |
 
-The default is 49 frames (2 seconds) at 768x448, with 20 steps for `ltx-2.5`. On CPUs and Apple silicon, `ltx-2.5` makes a short test clip instead (9 frames, 6 steps). The longest clip is 625 frames or 120 seconds, and less at larger sizes: 465 frames at 768x448, 73 at 1080p (49 on a 24 GB card).
+The default is 49 frames (2 seconds) at 768x448, with 20 steps for `ltx-2.5`. On CPUs and Apple silicon, `ltx-2.5` makes a short test clip instead (9 frames, 6 steps). A clip is at most 625 frames and at most 120 seconds, and less at larger sizes: 465 frames at 768x448, 73 at 1080p (49 on a 24 GB card).
 
 For a rough preview of a text-to-video clip while it is made, select **Show rough preview frame while generating** on the Video page, or send `"stream":true,"preview":true` and read the events.
 
@@ -74,14 +74,14 @@ multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field, then div
 ```
 
 - HTTP fields: `video_reference` (base64), `retake_start_time`, `retake_end_time`.
-- Input: MP4, MOV, MKV or WebM, up to 25 MiB (about 18 MiB through `multimodal serve`).
+- Input: MP4, MOV, MKV or WebM with H.264, H.265, VP8, VP9 or MPEG-4 video, up to 25 MiB (about 18 MiB through `multimodal serve`).
 - The result keeps the size (cropped to multiples of 32) and length of your video. `size` rescales it, and `num_frames` keeps only the start.
 - `retake_audio=false` keeps the old sound and `retake_video=false` keeps the old picture.
 - Frames outside the range are copied from your video. `retake_keep_source=false` returns the model's version of the whole clip instead.
 
 ## Precision and memory
 
-The default is `q8_0`. Pick another with a suffix, such as `ltx-2.5:q4_k`; `multimodal show ltx-2.5` lists what your device offers.
+The default is `q8_0` (`q4_k` on Apple silicon). Pick another with a suffix, such as `ltx-2.5:q4_k`, and pull it first to use it over HTTP. `multimodal show ltx-2.5` lists what your device offers.
 
 Free memory for full speed, at 768x448 and 49 frames:
 
@@ -95,7 +95,8 @@ Free memory for full speed, at 768x448 and 49 frames:
 - On 12 or 16 GB cards, use `ltx-2.5:q4_k`. A 12 GB RTX 3060 made up to 121 frames at 768x448, or 49 at 1280x704.
 - On Apple silicon with 16 GB, use `ltx-2.5:q4_k` (about 7.7 GB at peak).
 - A PC with 16 GB of RAM also works on the CPU, but takes many minutes per clip.
-- If a model does not fit, add `--offload auto`. For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster (53 s instead of 81 s on an RTX 4090). If clips then take minutes, leave it out.
+- If a model does not fit, add `--offload auto` to `multimodal run` or `multimodal serve`.
+- For `bf16` on a 24 GB NVIDIA card under Linux, give a size instead, such as `--offload 20GB` (53 s instead of 81 s on an RTX 4090); `auto` does not do this. If clips then take minutes, leave it out.
 
 Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).
 
