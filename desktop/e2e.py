@@ -420,7 +420,7 @@ def hooked(path):
         release = newest.parents[1]
         old = release.with_name(re.sub("^v[0-9.]+", "v0.0.1", release.name)) / "bin" / "multimodal"
         old.parent.mkdir(parents=True)
-        old.write_text(f'#!/bin/sh\n[ "$1" = --version ] && exec echo multimodal 0.0.1\nexec "{newest}" "$@"\n')
+        old.write_text(f'#!/bin/sh\n[ "$1" = --version ] && exec echo multimodal v0.0.1\nexec "{newest}" "$@"\n')
         old.chmod(0o755)
         ENGINE.unlink()
         ENGINE.symlink_to(old)

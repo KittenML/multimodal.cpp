@@ -340,10 +340,16 @@ fn from_release(engine: &Path, version: &str, folder: &Path) -> bool {
     name.starts_with(&format!("v{version}{SYSTEM}")) && !name.contains("-kitten.") // that smaller package was a choice
 }
 
+/// The version of an engine that the install script put in `folder` from a release. It says it with a "v": v0.1.6.
+fn release_here(engine: &Path, folder: &Path) -> Option<String> {
+    let here = version(engine)?.trim_start_matches('v').to_string();
+    from_release(engine, &here, folder).then_some(here)
+}
+
 /// The engine's version and the newest release's, when that is newer and has a package for this computer's system.
 /// Read from the release's list of checksums, which GitHub's limit on questions per address does not cover.
 pub fn newer(engine: &Path) -> Option<(String, String)> {
-    let here = version(engine).filter(|here| installed().is_some_and(|folder| from_release(engine, here, &folder)))?;
+    let here = release_here(engine, &installed()?)?;
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
     let sums = agent.get("https://github.com/KittenML/multimodal.cpp/releases/latest/download/SHA256SUMS").call();
     let new = newer_in(&sums.ok()?.body_mut().read_to_string().ok()?, &here)?;
@@ -521,7 +527,8 @@ mod tests {
         let link = |folder: String| {
             let real = home.join(folder).join("bin");
             fs::create_dir_all(&real).unwrap();
-            fs::write(real.join(EXE), "").unwrap();
+            fs::write(real.join(EXE), "#!/bin/sh\necho multimodal v0.1.6\n").unwrap();
+            fs::set_permissions(real.join(EXE), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let _ = fs::remove_file(bin.join(EXE));
             std::os::unix::fs::symlink(real.join(EXE), bin.join(EXE)).unwrap();
         };
@@ -529,6 +536,13 @@ mod tests {
         link(format!("lib/multimodal/releases/v0.1.6{SYSTEM}cpu.a1B2c3"));
         assert!(ours("0.1.6"));
         assert!(!ours("0.1.7"), "the file is not the release's");
+        // Asked again for a moment: a file cannot start while a process that another test starts still has it open.
+        let says = (0..50).find_map(|_| {
+            thread::sleep(Duration::from_millis(20));
+            version(&bin.join(EXE))
+        });
+        assert_eq!(says.as_deref(), Some("v0.1.6"), "as a release says it");
+        assert_eq!(release_here(&bin.join(EXE), &bin).as_deref(), Some("0.1.6"));
         assert!(!from_release(&bin.join(EXE), "0.1.6", &home), "found on PATH");
         for own in [format!("lib/multimodal/releases/source-0123456789ab{SYSTEM}cpu.a1B2c3"), "source/build".into(),
                     format!("lib/multimodal/releases/v0.1.6{SYSTEM}cpu-kitten.a1B2c3"), format!("v0.1.6{SYSTEM}cpu")] {
