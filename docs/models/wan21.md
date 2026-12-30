@@ -59,7 +59,7 @@ Graphics memory for the default 832x480, 81-frame clip on an RTX 4090:
 
 On an AMD card the default needs 15.4 GiB, so it fits a 16 GB card. A 12 GB card (RTX 3060) runs the default in 7.3 GiB, because each part of the model is then loaded only while it runs. `f32` does not fit a 12 GB card.
 
-On NVIDIA cards of the Ampere generation (RTX 30) and newer, BF16, F16 and quantized weights run fused kernels with 16-bit activations. F32 weights, older cards and other GPUs run standard GGML kernels. On NVIDIA cards older than the RTX 30 series, GGML's attention loses accuracy over long clips, so an 81-frame clip differs more from the publisher's.
+On NVIDIA cards of the Ampere generation (RTX 30) and newer, BF16, F16 and quantized weights run fused kernels with 16-bit activations. F32 weights, older cards and other GPUs run standard GGML kernels.
 
 ## Convert the weights yourself
 
