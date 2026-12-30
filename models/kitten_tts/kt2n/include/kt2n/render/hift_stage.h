@@ -30,6 +30,11 @@ struct HiftRoleSize {
   // HiFT's per-handle work policy (kt2n_hift_set_policy): convs with >= tc_min_k x 1024 outputs per call use the tensor
   // cores; -1 = HiFT's default (128, tuned for first-commit latency).
   int32_t tc_min_k = -1;
+  // The handle's run scratch in a caller-owned device buffer (kt2n_hift_create4): the parallel layout for the launches
+  // that fit it, the compact one (~200 KiB per frame-row, the branches one after the other; the same bytes) for larger
+  // launches. nullptr: the handle's own allocations.
+  void* scratch = nullptr;
+  size_t scratch_bytes = 0;
 };
 
 class HiftStage {

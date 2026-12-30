@@ -44,7 +44,11 @@
         "revision": "056144d2744697c9439bd32647279674dba0c964",
         "dtype": "q8_0",
         "quant": "q8_0",
-        "default_voice": "default"
+        "default_voice": "default",
+        "$backend": {
+          "cuda": {"max_inflight": 16},
+          "rocm": {"max_inflight": 16}
+        }
       }
     }
   },

@@ -50,8 +50,7 @@ static void catalog_settings_are_fields() {
     if (kind != "image" && kind != "video") continue;
     const auto params = model.value("params", json::object());  // items() refers to it: not a temporary
     for (const auto& [name, param] : params.items())
-      if (const auto field = param.value("server", ""); !field.empty())
-        accepted(kind.c_str(), {{field, param.value("default", json(true))}});
+      accepted(kind.c_str(), {{param.value("server", name), param.value("default", json(true))}});
   }
 }
 
@@ -70,7 +69,8 @@ int main() {
                        {"input_fidelity", "high"}, {"output_format", "png"}, {"output_compression", 100}, {"stream", false},
                        {"mask", nullptr}, {"task", "t2i"}});
     accepted("image", {{"stream", true}});
-    accepted("video", {{"stream", true}});
+    accepted("video", {{"stream", true}, {"preview", true}});
+    refused("video", "preview", "yes", "expected true or false");
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");

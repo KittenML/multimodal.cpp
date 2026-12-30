@@ -3,11 +3,11 @@
 // has two segments and a gate per token, as the joint blocks do.
 #include "fast_f16_sums.h"
 #include "flux_image_3.h"
+#include "ggml_cpu_backend.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 
 #include <algorithm>
 #include <array>
@@ -96,13 +96,15 @@ std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type,
 }  // namespace
 
 int main() {
+  ggml_backend_load_all();
   ggml_backend_t gpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
   if (!gpu || !vc::media::flux_image_3_fused_supported(gpu)) {
     std::puts("SKIP no GPU that runs the fused block");
     return 77;
   }
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 8);
+  ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) return std::puts("FAIL: no CPU backend"), 1;
+  vc::media::set_cpu_threads(cpu, 8);
   std::mt19937 rng(11);
   std::normal_distribution<float> normal(0.f, 1.f);
   const auto random = [&](size_t count, float scale, float offset) {

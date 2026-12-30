@@ -306,17 +306,18 @@ typedef enum kt2n_memory_profile {
 /* KT2N_MEMORY_PROFILE_AUTO creates the engine with the default profile, exactly as KT2N_MEMORY_PROFILE_DEFAULT,
  * when it fits the free GPU memory, and otherwise with the low profile, exactly as KT2N_MEMORY_PROFILE_LOW (one line
  * on stderr says so, with the free memory). It first runs the low profile's fit: when that has to shrink its sizes,
- * or when the free memory is below the default profile's smallest possible need (the low profile's standard need +
- * 2 GiB + the default profile's free-memory floor), the default profile cannot fit and the engine is the low profile;
- * otherwise it tries the default profile and falls back to the low profile if that create fails. When even the low
+ * the default profile cannot fit and the engine is the low profile; otherwise it tries the default profile and falls
+ * back to the low profile if that create fails. ROCm builds also take the low profile, without that try, when the free
+ * memory is below the low profile's standard need + 2 GiB + the default profile's free-memory floor. When even the low
  * profile does not fit, create fails with its KT2N_ERR_TOO_SMALL message (how much free memory one stream needs).
  * The voice cache mode is never changed. kt2n_stats_json then has "memory_profile_auto": "default" or "low".
  * kitten-tts-native uses it unless --memory-profile is given. */
 /* KT2N_MEMORY_PROFILE_DEFAULT (also a zero-initialised config) on a GPU with less than 22 GiB free: create first runs
  * the low profile's fit without allocating (it reads the tokenizer and voices file, which the create then reuses) and
  * fails with KT2N_ERR_TOO_SMALL, "the default memory profile needs about N MiB ...", before any model memory is
- * allocated when the free memory is below the default profile's smallest possible need (as above, plus the pool pages
- * of every voice prefix with KT2N_VOICE_CACHE_ALL). It does not check when render_pages is set. */
+ * allocated when the free memory is below the default profile's smallest possible need (the low profile's standard
+ * need + the default profile's free-memory floor, + 2 GiB on ROCm, + the pool pages of every voice prefix with
+ * KT2N_VOICE_CACHE_ALL). It does not check when render_pages is set. */
 /* KT2N_MEMORY_PROFILE_LOW sizes buffers for the calls the engine can make
  * instead of the largest ones. Requests served one at a time give the same
  * results as the default profile. Requests that arrive together may start in
