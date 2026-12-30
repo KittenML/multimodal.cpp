@@ -10,6 +10,16 @@ For performance changes, use [inferencekit](https://github.com/KittenML/inferenc
 against a pinned, tuned baseline. Include the fixture set, resolved settings,
 quality verdict, and timings for all tested variants, including quality failures.
 
+## Docs
+
+Keep pages short. Each feature has the same form: a heading, one sentence, the command, then the same as an API call.
+
+- One page per model. Options and fields go in a table, one row each.
+- Say what a person needs: hardware, memory, licence.
+- Leave out how it works inside, test history, and errors that the program explains itself.
+- Link to another page instead of repeating it.
+- Run every command before you add it.
+
 ## Check a release
 
 Before publishing, install each platform package from the draft release on a matching machine and run:
