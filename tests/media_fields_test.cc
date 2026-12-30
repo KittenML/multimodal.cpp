@@ -50,8 +50,7 @@ static void catalog_settings_are_fields() {
     if (kind != "image" && kind != "video") continue;
     const auto params = model.value("params", json::object());  // items() refers to it: not a temporary
     for (const auto& [name, param] : params.items())
-      if (const auto field = param.value("server", ""); !field.empty())
-        accepted(kind.c_str(), {{field, param.value("default", json(true))}});
+      accepted(kind.c_str(), {{param.value("server", name), param.value("default", json(true))}});
   }
 }
 

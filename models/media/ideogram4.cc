@@ -123,12 +123,12 @@ std::pair<std::vector<float>, std::vector<float>> rope(const std::vector<Positio
   return {std::move(cosine), std::move(sine)};
 }
 
-// The publisher's supported sizes for the output and for every reference picture.
-void check_size(const std::string& name, int width, int height) {
-  if (std::min(width, height) < 256 || std::max(width, height) > 8192 || int64_t(width) * height > 4096 * 4096 ||
+// The publisher's supported sizes: every reference keeps its 8192 a side; the output stops at 4096, as the server does.
+void check_size(const std::string& name, int width, int height, int side) {
+  if (std::min(width, height) < 256 || std::max(width, height) > side || int64_t(width) * height > 4096 * 4096 ||
       std::max(width, height) > 6 * std::min(width, height))
-    throw std::invalid_argument(name + " is " + std::to_string(width) + "x" + std::to_string(height) +
-                                ": sides from 256 to 8192, at most 4096x4096 pixels, aspect at most 6:1");
+    throw std::invalid_argument(name + " is " + std::to_string(width) + "x" + std::to_string(height) + ": sides from 256 to " +
+                                std::to_string(side) + ", at most 4096x4096 pixels, aspect at most 6:1");
 }
 
 // A reference's size on the token grid: multiples of 32, scaled down when above 4096x4096 pixels.
@@ -522,13 +522,13 @@ struct Ideogram4::Impl {
       const auto size = snapped(resize_to);
       width = size.width, height = size.height;
     }
-    check_size("the output image", width, height);
+    check_size("the output image", width, height, 4096);
     if (width % 16 || height % 16) throw std::invalid_argument("width and height must be multiples of 16");
     int64_t reference_tokens = 0;
     std::vector<QwenImage21Extent> sizes;
     for (size_t i = 0; i < r.references.size(); ++i) {
       sizes.push_back(snapped(r.references[i].extent));
-      check_size("reference image " + std::to_string(i + 1), sizes.back().width, sizes.back().height);
+      check_size("reference image " + std::to_string(i + 1), sizes.back().width, sizes.back().height, 8192);
       reference_tokens += int64_t(sizes.back().width / 32) * (sizes.back().height / 32);
     }
     if (reference_tokens > kMaxReferenceTokens)
@@ -693,10 +693,14 @@ struct Ideogram4::Impl {
       result.rgb = rgb_of(qwen_image_21_resize_rgba({{width, height}, std::move(rgba)}, resize_to, true));
       result.width = resize_to.width, result.height = resize_to.height;
     }
-    if (r.snapback && !r.references.empty() && r.references.front().extent.width == result.width &&
-        r.references.front().extent.height == result.height) {
+    // Snapback needs the first picture at the result's size. Without a size in the request the result is that picture,
+    // capped at 4096 a side, so a larger one is compared after the same resize.
+    const auto* first = r.references.empty() ? nullptr : &r.references.front();
+    const bool same = first && first->extent.width == result.width && first->extent.height == result.height;
+    if (r.snapback && first && (same || resize_to.width)) {
       start = now();
-      result.rgb = ideogram4_snapback(result.rgb, rgb_of(r.references.front().rgba), result.width, result.height);
+      const auto before = same ? first->rgba : qwen_image_21_resize_rgba(*first, {result.width, result.height}, true);
+      result.rgb = ideogram4_snapback(result.rgb, rgb_of(before), result.width, result.height);
       log("snapback", start);
     }
     return result;
