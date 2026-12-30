@@ -146,7 +146,7 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux, macOS, Windows and Android packages on the CPU, the Linux x86-64 and Windows CUDA packages also on NVIDIA, and the iPhone framework with Metal) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
-| `wan` | Wan2.1 T2V 1.3B |
+| `wan` | Wan2.1 T2V 1.3B. Select it with `--only wan2.1`. The `wan` selector is the Wan2.2 alias. |
 
 Add `--only` to any desktop, Android or iPhone package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
 

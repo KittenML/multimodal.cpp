@@ -451,6 +451,9 @@ def only_runners(runners, only, key):
     # A runner that can run no model here would make a package of no use.
     usable = {runner for held in models.values() for runner in held.values()}
     choices = [name for name in packaged if name in usable]
+    # Preserve the Wan2.2 alias when the native Wan2.1 runner has the same name.
+    if "wan" in choices and names.get("wan") == ("wan2.2-ti2v-5b", ""):
+        choices.remove("wan")
     chosen, unknown, held_there = set(), [], []
     for name in sorted(wanted):
         if name in choices:
