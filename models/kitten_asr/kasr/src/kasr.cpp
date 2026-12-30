@@ -1541,6 +1541,11 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
     std::vector<batch_slot> slots((size_t) n_slots);
     std::vector<int32_t> rest;          // windows whose prompt did not fit a slot
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx_b);
+    // Q4_K products can round differently when a step has extra rows, changing words. Keep the original row order.
+    const auto & weights = llama_internal_get_tensor_map(c->model);
+    const bool fill_gaps = std::none_of(weights.begin(), weights.end(), [](const auto & entry) {
+        return entry.second && entry.second->type == GGML_TYPE_Q4_K;
+    });
     int32_t next = 0;
     bool ok = true;
     const auto stopped = [&] {
@@ -1584,14 +1589,9 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
         if (n_active == 0) {
             break;
         }
-        // Every sequence up to `last` gets a row, a free slot's a throwaway one, for two reasons. llama.cpp cuts a step
-        // wherever the sequence ids skip one (each KV stream is its own here), and every part is another full pass over
-        // the weights: a finished window in the middle made each later step twice as slow or worse. And a step is never
-        // one row: with one row ggml takes its single-token kernels (matrix-vector products and, from 512 cached
-        // positions, attention split across threads), whose summation order differs from the batched ones, so a
-        // window's text would depend on whether it was alone at the end of a list.
-        for (int32_t s = 0; s <= last; s++) {
-            const bool live = s < n_slots && slots[(size_t) s].win >= 0;
+        // llama.cpp splits a step at every gap in sequence IDs. Filling the gaps avoids another pass over the
+        // weights for each split. A lone window always gets a second row to stay on the batched kernels.
+        const auto add_row = [&](int32_t s, bool live) {
             if (!live) {
                 llama_memory_seq_rm(llama_get_memory(c->lctx_b), s, -1, -1);
             }
@@ -1599,13 +1599,22 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
             llama_pos pos = live ? slots[(size_t) s].n_past : 0;
             if (i < 0 || !llama_batch_ext_set_pos(batch, i, &pos)) {
                 set_error("decoder batch is full");
-                ok = false;
-                break;
+                return false;
             }
             if (live) {
                 slots[(size_t) s].idx = i;
                 llama_batch_ext_set_output_logits(batch, i, true);
             }
+            return true;
+        };
+        for (int32_t s = 0; s <= last && ok; s++) {
+            const bool live = s < n_slots && slots[(size_t) s].win >= 0;
+            if (live || fill_gaps) {
+                ok = add_row(s, live);
+            }
+        }
+        if (ok && !fill_gaps && n_active == 1) {
+            ok = add_row(slots[0].win < 0 ? 0 : 1, false);
         }
         if (!ok) {
             break;
