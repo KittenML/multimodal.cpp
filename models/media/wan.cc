@@ -328,7 +328,7 @@ Wan::Wan(const std::filesystem::path& transformer, const std::filesystem::path& 
 Wan::~Wan() = default;
 
 WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& cancel,
-                        const std::function<void(int)>& progress, bool keep_pixels) {
+                        const std::function<void(int)>& progress, bool keep_pixels) try {
   if (request.width < 16 || request.height < 16 || request.width % 16 || request.height % 16)
     throw std::invalid_argument("Wan width and height must be multiples of 16");
   if (request.frames < 1 || (request.frames - 1) % 4) throw std::invalid_argument("Wan frames must be 4n + 1");
@@ -449,6 +449,14 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
     }
   if (keep_pixels) output.pixels = std::move(pixels);
   return output;
+} catch (...) {
+  // The request's graphs and upload temporaries have already unwound.
+  if (impl_->staged) {
+    impl_->text.unload();
+    impl_->dit.weights.unload();
+    impl_->vae.unload();
+  }
+  throw;
 }
 
 }  // namespace vc::media
