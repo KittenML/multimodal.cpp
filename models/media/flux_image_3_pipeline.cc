@@ -545,9 +545,15 @@ struct FluxImage3Pipeline::Model {
 FluxImage3Pipeline::FluxImage3Pipeline(const std::filesystem::path& diffusion, const std::filesystem::path& text,
                                        const std::filesystem::path& vae, ggml_backend* image_backend, ggml_backend* text_backend,
                                        FluxImage3WeightStorage storage, bool float_text, bool stream_text,
-                                       bool direct_vae_decode, ggml_backend* denoiser_blas, FluxImage3Tuning tuning)
-    : model_(std::make_unique<Model>(diffusion, text, vae, image_backend, text_backend, storage, float_text,
-                                     stream_text, direct_vae_decode, denoiser_blas, tuning)) {}
+                                       bool direct_vae_decode, ggml_backend* denoiser_blas, FluxImage3Tuning tuning) {
+  // Only GGML's native matmul understands interleaved Q4 rows. FP32 weight casts (also used by the
+  // text projection with F16 activations) need ordinary blocks. Decide before choosing the CPU kernels.
+  if (tuning.cpu_repack && (tuning.float32_compute || tuning.float16_activations) &&
+      storage == FluxImage3WeightStorage::packed && is_cpu_backend(image_backend))
+    tuning.cpu_repack = false;
+  model_ = std::make_unique<Model>(diffusion, text, vae, image_backend, text_backend, storage, float_text,
+                                   stream_text, direct_vae_decode, denoiser_blas, tuning);
+}
 
 FluxImage3Pipeline::~FluxImage3Pipeline() = default;
 
