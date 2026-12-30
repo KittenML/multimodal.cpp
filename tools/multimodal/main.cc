@@ -691,6 +691,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (options.command == "run") {
     const auto voiced = with_saved_voice(*model, request_options);
     params = parse_params(*model, voiced.params);
+    use_listed_voice(*model, params, &precision);
     prompt = prepare_inputs(*model, voiced, inputs, &live);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
@@ -853,6 +854,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
   } else if (listening) {
     params = parse_params(*model, options.params);
+    use_listed_voice(*model, params);
     if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
       throw CliError(1, error, params_hint(*model));
     if (params.contains("diarizer"))
