@@ -29,8 +29,11 @@ struct FluxImage3BlockWeights {
 // RoPE positions, one tensor per axis (adjacent pairs). With factors (flux_image_3_rope_factors), axes[0] holds the four
 // axes back to back and all of them rotate in one op; the query and key weights are then in half-split order.
 struct FluxImage3Positions {
+  static constexpr int kAxisWidth = 32;
   std::array<ggml_tensor*, 4> axes{};
   ggml_tensor* factors = nullptr;
+  // Metal keeps adjacent pairs and repeats the four positions for each head.
+  ggml_tensor* interleaved = nullptr;
 };
 
 // Consecutive tokens that share one timestep, with their modulation vectors (gain = 1 + scale).
