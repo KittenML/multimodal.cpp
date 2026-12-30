@@ -95,4 +95,4 @@ Add the precision after the model name to choose it, such as `kitten-tts-nano-0.
 - On NVIDIA GPUs, `ternary` speaks up to 4 requests at the same time.
 - `--threads` sets the number of CPU threads.
 
-Send up to 8,192 UTF-8 bytes per request to the compact models. [Build from source](../build.md#development-builds)
+Send up to 8,192 UTF-8 bytes per request to the compact models. KittenTTS 2 GGUF has its own [licence](../licences.md). [Build from source](../build.md#development-builds)

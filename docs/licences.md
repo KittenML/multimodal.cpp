@@ -19,8 +19,10 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Open download |
-| KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download |
-| KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | No listed weight licence. |
+| KittenTTS 0.8, KittenTTS 2 Mini, Nano and Pico | [Apache-2.0](https://github.com/KittenML/KittenTTS#available-models) | Open download |
+| KittenTTS 2 GGUF | [Stellon Labs Community License](https://huggingface.co/KittenML/kitten-tts-2/blob/c93cb7c271baa51d9ae8204d5277988906f235a2/LICENSE.md) | Open download. Commercial use only below US$1,000,000 annual revenue and US$1,000,000 total funding, after you register |
+| KittenASR Small Enhanced | [Apache-2.0](https://huggingface.co/KittenML/kitten-asr-small-enhanced) | Open download |
+| KittenASR Tiny and Medium Enhanced | [Publisher checkpoints](https://huggingface.co/KittenML/models) | No listed weight licence |
 | Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
 | Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |

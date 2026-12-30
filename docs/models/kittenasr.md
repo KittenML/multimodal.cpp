@@ -112,4 +112,4 @@ Choose a precision with a suffix, such as `kitten-asr-tiny:int8`.
 | `kitten-asr-small-enhanced` | 2.1 / 2.9 GB | 1.9 / 2.2 GB | 1.5 / 1.9 GB |
 | `kitten-asr-medium-enhanced` | 4.4 / 5.2 GB | 4.3 / 3.4 GB | 2.9 / 2.8 GB |
 
-The publisher lists no weight licence. [Licences](../licences.md) · [Build from source](../build.md)
+Small Enhanced is Apache-2.0. The publisher lists no licence for the other two. [Licences](../licences.md) · [Build from source](../build.md)
