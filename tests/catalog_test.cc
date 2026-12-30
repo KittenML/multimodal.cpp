@@ -132,9 +132,14 @@ int main(int argc, char** argv) {
              {"wan2.2-ti2v-5b", {{"frames", 10}}}, {"wan2.2-ti2v-5b", {{"width", 500}}}, {"wan2.2-ti2v-5b", {{"size", "512x300"}}},
              {"wan2.2-ti2v-5b", {{"guidance_scale", 0}}}, {"wan2.2-ti2v-5b", {{"flow_shift", 0}}},
              {"wan2.1-t2v-1.3b", {{"frames", 10}}}, {"wan2.1-t2v-1.3b", {{"width", 500}}},
+             {"wan2.1-t2v-1.3b", {{"width", 16}}}, {"wan2.1-t2v-1.3b", {{"height", 16}}},
+             {"wan2.1-t2v-1.3b", {{"size", "16x32"}}}, {"wan2.1-t2v-1.3b", {{"size", "32x16"}}},
              {"ltx-2.5", {{"strength", 1.5}}}, {"ltx-2.5-distilled", {{"strength", -0.1}}},
              {"qwen-image-2.1", {{"size", "520x512"}}}, {"qwen-image-2.1", {{"guidance_scale", 0}}}, {"flux", {{"height", 520}}}})
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
+    require(media_error("wan2.1-t2v-1.3b", {{"width", 32}, {"height", 32}}).empty() &&
+                media_error("wan2.1-t2v-1.3b", {{"size", "32x32"}}).empty(),
+            "Wan2.1 refused the minimum clip size");
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
     require(mm::validate_request(whisper, {{"diarizer", "nemotron-3-diarization:q8_0"}}, {{"audio", "me.wav"}}, "").empty() &&

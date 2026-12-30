@@ -28,7 +28,7 @@
       "type": "int",
       "server": "width",
       "default": 832,
-      "min": 16,
+      "min": 32,
       "max": 1280,
       "step": 16
     },
@@ -36,14 +36,14 @@
       "type": "int",
       "server": "height",
       "default": 480,
-      "min": 16,
+      "min": 32,
       "max": 1280,
       "step": 16
     },
     "size": {
       "type": "size",
       "server": "size",
-      "min": 16,
+      "min": 32,
       "max": 1280,
       "step": 16,
       "flag": "--size"
@@ -147,8 +147,8 @@
       "memory_gb": 12,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cuda": {"memory_gb": 14.8486328125, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 15.4384765625, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 14.8486328125, "memory_gb_source": "measured", "minimum_gb": 11.6806640625},
+        "rocm": {"memory_gb": 15.4384765625, "memory_gb_source": "measured", "minimum_gb": 12.333984375}
       },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
@@ -223,7 +223,8 @@
       "memory_gb": 18,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cuda": {"memory_gb": 18.8271484375, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 18.8271484375, "memory_gb_source": "measured", "minimum_gb": 11.6806640625},
+        "rocm": {"memory_gb": 19.498046875, "memory_gb_source": "measured", "memory_gb_scope": "peak device memory above idle"}
       },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
@@ -298,7 +299,8 @@
       "memory_gb": 18,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cuda": {"memory_gb": 18.8916015625, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 18.8916015625, "memory_gb_source": "measured", "minimum_gb": 11.6806640625},
+        "rocm": {"memory_gb": 19.4951171875, "memory_gb_source": "measured", "memory_gb_scope": "peak device memory above idle"}
       },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
@@ -448,7 +450,8 @@
       "memory_gb": 11,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cuda": {"memory_gb": 13.5712890625, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 13.5712890625, "memory_gb_source": "measured", "minimum_gb": 11.6806640625},
+        "rocm": {"memory_gb": 14.0400390625, "memory_gb_source": "measured", "memory_gb_scope": "peak device memory above idle"}
       },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
@@ -523,7 +526,8 @@
       "memory_gb": 8,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cuda": {"memory_gb": 10.7880859375, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 10.7880859375, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 11.25390625, "memory_gb_source": "measured", "memory_gb_scope": "peak device memory above idle"}
       },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",

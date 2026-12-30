@@ -4,16 +4,7 @@
 
 ![Results of Wan2.1 T2V 1.3B on each device, for every engine](wan2-1-t2v-1-3b.png)
 
-## Incomplete measurements
-
-- RTX 3060 12 GB, Multimodal.cpp FP32 returned `Wan weights do not fit on the device` (`cudaMalloc failed: out of memory`).
-- Mac CPU, stable-diffusion.cpp BF16 returned `sd-server job timeout`. The retry measured cold start only.
-- Windows CPU, PyTorch FP16 was interrupted by a Windows Update restart. The retry measured cold start only.
-- Galaxy S25, the benchmark recorded request latency only.
-- RX 9070 XT, the 10-step native warm request returned `a single model ID is required`. The retry reached the 25-minute deadline and returned `runner_unavailable`.
-- RX 9070 XT, the 10-step resident peer hit the 25-minute deadline after a device-memory precheck. The measured peer runs use VAE tiling.
-
-The 10-step Radeon diagnostics leave walking fidelity unverified. At 50 steps both RX 9070 XT engines produced samples of a cat walking through grass. The Radeon reruns report peak device memory above idle.
+Time to finish measures a warm request. Cold start includes server launch through the first clip. “16-bit” denotes BF16 weights. Radeon peaks are measured above idle. Radeon walking fidelity remains unverified at 10 steps. Both RX 9070 XT engines showed walking at 50 steps.
 
 ## All results
 
@@ -63,3 +54,7 @@ The 10-step Radeon diagnostics leave walking fidelity unverified. At 50 steps bo
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **512 s**<br>750 s | 12.5 GiB<br>**7.40 GiB** | 0<br>0 | **522 s**<br>784 s |
 | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 282 s<br>**254 s** | 6.90 GiB<br>**6.40 GiB** | 0<br>0 | 271 s<br>**263 s** |
 | Galaxy S25 | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp | 1048 s | NOT RUN | 0 | NOT RUN |
+
+RTX 3060 native FP32 returned `Wan weights do not fit on the device` after `cudaMalloc failed: out of memory`. Mac CPU stable-diffusion.cpp BF16 returned `sd-server job timeout`. Windows CPU PyTorch FP16 was interrupted by Windows Update. The Mac and Windows retries measured cold start only. Galaxy S25 measured request latency only.
+
+On RX 9070 XT at 10 steps, the native warm request returned `a single model ID is required`, then `runner_unavailable` at the retry deadline. The resident peer hit the same 25-minute deadline after its memory precheck. The measured peer used VAE tiling.
