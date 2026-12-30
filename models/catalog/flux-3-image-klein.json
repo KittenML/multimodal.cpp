@@ -256,9 +256,9 @@
           "memory_gb_source": "measured"
         },
         "metal": {
-          "memory_gb": 12.2492,
+          "memory_gb": 6.24,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "process footprint (lifetime peak)"
+          "memory_gb_scope": "process footprint (lifetime peak) of a 512x512 edit; the text encoder is read from the file"
         }
       },
       "server_config": {
@@ -338,9 +338,9 @@
           "memory_gb_source": "measured"
         },
         "metal": {
-          "memory_gb": 9.7963,
+          "memory_gb": 3.78,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "process footprint (lifetime peak)"
+          "memory_gb_scope": "process footprint (lifetime peak) of a 512x512 edit; the text encoder is read from the file"
         }
       },
       "server_config": {
