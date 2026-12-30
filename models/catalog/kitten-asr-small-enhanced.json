@@ -6,7 +6,7 @@
   "kind": "transcription",
   "runner": "kitten-asr",
   "server_model": "kitten-asr-small-enhanced",
-  "license": "No listed weight licence",
+  "license": "Apache-2.0",
   "license_url": "https://huggingface.co/KittenML/kitten-asr-small-enhanced/tree/28484d0fa5eb10320cdfd08280ecef04fe116367",
   "gated": false,
   "tasks": ["transcribe"],
