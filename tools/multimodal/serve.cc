@@ -1895,10 +1895,17 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     if (speech && precision_voices(model) && body.contains("voice")) {
         const auto& voice = body.at("voice");
         const auto& id = voice.is_object() && voice.contains("id") ? voice.at("id") : voice;
-        // Clients that always send an OpenAI voice get the runner's default, as before.
-        if (id.is_string() && id != "" && id != "default" && !vc::openai_voice(id.get_ref<const std::string&>())) {
-            if (const auto error = validate_request(model, json{{"voice", id}}, nullptr, {}, &precision); !error.empty())
-                invalid_proxy_input(error, "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag);
+        if (id.is_string()) {
+            const auto& name = id.get_ref<const std::string&>();
+            const auto& preset = model.params.at("voice").def;
+            // The original GGUF runner accepts its default name and "default" in any case.
+            // Keep the client's spelling on this route. Ternary preset names are exact.
+            const bool use_default = precision.voices.empty() && (wire::case_ignore::equal(name, "default") ||
+                (preset.is_string() && wire::case_ignore::equal(name, preset.get_ref<const std::string&>())));
+            if (!name.empty() && !use_default && !vc::openai_voice(name)) {
+                if (const auto error = validate_request(model, json{{"voice", id}}, nullptr, {}, &precision); !error.empty())
+                    invalid_proxy_input(error, "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag);
+            }
         }
     }
     if (speech)

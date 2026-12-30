@@ -273,10 +273,11 @@ class Router:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
             usual = manifest["precisions"]["q8_0"]
+            manifest["params"]["voice"].update(values=["Bruno"], default="Bruno")
             manifest["precisions"] = {
                 "q8_0": {**usual, "backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]},
                 "ternary": {**usual, "aliases": [], "backends": ["cuda"], "default_on": ["cuda"],
-                            "voices": ["lee", "mia", "willow"], "cuda_min_compute_capability": [7, 5],
+                            "voices": ["Bruno", "Willow"], "cuda_min_compute_capability": [7, 5],
                             "backend_platforms": {"cuda": ["linux-x86_64"]}}}
             path.write_text(json.dumps(manifest))
         if short_card:  # both models' precision is one that a card short of memory leaves to the processor
@@ -2758,14 +2759,21 @@ def devices_late(router):
     def voices(selector):
         return [v["id"] for v in expect_ok(router.request("/v1/audio/voices?model=" + selector))["voices"]]
 
-    assert voices(VOICE) == voices("test-voice:ternary") == ["lee", "mia", "willow"]
+    assert voices(VOICE) == voices("test-voice:ternary") == ["Bruno", "Willow"]
     assert [v["id"] for v in expect_ok(router.request("/v1/audio/voices"))["voices"]] == voices(VOICE)
-    assert voices(VOICE + "&device=cpu") == voices(VOICE + "-old") == voices(VOICE + ":q8_0") == ["lee", "mia"]
-    for route, fields in (("/v1/generate", {"prompt": "hello", "params": {"voice": "willow"}}),
-                          (SPEECH, {"input": "hello", "voice": "willow"})):
+    assert voices(VOICE + "&device=cpu") == voices(VOICE + "-old") == voices(VOICE + ":q8_0") == ["Bruno"]
+    for voice in ("bruno", "BRUNO", "DEFAULT", {"id": "bruno"}, "alloy"):
+        sent = expect_ok(router.request(SPEECH, {"model": VOICE + ":q8_0", "input": "hello", "voice": voice}))["request"]
+        assert sent["voice"] == voice, sent
+    expect_error(router.request("/v1/generate", {
+        "model": VOICE + ":q8_0", "prompt": "hello", "params": {"voice": "bruno"},
+    }), 400)
+    expect_error(router.request(SPEECH, {"model": VOICE + ":ternary", "input": "hello", "voice": "bruno"}), 400)
+    for route, fields in (("/v1/generate", {"prompt": "hello", "params": {"voice": "Willow"}}),
+                          (SPEECH, {"input": "hello", "voice": "Willow"})):
         expect_error(router.request(route, {"model": VOICE + ":q8_0", **fields}), 400)
         sent = expect_ok(router.request(route, {"model": VOICE + ":ternary", **fields}))["request"]
-        assert sent["voice"] == "willow", sent
+        assert sent["voice"] == "Willow", sent
     expect_error(router.request("/v1/generate", {
         "model": VOICE + ":ternary", "prompt": "hey", "params": {"voice": "unknown", "stream": True},
     }), 400)
