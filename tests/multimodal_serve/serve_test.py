@@ -3039,6 +3039,13 @@ def page_cloud_stop(router):
         if sent():
             wrong.append(("the end of a download sent its text to Cloud", sent()))
 
+        # The model name and the destination must fit beside each other even on a phone.
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+        until("innerWidth === 390 && !!document.querySelector('#c-model .tag')")
+        assert until("""String([...document.querySelectorAll('#c-model span, #c-model .tag')].every(
+            el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1))""") == "true", "clipped model or destination"
+        until.send("Emulation.clearDeviceMetricsOverride", {})
+
         def queue_up():  # while Cloud starts, one request of each kind waits and another waits behind it
             Cloud.status["state"] = "starting"
             Cloud.seen.clear()
