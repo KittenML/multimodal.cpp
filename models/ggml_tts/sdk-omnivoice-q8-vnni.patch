@@ -192,7 +192,7 @@ index 0000000..1fdc8ad
 +
 +}  // namespace engine::models::omnivoice
 diff --git a/src/models/omnivoice/generator.cpp b/src/models/omnivoice/generator.cpp
-index ad52822..e01668a 100644
+index ad52822..8be8b1b 100644
 --- a/src/models/omnivoice/generator.cpp
 +++ b/src/models/omnivoice/generator.cpp
 @@ -1,5 +1,6 @@
@@ -369,17 +369,6 @@ index ad52822..e01668a 100644
      auto conditional_logits = modules::SliceModule({0, 0, batch}).build(ctx, logits);
      auto unconditional_logits = modules::SliceModule({0, batch, batch}).build(ctx, logits);
      auto scale = core::reshape_tensor(ctx, guidance_scales, core::TensorShape::from_dims({batch, 1, 1}));
-@@ -1551,7 +1590,9 @@ private:
-         if (!pack_allowed_) {
-             return false;
-         }
--        if (front_shard_ || perf_mode_ != OmniVoiceGeneratorPerfMode::FlashAttention) {
-+        // On a CPU padding is only more work.
-+        if (front_shard_ || perf_mode_ != OmniVoiceGeneratorPerfMode::FlashAttention ||
-+            runtime_->backend_type() == core::BackendType::Cpu) {
-             return true;
-         }
-         const GraphCapacity capacity(items);
 diff --git a/src/models/omnivoice/session.cpp b/src/models/omnivoice/session.cpp
 index eeace51..984d6d7 100644
 --- a/src/models/omnivoice/session.cpp
