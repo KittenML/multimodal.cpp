@@ -85,3 +85,24 @@ assert.equal(nudge(), true);
 S.model = "large";
 assert.equal(nudge(), true);
 assert.match(offers.at(-1), /memory/);
+
+// Offer a choice before the first full-size CPU video, even with ample memory.
+const movie = model("movie", "video", 3);
+S.models.set(movie.id, movie);
+Object.assign(S, {kind: "video", model: movie.id, takes: []});
+Object.assign(settings, {width: 768, height: 448, frames: 9, steps: 6});
+movie.precisions[0].device = "cuda:0";
+assert.equal(nudge(), false);
+movie.precisions[0].device = "cpu";
+for (const name of ["width", "height", "frames", "steps"]) {
+  const prev = settings[name];
+  settings[name] = 1;
+  assert.equal(nudge(), false);
+  settings[name] = prev;
+}
+S.takes = [{key: "movie:q8", done: true, took: 19000, set: {...settings}}];
+assert.equal(nudge(), false);
+S.takes = [];
+assert.equal(nudge(), true);
+assert.match(offers.at(-1), /CPU/);
+assert.equal(nudge(), false);
