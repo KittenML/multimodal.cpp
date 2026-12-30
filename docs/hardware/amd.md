@@ -132,6 +132,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **740 ms**<br>1.55 s<br>1.05 s |
 | Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, 8-bit | Multimodal.cpp<br>audio.cpp | **66.0 ms**<br>129 ms |
 | Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 8-bit | Multimodal.cpp<br>audio.cpp | **743 ms**<br>1.40 s |
+| MiniMax-H3-Image | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **38.7 s**<br>47.9 s<br>275 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.23 s**<br>9.29 s<br>5.44 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **13.2 s**<br>33.3 s<br>17.5 s |
 | Qwen Image 2.1 | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.21 s**<br>9.22 s |
