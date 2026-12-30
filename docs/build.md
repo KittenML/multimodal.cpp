@@ -56,7 +56,7 @@ It lists the missing build tools, then installs them with `sudo apt-get` or `bre
 On Windows, one line in PowerShell builds and installs just what you need:
 
 ```powershell
-$env:MULTIMODAL_ONLY='kokoro'; irm https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1 | iex
+$env:MULTIMODAL_ONLY='kokoro'; & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
