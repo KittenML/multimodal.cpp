@@ -100,13 +100,15 @@ struct Umt5::Impl {
   };
   ggml_backend* backend;
   wan::Weights weights;
+  std::unique_ptr<wan::Part> part;
   Vocabulary vocabulary;
   GpuScratch* scratch = nullptr;
   std::vector<Layer> layers;
   ggml_tensor* final_norm = nullptr;
   std::string embedding;
 
-  Impl(const std::filesystem::path& file, const std::filesystem::path& tokenizer, ggml_backend* device)
+  Impl(const std::filesystem::path& file, const std::filesystem::path& tokenizer, ggml_backend* device,
+       wan::Streaming streaming)
       : backend(device), weights(file, device), vocabulary(tokenizer) {
     // Two namings of the same tensors: llama.cpp's and transformers' (the FP32 and BF16 files).
     const bool llama = weights.contains("token_embd.weight");
@@ -117,6 +119,7 @@ struct Umt5::Impl {
       const std::string layer = hf + "encoder.block." + std::to_string(i) + ".layer.";
       const auto name = [&](const char* a, const char* b) { return (llama ? block + a : layer + b) + ".weight"; };
       if (!weights.contains(name("attn_q", "0.SelfAttention.q"))) break;
+      weights.block(i);
       const auto at = [&](const char* a, const char* b) { return weights.at(name(a, b)); };
       layers.push_back({at("attn_norm", "0.layer_norm"), at("attn_q", "0.SelfAttention.q"),
                         at("attn_k", "0.SelfAttention.k"), at("attn_v", "0.SelfAttention.v"),
@@ -125,7 +128,9 @@ struct Umt5::Impl {
                         at("ffn_up", "1.DenseReluDense.wi_1"), at("ffn_down", "1.DenseReluDense.wo")});
     }
     if (layers.empty()) throw std::runtime_error("no umT5 layers in " + file.string());
+    weights.block(-1);
     final_norm = weights.at(llama ? "enc.output_norm.weight" : hf + "encoder.final_layer_norm.weight");
+    part = std::make_unique<wan::Part>(weights, device, streaming);
   }
 
   // Rows of the embedding, read on the host: the table stays in the file, not on the device.
@@ -143,11 +148,12 @@ struct Umt5::Impl {
   }
 };
 
-Umt5::Umt5(const std::filesystem::path& file, const std::filesystem::path& tokenizer, ggml_backend* backend)
-    : impl_(std::make_unique<Impl>(file, tokenizer, backend)) {}
+Umt5::Umt5(const std::filesystem::path& file, const std::filesystem::path& tokenizer, ggml_backend* backend,
+           wan::Streaming streaming)
+    : impl_(std::make_unique<Impl>(file, tokenizer, backend, streaming)) {}
 Umt5::~Umt5() = default;
-void Umt5::load() { impl_->weights.load(); }
-void Umt5::unload() { impl_->weights.unload(); }
+void Umt5::load() { impl_->part->load(); }
+void Umt5::unload() { impl_->part->unload(); }
 
 std::vector<int> Umt5::tokenize(const std::string& prompt) const {
   UErrorCode status = U_ZERO_ERROR;
@@ -207,7 +213,7 @@ std::vector<float> Umt5::encode(const std::vector<int>& ids, GpuScratch& scratch
   auto* result = norm(h, impl_->final_norm);
   ggml_set_output(result);
   ggml_build_forward_expand(g.graph, result);
-  g.allocate(impl_->backend, scratch);
+  impl_->part->prepare(g, scratch);
 
   const auto embedded = impl_->embed(ids);
   wan::set(x, embedded.data());
@@ -215,7 +221,7 @@ std::vector<float> Umt5::encode(const std::vector<int>& ids, GpuScratch& scratch
   for (int64_t query = 0; query < n; ++query)
     for (int64_t key = 0; key < n; ++key) distances[size_t(key + n * query)] = bucket(int(key - query));
   wan::set(buckets, distances.data());
-  g.compute(impl_->backend, scratch);
+  impl_->part->compute(g, scratch);
   return wan::get(result);
 }
 

@@ -1,4 +1,4 @@
-// The limits of a Wan2.1 request's settings, apart from the backend so that a test can check them without weights.
+// The limits of a Wan request's settings, apart from the backend so that a test can check them without weights.
 #pragma once
 
 #include "host.h"
@@ -35,6 +35,10 @@ inline Error check_wan_settings(const json& settings) {
   if (!integer("steps", 1, 250)) return wan_invalid("steps", "expected an integer from 1 to 250");
   if (!settings.at("seed").is_number_integer()) return wan_invalid("seed", "expected an integer");
   if (!number("guidance_scale", 0.01, 100)) return wan_invalid("guidance_scale", "expected a number from 0.01 to 100");
+  if (settings.contains("boundary_ratio")) {  // Wan2.2 A14B's two transformers
+    if (!number("guidance_scale_2", 0.01, 100)) return wan_invalid("guidance_scale_2", "expected a number from 0.01 to 100");
+    if (!number("boundary_ratio", 0, 1)) return wan_invalid("boundary_ratio", "expected a number from 0 to 1");
+  }
   if (!number("flow_shift", 0.01, 20)) return wan_invalid("flow_shift", "expected a number from 0.01 to 20");
   const auto& sampler = settings.at("sampler");
   if (sampler != "unipc" && sampler != "euler") return wan_invalid("sampler", "expected unipc or euler");

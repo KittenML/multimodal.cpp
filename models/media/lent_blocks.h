@@ -38,8 +38,10 @@ class LentBlocks {
 
   // NVIDIA cards, with a ggml that can compute a graph in parts.
   static bool supported(ggml_backend* backend) {
-    return std::string_view(ggml_backend_name(backend)).starts_with("CUDA") && part_of(backend) != nullptr;
+    return std::string_view(ggml_backend_name(backend)).starts_with("CUDA") && can_compute_parts(backend);
   }
+  // Also true for AMD cards (tools/image_ggml_hip_wmma.patch).
+  static bool can_compute_parts(ggml_backend* backend) { return part_of(backend) != nullptr; }
 
   // told: the caller has already said that this run is slower, so lend() keeps quiet.
   LentBlocks(ggml_backend* backend, Source source, bool told = false)

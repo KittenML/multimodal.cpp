@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Convert the publisher's Wan2.1 T2V weights (Wan-AI/Wan2.1-T2V-1.3B) into GGUF files.
+"""Convert the publisher's Wan text-to-video weights into GGUF files: Wan-AI/Wan2.1-T2V-1.3B, or
+Wan-AI/Wan2.2-T2V-A14B with its high-noise and low-noise transformers.
 
     python3 tools/convert_wan_gguf.py MODEL_DIR OUT_DIR [--dtype bf16|f32|f16]
         [--only transformer|vae|tokenizer]
 
-Writes the transformer, the VAE and the umT5 tokenizer. --dtype sets the matrices and convolution kernels (default
-bf16; the publisher stores the transformer in FP32 and the VAE in FP32, and runs the transformer in BF16). Vectors and
-the patch embedding stay F32. Tensor names and shapes are the publisher's, as stable-diffusion.cpp reads them too.
-Quantize the transformer further with vc-gguf-quantize, from the BF16 file:
+Writes the transformers, the VAE and the umT5 tokenizer. --dtype sets the matrices and convolution kernels (default
+bf16; the publisher stores the transformer and the VAE in FP32, and runs the transformer in BF16). Vectors and the patch
+embedding stay F32. Tensor names and shapes are the publisher's, as stable-diffusion.cpp reads them too.
+Quantize a transformer further with vc-gguf-quantize, from the BF16 file:
 
     vc-gguf-quantize OUT_DIR/wan2.1-t2v-1.3b-bf16.gguf OUT_DIR/wan2.1-t2v-1.3b-q8_0.gguf q8_0 \\
         --keep modulation --keep text_embedding --keep time_embedding --keep time_projection --keep head
 
-The text encoder files are the umT5-XXL GGUF files that Wan2.2 TI2V-5B uses. Needs numpy, and torch for the VAE.
+The text encoder files are the umT5-XXL GGUF files that Wan2.2 TI2V-5B uses, and both models use the same VAE. Needs
+numpy, and torch for the VAE.
 """
 import argparse
 import json
@@ -23,7 +25,8 @@ import numpy as np
 
 from convert_z_image_gguf import ALIGNMENT, GGML_TYPES, from_f32, safetensors_tensors, text, to_f32
 
-REVISION = {"1.3b": "37ec512624d61f7aa208f7ea8140a131f93afc9a"}
+REVISION = {"wan2.1-t2v-1.3b": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+            "wan2.2-t2v-a14b": "c8c270b13ee05bfa474194ac9fb07a5868a97cea"}
 UINT32, INT32, FLOAT32, BOOL, STRING, ARRAY = 4, 5, 6, 7, 8, 9
 
 
@@ -89,17 +92,17 @@ def read(path, start, count):
     return raw
 
 
-def transformer(model, out, dtype, size):
-    source = model / "diffusion_pytorch_model.safetensors"
+def transformer(folder, out, dtype, name_of_file, revision):
+    source = folder / "diffusion_pytorch_model.safetensors"
     if not source.exists():
-        source = model / "diffusion_pytorch_model.safetensors.index.json"
+        source = folder / "diffusion_pytorch_model.safetensors.index.json"
     tensors = []
     for name, stored, shape, path, start, count in sorted(safetensors_tensors(source)):
         target = stored_as(name, shape, dtype)
         tensors.append(("model.diffusion_model." + name, target, extents_of(shape),
                         lambda p=path, s=start, c=count, a=stored, b=target: converted(read(p, s, c), a, b)))
-    metadata = [("general.architecture", STRING, "wan"), ("general.source.revision", STRING, REVISION.get(size, ""))]
-    write(out / f"wan2.1-t2v-{size}-{dtype.lower()}.gguf", metadata, tensors)
+    metadata = [("general.architecture", STRING, "wan"), ("general.source.revision", STRING, revision)]
+    write(out / f"{name_of_file}-{dtype.lower()}.gguf", metadata, tensors)
 
 
 def vae(model, out, dtype):
@@ -165,11 +168,15 @@ if __name__ == "__main__":
     parser.add_argument("--only", choices=("transformer", "vae", "tokenizer"), action="append")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    width = json.loads((args.model / "config.json").read_text())["dim"]
-    size = {1536: "1.3b", 5120: "14b"}[width]
     parts = args.only or ["transformer", "vae", "tokenizer"]
     if "transformer" in parts:
-        transformer(args.model, args.out, args.dtype.upper(), size)
+        if (args.model / "high_noise_model").is_dir():
+            model, experts = "wan2.2-t2v-a14b", [("high_noise_model", "-high-noise"), ("low_noise_model", "-low-noise")]
+        else:
+            width = json.loads((args.model / "config.json").read_text())["dim"]
+            model, experts = "wan2.1-t2v-" + {1536: "1.3b", 5120: "14b"}[width], [(".", "")]
+        for folder, suffix in experts:
+            transformer(args.model / folder, args.out, args.dtype.upper(), model + suffix, REVISION.get(model, ""))
     if "vae" in parts:
         vae(args.model, args.out, args.dtype.upper())
     if "tokenizer" in parts:
