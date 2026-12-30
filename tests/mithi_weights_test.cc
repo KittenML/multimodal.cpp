@@ -53,17 +53,19 @@ int main() try {
     require(folded != wanted, "the two folds should differ here");
     write_gguf(dir / "w.gguf", "decoder/a.weight", {2, 1, 3}, folded);
     std::ofstream(dir / "cuda_fold.f64", std::ios::binary).write(reinterpret_cast<const char*>(cuda.data()), 16);
-    mithi::GgufPack pack((dir / "w.gguf").string());
-    std::map<std::string, mithi::GpuTensor> out;
-    mithi::fold_for_cuda(dir.string(), {{"cuda_fold", {"decoder/a.weight"}}}, pack, out);
-    require(out.at("decoder/a.weight").v == wanted, "the CUDA fold is not exact");
-    bool refused = false;
-    try {
-        mithi::fold_for_cuda(dir.string(), {{"cuda_fold", {"decoder/a.weight", "decoder/a.weight"}}}, pack, out);
-    } catch (const std::runtime_error&) {
-        refused = true;
+    {  // Windows deletes the folder only once the pack is closed.
+        mithi::GgufPack pack((dir / "w.gguf").string());
+        std::map<std::string, mithi::GpuTensor> out;
+        mithi::fold_for_cuda(dir.string(), {{"cuda_fold", {"decoder/a.weight"}}}, pack, out);
+        require(out.at("decoder/a.weight").v == wanted, "the CUDA fold is not exact");
+        bool refused = false;
+        try {
+            mithi::fold_for_cuda(dir.string(), {{"cuda_fold", {"decoder/a.weight", "decoder/a.weight"}}}, pack, out);
+        } catch (const std::runtime_error&) {
+            refused = true;
+        }
+        require(refused, "a short factor file should be refused");
     }
-    require(refused, "a short factor file should be refused");
 
     // (Cout, Cin, K) = (2, 1, 3) -> (K, Cout, Cin)
     const auto taps = mithi::gpu_detail::permute({{2, 1, 3}, {0, 1, 2, 10, 11, 12}}, 2, 0, 1);
