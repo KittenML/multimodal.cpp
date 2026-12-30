@@ -1,0 +1,29 @@
+diff --git a/src/community_models/chatterbox_turbo/t3_turbo_component.cpp b/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
+index 74f62ea..6c71a16 100644
+--- a/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
++++ b/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
+@@ -210,10 +210,20 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+             new_cache.speaker_embedding = request.speaker_embedding;
+             new_cache.cond_prompt_speech_tokens = request.cond_prompt_speech_tokens;
+             new_cache.cond_length = cond_length;
+-            if (request.batched_prefix) {
+-                new_cache.cache = state_->get_prefill_runner(0, cond_length, backend_config, *weights_)
+-                                      ->run(cond_embeddings, initial_cache)
+-                                      .cache;
++            // A step per position is a GPU round trip each on Metal (376 for the built-in voice). Blocks of 64
++            // positions run the text prefill's graph instead, in no more memory.
++            const int64_t block = request.batched_prefix ? cond_length
++                : backend_config.type == core::BackendType::Metal ? 64 : 0;
++            if (block > 0) {
++                new_cache.cache = std::move(initial_cache);
++                for (int64_t pos = 0; pos < cond_length; pos += block) {
++                    const int64_t count = std::min(block, cond_length - pos);
++                    const std::vector<float> part(cond_embeddings.begin() + static_cast<ptrdiff_t>(pos * hidden_size),
++                        cond_embeddings.begin() + static_cast<ptrdiff_t>((pos + count) * hidden_size));
++                    new_cache.cache = state_->get_prefill_runner(new_cache.cache.steps, count, backend_config, *weights_)
++                                          ->run(part, new_cache.cache)
++                                          .cache;
++                }
+             } else {
+                 auto runner = state_->get_runner(cond_length, backend_config, *weights_);
+                 runner->import_state(initial_cache);

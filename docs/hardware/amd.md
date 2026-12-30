@@ -74,6 +74,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Chatterbox Turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **344 ms**<br>1.56 s<br>1.36 s |
 | Qwen3-TTS Base | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **744 ms**<br>981 ms<br>2.90 s |
 | Qwen3-TTS CustomVoice | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.05 s**<br>1.43 s<br>4.89 s |
+| Qwen3-TTS 1.7B Base | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.97 s**<br>2.72 s<br>8.52 s |
+| Qwen3-TTS 1.7B Base | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.54 s**<br>2.22 s<br>7.06 s |
+| Qwen3-TTS 1.7B Base | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **1.09 s**<br>1.96 s |
+| Qwen3-TTS 1.7B VoiceDesign | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.90 s**<br>2.51 s<br>8.77 s |
+| Qwen3-TTS 1.7B VoiceDesign | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.46 s**<br>2.07 s<br>6.73 s |
+| Qwen3-TTS 1.7B VoiceDesign | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **1.11 s**<br>1.91 s |
 | BreezeTTS 2 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **5.33 s**<br>26.0 s |
 | BreezeTTS 2 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp | 5.70 s<br>5.79 s |
 | Sano | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp | **12.0 ms**<br>31.2 ms |

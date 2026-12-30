@@ -69,6 +69,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Chatterbox Turbo | NVIDIA Tesla T4 | 32-bit | Multimodal.cpp<br>audio.cpp | **606 ms**<br>1.68 s |
 | Qwen3-TTS Base | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 844 ms<br>**749 ms**<br>8.63 s |
 | Qwen3-TTS CustomVoice | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 918 ms<br>**858 ms**<br>10.7 s |
+| Qwen3-TTS 1.7B Base | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.43 s**<br>1.47 s<br>5.08 s |
+| Qwen3-TTS 1.7B Base | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 896 ms<br>902 ms<br>6.11 s |
+| Qwen3-TTS 1.7B Base | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | 728 ms<br>**682 ms** |
+| Qwen3-TTS 1.7B VoiceDesign | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.53 s<br>**1.48 s**<br>5.20 s |
+| Qwen3-TTS 1.7B VoiceDesign | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 905 ms<br>915 ms<br>6.63 s |
+| Qwen3-TTS 1.7B VoiceDesign | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | 732 ms<br>733 ms |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, F16 cache | Multimodal.cpp<br>audio.cpp | 2.82 s<br>**2.51 s** |
 | BreezeTTS 2 | NVIDIA RTX 4090 | 16-bit, BF16 cache | Multimodal.cpp<br>PyTorch | 1.37 s<br>**1.20 s** |
 | VieNeu V3 Turbo | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **153 ms**<br>269 ms<br>486 ms |

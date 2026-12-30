@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -291,6 +292,7 @@ struct Job {
   int reference_rate = 0;
   std::string text;  // sentence streaming only: synthesized one sentence at a time, sentence i with seed + i
   uint32_t seed = 0;
+  bool batchable = false;  // may share a batch with other requests
 #if defined(MM_GGML_TTS_SPEECH_CPP)
   SpeechRequest speech{nullptr, speech_request_free};
 #endif
@@ -301,7 +303,7 @@ struct Worker {
 #if defined(MM_GGML_TTS_STREAMING)
   Session streaming{nullptr, audiocpp_session_free};
 #endif
-  Job* active = nullptr;
+  std::vector<Job> running;  // one job, or the batch the SDK speaks together
   std::thread thread;
 };
 
@@ -442,6 +444,17 @@ class Instance final : public vc::ModelInstance {
       set_session_option("breeze_tts.round_bf16_fusion", "true");
     // CFG pair as one batch-2 backbone step: one weight read per frame instead of two (needs sdk-breeze-metal.patch).
     if (breeze_ && ctx.device_kind == MM_DEVICE_METAL) set_session_option("breeze_tts.batched_cfg", "true");
+    if (runtime == "omnivoice" && (ctx.device_kind == MM_DEVICE_CUDA || ctx.device_kind == MM_DEVICE_HIP)) {
+      // The SDK refuses flash attention together with its mem_saver, so a session_options request for that wins.
+      // Such a session also speaks one request at a time: a batch takes memory.
+      const auto* extra = options.get("session_options");
+      if (!extra || !(extra->get("mem_saver") || extra->get("omnivoice.mem_saver"))) {
+        set_session_option("omnivoice.perf_mode", "flash_attention");
+#if defined(AUDIOCPP_HAS_RUN_BATCH)
+        batch_ = 8;  // at most: how many are taken depends on how fast this card speaks them (kBatchSeconds)
+#endif
+      }
+    }
     if (qwen_fp32) {
       set_session_option("qwen3_tts.talker_weight_type", "f32");
       set_session_option("qwen3_tts.speech_encoder_weight_type", "f32");
@@ -666,6 +679,9 @@ class Instance final : public vc::ModelInstance {
               (streaming_ || sentence_streaming_) && params.output == MM_OUTPUT_STREAM,
               Request(nullptr, audiocpp_request_free)};
       job.watermark = watermark_ && params.marking != MM_MARKING_NONE;
+      // A batch answers when its longest text is done, so only texts up to about 20 s of speech join one. A speed
+      // below 1 stretches them; duration_sec (below) sets the length whatever the text.
+      job.batchable = !job.streaming && text.size() <= 300 * (speed ? std::min<double>(params.speed, 1) : 1);
       if (job.watermark && job.streaming && !sentence_streaming_) return unsupported("watermarked streaming");
 #if defined(MM_GGML_TTS_SPEECH_CPP)
       if (speech_model_) {
@@ -826,6 +842,7 @@ class Instance final : public vc::ModelInstance {
           } else if (omni && field.first == "duration_sec" && field.second.is_number() &&
                      field.second.num > 0 && field.second.num <= 600) {
             value = std::to_string(field.second.num);
+            job.batchable = false;  // up to 10 minutes of speech: no short request should wait for it
           } else if (field.first == "max_tokens") {  // never through to the Breeze branches below, which take any value
             if (!field.second.is_number() || !(field.second.num > 0 && field.second.num <= token_limit) ||
                 field.second.num != std::floor(field.second.num))
@@ -864,7 +881,7 @@ class Instance final : public vc::ModelInstance {
     const int status = reason == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
     std::lock_guard lock(mutex_);
     for (auto& worker : workers_)
-      if (worker.active && worker.active->id == id) cancel_job(*worker.active, status);
+      for (auto& job : worker.running) if (job.id == id) cancel_job(job, status);
     for (auto& job : queue_) if (job.id == id) job.cancellation = status;
     return Status::Ok();
   }
@@ -873,7 +890,7 @@ class Instance final : public vc::ModelInstance {
       std::lock_guard lock(mutex_);
       stopping_ = true;
       for (auto& worker : workers_)
-        if (worker.active) cancel_job(*worker.active, MM_ERR_CANCELLED);
+        for (auto& job : worker.running) cancel_job(job, MM_ERR_CANCELLED);
       for (auto& job : queue_) job.cancellation = MM_ERR_CANCELLED;
     }
     ready_.notify_all();
@@ -1006,10 +1023,32 @@ class Instance final : public vc::ModelInstance {
     audiocpp_result* output = nullptr;
     check(audiocpp_session_run(worker.offline.get(), job.request.get(), &output));
     Result result(output, audiocpp_result_free);
+    return result_audio(job, result.get(), offset, index, final);
+  }
+#if defined(AUDIOCPP_HAS_RUN_BATCH)
+  // False when the batch as a whole failed (one bad request, or no memory for it): each job then runs alone.
+  bool synthesize_batch(Worker& worker, const std::vector<size_t>& ready, std::vector<vc::EventRecord>& audio,
+                        std::vector<Status>& status) {
+    std::vector<const audiocpp_request*> requests;
+    for (const auto i : ready) requests.push_back(worker.running[i].request.get());
+    std::vector<audiocpp_result*> outputs(ready.size(), nullptr);
+    std::vector<Result> results;
+    results.reserve(ready.size());
+    if (audiocpp_session_run_batch(worker.offline.get(), requests.data(), requests.size(), outputs.data()) != AUDIOCPP_OK)
+      return false;
+    for (auto* output : outputs) results.emplace_back(output, audiocpp_result_free);
+    for (size_t k = 0; k < ready.size(); ++k) {
+      try { audio[ready[k]] = result_audio(worker.running[ready[k]], results[k].get(), 0, 0, 1); }
+      catch (const std::exception& error) { status[ready[k]] = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
+    }
+    return true;
+  }
+#endif
+  vc::EventRecord result_audio(const Job& job, const audiocpp_result* result, size_t offset, int index, int final) {
     const float* wave = nullptr;
     size_t frames = 0;
     int rate = 0, channels = 0;
-    check(audiocpp_result_audio(result.get(), &wave, &frames, &rate, &channels));
+    check(audiocpp_result_audio(result, &wave, &frames, &rate, &channels));
     if (job.watermark && wave && channels == 1) {
       std::vector<float> marked;
       perth_.apply(std::vector<float>(wave, wave + frames), &marked, threads_);
@@ -1112,47 +1151,76 @@ class Instance final : public vc::ModelInstance {
   }
 #endif
   void work(Worker& worker) {
+    auto& jobs = worker.running;
     while (true) {
       std::unique_lock lock(mutex_);
       ready_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
       if (queue_.empty()) return;
-      Job job = std::move(queue_.front());
-      queue_.pop_front();
-      worker.active = &job;
-      int cancelled = job.cancellation;
+      // Short requests waiting behind a short one are spoken with it, in arrival order. A batch answers when all of
+      // it is done, so it takes as many as this card speaks in about kBatchSeconds.
+      const size_t room = std::clamp<size_t>(static_cast<size_t>(kBatchSeconds / seconds_per_job_), 1, batch_);
+      do {
+        jobs.push_back(std::move(queue_.front()));
+        queue_.pop_front();
+      } while (jobs.size() < room && jobs.front().batchable && !queue_.empty() && queue_.front().batchable);
+      std::vector<int> cancelled;
+      for (const auto& job : jobs) cancelled.push_back(job.cancellation);
       lock.unlock();
 
-      Status status;
-      vc::EventRecord audio;
-      if (!cancelled && !expired(job)) {
+      std::vector<Status> status(jobs.size());
+      std::vector<vc::EventRecord> audio(jobs.size());
+      std::vector<size_t> ready;
+      for (size_t i = 0; i < jobs.size(); ++i) {
+        if (cancelled[i] || expired(jobs[i])) continue;
         try {
-          status = attach_reference(job);
-          if (status.ok()) {
+          status[i] = attach_reference(jobs[i]);
+          if (status[i].ok()) ready.push_back(i);
+        }
+        catch (const std::exception& error) { status[i] = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
+      }
+      const auto started = std::chrono::steady_clock::now();
+      bool spoken = false;
+#if defined(AUDIOCPP_HAS_RUN_BATCH)
+      if (ready.size() > 1) spoken = synthesize_batch(worker, ready, audio, status);
+#endif
+      if (!spoken) {
+        for (const auto i : ready) {
+          Job& job = jobs[i];
+          try {
             if (job.streaming && sentence_streaming_) synthesize_sentences(job, worker);
 #if defined(MM_GGML_TTS_STREAMING)
             else if (job.streaming) synthesize_stream(job, worker);
 #endif
-            else audio = synthesize(job, worker);
+            else audio[i] = synthesize(job, worker);
           }
+          catch (const std::exception& error) { status[i] = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
         }
-        catch (const std::exception& error) { status = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
       }
+      const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       lock.lock();
-      cancelled = job.cancellation;
-      worker.active = nullptr;
+      // A failure returns early and says nothing about how fast the card is.
+      if (!ready.empty() && jobs.front().batchable &&
+          std::all_of(ready.begin(), ready.end(), [&](size_t i) { return status[i].ok(); }))
+        seconds_per_job_ = (seconds_per_job_ + seconds / ready.size()) / 2;
+      for (size_t i = 0; i < jobs.size(); ++i) cancelled[i] = jobs[i].cancellation;
+      const auto finished = std::move(jobs);
+      jobs.clear();
       lock.unlock();
 
-      if (cancelled) status = Status::Error(cancelled, "synthesis cancelled");
-      else if (expired(job)) status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "synthesis deadline exceeded");
-      if (status.ok() && !job.streaming) sink_->publish(job.id, std::move(audio));
-      vc::EventRecord done;
-      done.kind = MM_EVENT_DONE;
-      done.status = status.code;
-      if (!status.ok()) {
-        done.has_error = true;
-        vc::fill_error(status, &done.error);
+      for (size_t i = 0; i < finished.size(); ++i) {
+        const Job& job = finished[i];
+        if (cancelled[i]) status[i] = Status::Error(cancelled[i], "synthesis cancelled");
+        else if (expired(job)) status[i] = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "synthesis deadline exceeded");
+        if (status[i].ok() && !job.streaming) sink_->publish(job.id, std::move(audio[i]));
+        vc::EventRecord done;
+        done.kind = MM_EVENT_DONE;
+        done.status = status[i].code;
+        if (!status[i].ok()) {
+          done.has_error = true;
+          vc::fill_error(status[i], &done.error);
+        }
+        sink_->publish(job.id, std::move(done));
       }
-      sink_->publish(job.id, std::move(done));
     }
   }
 
@@ -1164,6 +1232,9 @@ class Instance final : public vc::ModelInstance {
   bool sentence_streaming_ = false;  // streams by running one sentence at a time
   bool watermark_ = false;
   int threads_ = 2;
+  static constexpr double kBatchSeconds = 1.0;  // a short answer plays for about 2 s: one batch ahead and our own
+  size_t batch_ = 1;  // most requests one worker speaks together
+  double seconds_per_job_ = 0.5;  // of the recent short requests; guarded by mutex_
   vc::ggml_tts::Perth perth_;
   bool breeze_ = false;
   audiocpp_backend_config device_{};
