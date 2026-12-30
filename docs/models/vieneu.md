@@ -2,7 +2,7 @@
 
 ## Run it
 
-CUDA requires compute capability 8.0 or newer on Linux and 8.9 or newer (GeForce RTX 40 series) on Windows. ROCm requires RDNA3, RDNA3.5, or RDNA4. With an older GPU the model runs on the CPU. On Linux this model needs glibc 2.39 or newer (Ubuntu 24.04 has it).
+It runs on CPUs and on newer NVIDIA and AMD GPUs. On Linux it needs glibc 2.39 or newer, such as Ubuntu 24.04.
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-Choose a voice such as Hải Đăng. The voices are the same on every platform.
+Choose a voice such as Hải Đăng. `multimodal show vieneu-v3-turbo` lists all 25.
 
 ```sh
 multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' --voice 'Hải Đăng' -o speech.wav
@@ -88,10 +88,21 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-`multimodal serve` speaks up to 16 requests at the same time on NVIDIA GPUs and up to 64 on AMD GPUs, and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and with the same `seed` the speech is the same as when it is spoken alone. On AMD, the pauses between the sentences of a long text can differ by some tenths of a second.
+`multimodal serve` speaks up to 16 requests at the same time on an NVIDIA GPU, and up to 64 on an AMD GPU. Send them in parallel.
 
 ## Precisions and memory
 
-CUDA and ROCm use `bf16`. A CPU uses `int8` by default: the same model with dynamic `int8` weights in the acoustic decoder. `vieneu-v3-turbo:bf16` also runs on x86-64 CPUs, ARM64 Linux CPUs, Apple silicon Macs and Android phones, about as fast as `int8` for one request at a time. `vieneu-v3-turbo:int8` runs on the CPU, also on a computer with a GPU. A `bf16` pull is about 1.05 GB on CPU and GPU alike, because it holds the CPU pack as well as both GPU packs. Peak memory depends on the backend and text length.
+Choose a precision with a suffix, such as `vieneu-v3-turbo:bf16`.
 
-The CPU pack runs on x86-64 Linux and Windows, on ARM64 Linux (an Armv8.2 CPU with dot-product), on Apple silicon Macs and on Android phones, the CUDA pack on x86-64 Linux and Windows, and the ROCm pack on x86-64 Linux.
+| Precision | Runs on | Download | Memory |
+| --- | --- | --- | --- |
+| `int8` (default on a CPU) | CPU | 0.4 GB | 1.4 GB |
+| `bf16` (default on a GPU) | CPU, CUDA, ROCm | 1 GB | 3.6 GB |
+
+| Hardware | Needs |
+| --- | --- |
+| NVIDIA | Compute capability 8.0 or newer on Linux, 8.9 or newer (RTX 40 series) on Windows |
+| AMD, on Linux | RDNA3, RDNA3.5 or RDNA4 |
+| CPU | x86-64 Linux and Windows, ARM64 Linux (Armv8.2 with dot-product), Apple silicon Macs and Android phones |
+
+With an older GPU, the model runs on the CPU.
