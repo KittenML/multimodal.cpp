@@ -3298,8 +3298,8 @@ def page_old_card(router):
         # Search finds it before anything is chosen.
         until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true})),
                  !!document.querySelector("#go-to")""")
-        until(f"""(field => (field.value = "{VOICE}", field.dispatchEvent(new Event("input", {{bubbles: true}})),
-                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === "{VOICE}Download")))
+        until(f"""(field => (field.value = {json.dumps(listed["name"])}, field.dispatchEvent(new Event("input", {{bubbles: true}})),
+                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === {json.dumps(listed["name"] + "Download")})))
                    (document.querySelector("#go-to"))""")
         # The list of models offers it, and picking it there puts it on the processor.
         until("""location.hash = "create", document.querySelector("#c-model") && document.querySelector("#alert").textContent.includes(
