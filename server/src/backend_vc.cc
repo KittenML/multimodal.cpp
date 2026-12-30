@@ -340,7 +340,7 @@ class VcBackend final : public Backend {
     if (stopping_) return unavailable_error("model is shutting down");
     const bool ggml_custom = plugin_ == "qwen3-tts-custom";
     if (!p.instructions.empty() && !ggml_custom && plugin_ != "qwen3-tts-custom-native" &&
-        plugin_ != "qwen3-tts-design-native")
+        plugin_ != "qwen3-tts-design-native" && plugin_ != "voxcpm2")
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model takes no instructions: leave the field out, or use a model that does, such as "
                          "OmniVoice or Qwen3-TTS CustomVoice",
