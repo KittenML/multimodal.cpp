@@ -1195,6 +1195,17 @@ def within(router, limit_gb, runners):
     assert not over, over[0]
 
 
+def queue_behind_picture(router, pool):
+    # A newly loaded runner gets as long as its load took before it has to yield memory.
+    log = lambda: router.log.read_text(encoding="utf-8", errors="replace")
+    eventually(lambda: "test: model held for memory flux:q8_0" in log(), "Flux was not held for memory")
+    queued = "test: model request queued"
+    before = log().count(queued)
+    later = pool.submit(picture, router)
+    eventually(lambda: log().count(queued) > before, "the later Flux request was not queued")
+    return later
+
+
 def memory_turns(router):
     """Each model counts 1.5 GB of 2 GB. A request for another model than the one at work waits for it to finish."""
     go = lambda name: (router.state / name).touch()
@@ -1210,13 +1221,7 @@ def memory_turns(router):
         assert expect_error(clip(router), 503)["code"] == "model_not_pulled"
         expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
         assert time.monotonic() - began < 1, "a request that cannot be answered waited"
-        # Wait for the first model's post-load turn to end and the router to hold it for the memory waiters.
-        queued = "test: model request queued"
-        log = lambda: router.log.read_text(encoding="utf-8", errors="replace")
-        eventually(lambda: "test: model held for memory flux:q8_0" in log(), "Flux was not held for memory")
-        queued_before = log().count(queued)
-        waiting.append(pool.submit(picture, router))
-        eventually(lambda: log().count(queued) > queued_before, "the later Flux request was not queued")
+        waiting.append(queue_behind_picture(router, pool))
         assert not held.done() and all(not request.done() for request in waiting) and not router.starts(VOICE)
         go("one")
         expect_ok(held.result())
@@ -1224,7 +1229,8 @@ def memory_turns(router):
         expect_ok(waiting[1].result())
         expect_ok(waiting[2].result())
         reserve = "test: model reserved memory "
-        order = [line.removeprefix(reserve) for line in log().splitlines() if line.startswith(reserve)]
+        log = router.log.read_text(encoding="utf-8", errors="replace")
+        order = [line.removeprefix(reserve) for line in log.splitlines() if line.startswith(reserve)]
         assert order == ["flux:q8_0", f"{VOICE}:q8_0", "whisper:q8_0", "flux:q8_0"], order
         starts = [len(router.starts(model)) for model in ("flux", VOICE, "whisper")]
         assert starts == [2, 1, 1], starts
@@ -1451,8 +1457,7 @@ def memory_limit(router):
         before = router.log.read_text().count(f"waiting  {VOICE}")
         refusal = pool.submit(refused, VOICE, "flux")
         waits(router, VOICE, before + 1)
-        time.sleep(0.2)
-        behind = pool.submit(picture, router)
+        behind = queue_behind_picture(router, pool)
         time.sleep(0.2)
         assert not behind.done(), "a later request for the model at work kept the other one waiting"
         assert refusal.result() < 2
@@ -3403,7 +3408,7 @@ def main():
         "memory_one_by_one": (memory_one_by_one, ["--max-memory", "2GB"], {}),
         "memory_session": (memory_session, ["--max-memory", "2GB"], {"queue_limit": 2}),
         "memory_gone": (memory_gone, ["--max-memory", "2GB"], {"queue_limit": 2}),
-        "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"server_config": {"max_inflight": 2}}),
+        "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"queue_limit": 512, "server_config": {"max_inflight": 2}}),
         "memory_beside": (memory_beside, ["--max-memory", "3GB"], {"video_gb": 2.5}),
         "memory_shutdown": (memory_shutdown, ["--max-memory", "2GB"], {}),
         "memory_run": (memory_run, ["--max-memory", "2GB"], {"mirror": True}),
