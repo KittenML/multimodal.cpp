@@ -2,8 +2,9 @@
 
 Text to image and editing by instruction with [ideogram-ai/Ideogram-4.6-dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev),
 in `bf16`, `fp8`, `q8_0` and `q4_k`. Verified on an NVIDIA RTX 4090, RTX 3060 (12 GB) and RTX 4060 Ti (8 GB), an AMD
-Radeon RX 7900 XTX and a Linux x86-64 CPU. It has not yet been run on Windows, macOS, ARM64, Android or iPhone, and its
-default text encoder is larger than an iPhone can map.
+Radeon RX 7900 XTX, Linux x86-64 and ARM64 CPUs, a 16 GB M6 Mac and a 12 GB Galaxy S25 (the last two with `q4_k` and
+`--text-encoder q4_k`). It has not yet been run on Windows or iPhone, and its default text encoder is larger than an iPhone
+can map.
 
 The weights are **not open source**: they are under the
 [Ideogram Non-Commercial Model Agreement](../licences.md#ideogram-46). Read it before you use the model, and do not offer
@@ -25,6 +26,13 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
   -d '{"model":"ideogram-4.6-dev","prompt":"A red fox in fresh snow at sunrise","size":"1024x1024","seed":42}' \
   | jq -er .image_b64 | base64 -d > fox.png
+```
+
+A 16 GB Mac needs `--text-encoder q4_k`: the default BF16 text encoder does not fit.
+
+```sh
+multimodal pull ideogram-4.6-dev:q4_k --text-encoder q4_k
+multimodal run ideogram-4.6-dev:q4_k --text-encoder q4_k 'A red fox in fresh snow at sunrise' --size 1024x1024 --seed 42 -o fox.png
 ```
 
 ## Editing
