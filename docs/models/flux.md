@@ -128,7 +128,7 @@ On NVIDIA GPUs, `--offload auto` and a size such as `12GB` both keep the default
 
 On Radeon RX 7000 and 9000 cards with up to 24 GB, `--offload auto` or a size such as `12GB` (and no option, when the free memory cannot hold the denoiser) also keeps eight of the denoiser's 28 joint blocks in system memory, where they take turns in the memory of two. The images are the same. On an RX 9070 XT at 1024×1024, BF16 peaks at about 11 GiB of GPU memory instead of 12 GiB.
 
-The blocks cross the PCIe link at every step, so a picture takes slightly longer: 2.09 s instead of 2.01 s for a repeated prompt at 512×512, and longer still on a slow link.
+The blocks cross the PCIe link at every step, so a picture takes slightly longer: 2.36 s instead of 2.28 s for a repeated prompt at 512×512, and longer still on a slow link.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 
