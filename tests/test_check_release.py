@@ -255,8 +255,8 @@ class ClipChecks(unittest.TestCase):
             if "-map" in args or "rawvideo" in args:
                 audio = "-map" in args
                 failed = broken == ("audio" if audio else "video")
-                return types.SimpleNamespace(stdout=pcm if audio else b"".join(frames), returncode=int(failed),
-                                             stderr=b"partial file" if failed else b"")
+                return types.SimpleNamespace(stdout=pcm if audio else b"".join(frames), returncode=int(failed and audio),
+                                             stderr=b"partial file" if failed and not audio else b"")
             return types.SimpleNamespace(stderr="  Stream #0:0: Video: h264, yuv420p, 128x96, 24 fps, 24 tbr")
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(check.subprocess, "run", run):
@@ -284,8 +284,8 @@ class ClipChecks(unittest.TestCase):
                 self.assertEqual(error.exception.measured["wall_s"], 1.5)
 
     def test_decode_errors_with_usable_output_fail(self):
-        for stream in ("video", "audio"):
-            with self.subTest(stream=stream), self.assertRaisesRegex(check.CheckFailed, "partial file"):
+        for stream, reason in (("video", "partial file"), ("audio", "ffmpeg exited 1")):
+            with self.subTest(stream=stream), self.assertRaisesRegex(check.CheckFailed, reason):
                 self.check_clip(self.moving, True, array.array("h", [400, -400] * 9000).tobytes(), broken=stream)
 
     def test_a_broken_frame_that_is_not_the_middle_one_fails(self):
