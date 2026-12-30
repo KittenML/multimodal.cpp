@@ -31,14 +31,22 @@ const editor = source.slice(source.indexOf('function claimDraft('), source.index
 const start = new Function('S', 'box', 'location', 'PAGES', 'ASK', editor + '\nreturn {claimDraft, switchDraft}');
 for (const [hash,kind] of [['','speech'], ['#images','image'], ['#video','video']]) {
   for (const entry of ['typed', 'cleared', 'prefilled', 'untouched']) {
-    const state = {speech: {text: 'Example'}, image: {}, video: {}};
+    const state = {speech: {}, image: {}, video: {}};
     const box = {value: entry === 'prefilled' ? 'Mine' : ''};
     const {claimDraft, switchDraft} = start(state, box, {hash}, {images: ['', 'image'], video: ['', 'video']}, state);
     if (entry === 'typed' || entry === 'cleared') {
       box.value = entry === 'typed' ? 'Mine' : '';
       claimDraft();
     }
-    const expected = entry === 'untouched' ? state[kind].text ?? '' : box.value;
+    // Leaving Speech while the history read is pending saves even an empty edit.
+    const restore = new AsyncFunction('records', 'refresh', 'S', 'FIRST_MODEL', boot);
+    let release;
+    const disk = new Promise(resolve => { release = resolve; });
+    const pending = restore(() => disk, () => {}, state, {});
+    if (entry !== 'untouched') switchDraft(kind === 'speech' ? 'video' : 'speech');
+    release([]);
+    await pending;
+    const expected = entry === 'untouched' ? state[kind].text ?? '' : entry === 'cleared' ? '' : 'Mine';
     switchDraft(kind);
     assert.equal(box.value, expected, [hash,entry].join(' '));
     switchDraft(kind === 'speech' ? 'video' : 'speech');

@@ -1920,7 +1920,7 @@ matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme
 const restored = records("readonly", takes => takes.getAll()).catch(() => []).then(kept => {
   S.takes = kept;
   for (const kind in FIRST_MODEL) S[kind].on = kept.findLast(t => t.kind === kind)?.id;
-  if (!kept.some(t => t.kind === "speech")) S.speech.text = "The kettle is on. Come sit down, and tell me about your trip.";
+  if (!kept.some(t => t.kind === "speech")) S.speech.text ??= "The kettle is on. Come sit down, and tell me about your trip.";
 });
 await Promise.all([refresh(), restored]);
 drawTakes();
