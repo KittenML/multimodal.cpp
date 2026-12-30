@@ -334,8 +334,8 @@ class MiniMaxH3Weights::Mapping {
         ggml_backend_dev_props gpu;
         ggml_backend_dev_get_props(ggml_backend_buft_get_device(type), &gpu);
         const size_t free = std::min(gpu.memory_total ? gpu.memory_free : SIZE_MAX, nvml_free_memory(gpu.device_id));
-        throw std::runtime_error("out of memory: could not page-lock " + std::to_string(total >> 20) + " MiB of main memory" +
-                                 (free == SIZE_MAX ? "" : std::string("; ") + gpu.description + " has " + std::to_string(free >> 20) + " MiB free"));
+        throw CannotPageLock("out of memory: could not page-lock " + std::to_string(total >> 20) + " MiB of main memory" +
+                             (free == SIZE_MAX ? "" : std::string("; ") + gpu.description + " has " + std::to_string(free >> 20) + " MiB free"));
       }
       base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
       fill(base);

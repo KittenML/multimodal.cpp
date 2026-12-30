@@ -49,6 +49,11 @@ struct CannotPack : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// pin() got no page-locked memory. No weight has moved then.
+struct CannotPageLock : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class MiniMaxH3Weights {
  public:
   // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the

@@ -1,5 +1,6 @@
 #include "minimax_h3_runtime.h"
 
+#include "../whisper/ggml/context_memory.h"
 #include "fast_f16_sums.h"
 #include "gpu_block.h"
 #include "gpu_scratch.h"
@@ -21,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <list>
@@ -1241,8 +1243,8 @@ class MiniMaxH3ImageRuntime::Impl {
         prompt_cache_entries_(prompt_cache_entries) {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
     auto* device = ggml_backend_get_device(backend_.get());
-    // Measured on NVIDIA GPUs only; the other backends upload a layer and then compute with it.
-    if (is_cuda(device) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
+    // Measured on NVIDIA and AMD GPUs; the other backends upload a layer and then compute with it.
+    if ((is_cuda(device) || is_rocm(device)) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
     load_layers(pack.value_or(packs_by_default()));
     if (!layers_ || !layers_->packable()) can_pack_ = false;
     auto config = vae_config(model);
@@ -1412,6 +1414,7 @@ class MiniMaxH3ImageRuntime::Impl {
  private:
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
   static constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
+  static constexpr size_t kHostRoom = size_t(4) << 30;  // host memory left to the rest of a request beside locked layers
 
   // Cards with up to 24 GB whose blocks are no slower with packed layers. The others would lose time on large images, where the
   // bus is not what they wait for.
@@ -1459,8 +1462,24 @@ class MiniMaxH3ImageRuntime::Impl {
       for (const auto* key : kImageKeys)
         if (rank(layer) < count) stay.insert(kImagePrefix + std::to_string(layer) + "." + key);
     // The refiner's matrices are not packed: a graph multiplies with them, not the block kernels.
-    transformer_.pin(pinned_host_, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; },
-                     true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); });
+    // An offload on AMD locks them only where that much memory is free: asked for more than the computer can give, the
+    // driver stalls it instead of refusing.
+    bool lock = true;
+    if (offload_budget_mib_ >= 0 && layers_ && is_rocm(ggml_backend_get_device(backend_.get()))) {
+      const std::string cgroup = "/sys/fs/cgroup/memory.";
+      std::ifstream meminfo("/proc/meminfo"), limit(cgroup + "max"), used(cgroup + "current"), cache(cgroup + "stat");
+      lock = vc::whisper::available_host_bytes(meminfo, limit, used, cache) > (kLayerCount - count) * layers_->layer_bytes() + kHostRoom;
+    }
+    if (lock) try {
+      transformer_.pin(pinned_host_, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; },
+                       true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); });
+      return;
+    } catch (const CannotPageLock&) {
+      if (offload_budget_mib_ < 0) throw;
+      transformer_.unpin();
+    }
+    // An offload does without: the streamed layers then come from the file, more slowly.
+    std::fprintf(stderr, "note: not enough host memory to page-lock the streamed layers; they are read from the file, which is slower\n");
   }
 
   // With all denoising layers on the device (--offload none), text layers stay there too, in the memory that those and `other`

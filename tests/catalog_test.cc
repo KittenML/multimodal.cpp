@@ -421,6 +421,8 @@ int main(int argc, char** argv) {
       require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       require(!mm::runner_config(h3, h3.precisions.at(tag), "cuda", path).at("models").at(0).at("options").contains("threads"),
               "MiniMax-H3 on CUDA should keep the runner's own thread count");
+      require(mm::runner_config(h3, h3.precisions.at(tag), "rocm", path).at("models").at(0).at("options").at("offload") == "auto",
+              "MiniMax-H3 on AMD GPUs should stream the layers that do not fit");
     }
     mm::set_target_platform("", 0);
 #endif

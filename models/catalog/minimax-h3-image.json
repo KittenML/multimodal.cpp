@@ -69,8 +69,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -121,8 +120,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -169,8 +167,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -219,8 +216,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
@@ -270,8 +266,7 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "fused_attention": null,
-              "offload": null
+              "fused_attention": null
             }
           }
         }
