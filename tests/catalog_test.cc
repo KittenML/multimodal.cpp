@@ -351,6 +351,31 @@ int main(int argc, char** argv) {
                 "only the Linux x86-64 CPU should get a KittenTTS thread count");
       }
     }
+    // KittenTTS 2 GGUF on a Linux x86-64 CPU: the same count as the compact KittenTTS models above.
+    {
+      const auto& gguf = find(catalog, "kitten-tts-2-gguf");
+      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, unsigned cores = 0,
+                              const char* backend = "cpu") {
+        mm::set_target_platform(platform, cpus, quota, cores);
+        auto entry = mm::runner_config(gguf, gguf.precisions.at("q8_0"), backend, path).at("models").at(0);
+        mm::set_target_platform("", 0);
+        return entry;
+      };
+      require(config("linux-x86_64", 20).at("options").at("threads") == 4 &&
+                  config("linux-x86_64", 6, 0, 3).at("options").at("threads") == 3 &&
+                  config("linux-x86_64", 4, 0, 2).at("options").at("threads") == 2,
+              "KittenTTS 2 GGUF should use one thread per physical core, from 2 to 4");
+      // A quota of 1.5 or 1.9 CPUs reads as one whole CPU.
+      require(config("linux-x86_64", 8, 1).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 1).at("options").at("threads") == 1,
+              "KittenTTS 2 GGUF should keep two threads under a small CPU quota");
+      require(!config("linux-arm64", 20).contains("options") &&
+                  !config("linux-x86_64", 20, 0, 0, "cuda").contains("options"),
+              "only the Linux x86-64 CPU should get a KittenTTS 2 GGUF thread count");
+      auto entry = config("linux-x86_64", 20);
+      mm::set_threads(entry, 3);
+      require(entry.at("options").at("threads") == 3, "--threads should win over the KittenTTS 2 GGUF default");
+    }
     // Nemotron F16 and BF16 take 32 requests at once only on the cards where a batch gave each the words it gets alone.
     const auto& nemotron = find(catalog, "nemotron-3.5-asr-streaming");
     for (const char* tag : {"f16", "bf16"}) {
