@@ -360,13 +360,14 @@ def hooked(path):
     assert menu[-2:] == ["Report a problem…", "Send anonymous usage statistics"], menu
     probe = wait("the microphone check", 900, lambda: app.said("TITLE E2E probe "))
     tried = wait("the app's commands tried from the server's page", 60, lambda: app.said("TITLE E2E commands "))
-    refused = {command: f"Command {command} not allowed by ACL" for command in ("report_draft", "report_send")}
+    refused = {command: f"Command {command} not allowed by ACL" for command in
+               ("report_draft", "report_send", "update")}
     assert json.loads(tried.removeprefix("TITLE E2E commands ")) == refused, tried
     done = wait("the requests", 600, lambda: app.said("TITLE E2E done") or app.said("TITLE E2E error"))
     assert done == "TITLE E2E done", done
     assert app.said("TITLE E2E note Saved to Downloads"), "the page was not told that the file was saved"
     opened = [line for line in app.lines if line.startswith("BROWSER ")]
-    assert opened == ["BROWSER https://example.com/new", "BROWSER https://example.com/same", "BROWSER mailto:e2e@example.com",
+    assert opened == ["BROWSER https://example.com/new", "BROWSER https://example.com/same", "BROWSER mailto:e2e@example.com?subject=It%27s%20%22here%22",
                       "BROWSER http://127.0.0.1:8765/"], opened
     wait("the events", 30, lambda: len(events) >= 5)
     another_program()
@@ -430,7 +431,9 @@ def hooked(path):
         assert "You have 0.0.1." in offer, offer
         time.sleep(1)
         screenshot("update")
-        wait("the page of the newer engine", 900, app.page_loaded)
+        wait("the installation", 60, lambda: app.said("status: Installing the engine"))
+        began = app.lines.index("status: Installing the engine")
+        wait("the page of the newer engine", 900, lambda: app.alive() or any(line.startswith("TITLE Speech") for line in app.lines[began:]))
         assert ENGINE.resolve() not in (old, newest), "the newer engine was not installed"
         app.quit()
         wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())

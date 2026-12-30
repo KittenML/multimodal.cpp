@@ -24,6 +24,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3"
+x11rb = "0.13"
 
 [profile.release]
 codegen-units = 1

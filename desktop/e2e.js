@@ -23,6 +23,17 @@
     return;
   }
 
+  if (location.pathname.endsWith("update.html")) { // the offer of a newer engine
+    const offer = setInterval(async () => {
+      if (!document.getElementById("versions")?.textContent) return;
+      clearInterval(offer);
+      say("offers " + document.getElementById("update").textContent.replace(/\s+/g, " ").trim());
+      await sleep(3000); // e2e.py takes a picture
+      document.getElementById("now").click();
+    }, 200);
+    return;
+  }
+
   if (location.hostname !== "127.0.0.1") { // the app's own loading page
     let shown = "";
     setInterval(() => {
@@ -30,14 +41,6 @@
       const text = document.getElementById("status").textContent + retry;
       if (text !== shown) say("shows " + (shown = text));
     }, 1000);
-    const offer = setInterval(async () => {
-      const update = document.getElementById("update");
-      if (!update || update.hidden) return;
-      clearInterval(offer);
-      say("offers " + update.textContent.replace(/\s+/g, " ").trim());
-      await sleep(3000); // e2e.py takes a picture
-      document.getElementById("now").click();
-    }, 200);
     const look = setInterval(async () => {
       const notice = document.getElementById("notice");
       if (!notice || notice.hidden) return;
@@ -69,12 +72,12 @@
     say("probe " + JSON.stringify(found));
     // This page is the server's: the app's own commands are not for it. Neither call would send anything.
     const commands = {};
-    for (const command of ["report_draft", "report_send"]) {
+    for (const command of ["report_draft", "report_send", "update"]) {
       commands[command] = await window.__TAURI__.core.invoke(command).then(() => "allowed", String);
     }
     say("commands " + JSON.stringify(commands));
     // Links to anywhere else go to the browser, which the test build only names, and this page stays.
-    for (const href of ["https://example.com/new", "https://example.com/same", "mailto:e2e@example.com", "http://127.0.0.1:8765/"]) {
+    for (const href of ["https://example.com/new", "https://example.com/same", "mailto:e2e@example.com?subject=It's \"here\"", "http://127.0.0.1:8765/"]) {
       const link = document.body.appendChild(document.createElement("a"));
       Object.assign(link, {href, target: href.endsWith("new") ? "_blank" : "", rel: "noopener noreferrer"});
       link.click();
