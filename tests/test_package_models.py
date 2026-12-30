@@ -183,6 +183,9 @@ GAPS = {
     ("ios-arm64", "qwen-image-2.1-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "qwen-image-2.1-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
+    ("ios-arm64", "qwen3-tts-base-1.7b", "f32"),  # its 7.72 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
+    ("ios-arm64", "qwen3-tts-design-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
+
     ("ios-arm64", "wan2.2-ti2v-5b", "mixed"),  # CLI: does not run on the iPhone
     ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free
     ("ios-arm64", "wan2.2-ti2v-5b", "f16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free

@@ -14,6 +14,18 @@
 namespace vc {
 namespace {
 
+// Without the "offload" option, Metal streams what does not fit in its working set (a 16 GB Mac cannot hold the text
+// encoder beside the transformer), and an NVIDIA or Radeon card too small for the weights keeps part of them in host
+// memory. "none" keeps every weight on the device.
+media::ZImageMemory memory_of(const json& options, ggml_backend* device) {
+  const auto offload = parse_offload(options);
+  auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(device));
+  media::ZImageMemory result{offload.runtime_budget_mib(), offload.mode == Offload::Mode::unset,
+                             offload.mode != Offload::Mode::none};
+  if (result.automatic && registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL") result.offload_budget_mib = 0;
+  return result;
+}
+
 Error invalid(std::string field, std::string detail) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_z_image_request", std::move(detail), std::move(field));
 }
@@ -39,7 +51,7 @@ class ZImageBackend final : public Backend {
         device_(options_.value("device", "CUDA0")), backend_(open_device(device_, options_.value("threads", 6), "Z-Image")),
         runtime_(config.at("assets").at("diffusion").get<std::string>(), config.at("assets").at("text").get<std::string>(),
                  config.at("assets").at("tokenizer").get<std::string>(), config.at("assets").at("vae").get<std::string>(),
-                 backend_.get(), offload_budget(options_, backend_.get())),
+                 backend_.get(), memory_of(options_, backend_.get())),
         queue_([this] { cancelled_.store(true); }) {
     defaults_["publisher_precision"] = options_.value("publisher_precision", false);  // a request may override it
     defaults_.update(config.value("defaults", json::object()));

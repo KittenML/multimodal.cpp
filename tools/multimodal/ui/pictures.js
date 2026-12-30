@@ -230,7 +230,7 @@ async function work() {
       : {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}};
     const roles = replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
       ({role, multiple: m.inputs[role].max_items > 1, blobs: list.map(ref => ref.blob)}));
-    if (!replay && take.kind === "image") snapshot = {settings: JSON.stringify(fields), roles};
+    if (!replay && (take.kind === "image" || !take.cloud)) snapshot = {settings: JSON.stringify(fields), roles};
     const inputs = {};
     for (const {role, multiple, blobs} of roles) {
       const all = await Promise.all(blobs.map(async blob => base64(new Uint8Array(await blob.arrayBuffer()))));
@@ -272,9 +272,9 @@ async function work() {
       return amend(take, seen);
     });
   } catch (error) {
-    const cancelled = error.name === "AbortError" || (take.kind === "image" && job.stop.signal.aborted);
+    const cancelled = error.name === "AbortError" || job.stop.signal.aborted;
     const offer = snapshot && !cancelled && !replay && !last?.b64_json && terminal?.code === "media_generation_failed";
-    if (offer) failed.set(take, {snapshot, message: terminal.message || "Picture generation failed."});
+    if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? "Video generation failed." : "Picture generation failed.")});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
@@ -388,7 +388,7 @@ function redraw(take, fresh) {
   retile(take);
   if (S.kind === take.kind && S.on === take.id) select(take, take.kind, fresh);
 }
-// A completed image can grow the stage after the focused tile was restored.
+// A completed image or video can grow the stage after the focused tile was restored.
 function rememberRetryFocus(take, replay) {
   const focused = document.activeElement;
   if (!replay || !take.done || !document.getElementById("t-" + take.id)?.contains(focused)) return;
@@ -418,7 +418,7 @@ export async function drawStage(fresh) {
       shown = URL.createObjectURL(file);
       el.innerHTML = take.kind === "video" ? `<video src="${shown}" controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
-      if (revealRetry.delete(take)) $("img", el)?.addEventListener("load", () => revealRetryFocus(take), {once: true});
+      if (revealRetry.delete(take)) (film ?? $("img", el))?.addEventListener(film ? "loadedmetadata" : "load", () => revealRetryFocus(take), {once: true});
       if (film) film.onerror = () => { el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
       if (film && fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
     }

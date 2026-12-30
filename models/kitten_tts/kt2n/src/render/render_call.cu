@@ -481,6 +481,8 @@ RenderCaller::RenderCaller(const RenderCallerConfig& cfg, const PoolView& pool, 
   check(cudaSetDevice(cfg.device), "cudaSetDevice");
   int lo = 0, hi = 0;
   check(cudaDeviceGetStreamPriorityRange(&lo, &hi), "stream priorities");
+  if (cfg.post_scratch_in_workspace && cfg.pipeline_post)
+    throw std::invalid_argument("a post stage cannot share the flow workspace while it is pipelined");
   if (cfg.shared_workspace_bytes > 0) {
     if (cfg.use_graphs || cfg.aux_max_rows > 0 || cfg.pipeline_post || cfg.bulk_sms > 0)
       throw std::invalid_argument("a shared render workspace needs eager stages, no aux role, no pipelined post stage "
@@ -601,6 +603,7 @@ RenderCaller::~RenderCaller() {
 }
 
 CUctx_st* RenderCaller::role_context(StreamRole role) const { return impl_->roles[role_index(role)].ctx; }
+void* RenderCaller::workspace(StreamRole role) const { return impl_->roles[role_index(role)].d_ws; }
 void* RenderCaller::shared_workspace() const { return impl_->shared_ws; }
 size_t RenderCaller::shared_workspace_bytes() const { return impl_->shared_ws ? impl_->cfg.shared_workspace_bytes : 0; }
 int32_t RenderCaller::bulk_partition_sms() const { return impl_->green_sms; }
@@ -610,6 +613,7 @@ bool RenderCaller::pipelined() const { return impl_->cfg.pipeline_post && impl_-
 void RenderCaller::set_pipeline_post(bool on) {
   Impl& m = *impl_;
   if (on == m.cfg.pipeline_post) return;
+  if (on && m.cfg.post_scratch_in_workspace) throw std::invalid_argument("the post stage shares the flow workspace");
   // Only between calls: everything queued so far completes before the mode changes (A/B benches).
   for (const Role& R : m.roles) {
     if (R.stream == nullptr) continue;
@@ -720,6 +724,18 @@ bool RenderCaller::launch(const CallPlan& plan, StreamRole role_kind, RenderTick
     check(cudaMemcpyAsync(dd + o_tok, st + o_tok, plan.tokens.size() * sizeof(int32_t), cudaMemcpyHostToDevice, R.stream),
           "tokens H2D");
 
+  // The workspace's previous user (the other role's flow, or a post stage's scratch) left other data there: the flow
+  // starts on zeros in every byte its layout uses, as the first call of a fresh engine does.
+  if (shared || m.cfg.post_scratch_in_workspace) {
+    CallDesc h = m.host_call(role, plan.phase, plan.rows_bucket, plan.suffix_bucket);
+    h.reserved[0] = plan.keys_bucket;
+    uint64_t need = 0;
+    for (const RenderStage& st : m.program)
+      need = align_up(need + (st.workspace_bytes ? st.workspace_bytes(st.ctx, h) : 0), 256);
+    need = std::min<uint64_t>(need, R.ws_bytes);
+    if (need > 0) check(cudaMemsetAsync(R.d_ws, 0, size_t(need), R.stream), "workspace zero");
+  }
+
   bool captured = false;
   const CallDesc* d_call = reinterpret_cast<const CallDesc*>(R.d_desc);
   bool eager = !m.cfg.use_graphs;
@@ -746,15 +762,6 @@ bool RenderCaller::launch(const CallPlan& plan, StreamRole role_kind, RenderTick
   if (eager) {
     CallDesc h = m.host_call(role, plan.phase, plan.rows_bucket, plan.suffix_bucket);
     h.reserved[0] = plan.keys_bucket;
-    if (shared) {
-      // The previous user (the other role's flow, or a post stage's scratch) left other data here: the flow starts
-      // on zeros in every byte its layout uses, as the first call of a fresh engine does.
-      uint64_t need = 0;
-      for (const RenderStage& st : m.program)
-        need = align_up(need + (st.workspace_bytes ? st.workspace_bytes(st.ctx, h) : 0), 256);
-      need = std::min<uint64_t>(need, R.ws_bytes);
-      if (need > 0) check(cudaMemsetAsync(R.d_ws, 0, size_t(need), R.stream), "shared workspace zero");
-    }
     m.enqueue_program(role, h, d_call);
   }
   cudaStream_t out = R.stream;  // where the call's PCM is complete

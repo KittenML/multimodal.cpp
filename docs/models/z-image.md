@@ -91,7 +91,7 @@ By default the whole model stays on the card. Peak at 1024x1024:
 | | `bf16`, `f16` | `q8_0` | `q4_k` |
 | --- | --- | --- | --- |
 | NVIDIA | 20.0 GiB | 14.6 GiB | 11.7 GiB |
-| NVIDIA, with offload | 12.7 GiB | 7.6 GiB | 4.9 GiB |
+| NVIDIA, `--offload 12GB` | 10.6 GiB | 7.9 GiB | 5.0 GiB |
 | Radeon RX 7000 and 9000 with up to 24 GB | 19.8 GiB | 14.4 GiB | 11.7 GiB |
 | The same, with offload | 11.5 GiB | 7.0 GiB | 4.6 GiB |
 | Other AMD GPUs | 22.1 GiB | 16.6 GiB | 13.9 GiB |
@@ -106,15 +106,34 @@ Use it when `bf16` does not fit. With the `q4_k` transformer, the `q4_k` encoder
 instead of the 11.7 above, so an 8 GB card runs it without offload, and needs about 8 GiB of memory on an x86-64 CPU
 instead of 13. The download is 6.5 GB instead of 11.7.
 
-`--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free memory; a
-size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in system
-memory and passes through the card one layer at a time. The last layers of the transformer are copied in for each picture; on
-Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead. F32 can
-use up to 15 shared layers on these cards, depending on the requested size or available memory. The pictures are the same. It costs
-time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
-RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). The weights cross the PCIe link again and again, so
-a slow link costs more: at 3.5 GB/s that card takes 10.1 s (512x512: 8.2 s). It also takes system memory: up to 9.6 GiB on AMD
-instead of 1 GiB.
+An NVIDIA card with less free memory than the model needs runs it too, without any option, and prints one note: the text
+encoder stays in system memory and passes through the card one layer at a time, and transformer layers that do not fit
+wait in system memory and are copied in while they run. `--offload auto` also turns this on when the weights fit but not
+with 2 GiB of working memory beside them, a size such as `--offload 12GB` caps the GPU memory (a size smaller than a
+request can do with is exceeded, with a note), and `--offload none` keeps every weight on the card. The pictures are the
+same. F32 layers take turns in shared places instead (6 of 30, up to 15 when more are needed).
+
+With a warm server and `bf16`:
+
+| | 512x512 | 1024x1024 |
+| --- | --- | --- |
+| RTX 3090, everything on the card | 1.9 s | 7.3 s |
+| RTX 3090, `--offload 12GB` | 2.3 s | 7.6 s |
+| RTX 3060 12 GB, no option | 5.0 s | 18.5 s |
+
+The weights cross the PCIe link again and again, so a slower link costs more than these cards' links did. The first picture
+also waits for the weights to reach system memory: on the RTX 3090, a server's first 1024x1024 picture came 9 s after its
+start with everything on the card and 17 s after it with `--offload 12GB`. System memory grows too: 10.4 GiB of resident
+memory with `--offload 12GB` and 13.7 GiB with `9GB`, against 1 GiB.
+
+On AMD, `--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free
+memory; a size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in
+system memory and passes through the card one layer at a time. The last layers of the transformer are copied in for each
+picture; on Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead.
+F32 can use up to 15 shared layers on these cards, depending on the requested size or available memory. The pictures are the
+same. It costs time: on an RX 7900 XTX a 1024x1024 picture takes 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s).
+The weights cross the PCIe link again and again, so a slow link costs more: at 3.5 GB/s that card takes 10.1 s (512x512:
+8.2 s). It also takes system memory: up to 9.6 GiB instead of 1 GiB.
 
 On a Mac with 16 GB, Metal runs `q8_0`, the default there, and `q4_k` with the text encoder streamed from the model file
 (`--offload` is on by itself there): a 1024x1024 picture takes about 1.5 minutes on an Apple M6. `bf16`, `f16` and `f32`

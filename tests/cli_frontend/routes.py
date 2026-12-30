@@ -12,6 +12,7 @@ from pathlib import Path
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,22 @@ def short_wav_inputs():
     truncated = wav_bytes()[:-2]
     streaming = truncated[:40] + b"\xff" * 4 + truncated[44:]
     return {"short.wav": truncated, "streaming.wav": streaming}
+
+
+def whisper_gguf(*, version=3, architecture=b"whisper", ftype=None, file_type=None):
+    def string(value):
+        return struct.pack("<Q", len(value)) + value
+
+    fields = []
+    if architecture is not None:
+        fields.append(string(b"general.architecture") + struct.pack("<I", 8) + string(architecture))
+    if ftype is not None:
+        fields.append(string(b"whisper.ftype") + struct.pack("<Ii", 5, ftype))
+    if file_type is not None:
+        fields.append(string(b"general.file_type") + struct.pack("<II", 4, file_type))
+    header = struct.pack("<4sIQQ", b"GGUF", version, 1, len(fields)) + b"".join(fields)
+    header += string(b"weight") + struct.pack("<IQQIQ", 2, 4, 4, 1, 0)  # one 4 x 4 F16 tensor
+    return header + bytes(-len(header) % 32) + bytes(32)
 
 
 class Runner(BaseHTTPRequestHandler):
@@ -243,6 +260,10 @@ def fixtures(root):
     whisper["precisions"]["f32"]["files"] = [pinned]
     whisper["precisions"]["f32"]["server_config"] = {"backend": "multimodal", "pack": "$file:" + pinned,
                                                      "revision": "pinned", "dtype": "fp32", "quant": "none"}
+    half = pinned.replace("f32", "f16")
+    whisper["precisions"]["f16"] = dict(backends=["cpu"], default_on=[], files=[half],
+                                        server_config={"backend": "multimodal", "pack": "$file:" + half,
+                                                       "revision": "pinned", "dtype": "fp16w+fp32acc", "quant": "none"})
     (catalog / "whisper-turbo.json").write_text(json.dumps(whisper))
     manifest(catalog, "diar", "transcription", "/v1/audio/transcriptions", ["transcribe"],
              {"audio": dict(audio, main=True)}, {}, ["verbose_json"])
@@ -458,6 +479,30 @@ def test(executable, root):
     assert len(results) == 2 and all(item["cache_hit"] is None and item["precision"] is None and
                                      item["text"] == "hello world" for item in results), results
     assert not Path(json.loads(receipt.read_text())["directory"]).exists()
+    # Only an explicit precision that conflicts with unambiguous Whisper metadata stops the run.
+    args = ("ref.wav", "--set", "weights=" + str(weights), "-o", "-")
+    f16 = whisper_gguf(ftype=1, file_type=1)
+    receipt.unlink()
+    for model, data, tag in (("whisper-turbo:f32", whisper_gguf(version=2, ftype=1), b"f16"),
+                             ("whisper-local-test:f32", whisper_gguf(file_type=1), b"f16"),
+                             ("whisper-turbo:f32", f16, b"f16"),
+                             ("whisper-turbo:f16", whisper_gguf(ftype=0), b"f32"),
+                             ("whisper-turbo:f32", whisper_gguf(ftype=7, file_type=7), b"q8_0"),
+                             ("whisper-turbo:f32", whisper_gguf(ftype=12, file_type=14), b"q4_k"),
+                             ("whisper-turbo:f32", whisper_gguf(ftype=24, file_type=32), b"bf16")):
+        weights.write_bytes(data)
+        denied = cli(model, *args, code=1)
+        assert b"whisper-turbo:" + tag in denied.stderr and not receipt.exists(), denied.stderr
+    weights.write_bytes(f16)
+    for model in ("whisper-turbo", "whisper-local-test:f16"):
+        assert cli(model, *args).stdout.strip() == b"hello world"
+    for data in (whisper_gguf(), whisper_gguf(architecture=None, ftype=1),
+                 whisper_gguf(architecture=b"other", file_type=1), whisper_gguf(ftype=123, file_type=1),
+                 whisper_gguf(ftype=1, file_type=0), whisper_gguf(ftype=0, file_type=1)):
+        weights.write_bytes(data)
+        assert cli("whisper-turbo:f32", *args).stdout.strip() == b"hello world"
+    weights.write_bytes(b"local fixture")
+    print("PASS explicit Whisper precision tags are checked against local GGUF metadata")
     if old_tmp is None:
         del env["TMPDIR"]
     else:

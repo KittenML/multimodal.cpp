@@ -174,6 +174,26 @@ int main() {
     check("held to " + std::to_string(blocks) + " blocks");
   }
 
+  // Blocks without memory yet are not counted as the card's (room()): they are part of what is free.
+  {
+    Model empty;
+    vc::media::LentBlocks::Source from;
+    if (!empty.fill(backend.get(), from)) return std::puts("no room for the weights"), 1;
+    from.release();
+    vc::media::LentBlocks blocks(backend.get(), std::move(from));
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(backend.get()), &free, &total);
+    const size_t room = blocks.room();
+    const bool right = room < free + one * kBlocks / 2;  // another program's memory may move `free` a little
+    std::printf("no block loaded: room %zu, free %zu: %s\n", room, free, right ? "right" : "COUNTED TWICE");
+    failures += !right;
+    blocks.lend();  // loads them, three waiting outside
+    const auto got = run(backend.get(), empty.weights, input, &blocks);
+    const bool same = got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float));
+    std::printf("loaded with some lent, %zu: %s\n", blocks.lent(), same ? "same bytes" : "DIFFERENT");
+    failures += !same || !blocks.lent();
+  }
+
   // A shortage or a load failure while the blocks are divided: the call fails, the next ones work.
   const auto recovers = [&](const char* what, Model& faulty, const std::function<void()>& repair) {
     vc::media::LentBlocks::Source from;

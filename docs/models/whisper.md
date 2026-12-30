@@ -31,7 +31,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Local weights
 
-Pass the path to a compatible Whisper Turbo GGUF and select its precision. The CLI starts a local runner for the request.
+Pass the path to a compatible Whisper Turbo GGUF and select its precision. An explicit tag must match the precision declared by the file. On a mismatch, the CLI suggests the correct tag. The CLI starts a local runner for the request.
 
 ```sh
 multimodal run whisper-turbo:f16 speech.wav --set "weights=Local Models/turbo-f16.gguf"
