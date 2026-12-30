@@ -190,6 +190,8 @@ fi
 # Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
 # reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
+# Flash attention adds V*softmax in FP16 on Turing and later: 13% off at 32k keys (long video) without this.
+[[ $gpu != cuda ]] || ggml_patches+=(edge_ggml_cuda_flash_f32_sums.patch)
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)
 if [[ $gpu == metal ]]; then
