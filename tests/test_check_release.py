@@ -452,6 +452,16 @@ class LiveSocket(unittest.TestCase):
         self.assertIsInstance(stopped[0], check.CheckFailed)
 
 
+class Filters(unittest.TestCase):
+    def test_bad_selection_fails_at_argument_parsing(self):
+        for flag, value in (("--models", ""), ("--models", " , "), ("--cases", ""), ("--cases", "request,hours")):
+            with self.subTest(flag=flag, value=value), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as error:
+                    check.parse(["multimodal", flag, value])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(flag, errors.getvalue().splitlines()[-1])
+
+
 class Program:
     """A package whose pull and rm write and remove files in the model cache as the program does."""
 
@@ -519,7 +529,7 @@ class WholeRuns(unittest.TestCase):
         before = self.cache()
         judge = {"W/judge.gguf", ".verified/W/judge.gguf", ".refs/whisper-turbo--q8.json"}
 
-        self.run_check(models, "--delete-weights", "--cases", "no-such-case")
+        self.run_check(models, "--delete-weights", "--cases", "long-text")  # not offered for transcription
         self.assertEqual(self.cache(), before)
         self.run_check(models, "--delete-weights", "--default-precision-only")
         self.assertEqual(self.cache(), before | judge)  # its own q8 weights are gone, the shared and older files are not
