@@ -1,6 +1,6 @@
 # iPhone
 
-The `multimodal` command on Linux, Windows or macOS runs models on an iPhone connected with a USB cable. The model runs in the Multimodal runner app on the phone. Prompts, input files and outputs stay on the computer, so every command works as it does on the computer.
+The `multimodal` command on Linux, Windows or macOS runs models on an iPhone connected with a USB cable. The model runs in the Multimodal runner app on the phone. Prompts, input files and outputs stay on the computer.
 
 You need an iPhone with iOS 17.4 or later, a cable and an Apple ID. A free Apple ID works.
 
@@ -35,7 +35,9 @@ multimodal serve --device iphone --port 8080   # the OpenAI-compatible server ru
 
 `serve --device iphone` keeps one model loaded on the iPhone. A request for another model replaces it.
 
-iOS limits how much memory one app may use, below the iPhone's total memory. A model that needs more stops with an out-of-memory error (exit code 4) that names the model's size, the app's limit and smaller precisions to try. Use `--device iphone:UDID` when several iPhones are connected.
+iOS limits how much memory one app may use. A model that needs more stops with an error that names smaller precisions to try.
+
+Use `--device iphone:UDID` when several iPhones are connected.
 
 | Variable | Use |
 |---|---|
