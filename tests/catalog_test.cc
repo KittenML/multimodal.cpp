@@ -367,6 +367,13 @@ int main(int argc, char** argv) {
     // Drama on a Linux x86-64 CPU: one thread per physical core, at most 4, and two under a small CPU quota.
     {
       const auto& drama = find(catalog, "drama");
+      const auto& drama_seed = drama.params.at("seed");
+      require(drama_seed.flag == "--seed" && drama_seed.server == "seed" && drama_seed.def.is_null() &&
+                  mm::validate_request(drama, {{"seed", 0}}, {{"text", "Hello."}}, "tts").empty() &&
+                  mm::validate_request(drama, {{"seed", 4294967295LL}}, {{"text", "Hello."}, {"ref_audio", "me.wav"}}, "clone").empty() &&
+                  !mm::validate_request(drama, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty() &&
+                  !mm::validate_request(drama, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts").empty(),
+              "Drama3 accepts an optional unsigned 32-bit seed");
       const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, const char* backend = "cpu",
                               unsigned cores = 0) {
         mm::set_target_platform(platform, cpus, quota, cores);

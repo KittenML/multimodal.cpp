@@ -26,6 +26,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+To set the random seed, use `--seed 42` or send `"seed": 42` over HTTP. Changing the [expert placement](#precision-and-memory) can change the audio even with the same seed.
+
 ### Expression tags
 
 Put a cue such as `[small laugh]` in the text. The Linux CPU pack accepts expression tags.
