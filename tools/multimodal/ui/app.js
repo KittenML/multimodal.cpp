@@ -49,20 +49,39 @@ async function api(path, options = {}) {
     if (error.name === "AbortError") throw error;
     throw {message: t("The server is not answering."), hint: t("Start it again with multimodal serve.")};
   }
-  if (response.ok) return response;
+  if (response.ok) { local.set(response, options.body instanceof FormData ? options.body.get("model") : options.body?.model); return response; }
   const {error} = await response.json().catch(() => ({}));
-  throw error ?? {message: t("The server answered HTTP {0}.", response.status), hint: ""};
+  throw error ? plainly(error) : {message: t("The server answered HTTP {0}.", response.status), hint: ""};
 }
+
+const local = new WeakMap(); // the answers of this server, not those of KittenML Cloud, and their models
+// An engine that has ended, in the words of the page
+const plainly = error => /(out of|insufficient|enough|allocate).*memory/i.test(error.message) ? {...error, message: t("The engine ran out of memory. The next request starts it again.")}
+  : error.code === "runner_unavailable" ? {...error, message: t("The engine stopped while it worked. The next request starts it again."), hint: ""} : error;
+// A part of an answer, which breaks off when the engine ends while it works. The server's list of requests says why.
+const partOf = (response, part) => part.catch(async error => {
+  if (!(error instanceof TypeError) || !local.has(response)) throw error;
+  await api("/health"); // or the server itself has ended
+  const {data} = await api("/v1/requests").then(reply => reply.json()).catch(() => ({data: []}));
+  const last = data.find(request => request.model === local.get(response) && request.status === 200 && request.error);
+  throw plainly({code: "runner_unavailable", message: last?.error, hint: last?.hint});
+});
 
 // The events of a streamed answer
 async function* eventsOf(response) {
   let line = "";
   for (const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();;) {
-    const {value, done} = await reader.read();
+    const {value, done} = await partOf(response, reader.read());
     if (done) return;
     const [first, ...more] = value.split("\n");
     line += first;
-    for (const next of more) { if (line.startsWith("data:")) yield JSON.parse(line.slice(5)); line = next; }
+    for (const next of more) {
+      if (line.startsWith("data:")) {
+        const event = JSON.parse(line.slice(5));
+        yield event.error && local.has(response) ? {...event, error: plainly(event.error)} : event;
+      }
+      line = next;
+    }
   }
 }
 
@@ -133,7 +152,7 @@ function short(m, p, memoryOnly = false) {
   if (!c) return "";
   const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
   const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
-  if (have && need > have * 1.05 && !(card && c.offload)) return card
+  if (have && need > have * 1.05 && !(card && at !== "metal" && c.offload)) return at === "metal" ? t("Needs about {0} of memory, and the GPU of this Mac can use {1}.", gb(need), gb(have)) : card
     ? t("Needs about {0} of memory, and this graphics card has {1}.", gb(need), gb(have))
     : t("Needs about {0} of memory, and this computer has {1}.", gb(need), gb(have));
   return !memoryOnly && bytes > c.disk_free_gb * 1e9 ? t("The download needs {0} of disk space, and {1} are free.", gb(bytes / 1e9), gb(c.disk_free_gb)) : "";
@@ -170,6 +189,7 @@ const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
+    const computer = S.computer ? null : api("/v1/system").then(reply => reply.json()).catch(() => null);
     const {data} = await (await api("/v1/models")).json();
     await restored; // fetch in parallel, but install the saved take snapshot before exposing controls
     const initial = new Map(data.map(m => [m.id, m])), listings = new Map([["", initial]]);
@@ -188,12 +208,16 @@ const refresh = () => refreshing ??= (async () => {
     S.models = models;
     S.runOn = runOn;
     S.modelListings = listings;
+    // Without a model of the user's own, a screen starts with a downloaded one, or with one that fits this computer.
+    const unset = kind => S.models.get(S[kind].model)?.kind !== kind;
+    if (Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
-      if (S.models.get(S[kind].model)?.kind !== kind) {
-        const previous = S[kind].model, next = (best.find(m => m.pulled) ?? best[0])?.id;
-        if (kind in PICTURES && previous !== next) resetPreview(kind);
-        S[kind].model = next;
+      if (unset(kind)) {
+        const previous = S[kind].model, pulled = best.find(m => m.pulled)?.id;
+        S[kind].model = pulled ?? best[0]?.id;
+        if (!pulled) S[kind].model = modelSuggestion(kind)?.id ?? S[kind].model;
+        if (kind in PICTURES && previous !== S[kind].model) resetPreview(kind);
       }
       if (S[kind].model) await manifest(S[kind].model);
     }
@@ -1021,10 +1045,10 @@ async function runSpeech(item, foreground = false) {
     if (piecewise) for (const line of lines.length ? lines : [{text}]) {
       mix.line(line.pause);
       const response = await request(line);
-      if (!stream) { mix.hear((await decode(await response.blob(), rate)).pcm); continue; }
+      if (!stream) { mix.hear((await decode(await partOf(response, response.blob()), rate)).pcm); continue; }
       let odd = new Uint8Array(0);
       for (const reader = response.body.getReader();;) {
-        const {value: bytes, done} = await reader.read();
+        const {value: bytes, done} = await partOf(response, reader.read());
         if (done) break;
         const all = new Uint8Array(odd.length + bytes.length);
         all.set(odd); all.set(bytes, odd.length);
@@ -1037,7 +1061,8 @@ async function runSpeech(item, foreground = false) {
       sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
       take.bars = squeeze(meter.heights);
     } else {
-      sound = await (await request({text})).blob();
+      const response = await request({text});
+      sound = await partOf(response, response.blob());
       try {
         const heard = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await sound.arrayBuffer());
         meter.every = Math.round(heard.sampleRate / 50);
@@ -1084,7 +1109,7 @@ function finishSpeech() {
 
 async function makeLine(m, body, line, rate, signal) {
   const response = await requestSpeech(m, body, line, signal);
-  return clipPCM((await decode(await response.blob(), rate)).pcm, rate);
+  return clipPCM((await decode(await partOf(response, response.blob()), rate)).pcm, rate);
 }
 
 async function lineTakeFields(result, rate, parts) {

@@ -634,6 +634,7 @@ Object.assign(globalThis, imageMocks);
 for (const [answer, said] of [
   [() => { throw {message: "The server is not answering."}; }, "The server is not answering."],
   [() => [{step: 1, steps: 2}], "The picture outcome is unknown."],
+  [async function* () { yield {step: 1, steps: 2}; throw {code: "runner_unavailable", message: "The engine stopped."}; }, "The engine stopped."],
 ]) {
   await make(answer);
   assert.equal(S.image.problem.message, said);

@@ -318,6 +318,7 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "fallback_on": ["metal"],
       "files": [
         "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q4_k.gguf",
         "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",

@@ -497,7 +497,7 @@ async function work() {
       drop(take);
     }
     giveBack(take.kind, take.text);
-    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json
+    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json && error.code !== "runner_unavailable"
       ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
       : error.message ? error : {message: String(error), hint: ""};

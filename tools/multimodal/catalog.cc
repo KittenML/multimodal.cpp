@@ -941,6 +941,11 @@ double default_max_memory_gib(std::uint64_t ram, double cards_gib) {
   return ram > 0 ? std::min(most, have) : most;
 }
 
+std::uint64_t metal_memory(std::uint64_t ram, std::uint64_t limit_mb) {
+  if (limit_mb > 0) return std::min(ram, limit_mb << 20);
+  return ram > (std::uint64_t{32} << 30) ? ram / 4 * 3 : ram / 3 * 2;
+}
+
 std::string format_memory_gb(double gib) {
   const double gb = gib * gib_in_gb;
   std::ostringstream out;
