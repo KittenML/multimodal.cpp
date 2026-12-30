@@ -42,7 +42,7 @@ VieNeu V3 Turbo needs an NVIDIA GPU with compute capability 8.9 or newer. On old
 
 Z-Image Turbo uses the CPU at `f32`.
 
-These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash †, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
+These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
 
 Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Nemotron 3 Diarization, WeSpeaker and AST also run on the CPU.
 

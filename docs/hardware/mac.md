@@ -36,7 +36,7 @@ These models run on Metal.
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 
-These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, IndicConformer NeMo Hindi, Mithi V1 Flash †, Sano, VieNeu V3 Turbo and MiniMax-H3-Image †.
+These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, IndicConformer NeMo Hindi, Mithi V1 Flash, Sano, VieNeu V3 Turbo and MiniMax-H3-Image †.
 
 Kyutai TTS 1.6B also runs on the CPU.
 

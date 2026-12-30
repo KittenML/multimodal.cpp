@@ -2,9 +2,7 @@
 
 ## Run it
 
-Mithi runs without Python. Preparing its model pack on a computer still uses Python: follow the instructions from `pull`. A pack prepared by an earlier version has to be prepared again, on Android too: run `multimodal rm mithi`, then `multimodal pull mithi`, and follow its instructions.
-
-On Windows, first install the current [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). With an older one, preparing the pack and running Mithi fail.
+On Windows, first install the current [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). With an older one, Mithi does not run.
 
 ```sh
 multimodal pull mithi
@@ -29,7 +27,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-The desktop packs offer `charvi` and `satvik`.
+Choose `charvi` or `satvik`.
 
 ```sh
 multimodal run mithi 'Hello from Mithi.' --voice satvik -o speech.wav
@@ -44,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-Set the language to match the text. The Linux CPU pack accepts English and Hindi.
+Set the language to match the text: `en` (English), `hi` (Hindi), `bn` (Bengali), `gu` (Gujarati), `kn` (Kannada), `ml` (Malayalam), `mr` (Marathi), `or` (Odia), `pa` (Punjabi), `ta` (Tamil) or `te` (Telugu).
 
 ```sh
 multimodal run mithi 'नमस्ते, आप कैसे हैं? आज मौसम बहुत अच्छा है। चलिए बाहर चलते हैं।' --voice charvi --language hi -o hindi.wav
@@ -59,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Long text
 
-On Linux CPU the text frontend splits long input into shorter pieces and joins their audio in a WAV. Save the text to read as `passage.txt`.
+Mithi splits long input into shorter pieces and joins their audio in a WAV. Save the text to read as `passage.txt`.
 
 ```sh
 multimodal run mithi passage.txt -o long.wav
