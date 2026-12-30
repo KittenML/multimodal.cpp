@@ -387,7 +387,8 @@ struct FluxImage3Pipeline::Model {
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute && !cpu_kernels) flux_image_3_bfloat16_matmuls(operations.get(), next);
     if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
-    if (memory.lent && memory.lent->lent()) {  // bring back what a graph of this size did not need
+    // A Radeon brings blocks back in the graph, to what is free then (Graph).
+    if (memory.lent && !memory.lent->radeon() && memory.lent->lent()) {  // bring back what a graph of this size did not need
       if (memory.kept) memory.kept->release();
       memory.lent->free_places();
       auto& before = lent_for[total];
@@ -504,8 +505,10 @@ struct FluxImage3Pipeline::Model {
   FluxImage3Vae vae;
 
   // Runs work that takes its memory outside of the graphs above. When it finds too little, denoiser blocks leave the card.
+  // A Radeon makes `bytes` of room first (lent_blocks.h).
   template <class Work>
-  auto with_room(const Work& work) const {
+  auto with_room(size_t bytes, const Work& work) const {
+    if (memory.lent && memory.lent->radeon()) memory.lent->hold(memory.lent->free_limit(bytes), false);
     for (;;) {
       try {
         return work();
@@ -531,8 +534,9 @@ struct FluxImage3Pipeline::Model {
       }
     }
     // The encoder takes its own memory: a layer of weights and, for the longest prompts, over 3 GB of attention scores.
-    if (memory.kept) memory.kept->make_room(size_t(4) << 30);
-    auto encoded = std::make_shared<const FluxImage3Prompt>(with_room([&] { return text.encode(prompt, check_cancel); }));
+    const size_t room = size_t(4) << 30;
+    if (memory.kept) memory.kept->make_room(room);
+    auto encoded = std::make_shared<const FluxImage3Prompt>(with_room(room, [&] { return text.encode(prompt, check_cancel); }));
     if (size(*encoded) > prompt_cache_bytes) return encoded;
     std::lock_guard lock(cache_mutex);
     cache.emplace_front(std::string(prompt), encoded);
@@ -569,7 +573,9 @@ FluxImage3Pipeline::~FluxImage3Pipeline() = default;
 std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                          float presence_penalty, const std::function<void()>& check_cancel) const {
   if (model_->memory.kept) model_->memory.kept->release();  // its KV cache takes about 1.5 GB
-  return model_->with_room([&] { return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel); });
+  return model_->with_room(size_t(2) << 30, [&] {
+    return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel);
+  });
 }
 
 FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
