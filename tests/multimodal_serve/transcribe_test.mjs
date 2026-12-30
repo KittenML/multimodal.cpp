@@ -225,12 +225,12 @@ assert.equal(S.transcription.job, null);
 
 // A microphone that requires the browser's rate must still supply tenths of a second at the model rate.
 for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [44100, 24000]]) {
-  let requests = 0, closes = 0, stops = 0, captured;
+  let requests = 0, closes = 0, stops = 0, captured, disconnect = false;
   const track = {stop() { stops++; }};
   navigator.mediaDevices.getUserMedia = async () => { requests++; return {getTracks: () => [track]}; };
   globalThis.AudioContext = class {
     constructor(options) { this.sampleRate = options?.sampleRate ?? native; }
-    audioWorklet = {addModule: async () => {}};
+    audioWorklet = {addModule: async () => { if (disconnect && this.sampleRate === native) track.readyState = "ended"; }};
     createMediaStreamSource() {
       if (this.sampleRate !== native) throw new DOMException("Rate mismatch", "NotSupportedError");
       return {connect() {}};
@@ -247,5 +247,12 @@ for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [4
   assert.equal(requests, 1);
   assert.equal(closes, 2);
   assert.equal(stops, 1);
+  assert.equal(micOpen(), false);
+
+  // Losing the device during the second module load must not start a recording.
+  disconnect = true;
+  await assert.rejects(openMic(rate, () => {}, () => {}, () => true), error => /disconnected/.test(error.hint));
+  assert.equal(stops, 2);
+  assert.equal(closes, 4);
   assert.equal(micOpen(), false);
 }

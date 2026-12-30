@@ -193,13 +193,14 @@ export async function openMic(rate, heard, lost, wanted) {
     if (!wanted()) return close();
     mic = await getMicrophone(note);
     if (!wanted()) return close();
-    mic.getTracks()[0].onended = lost;
+    const track = mic.getTracks()[0];
     let source;
     try { source = ctx.createMediaStreamSource(mic); }
     catch (error) {
       // Firefox can require the device rate for a microphone. Reuse the granted stream.
       if (error.name !== "NotSupportedError") throw error;
       ctx.close();
+      ctx = undefined;
       ctx = new AudioContext();
       source = ctx.createMediaStreamSource(mic);
       await ctx.audioWorklet.addModule("/ui/mic.js");
@@ -215,6 +216,8 @@ export async function openMic(rate, heard, lost, wanted) {
         source = filter;
       }
     }
+    if (track.readyState === "ended") throw Error("The microphone disconnected. Connect it and try again.");
+    track.onended = lost;
     node.port.onmessage = ({data}) => {
       if (data.length === rate / 10) return heard(data);
       // Each worklet message contains exactly 100 ms, including at 44.1 kHz.
