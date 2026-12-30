@@ -66,6 +66,7 @@ async function* eventsOf(response) {
 // The model of a screen runs in KittenML Cloud. Each visit starts on this computer: the user opens Cloud again.
 export const inCloud = id => { const at = S[S.models.get(id)?.kind]; return cloud.opened && !!at?.cloud && at.model === id; };
 export const where = (id, remote) => {
+  asking = false;
   const at = S[S.models.get(id).kind];
   at.cloud = remote;
   if (!remote) delete at.once;
@@ -1466,7 +1467,10 @@ cloud.changed = () => {
 };
 // The key is saved: the model on screen moves to Cloud, or else the first one of its kind that Cloud has.
 async function useKey(key) {
+  // Saving the key can outlast "Not now" or a change of model.
+  const {model, page} = S, choice = asking = Symbol();
   await saveKey(key);
+  if (asking !== choice || S.model !== model || S.page !== page) return;
   const id = cloud.models.has(S.model) ? S.model : list(S.kind).find(m => cloud.models.has(m.id))?.id;
   if (!cloud.key || !id) return;
   asking = false;
@@ -1713,6 +1717,7 @@ function show(kind) { // every kind shares one layout
   tick();
 }
 function route() {
+  asking = false;
   const page = location.hash.slice(1);
   S.page = page in PAGES && offered(PAGES[page][1]) ? page : pages()[0][0];
   S.asking = null;

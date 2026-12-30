@@ -195,7 +195,10 @@ export async function create(there = inCloud(S.model)) {
   $("#text").value = ""; // before the pictures are ready, so that a second press does not ask twice
   grow();
   try {
-    for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
+    // Freeze all roles before preparing the first file. The next run can already be edited.
+    const selected = roles(m).map(([role, input]) => [role, input, at.refs[role]?.slice(0, input.max_items ?? 1)]);
+    for (const [role, input, files] of selected) if (files?.length)
+      refs[role] = await Promise.all(files.map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
     add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === previewGeneration});
