@@ -151,7 +151,7 @@ Fields of a model in `/v1/models/loaded`:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/models/pull -H 'Content-Type: application/json' -d '{"model":"kokoro:f32"}'
-curl -fsSN http://127.0.0.1:8000/v1/events
+curl -fsSN http://127.0.0.1:8000/v1/events   # Ctrl+C ends it
 ```
 
 | Route † | What it does |

@@ -50,7 +50,7 @@ multimodal run sano 'A little slower.' --device cpu --set speed=0.9 -o speech.wa
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"sano","input":"A little slower.","speed":0.9,"response_format":"wav"}' \
+  -d '{"model":"sano","input":"A little slower.","speed":0.9,"device":"cpu","response_format":"wav"}' \
   -o speech.wav
 ```
 
