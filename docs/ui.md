@@ -78,7 +78,7 @@ KittenML Cloud is by invitation. To ask for an invite, choose **Cloud access** o
 
 ## Good to know
 
-- Press **Go to** (Ctrl+K, or the magnifying glass on a phone) to jump to a screen, a model, a voice or saved settings.
+- Press **Go to** (Ctrl+K, ⌘K on a Mac, or the magnifying glass on a phone) to jump to a screen, a model, a voice or saved settings.
 - Your results stay in the browser: the last 500, and favourites until you delete them.
 - The page is served only to this computer. Turn it off with `multimodal serve --no-ui`.
 - A GPU install runs models on the GPU when the model supports it. Start it with `multimodal serve --device cpu` to run them on the processor.

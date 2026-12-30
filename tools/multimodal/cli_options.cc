@@ -751,8 +751,8 @@ CliOptions parse_cli(int argc, char** argv) {
   if (listen && !options.help)
     throw CliError(1, "the microphone is not supported on Android yet", "transcribe a recording with: multimodal run <model> <file>");
 #endif
-  // Only bare `run` and `run --no-ui` start a foreground server. Inference flags still need a model.
-  const bool playground = run && (argc == 2 || (argc == 3 && options.no_ui));
+  // Only bare `run`, with --no-ui or -v at most, starts a foreground server. Inference flags still need a model.
+  const bool playground = run && argc == 2 + options.no_ui + options.verbose;
   if ((model_command || stop) && options.model.empty() && !playground && !options.help && !options.list_mics)
     usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");

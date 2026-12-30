@@ -1032,7 +1032,7 @@ void log_request(const httplib::Request& req, const httplib::Response& res, bool
   }
   // The page asks for these by itself: an open list every two seconds, and a hidden tab every minute.
   if ((req.path == "/v1/requests" || req.path == "/health") && res.status == 200) return;
-  if (only_failures && res.status < 400) {
+  if (only_failures && res.status < 400 && request_log.cut.empty()) {
     request_log = {};
     return;
   }

@@ -1241,6 +1241,10 @@ def playground(router):
         assert get(page, "/")[0] == 404 and get(page, "/v1/models")[0] == 200
         process.send_signal(stop)
         assert "open " not in process.communicate(timeout=6)[0]
+    with start("run", "-v", "--no-ui") as (process, page):
+        assert get(page, "/v1/models")[0] == 200
+        process.send_signal(stop)
+        assert "GET /v1/models" in process.communicate(timeout=6)[0]
     with start("run", SSH_CONNECTION="remote") as (_, page):
         assert get(page, "/")[0] == 200
     with start("serve") as (_, page):
