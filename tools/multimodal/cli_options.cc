@@ -1148,6 +1148,10 @@ std::string gpu_note() {
   return {};
 }
 
+// Whether `a` keeps more of the original weights than `b`. Peak memory does not say so: some have no figure, and the
+// smaller of two can peak higher.
+static bool finer(const Precision& a, const Precision& b) { return download_size(a.files) > download_size(b.files); }
+
 // The default precision is published for a larger card than some: the largest precision that the catalog allows in its
 // place ("fallback_on": its quality is checked on that backend) and that fits, or nullptr to keep the default.
 static const Precision* smaller_default(const Model& model, const Precision& usual, const Device& device,
@@ -1180,16 +1184,14 @@ static const Precision* smaller_default(const Model& model, const Precision& usu
   const auto needs = model.manifest.at("precisions").at(usual.tag).value("memory_by_backend", json::object())
                          .value(backend, json::object()).value("generation_gb", minimum_memory_gb(usual, backend));
   if (needs <= memory->free || fits(usual, memory->free)) return nullptr;
-  std::sort(others.begin(), others.end(), [&](const Precision* a, const Precision* b) {
-    return memory_gb(*a, backend) > memory_gb(*b, backend);
-  });
+  std::sort(others.begin(), others.end(), [](const Precision* a, const Precision* b) { return finer(*a, *b); });
   for (const auto* other : others) {
     if (!fits(*other, memory->free) && !(fits(*other, memory->total) && here(*other))) continue;
     if (why) {
       // On a card this small the default only runs with its weights streamed, where the runner can.
       const bool streamed = offload_auto_applies(runner_config(model, usual, backend, "."), device);
-      *why = usual.tag + " needs about " + format_memory_gb(needs) + " and this GPU has " +
-             format_memory_gb(memory->free) + " free (to use it anyway: " +
+      *why = "picked " + model.id + ':' + other->tag + ": " + usual.tag + " needs about " + format_memory_gb(needs) +
+             " and this GPU has " + format_memory_gb(memory->free) + " free (to use it anyway: " +
              std::string(display_id.empty() ? model.id : display_id) + ':' + usual.tag +
              (streamed ? " --offload auto" : "") + ")";
     }
@@ -1255,6 +1257,35 @@ const Precision& select_precision(const Model& model, std::string_view tag, cons
   }
   throw CliError(2, label + " is not available on " + device.label,
                  available.empty() ? "see: multimodal show " + model.id : "available here: " + joined(available));
+}
+
+const Precision& precision_to_run(const Model& model, std::string_view tag, const Device& device,
+                                  std::string_view text_encoder, std::string_view display_id, std::string* why) {
+  const auto& usual = select_precision(model, tag, device, display_id, why);
+  if (!tag.empty()) return usual;
+  const auto home = multimodal_home();
+  // With nothing left to fetch: a stopped download does not count, nor one with another text encoder.
+  const auto downloaded = [&](const Precision& listed) {
+    const auto* precision = model.text_encoders.empty() ? &listed : with_text_encoder(listed, text_encoder);
+    if (!precision) return false;
+    if (needs_conversion(model, *precision))  // a phone takes release files only
+      return device.phone.empty() && converted(*precision, device.backend, converted_dir(home, model, *precision));
+    return cached(*precision, release_files_dir(home));
+  };
+  if (downloaded(usual)) return usual;
+  const Precision* best = nullptr;
+  for (const auto& [name, precision] : model.precisions) {
+    // A larger one may not fit where the default does. Without a size (0) there is no telling.
+    if (!finer(usual, precision) || download_size(precision.files) == 0) continue;
+    if (!runs_on(precision, device) || newer_than_tested(precision, device) || !downloaded(precision)) continue;
+    if (!best || finer(precision, *best)) best = &precision;
+  }
+  if (!best) return usual;
+  if (why) {  // it says so already when `usual` stands in for a default that does not fit this GPU
+    *why = "using " + best->tag + ", which is downloaded; the default is " +
+           (why->empty() ? usual.tag : default_precision(model, device.backend));
+  }
+  return *best;
 }
 
 void check_phone_precision(const Model& model, const Precision& precision, const Device& device,

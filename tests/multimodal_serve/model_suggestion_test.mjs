@@ -55,6 +55,11 @@ assert.ok(setup(other.id, prepared));
 other.pulled_precisions.push("f32");
 assert.ok(!setup(other.id, prepared));
 assert.ok(setup(other.id, {...prepared, available: false}));
+// Without the default, the page takes the downloaded precision that the server takes for the name alone.
+S.models.set("several", model("several", "speech", 1, {default_precision: "f16", precision: "q8_0", pulled_precisions: ["q4_k", "q8_0"],
+  precisions: ["f16", "q4_k", "q8_0"].map(id => ({id, available: true}))}));
+assert.equal(runInNewContext("tagOf", context)("several"), "q8_0");
+S.models.delete("several");
 // The model list says how much a download is, and nothing when the server cannot tell: never "0 MB".
 const menu = source.slice(source.indexOf("const searchKey ="), source.indexOf("const MENU = {")) + "\nmodelChoices";
 const unsized = model("unsized", "speech", 1), sized = model("sized", "speech", 1);

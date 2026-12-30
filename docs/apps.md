@@ -38,7 +38,7 @@ In Windows PowerShell, write `$env:NAME="value"` for each `export NAME=value`.
 
 Open WebUI saves them on its first start. After that, change them in its admin panel, under Audio and Images.
 
-Pictures really want a GPU (on a 4-vCPU machine without one, a 512x512 picture took about 2 minutes); see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last six settings if you don't want them. Name the image model with its precision, as above, when you pulled one other than the default.
+Pictures really want a GPU (on a 4-vCPU machine without one, a 512x512 picture took about 2 minutes); see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last six settings if you don't want them.
 
 ### Open WebUI in Docker
 

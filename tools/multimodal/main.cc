@@ -613,8 +613,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto cached = options.command == "rm" && !tag.empty() ? model->precisions.find(std::string(tag))
                                                               : model->precisions.end();
   std::string picked;  // why it is not the model's default precision
+  const bool runs = (options.command == "run" || listening) && !local_weights;
   const auto& listed = cached != model->precisions.end() ? cached->second
-                                                         : select_precision(*model, tag, device, id, &picked);
+                     : runs ? precision_to_run(*model, tag, device, options.text_encoder, id, &picked)
+                            : select_precision(*model, tag, device, id, &picked);
   const auto& precision = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
   const auto label = model->id + ":" + precision.tag;
   const auto key = model->id + "--" + precision.tag;
@@ -858,7 +860,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     offload = offload_value(options.offload);
   }
 
-  if (show_stages && !picked.empty()) std::cerr << "note     picked " << label << ": " << picked << '\n';
+  if (show_stages && !started_before && !picked.empty()) std::cerr << "note     " << picked << '\n';
   if (show_stages && (device.backend == "cuda" || (options.device.empty() && device.backend == "cpu"))) {
     if (const auto note = gpu_note(); !note.empty())
       std::cerr << "note     " << note << (device.backend == "cpu" ? " (--device cpu hides this)" : "") << '\n';

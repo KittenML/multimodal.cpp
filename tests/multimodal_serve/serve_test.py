@@ -37,6 +37,7 @@ WEIGHTS = {
     "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
+WHISPER_FILE = "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-{}.gguf"
 PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled")
 PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein", "z-image-turbo", "qwen-image-2.1", "qwen-image-2.1-turbo")
 FIXTURES = (
@@ -142,7 +143,7 @@ class Mirror(ThreadingHTTPServer):
             mirror = self.server
             asked = self.headers.get("Range")
             mirror.ranges.append(asked)
-            start = int(asked[6:-1]) if asked else 0
+            start = int(asked[6:].split("-")[0]) if asked else 0
             body = mirror.payload[start:] if mirror.status == 200 else b""
             self.send_response(206 if start and body else mirror.status, mirror.reason)
             if mirror.location:
@@ -168,7 +169,7 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
                  short_card=False, whisper_weights=False,
-                 converted_voice=None, without_runners=()):
+                 converted_voice=None, without_runners=(), several=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -312,8 +313,33 @@ class Router:
             for model in (VOICE, "whisper"):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text())
-                manifest["precisions"]["q8_0"]["files"] = [Mirror.asset]
+                for precision in manifest["precisions"].values():
+                    precision["files"] = [Mirror.asset]
                 path.write_text(json.dumps(manifest))
+        if several:  # precisions with files of their own, of which only the image model's q8_0 is downloaded
+            path = self.catalog / "whisper.json"
+            manifest = json.loads(path.read_text())
+            usual, everywhere = {**manifest["precisions"]["q8_0"], "aliases": []}, ["cpu", "cuda", "metal"]
+            manifest["params"]["diarizer"] = {"type": "enum", "values": ["speakers"], "server": "speaker_turns"}
+            manifest["precisions"] = {tag: {**usual, "backends": where, "default_on": default, "files": [file]}
+                                      for tag, where, default, file in (
+                ("f16", everywhere, everywhere, WHISPER_FILE.format("f16")),
+                ("f32", ["cuda", "metal"], [], WHISPER_FILE.format("f32")),
+                ("nvfp4", everywhere, [], "whisper.gguf"),
+                ("q4_k", everywhere, [], Mirror.asset),  # a real file, which `run` checks before it uses it
+                ("q8_0", everywhere, [], WHISPER_FILE.format("q8_0")))}
+            # Converted on this computer, so no download size says whether it is larger than the default.
+            manifest["precisions"]["nvfp4"].update(source="convert", convert_command="convert")
+            path.write_text(json.dumps(manifest))
+            (self.catalog / "speakers.json").write_text(json.dumps({**manifest, "id": "speakers"}))
+            path = self.catalog / "flux.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            usual["runner"] = RUNNERS["flux"]
+            manifest["precisions"]["bf16"] = {**usual, "aliases": [], "files": [
+                WEIGHTS["flux"].replace("q8_0", "bf16"), *usual["files"][1:]]}
+            usual["default_on"] = []
+            path.write_text(json.dumps(manifest))
         for model in RUNNERS:
             if model not in missing:
                 self.pull_fixture(model)
@@ -1310,6 +1336,80 @@ def run_playground(router):
     time.sleep(2)
     assert log.read_text().splitlines() == [f"http://127.0.0.1:{port}/"]
     assert not router.healthy(port), "the detached helper did not exit after the page closed"
+
+
+def bare_name(router):
+    """A model named without a precision: the default if it is downloaded, else the largest downloaded one below it."""
+    def put(name, data=b"fake GGUF"):
+        (router.files / name).parent.mkdir(parents=True, exist_ok=True)
+        (router.files / name).write_bytes(data)
+
+    def taken(query="", model="whisper"):
+        entry = next(m for m in expect_ok(router.request("/v1/models" + query))["data"] if m["id"] == model)
+        return entry["default_precision"], entry["precision"]
+
+    def used(*args):
+        log = subprocess.run([str(router.cli), "run", "whisper", str(router.state / "a.wav"), "-o", str(router.state / "a.json"), *args],
+                             capture_output=True, text=True, timeout=15, env=router.start["env"])
+        assert log.returncode == 0 or "iphone" in args, log
+        return [line for line in log.stderr.splitlines() if "which is downloaded" in line], log.stdout
+
+    (router.state / "a.wav").write_bytes(b"RIFF")
+    missing = lambda reply: expect_error(reply, 503)["message"]
+    note = "note     using {}, which is downloaded; the default is f16"
+    assert taken() == taken("?device=cpu") == ("f16", "f16")  # nothing is downloaded
+    assert missing(recording(router)) == "whisper:f16 is not pulled"
+    put(WHISPER_FILE.format("f32"))  # larger than the default: it may not fit
+    made = router.home / "converted/whisper/nvfp4"
+    made.mkdir(parents=True)
+    (made / "weights.bin").write_bytes(b"x")
+    assert taken() == taken("?device=cpu") == ("f16", "f16")
+    assert missing(recording(router)) == "whisper:f16 is not pulled"
+
+    # Only q4_k is here. A download of the default that stopped half-way changes nothing.
+    put(Mirror.asset, Mirror.payload)
+    put(WHISPER_FILE.format("f16") + ".part")
+    assert taken() == taken("?device=cpu") == ("f16", "q4_k")
+    first = expect_ok(recording(router))["port"]
+    assert expect_ok(recording(router))["port"] == expect_ok(recording(router, model=b"whisper:q4_k"))["port"] == first
+    assert missing(recording(router, model=b"whisper:q8_0")) == "whisper:q8_0 is not pulled"  # one that is named is not changed
+    assert used()[0] == [note.format("q4_k")] and used("--quiet")[0] == []
+    said, report = used("--json")
+    assert said == [] and json.loads(report)["precision"] == "q4_k", (said, report)
+    assert len(router.starts("whisper")) == 1, "a run did not use the server's copy"
+    assert used("--offload", "auto")[0] == [note.format("q4_k")]  # which the server was not started with
+    assert len(router.starts("whisper")) == 2, router.starts("whisper")
+    assert router.mirror.ranges == [], "a run downloaded something"
+    # The model that says who spoke is found the same way.
+    form = b"".join(b'--t\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % field
+                    for field in ((b"model", b"whisper"), (b"diarizer", b"speakers")))
+    form += b'--t\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\nRIFF\r\n--t--\r\n'
+    router.request(ASR, form, "multipart/form-data; boundary=t")
+    log = router.log.read_text(encoding="utf-8")
+    for model in ("whisper", "speakers"):
+        assert log.count(note.format("q4_k").replace("using", model + ": using")) == 1, log
+
+    assert used("--device", "iphone")[0] == [note.format("q4_k")]
+    put(WHISPER_FILE.format("q8_0"))  # comes before q4_k
+    assert taken() == taken("?device=cpu") == ("f16", "q8_0")
+
+    # Pull and delete mean the default. Once it is downloaded, so does everything else.
+    assert expect_accepted(router.send("POST", "/v1/models/pull", {"model": "whisper"}))["model"] == "whisper:f16"
+    eventually(lambda: router.send("POST", "/v1/models/pull/cancel", {"model": "whisper"})[0] == 404, "the download did not stop")
+    put(WHISPER_FILE.format("f16"))
+    assert taken() == taken("?device=cpu") == ("f16", "f16")
+    status, deleted = router.send("DELETE", "/v1/models/whisper")
+    assert (status, deleted["id"]) == (200, "whisper:f16") and (router.files / Mirror.asset).exists(), deleted
+
+    # A picture's text encoder counts: a precision is downloaded with the one that the request names.
+    draw = lambda **more: router.request("/v1/generate", {"model": "flux", "prompt": "a kite", **more})
+    assert taken(model="flux") == ("bf16", "q8_0")
+    expect_ok(draw())
+    expect_ok(draw(text_encoder="q4_k"))
+    (router.files / "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf").unlink()
+    assert missing(draw(text_encoder="q4_k")) == "flux:bf16 is not pulled"
+    expect_ok(draw())
+    print("A model name alone used what was downloaded")
 
 
 def run_uses_server(router):
@@ -4059,6 +4159,7 @@ def main():
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "interrupt": (interrupt, [], {"mirror": True}),
         "run": (run_uses_server, [], {"mirror": True}),
+        "bare_name": (bare_name, [], {"several": True, "missing": {"whisper"}, "gpus": True, "text_encoder": True, "mirror": True}),
         "playground": (playground, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "run_playground": (run_playground, [], {"mirror": True}),
         "run_refused": (run_refused, ["--models", VOICE], {"mirror": True}),

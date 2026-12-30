@@ -86,7 +86,7 @@ function tagOf(id) {
   // The server's default can be one that does not run here: a GPU's, when the GPU could not be asked about itself.
   const runs = open(m.default_precision);
   const first = runs ? m.default_precision : (usable(m).find(p => p.device !== "cpu") ?? usable(m)[0] ?? m.precisions.find(p => p.available))?.id ?? m.default_precision;
-  return picked ?? (first && has(id, first) ? first : m.pulled_precisions?.find(here) ?? (runs ? undefined : m.pulled_precisions?.find(open)) ?? first) ?? m.precisions[0].id;
+  return picked ?? (first && has(id, first) ? first : [m.precision, ...m.pulled_precisions ?? []].find(tag => has(id, tag) && here(tag)) ?? (runs ? undefined : m.pulled_precisions?.find(open)) ?? first) ?? m.precisions[0].id;
 }
 // The hardware: what the server chose by itself, unless the user chose for this model.
 const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
@@ -430,8 +430,8 @@ function diarizers(m, device = S.runOn[m.id] ?? "") {
   const models = S.modelListings?.get(device) ?? S.modelListings?.get("");
   return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && !p.needs_conversion));
 }
-// The downloaded precision that runs here, the default one first. A name alone asks the server for the default one.
-const downloaded = model => [model.default_precision, ...model.pulled_precisions].find(tag =>
+// The downloaded precision that runs here, first the one that the server takes for the name alone.
+const downloaded = model => [model.precision, ...model.pulled_precisions].find(tag =>
   model.pulled_precisions.includes(tag) && model.precisions.some(p => p.id === tag && p.available));
 export function diarizerKey(m, id, device) {
   const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];

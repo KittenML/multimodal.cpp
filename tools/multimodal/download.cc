@@ -1406,6 +1406,15 @@ bool files_cached(const fs::path& files_dir, const std::vector<std::string>& fil
   });
 }
 
+bool cached(const Precision& precision, const fs::path& files_dir) {
+  return files_cached(files_dir, precision.files) &&
+         std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
+                     [&](const auto& file) {
+                       std::error_code ec;
+                       return fs::is_regular_file(files_dir / (file + ".sha256"), ec);
+                     });
+}
+
 const Precision* cached_variant(const fs::path& files_dir, const Precision& precision) {
   if (files_cached(files_dir, precision.files)) return &precision;
   for (const auto& [name, other] : precision.other_encoders)

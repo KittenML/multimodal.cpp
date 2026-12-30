@@ -86,9 +86,14 @@ json offload_value(const std::string& value);
 // --text-encoder and the text_encoder request field: the precision with that text encoder, or an error naming them.
 const Precision& select_text_encoder(const Model& model, const Precision& precision, const std::string& name);
 // Without a precision, the model's default, or a smaller verified one when the default does not fit the GPU: `why`
-// then says which figures decided it.
+// then says which figures decided it. This is what `pull` and `rm` mean by a name alone.
 const Precision& select_precision(const Model& model, std::string_view precision, const Device& device,
                                   std::string_view display_id = {}, std::string* why = nullptr);
+// What `run` and a request take: without a precision, the one above if it is downloaded, else the largest downloaded one
+// that is smaller and runs on the device (`why` says so), else the one above.
+const Precision& precision_to_run(const Model& model, std::string_view precision, const Device& device,
+                                  std::string_view text_encoder = {}, std::string_view display_id = {},
+                                  std::string* why = nullptr);
 // Reads the card's free memory now, for select_precision() to use for the rest of this process.
 void note_free_memory(const Device& device);
 // What to do about an NVIDIA ("cuda") or AMD ("rocm") GPU that is in this computer and has no working driver. "" when the

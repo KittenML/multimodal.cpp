@@ -172,15 +172,6 @@ double quantity(const std::string& text, const std::string& flag,
   throw CliError(1, "invalid value '" + text + "' for " + flag, "example: " + flag + " " + example);
 }
 
-bool cached(const Precision& precision, const fs::path& files_dir) {
-  return files_cached(files_dir, precision.files) &&
-         std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
-                     [&](const auto& file) {
-                       std::error_code ec;
-                       return fs::is_regular_file(files_dir / (file + ".sha256"), ec);
-                     });
-}
-
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
   if (!precision.convert_command.empty()) return convert_command(precision, device.backend);
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend +
@@ -1043,6 +1034,14 @@ void log_request(const httplib::Request& req, const httplib::Response& res) {
   std::lock_guard lock(log_mutex);
   std::cerr << out.str();
   request_log = {};
+}
+
+// A note about how this server is used, which holds for many requests and is said for the first.
+void say_once(const std::string& note) {
+  static std::mutex mutex;
+  static std::set<std::string> said;
+  const std::lock_guard lock(mutex);
+  if (said.insert(note).second) std::cerr << "note     " + note + '\n';
 }
 
 std::atomic_flag interrupted;
@@ -3446,6 +3445,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       if (!model->text_encoders.empty()) entry["text_encoders"] = model->text_encoders;
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
+        entry["precision"] = precision_to_run(*model, "", device, args.text_encoder).tag;
       } catch (const CliError&) {
         // No precision of this model runs on this device.
       }
@@ -3474,7 +3474,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       }
       if (tag.empty() && precision_voices(*only)) {
         const auto device = device_for(device_value(req.get_param_value("device")), only);
-        tag = select_precision(*only, "", device).tag;
+        tag = precision_to_run(*only, "", device).tag;
       }
     }
     std::set<std::string> names;
@@ -3552,7 +3552,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       if (!device.phone.empty()) invalid_proxy_input("local weights cannot be used on a phone", "choose a local device");
       device.keep_default = true;
     }
-    const auto& precision = select_text_encoder(*model, select_precision(*model, tag, device), encoder);
+    std::string why;
+    const auto& listed = weights.empty() ? precision_to_run(*model, tag, device, encoder, {}, &why)
+                                         : select_precision(*model, tag, device);
+    const auto& precision = select_text_encoder(*model, listed, encoder);
+    if (!why.empty()) say_once(why.starts_with("picked ") ? why : model->id + ": " + why);
     if (!declared.empty() && declared != precision.tag)
       invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
                           "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
