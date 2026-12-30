@@ -18,7 +18,7 @@ multimodal serve --device cpu
 
 ### Transcription
 
-`indic-conformer-nemo-hi` is Hindi with CTC on Linux x86-64, Linux ARM64 and Windows CPUs or a Mac with Apple silicon. It uses the F32 weights of `indic-conformer:f32`, so pulling both downloads them once.
+`indic-conformer-nemo-hi` is Hindi on a CPU: Linux, Windows or a Mac with Apple silicon.
 
 ```sh
 multimodal run indic-conformer-nemo-hi hindi.wav --device cpu -o hindi.txt
@@ -32,7 +32,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### CTC decoding
 
-The multilingual GGUF uses CTC by default. Select the decoder explicitly with `--set decoder=ctc`.
+`indic-conformer` uses CTC by default.
 
 ```sh
 multimodal run indic-conformer hindi.wav --set decoder=ctc
@@ -46,7 +46,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Languages
 
-Select Hindi with `hi` on Linux CPU. Hindi is the available language setting for this pack in the CLI.
+Hindi (`hi`) is the language that you can select.
 
 ```sh
 multimodal run indic-conformer hindi.wav --language hi
@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### RNNT decoding
 
-Choose RNNT with the multilingual GGUF on a compatible build, including Linux CPU builds with GGUF support.
+Choose RNNT in place of CTC. It works on a Linux CPU.
 
 ```sh
 multimodal run indic-conformer hindi.wav --language hi --set decoder=rnnt
@@ -74,7 +74,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Timestamps
 
-On Linux CPU, the multilingual GGUF returns a segment spanning the recording. With CTC decoding, you can also request word offsets.
+On Linux CPU, get one segment for the recording. With CTC, you can also get the start and end of each word.
 
 ```sh
 multimodal run indic-conformer hindi.wav --language hi --set timestamps=segment -o hindi.verbose_json
@@ -99,4 +99,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`indic-conformer-nemo-hi` uses F32 and needs about 2.8 GB. The multilingual GGUF checkpoint has `f32`, `bf16`, `f16`, `q8_0` (default) and `q4_k` weights. The standalone multilingual ONNX pack requires accepting the publisher's terms and authenticating with Hugging Face.
+| Model | Precisions | Memory on a CPU | On a GPU |
+| --- | --- | --- | --- |
+| `indic-conformer-nemo-hi` | `f32` | 2.5 GB | |
+| `indic-conformer` | `f32`, `bf16`, `f16`, `q8_0` (default), `q4_k` | 2.5 GB | 2.9 to 3.6 GB |
+
+Choose a precision with a suffix, such as `indic-conformer:f32`. The weights are MIT. [Licences](../licences.md)
