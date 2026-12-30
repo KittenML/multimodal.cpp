@@ -128,7 +128,7 @@ for (const action of ["save", "not now", "switch model", "choose local"]) {
 const offer = source.slice(source.indexOf("function offerCloud("), source.indexOf("function suggestCloud("));
 for (const change of ["none", "added", "replaced", "removed", "reordered", "role", "voice"]) {
   const form = {}, dialog = {showModal() { this.open = true; }, close() { this.open = false; }};
-  const nodes = {form, "#cloud-once-key": {parentElement: {}}}, sent = [], notes = [];
+  const nodes = {form, "#go": {dataset: {}}, "#cloud-once-key": {parentElement: {}}}, sent = [], notes = [];
   const frames = change === "added" ? [] : [{name: "a"}, {name: "b"}];
   const state = {...S, kind: change === "voice" ? "speech" : "video", ref: {}, video: {refs: {image: frames}}};
   const cloud = {models: new Set([S.model])};
