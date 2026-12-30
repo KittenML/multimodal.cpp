@@ -58,7 +58,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR streaming, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Sound classification | AST AudioSet |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
-| Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Diarization | Nemotron 3 Diarization |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
@@ -160,6 +160,13 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **41.9 s**<br>57.6 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **29.1 s**<br>69.2 s |
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 9070 XT | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | 426 s<br>**378 s** |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **112 s**<br>339 s<br>991 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **115 s**<br>338 s<br>1003 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **427 s**<br>489 s<br>2154 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **117 s**<br>340 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **118 s**<br>346 s |
 | LTX-2.5 | AMD Instinct MI350X | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | 16.0 s<br>**11.4 s** |
 | LTX-2.5 | AMD Radeon RX 9070 XT | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **43.9 s**<br>60.9 s |
 | LTX-2.5 distilled | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>252 s |

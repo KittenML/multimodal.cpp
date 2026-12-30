@@ -11,7 +11,7 @@
 | NVIDIA RTX 4090 | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **229 s**<br>254 s | **14.8 GiB**<br>22.4 GiB | 0<br>0 | **232 s**<br>258 s |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **239 s**<br>259 s<br>261 s | 18.8 GiB<br>22.4 GiB<br>**13.5 GiB** | 0<br>0<br>0 | **242 s**<br>266 s<br>269 s |
 | NVIDIA RTX 4090 | 832x480, 81 frames, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **229 s**<br>253 s<br>273 s | 18.9 GiB<br>22.5 GiB<br>**13.5 GiB** | 0<br>0<br>0 | **231 s**<br>260 s<br>273 s |
-| NVIDIA RTX 4090 | 832x480, 81 frames, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 304 s<br>**303 s**<br>1180 s | **17.7 GiB**<br>23.4 GiB<br>22.0 GiB | 0<br>0<br>0 | **305 s**<br>314 s<br>1182 s |
+| NVIDIA RTX 4090 | 832x480, 81 frames, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1347 s<br>1676 s<br>**1180 s** | **17.8 GiB**<br>23.4 GiB<br>22.0 GiB | 0<br>0<br>0 | 1341 s<br>1698 s<br>**1182 s** |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** | **13.6 GiB**<br>21.1 GiB | 0<br>0 | 266 s<br>**251 s** |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** | **10.8 GiB**<br>18.1 GiB | 0<br>0 | 269 s<br>**250 s** |
 | AMD Radeon RX 9070 XT | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | 426 s<br>**378 s** | 15.4 GiB<br>**15.3 GiB** | 0<br>0 | 435 s<br>**391 s** |
@@ -29,6 +29,23 @@
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s | 15.4 GiB<br>**14.9 GiB** | 0<br>0 | **117 s**<br>343 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **112 s**<br>339 s<br>991 s | 19.5 GiB<br>**14.9 GiB**<br>20.4 GiB | 0<br>0<br>0 | **119 s**<br>346 s<br>1302 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **115 s**<br>338 s<br>1003 s | 19.5 GiB<br>**14.9 GiB**<br>20.3 GiB | 0<br>0<br>0 | **124 s**<br>366 s<br>1040 s |
-| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **232 s**<br>386 s<br>2154 s | **18.9 GiB**<br>21.7 GiB<br>22.2 GiB | 0<br>0<br>0 | **239 s**<br>471 s<br>2260 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **427 s**<br>489 s<br>2154 s | **18.8 GiB**<br>21.5 GiB<br>22.2 GiB | 0<br>0<br>0 | **427 s**<br>569 s<br>2260 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **117 s**<br>340 s | **14.0 GiB**<br>14.5 GiB | 0<br>0 | **122 s**<br>346 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **118 s**<br>346 s | **11.3 GiB**<br>14.6 GiB | 0<br>0 | **121 s**<br>345 s |
+| Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **34.0 s**<br>208 s | **4.70 GiB**<br>10.8 GiB | 0<br>0 | **31.2 s**<br>265 s |
+| Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **39.1 s**<br>260 s | **8.80 GiB**<br>15.4 GiB | 0<br>0 | **39.9 s**<br>268 s |
+| Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **42.3 s**<br>247 s | **8.80 GiB**<br>15.5 GiB | 0<br>0 | **42.9 s**<br>284 s |
+| Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **31.6 s**<br>195 s | **4.70 GiB**<br>8.90 GiB | 0<br>0 | **29.0 s**<br>249 s |
+| Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **27.8 s**<br>196 s | **4.40 GiB**<br>5.60 GiB | 0<br>0 | **28.4 s**<br>233 s |
+| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **304 s**<br>568 s | **9.10 GiB**<br>13.4 GiB | 0<br>0 | **315 s**<br>605 s |
+| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 319 s<br>– | **8.80 GiB**<br>13.6 GiB | 0<br>0 | **321 s**<br>4997 s |
+| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **320 s**<br>625 s | **8.80 GiB**<br>13.6 GiB | 0<br>0 | **323 s**<br>661 s |
+| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **221 s**<br>290 s | **7.90 GiB**<br>12.2 GiB | 0<br>0 | **228 s**<br>327 s |
+| Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **267 s**<br>330 s | **5.10 GiB**<br>9.20 GiB | 0<br>0 | **274 s**<br>413 s |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **628 s**<br>758 s | 14.9 GiB<br>**8.60 GiB** | 0<br>0 | **608 s**<br>727 s |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 437 s<br>552 s<br>**311 s** | 23.0 GiB<br>**13.6 GiB**<br>19.3 GiB | 0<br>0<br>0 | 454 s<br>592 s<br>**406 s** |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **643 s**<br>756 s<br>– | 23.0 GiB<br>**13.6 GiB**<br>26.9 GiB | 0<br>0<br>0 | **655 s**<br>799 s<br>3296 s |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **508 s**<br>904 s<br>656 s | 25.3 GiB<br>**22.8 GiB**<br>25.7 GiB | 0<br>0<br>0 | **486 s**<br>1584 s<br>818 s |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **512 s**<br>750 s | 12.5 GiB<br>**7.40 GiB** | 0<br>0 | **522 s**<br>784 s |
+| EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 282 s<br>**254 s** | 6.90 GiB<br>**6.40 GiB** | 0<br>0 | 271 s<br>**263 s** |
+| Galaxy S25 | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp | 1048 s | – | 0 | – |

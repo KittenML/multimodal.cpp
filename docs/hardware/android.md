@@ -86,7 +86,7 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 | Image | FLUX.2 Klein 4B §, FLUX.3 Klein, Ideogram 4.6 dev §, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
-| Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 
 § Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`; `q4_k` made a 512x512 picture on the 12 GB Galaxy S25. With `--text-encoder q4_k`, Z-Image Turbo made a 512x512 picture on that phone too, and so did Qwen Image 2.1 Turbo with `q4_k`, and Ideogram 4.6 dev a 256x256 one with `q4_k`.
 
@@ -204,6 +204,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.2 Klein | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 523 s<br>**467 s** |
 | Qwen Image 2.1 Turbo | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 681 s<br>**667 s** |
 | Wan2.2 TI2V-5B | Galaxy S25 | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **47.6 s**<br>152 s |
+| Wan2.1 T2V 1.3B | Galaxy S25 | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp | 1048 s |
 
 ## Build into an Android app
 

@@ -52,7 +52,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Diarization | Nemotron 3 Diarization |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
-| Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
@@ -212,6 +212,17 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **13.7 s**<br>22.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.2 s**<br>20.3 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.9 s**<br>17.8 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **229 s**<br>254 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **239 s**<br>259 s<br>261 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **229 s**<br>253 s<br>273 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1347 s<br>1676 s<br>**1180 s** |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 4090 | 832x480, 81 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>334 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **302 s**<br>354 s<br>308 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **292 s**<br>335 s<br>402 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **298 s**<br>331 s |
+| Wan2.1 T2V 1.3B | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>332 s |
 | LTX-2.5 | NVIDIA RTX 4090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **15.3 s**<br>26.9 s |
 | LTX-2.5 | NVIDIA RTX 5090 | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.5 s**<br>22.7 s |
 | LTX-2.5 | NVIDIA RTX 3060 | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **87.3 s**<br>129 s |

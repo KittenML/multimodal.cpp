@@ -33,7 +33,7 @@ These models run on Metal.
 | Speaker diarization | Nemotron 3 Diarization |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
-| Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 
 These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, IndicConformer NeMo Hindi, Mithi V1 Flash †, Sano, VieNeu V3 Turbo and MiniMax-H3-Image †.
@@ -154,4 +154,14 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | Apple M6 Mac CPU | 512x320, 9 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **194 s**<br>285 s |
 | Wan2.2 TI2V-5B | Apple M6 Mac GPU | 512x320, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **34.9 s**<br>125 s |
 | Wan2.2 TI2V-5B | Apple M6 Mac GPU | 512x320, 9 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **23.0 s**<br>114 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **34.0 s**<br>208 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **39.1 s**<br>260 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **42.3 s**<br>247 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **31.6 s**<br>195 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac GPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **27.8 s**<br>196 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **304 s**<br>568 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 319 s<br>– |
+| Wan2.1 T2V 1.3B | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp | **320 s**<br>625 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **221 s**<br>290 s |
+| Wan2.1 T2V 1.3B | Apple M6 Mac CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **267 s**<br>330 s |
 | LTX-2.5 | Apple M6 Mac GPU | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 1,858 s<br>**1,147 s** |

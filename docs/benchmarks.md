@@ -93,6 +93,7 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [Wan2.2 TI2V-5B](benchmarks/wan2-2-ti2v-5b.md) | RTX 4090, RTX 5090 | RX 7900 XTX, MI350X | Xeon E5-2673 v3 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [LTX-2.5](benchmarks/ltx-2-5.md) | RTX 4090, RTX 5090, RTX 3060, RTX PRO 6000, H100, L40S | RX 9070 XT, MI350X | Ryzen 9 7950X | M6 Mac GPU | – |
+| [Wan2.1 T2V 1.3B](benchmarks/wan2-1-t2v-1-3b.md) | RTX 4090, RTX 3060 12 GB | RX 9070 XT, RX 7900 XTX | EPYC 7763, EPYC 9V45 Windows | M6 Mac GPU, M6 Mac CPU | Galaxy S25 |
 | [LTX-2.5 distilled](benchmarks/ltx-2-5-distilled.md) | RTX 6000 Ada | RX 7900 XTX | Ryzen 9 9950X | – | – |
 
 ## Results by hardware

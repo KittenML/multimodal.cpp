@@ -36,13 +36,13 @@ These models run on an NVIDIA GPU.
 | Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
 | Audio classification | AST |
 | Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
-| Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.2 TI2V-5B](../models/wan.md) |
+| Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
 
 VieNeu V3 Turbo needs an NVIDIA GPU with compute capability 8.9 or newer. On older GPUs it runs on the CPU.
 
 Z-Image Turbo uses the CPU at `f32`.
 
-These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash †, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
+These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash †, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo, [Wan2.1 T2V 1.3B](../models/wan21.md) and [Wan2.2 TI2V-5B](../models/wan.md).
 
 Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Nemotron 3 Diarization, WeSpeaker and AST also run on the CPU.
 
@@ -50,4 +50,13 @@ Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Nemotron 3 Diarization, WeSp
 
 ## Benchmarks
 
-The [benchmark page](../benchmarks.md) has no Windows results yet.
+Time to finish one request. Peak memory and how we measured are on the [benchmark page](../benchmarks.md).
+
+| Model | Device | Setup | Engine | Time to finish |
+|---|---|---|---|---|
+| Wan2.1 T2V 1.3B | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **628 s**<br>758 s |
+| Wan2.1 T2V 1.3B | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 437 s<br>552 s<br>**311 s** |
+| Wan2.1 T2V 1.3B | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **643 s**<br>756 s<br>– |
+| Wan2.1 T2V 1.3B | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **508 s**<br>904 s<br>656 s |
+| Wan2.1 T2V 1.3B | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **512 s**<br>750 s |
+| Wan2.1 T2V 1.3B | EPYC 9V45 Windows CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 282 s<br>**254 s** |
