@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
 import {englishSource} from "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const S = {transcription: {model: "asr", job: null, on: null, problem: null}, takes: [], values: {}, runOn: {}, files: [], manifests: {asr: {id: "asr", name: "ASR"}}};
-const element = {innerHTML: "", textContent: ""}, microphone = {innerHTML: "", firstElementChild: null, hidden: false};
+const element = {innerHTML: "", textContent: ""}, microphone = {innerHTML: "", firstElementChild: null, hidden: false}, clear = {};
 // Load the real chooser in this data-URL harness; only the browser environment stands in.
 globalThis.document = {addEventListener() {}};
 globalThis.localStorage = {getItem() { return null; }};
@@ -13,7 +14,7 @@ const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
 let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, {
-  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: String, icon: () => "", clock: String, listed: () => [], note() {},
+  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: String, icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   speakerProblem: () => labels,
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
@@ -22,7 +23,8 @@ Object.assign(globalThis, {
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, FILES, record, openMic, micOpen, transcriptMatches} = await import("data:text/javascript," + encodeURIComponent(source));
+const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, hear, markerTools, paperHeading, paperLine} =
+  await import("data:text/javascript," + encodeURIComponent(source + "\nexport {hear, markerTools, paperHeading, paperLine};"));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
   {line: 0, start: 4, end: 9},
@@ -49,11 +51,33 @@ assert.equal(microphone.hidden, false);
 S.transcription.job = {doing: "Listening"};
 drawDrop();
 assert.equal(microphone.hidden, true);
+assert.equal(clear.disabled, true);
 S.transcription.job = null;
 drawDrop();
 assert.equal(microphone.hidden, false);
+assert.equal(clear.disabled, false);
 assert.equal(S.takes.length, 3);
 assert.equal(S.transcription.problem, null);
+
+// Rapid corrections debounce per transcript. A deleted transcript must not be saved again.
+{
+  const timers = new Set(), writes = [], originals = {setTimeout, clearTimeout};
+  globalThis.current = () => S.takes.find(t => t.id === S.transcription.on);
+  globalThis.amend = (take, fields) => writes.push([take.id, fields.text]);
+  globalThis.setTimeout = callback => { timers.add(callback); return callback; };
+  globalThis.clearTimeout = callback => timers.delete(callback);
+  const edit = (take, textContent) => { select(take); correct({dataset: {line: "0"}, textContent}); };
+  const [a, b, c] = S.takes;
+  try {
+    edit(a, "draft");
+    edit(a, "first");
+    edit(b, "second");
+    edit(c, "discard");
+    drop(c);
+    for (const save of timers) save();
+    assert.deepEqual(writes, [[a.id, "first"], [b.id, "second"]]);
+  } finally { Object.assign(globalThis, originals); }
+}
 
 // One that fails does not stop the others, and is named.
 reset();
@@ -124,6 +148,45 @@ await useFiles(files.slice(0, 1));
 assert.equal(posted.has("diarizer"), false);
 assert.equal(FILES.txt(S.takes[0]), "Hello again.\nYes.\n");
 
+// KittenASR Enhanced puts the markers on each segment, including in the last event of a stream.
+reset();
+{
+  const text = "We can, we will!", enrich_text = "[Happy][Calm]We can, [Pause_long] we ((will))![/Calm][/Happy] [Chuckle]";
+  const spoken = (word, emphasis = 0) => ({word, emotion: "Happy", delivery: "Calm", emphasis, "nv-event": null});
+  const word_level_annotations = [spoken("We"), spoken("can"), {word: null, "nv-event": "pause_long"}, spoken("we"), spoken("will", 2), {word: null, "nv-event": "chuckle"}];
+  const annotated = {text, start: 0, end: 3, enrich_text, word_level_annotations, accent: "american-english", reference_transcript: "request only"};
+  answer = () => ({text, segments: [annotated]});
+  await useFiles([files[0]]);
+  const take = S.takes[0], line = take.lines[0], html = paperLine(line, 0, true, false);
+  assert.deepEqual(line.word_level_annotations, word_level_annotations);
+  assert.match(markerTools(), /Emotion-aware.*\n.*Clean text/);
+  assert.match(paperHeading(take, true, false), /Accent · american english/);
+  assert.equal(html.match(/Happy · Calm/g).length, 1); // the same tone continues past the pause
+  assert.match(html, /aria-label="Long pause"/);
+  assert.match(html, /aria-label="Chuckle"/);
+  assert.match(html, /<strong>will<\/strong><sup .*data-level="2"/);
+  assert.equal(html.split("<p ")[1].replace(/^[^>]*>/, "").replace(/<[^>]*>/g, ""), text);
+  assert.doesNotMatch(paperLine(line, 0, true, true), /asr-mark/);
+  assert.match(saveMenu(), /Text with emotion markers/);
+  assert.equal(FILES.txt(take), text + "\n");
+  assert.equal(FILES.markers(take), enrich_text + "\n");
+  assert.match(FILES.srt(take), /We can, we will!/);
+  assert.doesNotMatch(FILES.vtt(take), /Happy|Calm|Chuckle/);
+  assert.deepEqual(JSON.parse(FILES.json(take)).segments[0].word_level_annotations, word_level_annotations);
+  assert.doesNotMatch(FILES.json(take), /reference_transcript|request only/);
+  const streamed = {set: {}};
+  assert.ok(hear(streamed, {type: "transcript.text.done", ...answer()}));
+  assert.deepEqual(streamed.lines, take.lines);
+  // A stale partial snapshot cannot replace the transcript or put a label on the wrong words.
+  const mismatch = paperLine({...line, text: "Other words."}, 0, true, false);
+  assert.match(mismatch, /Other words\./);
+  assert.doesNotMatch(mismatch, /asr-mark/);
+  correct({dataset: {line: "0"}, textContent: "Changed."});
+  assert.deepEqual(line, {start: 0, end: 3, text: "Changed."});
+  assert.doesNotMatch(saveMenu(), /emotion markers/);
+  assert.equal(FILES.markers(take), "Changed.\n");
+}
+
 // A saved setting that can no longer run is explained before uploading any file.
 reset();
 labels = {message: "Speaker labels are unavailable on this device."};
@@ -133,20 +196,44 @@ assert.equal(S.takes.length, 0);
 assert.equal(S.transcription.problem, labels);
 labels = undefined;
 // Leaving Transcribe while browser permission is pending closes the stream without starting a hidden recording.
-let resolveMic, finishModule, stopped = false, closed = false;
+let resolveMic, rejectMic, finishModule, rejectModule, stopped = false, closed = false;
 Object.defineProperty(globalThis, "navigator", {configurable: true, value: {mediaDevices: {
-  getUserMedia: () => new Promise(resolve => { resolveMic = resolve; }),
+  getUserMedia: () => new Promise((resolve, reject) => { resolveMic = resolve; rejectMic = reject; }),
 }}});
 Object.assign(globalThis, {
   hush() {},
+  location: {origin: "http://localhost", hash: "#transcribe"},
   AudioContext: class {
-    audioWorklet = {addModule: () => new Promise(resolve => { finishModule = resolve; })};
+    audioWorklet = {addModule: () => new Promise((resolve, reject) => { finishModule = resolve; rejectModule = reject; })};
     createMediaStreamSource() { return {connect() {}}; }
     close() { closed = true; }
   },
   AudioWorkletNode: class { port = {}; },
 });
 S.page = "transcribe"; S.kind = "transcription"; S.transcription.job = null;
+// A hung module needs neither a grant nor a timeout to release its context and the global lock.
+{
+  const stalled = record(), lateModule = finishModule;
+  element.removeAttribute = () => {};
+  drawRecorder(S.manifests.asr, false);
+  assert.match(element.innerHTML, /data-act="cancel-record"[^>]*>Cancel/);
+  assert.ok(micOpen() && microphone.hidden && clear.disabled);
+  cancelOpening();
+  assert.ok(closed && !micOpen());
+  await stalled;
+  const next = record(), lateFailure = rejectModule;
+  lateModule();
+  await new Promise(setImmediate);
+  assert.equal(resolveMic, undefined);
+  assert.ok(micOpen());
+  cancelOpening();
+  await next;
+  lateFailure(Error("late worklet error"));
+  await new Promise(setImmediate);
+  assert.equal(S.transcription.problem, null);
+  assert.equal(S.takes.length, 0);
+  closed = false;
+}
 // Loading the processor must neither open the microphone early nor ask for it after leaving the page.
 const preparing = record();
 assert.equal(resolveMic, undefined);
@@ -165,6 +252,73 @@ assert.equal(resolveMic, undefined);
 assert.ok(closed && !micOpen());
 S.transcription.model = "asr"; closed = false;
 
+// A grant can arrive in the same turn as navigation, before the hashchange handler runs.
+const navigating = record();
+finishModule();
+await Promise.resolve();
+location.hash = "#create";
+resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
+await navigating;
+assert.ok(stopped && closed && !micOpen());
+assert.equal(S.transcription.job, null);
+location.hash = "#transcribe";
+stopped = closed = false;
+
+// A new ASR choice cancels the pending permission before its manifest arrives.
+{
+  const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
+  const start = app.indexOf("async function choose("), end = app.indexOf("\n}", start);
+  assert.ok(start >= 0 && end > start);
+  let finishManifest;
+  const choose = runInNewContext(app.slice(start, end + 2) + "\nchoose", {
+    S: {...S, models: new Map([["other", {kind: "transcription"}]])}, cancelOpening, drawBox,
+    otherDevice() {}, manifest: () => new Promise(resolve => { finishManifest = resolve; }),
+    findVoices() {}, PICTURES: {}, store: {set() {}},
+  });
+  const waiting = record();
+  finishModule();
+  await Promise.resolve();
+  const picking = choose("other");
+  assert.ok(finishManifest && closed && !micOpen());
+  assert.equal(S.transcription.model, "asr");
+  resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
+  await waiting;
+  await new Promise(setImmediate);
+  assert.ok(stopped && !S.transcription.job);
+  finishManifest({});
+  await picking;
+  assert.equal(S.transcription.model, "other");
+  S.transcription.model = "asr";
+  stopped = closed = false;
+
+  // Ctrl+K waits for a model or saved device before it changes the page.
+  const useStart = app.indexOf("const pageOf ="), useEnd = app.indexOf("let places =", useStart);
+  const restoreStart = app.indexOf("async function restore("), restoreEnd = app.indexOf("\n}", restoreStart);
+  assert.ok(useStart >= 0 && useEnd > useStart && restoreStart >= 0 && restoreEnd > restoreStart);
+  let finish;
+  const delay = () => new Promise(resolve => { finish = resolve; });
+  const {use, restore} = runInNewContext(app.slice(useStart, useEnd) + app.slice(restoreStart, restoreEnd + 2) + "\n({use, restore})", {
+    S: {...S, models: new Map([["voice", {kind: "speech"}], ["picture", {kind: "image"}]]), picked: {}, values: {}},
+    PAGES: {create: ["Speech", "speech"]}, location: {}, drawBox, cancelOpening, micOpen,
+    where() {}, choose() {}, pickModel: delay, useDevice: delay,
+  });
+  for (const navigate of [() => use("voice"), () => restore({model: "picture", kind: "image", key: "picture:f32", values: {}}, true)]) {
+    finish = undefined;
+    const pending = record();
+    finishModule();
+    await Promise.resolve();
+    const moving = navigate();
+    assert.ok(finish && closed && !micOpen());
+    resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
+    await pending;
+    await new Promise(setImmediate);
+    assert.ok(stopped && !S.transcription.job);
+    finish();
+    await moving;
+    stopped = closed = false;
+  }
+}
+
 const opening = record();
 finishModule();
 await Promise.resolve();
@@ -176,6 +330,33 @@ assert.equal(stopped, true);
 assert.equal(closed, true);
 assert.equal(micOpen(), false);
 assert.equal(S.transcription.job, null);
+
+// Cancel pending permission twice. Neither a late grant nor a late rejection may touch the next start.
+S.page = "transcribe"; S.kind = "transcription";
+const granting = record();
+finishModule();
+await Promise.resolve();
+const lateGrant = resolveMic;
+cancelOpening();
+await granting;
+const denying = record();
+finishModule();
+await Promise.resolve();
+const lateDenial = rejectMic;
+cancelOpening();
+await denying;
+closed = false;
+const replacement = record();
+let lateStops = 0;
+lateGrant({getTracks: () => [{stop() { lateStops++; }}]});
+lateDenial(new DOMException("late denial", "NotAllowedError"));
+await new Promise(setImmediate);
+assert.equal(lateStops, 1);
+assert.ok(micOpen() && !closed && S.transcription.opening);
+assert.equal(S.transcription.job, null);
+assert.equal(S.transcription.problem, null);
+cancelOpening();
+await replacement;
 
 // A speaker model can become unavailable while microphone permission is pending.
 stopped = false; closed = false; labels = undefined;
@@ -200,7 +381,6 @@ stopped = closed = false;
 S.transcription.stream = true;
 let port;
 Object.assign(globalThis, {
-  location: {origin: "http://localhost"},
   WebSocket: class { constructor() { throw Error("Live connection blocked"); } },
   AudioWorkletNode: class { port = port = {}; },
   meterOf: () => ({count: 0, heights: []}), measure: (meter, data) => { meter.count += data.length; },
@@ -215,6 +395,7 @@ resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
 await new Promise(resolve => setImmediate(resolve));
 port.onmessage({data: new Float32Array(1600)});
 assert.equal(sent.length, 0);
+assert.equal(S.transcription.job.afterStop, true);
 S.transcription.job.stop.abort();
 await recording;
 assert.equal(micOpen(), false);
@@ -226,12 +407,16 @@ assert.equal(S.transcription.job, null);
 
 // A microphone that requires the browser's rate must still supply tenths of a second at the model rate.
 for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [44100, 24000]]) {
-  let requests = 0, closes = 0, stops = 0, captured, disconnect = false;
+  let requests = 0, closes = 0, stops = 0, captured, disconnect = false, stall = false, finishNative;
   const track = {stop() { stops++; }};
   navigator.mediaDevices.getUserMedia = async () => { requests++; return {getTracks: () => [track]}; };
   globalThis.AudioContext = class {
     constructor(options) { this.sampleRate = options?.sampleRate ?? native; }
-    audioWorklet = {addModule: async () => { if (disconnect && this.sampleRate === native) track.readyState = "ended"; }};
+    audioWorklet = {addModule: async () => {
+      if (this.sampleRate !== native) return;
+      if (disconnect) track.readyState = "ended";
+      if (stall) await new Promise(resolve => { finishNative = resolve; });
+    }};
     createMediaStreamSource() {
       if (this.sampleRate !== native) throw new DOMException("Rate mismatch", "NotSupportedError");
       return {connect() {}};
@@ -256,4 +441,24 @@ for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [4
   assert.equal(stops, 2);
   assert.equal(closes, 4);
   assert.equal(micOpen(), false);
+
+  // Cancel while Firefox's second worklet is still loading with a granted microphone.
+  if (rate === 16000) {
+    track.readyState = "live";
+    disconnect = false;
+    stall = true;
+    const starting = record();
+    await new Promise(setImmediate);
+    assert.ok(finishNative && micOpen());
+    cancelOpening();
+    assert.ok(!micOpen());
+    assert.equal(stops, 3);
+    assert.equal(closes, 6);
+    await starting;
+    finishNative();
+    await new Promise(setImmediate);
+    assert.equal(stops, 3);
+    assert.equal(closes, 6);
+    assert.equal(S.transcription.job, null);
+  }
 }

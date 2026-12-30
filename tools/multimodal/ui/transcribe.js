@@ -59,9 +59,11 @@ function hear(take, event) {
   else if (event.type === "transcript.text.snapshot") take.text = event.text;
   else if (event.type === "transcript.text.done") { take.text = event.text.trim(); take.lines = lines(event, take.set.diarizer); return true; }
   const draft = $("#draft");
-  if (draft && S.on === take.id && draft.textContent !== take.text) {
+  if (draft && S.on === take.id && (draft.textContent !== take.text || event.snapshot)) {
     const box = $("#paper"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    draft.textContent = take.text;
+    // A live snapshot can refine the delivery without changing the words.
+    if (event.snapshot?.word_level_annotations) draft.innerHTML = expression(take.text, event.snapshot.word_level_annotations);
+    else draft.textContent = take.text;
     paperFind?.refresh();
     if (low) box.scrollTop = box.scrollHeight;
   }
@@ -72,6 +74,12 @@ function lines({text, segments = [], words = []}, diarizer) {
   const all = segments.map((segment, i) => {
     const line = {start: segment.start, end: segment.end, text: segment.text.trim()}, until = segments[i + 1]?.start ?? Infinity, cuts = [];
     if (diarizer && segment.speaker) line.speaker = segment.speaker;
+    // Enhanced KittenASR returns these per segment. Keep the display independent of the raw marker syntax.
+    if (Array.isArray(segment.word_level_annotations)) {
+      line.word_level_annotations = segment.word_level_annotations;
+      if (typeof segment.enrich_text === "string" && segment.enrich_text) line.enrich_text = segment.enrich_text;
+      if (typeof segment.accent === "string" && segment.accent) line.accent = segment.accent;
+    }
     for (let from = 0, whole = true; next < words.length && words[next].start < until; next++) {
       const word = words[next].word.trim(), at = line.text.indexOf(word, from);
       whole &&= at >= 0;
@@ -99,6 +107,8 @@ let more = []; // the ones that wait for their turn
 // The files go where the user sent them: a batch that had to wait carries that with it in `cloud`.
 export async function useFiles(files) {
   const at = S.transcription, failed = [];
+  if (S.deviceChange?.id === at.model) return note(t("Wait for the hardware change before adding a recording."));
+  if (at.opening) return note(t("Cancel microphone startup first."));
   if (at.job || more.length) return note(t("Stop the other recording first, or wait for it."));
   const there = files.cloud ?? inCloud(at.model);
   more = [...files];
@@ -149,7 +159,13 @@ async function useFile(file, mic, there) {
   }
 }
 export async function again(take) {
-  const there = inCloud(S.transcription.model), sound = await soundOf(take).catch(() => null);
+  const at = S.transcription, model = at.model, there = inCloud(model);
+  if (at.opening) return note(t("Cancel microphone startup first."));
+  const request = at.retry = {};
+  const sound = await soundOf(take).catch(() => null);
+  if (at.retry !== request) return; // changed or cleared the selection while reading the recording
+  at.retry = null;
+  if (at.on !== take.id || at.model !== model || inCloud(model) !== there) return;
   if (!sound) return note(t("This sound is no longer in the browser."));
   const made = await useFile(new File([sound], take.mic ? "Recording.wav" : take.voice), take.mic, there);
   if (made?.lines.length && !take.lines.length) forget(take);
@@ -158,14 +174,20 @@ const forget = take => { drop(take); records("readwrite", (takes, sounds) => { t
 
 // Words while the microphone is on. Where that does not work, the connection closes and the recording is sent after Stop.
 function listen(take, m) {
+  const fallback = () => {
+    const job = S.transcription.job;
+    if (job?.take !== take || job.doing !== "Listening") return;
+    job.afterStop = true;
+    if (S.kind === "transcription") drawDock();
+  };
   let socket;
   try { socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream"); }
-  catch { return null; } // The browser blocked live transcription. Send the recording on Stop.
+  catch { fallback(); return null; }
   const early = [];
   const {"timestamp_granularities[]": times, ...rest} = fields(m, take.set);
   const last = new Promise(done => {
     socket.onmessage = ({data}) => { const event = JSON.parse(data); try { if (hear(take, event)) done(true); } catch { socket.close(); } };
-    socket.onclose = () => done(false);
+    socket.onclose = () => { fallback(); done(false); };
   });
   socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...take.device && {device: take.device}, ...rest, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
   const send = piece => { if (socket.readyState === 1) socket.send(piece); else if (!socket.readyState) early.push(piece); };
@@ -179,20 +201,28 @@ function listen(take, m) {
 }
 // `heard` gets every tenth of a second, `lost` is called when the microphone is unplugged. Returns what closes it,
 // or nothing while it is already open.
-let open = false;
-export const micOpen = () => open;
-export async function openMic(rate, heard, lost, wanted) {
+let open;
+export const micOpen = () => !!open;
+export async function openMic(rate, heard, lost, wanted, signal) {
   if (open) return;
-  open = true;
   let mic, ctx;
-  const close = () => { open = false; mic?.getTracks().forEach(track => track.stop()); ctx?.close(); };
+  const close = () => {
+    if (open === close) open = null; // a late permission grant can arrive after another start
+    signal?.removeEventListener("abort", close);
+    mic?.getTracks().forEach(track => track.stop());
+    mic = undefined;
+    ctx?.close();
+    ctx = undefined;
+  };
+  open = close;
+  signal?.addEventListener("abort", close, {once: true});
   try {
     // Have the processor ready before capture starts, so a slow module load cannot cut off the first words.
     ctx = new AudioContext({sampleRate: rate});
     await ctx.audioWorklet.addModule("/ui/mic.js");
-    let node = new AudioWorkletNode(ctx, "mic");
     if (!wanted()) return close();
-    mic = await getMicrophone(note);
+    let node = new AudioWorkletNode(ctx, "mic");
+    mic = await getMicrophone(note, signal);
     if (!wanted()) return close();
     const track = mic.getTracks()[0];
     let source;
@@ -217,7 +247,7 @@ export async function openMic(rate, heard, lost, wanted) {
         source = filter;
       }
     }
-    if (track.readyState === "ended") throw Error("The microphone disconnected. Connect it and try again.");
+    if (track.readyState === "ended") throw Error(t("The microphone disconnected. Connect it and try again."));
     track.onended = lost;
     node.port.onmessage = ({data}) => {
       if (data.length === rate / 10) return heard(data);
@@ -232,30 +262,48 @@ export async function openMic(rate, heard, lost, wanted) {
     source.connect(node);
   } catch (error) {
     close();
+    if (signal?.aborted) return;
     throw {message: t("The microphone cannot be used."), hint: microphoneReason(error)};
   }
   return close;
 }
+export function cancelOpening() {
+  S.transcription.opening?.abort();
+  S.transcription.opening = null;
+}
 export async function record() {
   const at = S.transcription, model = at.model, there = inCloud(model), early = [];
-  if (at.job) return;
+  if (at.job || at.opening || micOpen()) return;
   const labels = !there && speakerProblem(S.manifests[at.model]);
   if (labels) { at.problem = labels; return drawDock(); }
   let close, stop, heard = data => early.push(data);
   const stopped = new Promise(done => { stop = done; });
   hush();
-  const wanted = () => !at.job && S.page === "transcribe" && S.kind === "transcription" && at.model === model;
-  try { close = await openMic(RATE, data => heard(data), stop, wanted); } catch (error) { at.problem = error; return drawDock(); }
-  if (!close) return;
-  if (!wanted()) return close(); // the user went on while it opened
+  const controller = new AbortController(), {signal} = controller, hash = location.hash;
+  // A permission promise can settle before the hashchange event updates S.page.
+  const wanted = () => !signal.aborted && !at.job && location.hash === hash && S.page === "transcribe" &&
+    S.kind === "transcription" && at.model === model && inCloud(model) === there;
+  at.opening = {wanted, abort: () => controller.abort()};
+  at.problem = at.retry = null;
+  drawBox();
+  if (signal.aborted) return;
+  // Neither a worklet load nor the browser's permission prompt has to settle.
+  const cancelled = new Promise(resolve => signal.addEventListener("abort", () => resolve(), {once: true}));
+  try { close = await Promise.race([openMic(RATE, data => heard(data), stop, wanted, signal), cancelled]); }
+  catch (error) { if (wanted()) at.problem = error; }
+  if (signal.aborted) return;
+  at.opening = null;
+  if (!close || !wanted()) { close?.(); return drawBox(); }
   const m = S.manifests[at.model], currentLabels = !there && speakerProblem(m);
-  if (currentLabels) { close(); at.problem = currentLabels; return drawDock(); }
+  if (currentLabels) { close(); at.problem = currentLabels; return drawBox(); }
   const take = begin("Recording", "Listening", there), {job} = at, parts = [], meter = meterOf(RATE), live = take.cloud || take.translate || !asTheyCome(m, take) ? null : listen(take, m);
   job.stop = {abort: stop};
   heard = data => {
     parts.push(Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));
     measure(meter, data);
     live?.send(data);
+    const elapsed = clock(meter.count / RATE);
+    if ($("#transcribe-time").textContent !== elapsed) $("#transcribe-time").textContent = elapsed;
     $("#meter path")?.setAttribute("d", path(meter.heights.slice(-100)));
   };
   early.forEach(heard);
@@ -275,15 +323,37 @@ export async function record() {
 }
 
 // What is on the screen
+export function drawRecorder(m, loading) {
+  const reason = !inCloud(m.id) && speakerProblem(m);
+  const {job, opening} = S.transcription, busy = job?.doing === "Listening";
+  // The button is cached by its markup, so a device change must be part of that render.
+  const switching = S.deviceChange?.id === m.id, enabled = !job && !loading && !reason && !switching && ready(m.id);
+  const live = !inCloud(m.id) && !S.values[m.id]?.translate && !params(m).diarizer &&
+    textInPieces(m, tagOf(m.id), S.transcription.stream) && ["now", "partial"].includes(m.features.live_microphone);
+  const button = $("#mic-action");
+  const label = opening ? t("Cancel microphone startup") : busy ? t("Stop") : live ? t("Start live transcription") : t("Record");
+  const action = opening ? "cancel-record" : busy ? "stop" : "record";
+  const html = `<button type="button" ${opening || busy || enabled ? 'id="go"' : "disabled"} data-act="${action}" aria-label="${esc(label)}" title="${esc(label)}" aria-describedby="mic-help">${opening ? t("Cancel") : icon(action)}</button>`;
+  if (button.drawn !== html || !button.firstChild) button.innerHTML = button.drawn = html;
+  $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : live ? t("Live microphone") : t("Record audio");
+  $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
+    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
+    : switching ? t("Updating the device…") : !enabled ? t("Choose a ready model to record.") :
+    live ? t("Click the mic to see words as you speak.") : t("Click the mic to record. Transcription starts when you stop.");
+  if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }
+}
 export const drawDrop = () => {
-  const {job} = S.transcription, busy = job?.doing === "Listening", [first] = S.files;
+  const {job, opening} = S.transcription, busy = !!opening || job?.doing === "Listening", [first] = S.files;
+  const clear = $("#clear-transcript"); // a previous transcript may stay open through a batch
+  if (clear) clear.disabled = !!job || !!opening;
   const says = S.files.length > 1
     ? S.files.cloud ? t("{0} files start when Cloud is ready.", S.files.length) : t("{0} files start when the model is here.", S.files.length)
     : first ? S.files.cloud ? t("{0} starts when Cloud is ready.", first.name) : t("{0} starts when the model is here.", first.name)
     : more.length > 1 ? t("{0} more wait their turn.", more.length) : more.length ? t("1 more waits its turn.")
-    : t("Drop sound or video files here, or choose them.");
-  const el = $("#drop-file"), html = busy ? `<svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>`
-    : `${icon("transcription")}<span>${esc(says)}</span><input type="file" id="file" accept="audio/*,video/*" multiple ${job ? "disabled" : ""}>`;
+    : t("Drop audio or video here");
+  const el = $("#drop-file");
+  el.hidden = busy;
+  const html = `<span>${esc(says)}</span>${job ? "" : `<b>${t("Choose files")}</b>`}<input type="file" id="file" accept="audio/*,video/*" multiple ${job ? "disabled" : ""}>`;
   // An unchanged box is left alone, so a file chooser that is open stays tied to its input.
   if (el.drawn !== html) el.innerHTML = el.drawn = html;
   const choice = $("#transcribe-microphone");
@@ -325,6 +395,7 @@ let paperFind;
 function findInPaper(paper, query, active) {
   const bar = $("#transcript-find", paper), input = $("input", bar), status = $("output", bar);
   const previous = $("#find-previous", bar), next = $("#find-next", bar);
+  const copyDraft = $("#copy-draft", paper);
   let lines, matches = [], marks = [];
   const show = scroll => {
     for (const mark of marks) {
@@ -363,6 +434,7 @@ function findInPaper(paper, query, active) {
     lines = [...paper.querySelectorAll("[data-line], #draft")];
     const text = lines.map(line => line.textContent);
     bar.hidden = !text.some(line => line.trim());
+    if (copyDraft) copyDraft.disabled = bar.hidden;
     matches = transcriptMatches(text, input.value);
     active = reset ? 0 : Math.max(0, Math.min(active, matches.length - 1));
     show(scroll);
@@ -385,29 +457,118 @@ function findInPaper(paper, query, active) {
   return {bar, input, refresh, get active() { return active; }};
 }
 
+// The visible badges use generated content. The text nodes stay exactly the words the user can search and copy.
+const badge = (type, label) => `<span class="asr-mark ${type}" role="img" aria-label="${esc(label)}"></span>`;
+const toneColor = emotion => /^(Happ|Amusement|Excitement|Tenderness)/.test(emotion) ? "warm" :
+  /^(Sad|Ang|Frustration|Fear|Disgust|Contempt|Annoyed)/.test(emotion) ? "tense" :
+  /^(Surpris|Embarrassment|Anxiety)/.test(emotion) ? "alert" : "plain";
+function expression(text, annotations) {
+  if (!Array.isArray(annotations)) return esc(text);
+  let html = "", events = "", offset = 0, previous = "";
+  for (const entry of annotations) {
+    const event = entry?.["nv-event"];
+    if (typeof event === "string" && event) {
+      const pause = event.startsWith("pause_");
+      const name = (pause ? event.slice(6) + " pause" : event).replaceAll("_", " ");
+      events += badge(pause ? "asr-pause" : "asr-event", t(name[0].toUpperCase() + name.slice(1)));
+      continue;
+    }
+    const word = entry?.word;
+    if (typeof word !== "string" || !word) continue;
+    const at = text.indexOf(word, offset);
+    if (at < 0) return esc(text); // a partial snapshot whose markers do not fit its text
+    html += esc(text.slice(offset, at)) + events;
+    events = "";
+    const labels = [entry.emotion, entry.delivery].filter(name => typeof name === "string" && name && name !== "Neutral");
+    const tone = labels.map(name => t(name)).join(" · ");
+    const color = tone && toneColor(entry.emotion);
+    if (tone && previous !== tone) html += badge("asr-tone asr-" + color, tone);
+    previous = tone;
+    const level = [1, 2, 3].includes(entry.emphasis) ? entry.emphasis : 0;
+    const spoken = level ? `<strong>${esc(word)}</strong><sup class="asr-mark" role="img" aria-label="${esc(t("Emphasis level {0} of 3", level))}" data-level="${level}"></sup>` : esc(word);
+    html += tone ? `<span class="asr-styled asr-${color}">${spoken}</span>` : spoken;
+    offset = at + word.length;
+  }
+  return html + esc(text.slice(offset)) + events;
+}
+
+let expressive = true;
+function markerTools() {
+  const explain = t("What do the markers mean?");
+  return `<div class="asr-tools"><div class="paper-view" role="group" aria-label="${esc(t("Transcript markers"))}">
+    <button type="button" aria-pressed="${expressive}" data-expressive="true">${t("Emotion-aware")}</button>
+    <button type="button" aria-pressed="${!expressive}" data-expressive="false">${t("Clean text")}</button></div>
+    <details><summary aria-label="${esc(explain)}" title="${esc(explain)}">${icon("info")}<span>${explain}</span></summary><p>${t("Labels describe the tone of the words that follow. Pause markers show breaks in speech. Numbers show emphasis from 1 (light) to 3 (strong).")}</p></details></div>`;
+}
+
 function paperLine(line, i, timed, edit) {
   const time = timed ? `<button type="button" data-at="${line.start}" aria-label="${esc(t("Play from {0}", clock(line.start)))}">${clock(line.start)}</button>` : "";
-  const text = line.words && !edit ? line.words.map(([start, , word]) => `<span data-at="${start}">${esc(word.trimEnd())}</span>${/\s$/.test(word) ? " " : ""}`).join("") : esc(line.text);
-  const spoken = `<p data-line="${i}" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="${esc(t("Line {0}", i + 1))}"` : timed ? `data-at="${line.start}"` : ""}>${text}</p>`;
-  const content = line.speaker ? `<div><b class="speaker-label">${esc(line.speaker)}</b>${spoken}</div>` : spoken;
+  const text = edit ? esc(line.text) : line.words ? line.words.map(([start, , word]) => `<span data-at="${start}">${esc(word.trimEnd())}</span>${/\s$/.test(word) ? " " : ""}`).join("") : expression(line.text, line.word_level_annotations);
+  const spoken = `<p data-line="${i}" dir="auto" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="${esc(t("Line {0}", i + 1))}"` : timed ? `data-at="${line.start}"` : ""}>${text}</p>`;
+  const content = line.speaker ? `<div><b class="speaker-label" data-tone="${letters(String(line.speaker)) % TONES}" dir="auto">${esc(line.speaker)}</b>${spoken}</div>` : spoken;
   return `<li>${time}${content}</li>`;
+}
+// Both views share the same lines, so a search match and the playing word survive a change of view.
+let reading = false;
+function paperHeading(take, timed, edit) {
+  const info = [], speakers = new Set(), accents = new Set();
+  for (const line of take.lines) {
+    if (line.speaker) speakers.add(line.speaker);
+    if (line.accent) accents.add(line.accent);
+  }
+  const accent = accents.size ? `<span class="asr-accent">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ")))}</span>` : "";
+  if (take.seconds) info.push(clock(take.seconds));
+  if (timed) info.push(take.lines.length === 1 ? t("1 segment") : t("{0} segments", take.lines.length));
+  if (speakers.size) info.push(speakers.size === 1 ? t("1 speaker") : t("{0} speakers", speakers.size));
+  const tools = !take.done ? `<button type="button" id="copy-draft" class="chip" disabled>${icon("copy")}${t("Copy draft")}</button>`
+    : timed && !edit && !take.failed ? `<div class="paper-view" role="group" aria-label="${esc(t("Transcript view"))}">
+        <button type="button" aria-pressed="${!reading}" data-reading="false">${t("Timeline")}</button>
+        <button type="button" aria-pressed="${reading}" data-reading="true">${t("Text")}</button></div>` : "";
+  const clear = take.done && !edit ? `<button type="button" class="chip" id="clear-transcript" data-tool="clear-transcript" aria-label="${esc(t("Clear transcript from view"))}" title="${esc(t("Clear this view and keep the transcript in history"))}" ${S.transcription.job || S.transcription.opening ? "disabled" : ""}>${t("Clear")}</button>` : "";
+  return `<div class="paper-heading"><div><h2>${!take.done ? t("Draft transcript") : edit ? t("Editing transcript") : t("Transcript")}</h2>
+    <small>${info.join(" · ")}</small>${accent}<p dir="auto">${esc(title(take))}</p></div>${tools}${clear}</div>`;
 }
 export function drawPaper() {
   const take = current(), el = $("#paper"), timed = take?.lines[0]?.start !== undefined, edit = S.editing === take?.id;
   const previous = el.transcript === take?.id ? paperFind : undefined;
   const focused = document.activeElement, focusId = previous?.bar.contains(focused) ? focused.id : undefined;
   const selection = previous && focused === previous.input ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+  if (el.transcript !== take?.id) {
+    reading = false;
+    el.scrollTop = 0;
+  }
   el.transcript = take?.id;
   marked = [];
   paperFind = undefined;
-  if (!take) return el.replaceChildren();
+  if (!take) {
+    el.innerHTML = `<div class="paper-heading"><h2>${t("Transcript")}</h2></div>
+      <div class="paper-empty">${icon("speech")}<b>${t("Your transcript will appear here")}</b><p>${t("Record or choose a file to get started.")}</p></div>`;
+    return;
+  }
   el.dataset.tone = take.tone;
   const searchable = !edit && !take.failed && (!take.done || take.lines.some(line => line.text.trim()));
   const find = searchable ? `<div id="transcript-find" role="search" aria-label="${esc(t("Transcript"))}" hidden><input type="search" id="find-transcript" aria-label="${esc(t("Find in transcript"))}" placeholder="${esc(t("Find in transcript"))}"><output aria-live="polite"></output><button type="button" class="chip" id="find-previous" aria-label="${esc(t("Previous match"))}">${t("Previous")}</button><button type="button" class="chip" id="find-next" aria-label="${esc(t("Next match"))}">${t("Next")}</button></div>` : "";
-  el.innerHTML = `<h2>${esc(title(take))}</h2>${find}` + (!take.done ? `<p id="draft">${esc(take.text)}</p><p id="status" role="status"></p>`
+  const markers = take.done && !take.failed && !edit && take.lines.some(line => !line.words && line.word_level_annotations?.length);
+  el.innerHTML = paperHeading(take, timed, edit) + (markers ? markerTools() : "") + find + (!take.done ? `<p id="draft" dir="auto">${esc(take.text)}</p><p id="status" role="status"></p>`
     : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}${t("Transcribe again")}</button>`
     : !take.lines.length ? `<p>${t("No speech was found in this recording.")}</p>`
-    : `<ol class="${timed ? "timed" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
+    : `<ol class="${timed ? "timed" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
+  $("#copy-draft", el)?.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText($("#draft", el).textContent); note(t("Draft copied.")); }
+    catch { note(t("The browser did not allow copying.")); }
+  });
+  const views = el.querySelectorAll("[data-reading]");
+  for (const button of views) button.addEventListener("click", () => {
+    reading = button.dataset.reading === "true";
+    $("ol", el).classList.toggle("reading", reading);
+    for (const view of views) view.setAttribute("aria-pressed", String(view === button));
+  });
+  const styles = el.querySelectorAll("[data-expressive]");
+  for (const button of styles) button.addEventListener("click", () => {
+    expressive = button.dataset.expressive === "true";
+    $("ol", el).classList.toggle("expressive", expressive);
+    for (const style of styles) style.setAttribute("aria-pressed", String(style === button));
+  });
   if (searchable) {
     paperFind = findInPaper(el, previous?.input.value ?? "", previous?.active ?? 0);
     if (focusId && !paperFind.bar.hidden) {
@@ -430,14 +591,20 @@ export function followText(take, at) {
   if (marked[0] !== i) p?.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth"});
   marked = [i, n];
 }
-let saving = 0;
+const saving = new WeakMap();
 export function correct(el) {
   const take = current(), line = take.lines[el.dataset.line];
   line.text = el.textContent.replace(/\s+/g, " ").trim(); // an empty line would end a subtitle
   delete line.words; // their times belong to the old text
+  delete line.word_level_annotations;
+  delete line.enrich_text;
+  delete line.accent;
   take.text = take.lines.map(l => l.text).filter(Boolean).join(/\s/.test(take.text) ? " " : ""); // Chinese and Japanese have no spaces
-  clearTimeout(saving);
-  saving = setTimeout(() => amend(take, {lines: take.lines, text: take.text}), 400);
+  clearTimeout(saving.get(take));
+  saving.set(take, setTimeout(() => {
+    saving.delete(take);
+    if (S.takes.includes(take)) amend(take, {lines: take.lines, text: take.text});
+  }, 400));
 }
 
 // Copies for other programs
@@ -445,18 +612,27 @@ const stamp = (seconds, point) => new Date(Math.round(seconds * 1000)).toISOStri
 export const transcriptLine = line => line.speaker ? `${line.speaker}: ${line.text}` : line.text;
 export const FILES = {
   txt: take => take.lines.map(transcriptLine).join("\n") + "\n",
+  markers: take => take.lines.map(line => transcriptLine({...line, text: line.enrich_text || line.text})).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${transcriptLine(line)}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${transcriptLine(line).replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
   json: take => JSON.stringify({text: take.text, segments: take.lines.map(({words, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}, null, 1) + "\n",
 };
 export function saveMenu() {
   const take = current(), timed = take.lines[0]?.start !== undefined;
-  return [...take.lines.length ? [["txt", t("Text")], ...timed ? [["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")], ["json", t("Everything, with times")]] : []] : [], ["sound", t("The sound")]].map(([kind, name]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${esc((kind === "sound" ? take.format : kind).toUpperCase())}</small></button>`).join("");
+  const markers = take.lines.some(line => line.enrich_text);
+  const files = [];
+  if (take.lines.length) files.push(["txt", markers ? t("Clean text") : t("Text")]);
+  if (markers) files.push(["markers", t("Text with emotion markers"), "txt"]);
+  if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")], ["json", t("Everything, with times")]);
+  files.push(["sound", t("The sound"), take.format]);
+  return files.map(([kind, name, format = kind]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${esc(format.toUpperCase())}</small></button>`).join("");
 }
 export async function save(take, kind) {
   const sound = kind === "sound" ? await soundOf(take).catch(() => null) : new Blob([FILES[kind](take)], {type: "text/plain"});
   if (!sound) return note(t("This sound is no longer in the browser."));
-  download(sound, take.voice.replace(/\.[^.]*$/, ""), kind === "sound" ? take.format : kind);
+  const name = take.voice.replace(/\.[^.]*$/, "");
+  if (kind === "markers") return download(sound, name + "-markers", "txt");
+  download(sound, name, kind === "sound" ? take.format : kind);
 }
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;

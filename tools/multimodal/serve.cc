@@ -3229,8 +3229,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   // The page has no more rights than any other client: it uses the routes below. Without a loopback address there is
   // no page, because the router has no authentication.
   const std::string cloud = cloud_url();
+  // Only the invite form can contact this first-party endpoint. No requests are made on page load.
+  std::string waitlist;
+  if (const char* enabled = std::getenv("MULTIMODAL_CLOUD_WAITLIST"); enabled && std::string_view(enabled) == "1")
+    waitlist = "https://cloud.kittenml.com/v1/waitlist";
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (const char* port = std::getenv("MULTIMODAL_TEST_WAITLIST_PORT"); port && *port &&
+      std::string_view(port).find_first_not_of("0123456789") == std::string_view::npos)
+    waitlist = "http://127.0.0.1:" + std::string(port) + "/v1/waitlist";
+#endif
   const std::string policy = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" +
                              (cloud.empty() ? "" : " " + cloud) +
+                             (waitlist.empty() ? "" : " " + waitlist) +
                              "; img-src 'self' data: blob:; media-src 'self' data: blob:; base-uri 'none'; "
                              "form-action 'none'; frame-ancestors 'none'";
   const auto page = [&](std::string_view bytes, const char* type) {
@@ -3258,6 +3268,13 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
     server.Get("/ui/stream.js", page(embedded(mm_ui_stream), "text/javascript; charset=utf-8"));
     server.Get("/ui/cloud.js", page(embedded(mm_ui_cloud), "text/javascript; charset=utf-8"));
+    server.Get("/ui/examples/lake.webp", page(embedded(mm_ui_lake_webp), "image/webp"));
+    server.Get("/ui/examples/sign.webp", page(embedded(mm_ui_sign_webp), "image/webp"));
+    server.Get("/ui/examples/breezy-kite.webp", page(embedded(mm_ui_breezy_kite_webp), "image/webp"));
+    server.Get("/ui/examples/flight.webp", page(embedded(mm_ui_flight_webp), "image/webp"));
+    server.Get("/ui/examples/flight.webm", page(embedded(mm_ui_flight_webm), "video/webm"));
+    server.Get("/ui/examples/orchard.webp", page(embedded(mm_ui_orchard_webp), "image/webp"));
+    server.Get("/ui/examples/orchard.webm", page(embedded(mm_ui_orchard_webm), "video/webm"));
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/microphone.js", page(embedded(mm_ui_microphone), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
@@ -3341,10 +3358,16 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         // and one that the GPU has room for stays on it when the model's default goes to the CPU.
         // Available: pull and run accept it on the device that they take for it.
         const auto named = asked.empty() ? device_for(asked, model, tag, args.text_encoder) : device;
-        json entry = {{"id", tag}, {"available", runs_on(precision, named)}};
+        bool missing_runner = false;
+        const bool available = runs_on(precision, named, &missing_runner);
+        json entry = {{"id", tag}, {"available", available}};
+        if (missing_runner) entry["missing_runner"] = true;
         if (named.name != device.name) entry["device"] = named.name;
-        if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
-        else if (const auto bytes = download_size(precision.files)) {
+        if (needs_conversion(*model, precision)) {
+          entry["needs_conversion"] = true;
+          // Inventory includes packs prepared for another device. Only offer to run a matching pack.
+          entry["prepared"] = available && converted(precision, named.backend, converted_dir(home, *model, precision));
+        } else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files
           std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
           entry["download_bytes"] = bytes;
@@ -3361,10 +3384,11 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
-                    {"name", model->name}, {"pulled", !pulled.empty()},
+                    {"name", model->name}, {"tasks", model->tasks}, {"pulled", !pulled.empty()},
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
                     {"device", device.name}, {"devices", std::move(devices)},
                     {"license", model->license}, {"gated", model->gated}};
+      if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
       if (!model->text_encoders.empty()) entry["text_encoders"] = model->text_encoders;
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
@@ -3724,6 +3748,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         std::erase_if(info["devices"].get_ref<json::array_t&>(),
                       [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
     });

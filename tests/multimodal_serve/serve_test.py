@@ -167,7 +167,8 @@ class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
-                 short_card=False, whisper_weights=False):
+                 short_card=False, whisper_weights=False,
+                 converted_voice=None, without_runners=()):
         self.cli = cli
         self.release = release
         self.state = state
@@ -187,12 +188,29 @@ class Router:
             manifest.update(id="other-asr", aliases=[])
             precision["aliases"] = []
             (self.catalog / "other-asr.json").write_text(json.dumps(manifest))
-        if sized:  # what the page's picture screen reads of every real picture model
-            path = self.catalog / "flux.json"
+        if converted_voice:
+            path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
-            for side in ("width", "height"):
-                manifest["params"][side] = {"type": "int", "default": 1024, "min": 256, "max": 2048, "step": 16}
+            manifest["precisions"]["q8_0"].update(
+                source="convert", convert_command="prepare --backend $backend",
+                backends=converted_voice, default_on=converted_voice,
+                server_config={"pack": "$file:gpu.bin", "$backend": {"cpu": {"pack": "$file:cpu.bin"}}})
             path.write_text(json.dumps(manifest))
+            pack = self.home / "converted" / VOICE / "q8_0"
+            pack.mkdir(parents=True)
+            (pack / "gpu.bin").write_bytes(b"weights")
+            if "cpu" not in converted_voice:
+                (pack / "cpu.bin").write_bytes(b"weights")
+        if sized:  # the page reads dimensions for both pictures and clips
+            for name in ("flux", "ltx"):
+                path = self.catalog / f"{name}.json"
+                manifest = json.loads(path.read_text())
+                for side in ("width", "height"):
+                    manifest["params"][side] = {"type": "int", "default": 1024, "min": 256, "max": 2048, "step": 16}
+                if name == "ltx":
+                    manifest["params"]["frames"]["default"] = 49
+                    manifest["params"]["fps"] = {"type": "int", "default": 24, "min": 1, "max": 60}
+                path.write_text(json.dumps(manifest))
         if copy_only:  # the speech model speaks only as the voice it is given, so the page offers its recorder
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -299,6 +317,8 @@ class Router:
                 self.pull_fixture(model)
         runners = state / "runners"
         for family in RUNNERS.values():
+            if family in without_runners:
+                continue
             target = runners / family / ("multimodal-server" + runner.suffix)
             target.parent.mkdir(parents=True)
             shutil.copy2(runner, target)
@@ -3038,6 +3058,160 @@ class Cloud(BaseHTTPRequestHandler):
         self.answer(200, f"data: {json.dumps(event)}\n\n".encode(), "text/event-stream")
 
 
+def media_actions_below_prompt(until):
+    """Measure the rendered layout. The primary action stays with the editor, even when it opens setup."""
+    until("""(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const model = rect('#left #bar #c-model'), settings = rect('#media-jump'), stage = rect('#stage');
+        const text = rect('#text'), go = rect('#left #bar #go'), cloud = rect('#left #bar #cloud-invite');
+        const row = document.querySelector('#bar');
+        return stage.bottom <= text.top && rect('#stage .sample-line').height &&
+            model.top >= text.bottom && model.top <= text.bottom + 16 &&
+            (innerWidth > 860 || settings.height && settings.top === model.top && settings.left >= model.right) &&
+            (model.right <= cloud.left || model.bottom <= cloud.top) &&
+            go.top === cloud.top && cloud.right <= go.left &&
+            [model, cloud, go].every(r => r.height && r.top >= text.bottom &&
+                r.left >= text.left - 1 && r.right <= text.right + 1) &&
+            row.scrollWidth <= row.clientWidth + 1;
+    })()""")
+
+
+def hold_device_change(until):
+    # Hold only the user's device request, leaving event-stream refreshes alone.
+    until("""(window.finishSwitch = null, window.fetch = (real => (path, options) => {
+             if (!options?.signal || !String(path).startsWith('/v1/models')) return real(path, options);
+             window.fetch = real;
+             return new Promise(resolve => {
+               window.finishSwitch = ok => resolve(ok ? real(path) : Response.json({}, {status: 503}));
+             });
+             })(window.fetch), document.querySelector('#run-target').click(), true)""")
+
+
+def page_missing_runner(router):
+    """Missing engines with and without cached weights. Generate explains setup without submitting the prompt."""
+    models = {m["id"]: m for m in expect_ok(router.request("/v1/models"))["data"]}
+    assert models[VOICE]["pulled"] and not models["flux"]["pulled"], models
+    for name in (VOICE, "flux", "ltx"):
+        p, = models[name]["precisions"]
+        assert not p["available"] and p["missing_runner"] is True, p
+    assert all("missing_runner" not in p for p in models["whisper"]["precisions"]), models["whisper"]
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+            until("document.querySelector('#alert')?.textContent.includes('Engine not installed')")
+            until("!document.querySelector('#go')")
+            until("document.querySelector('#run-target').textContent === 'CPU'")
+            until("(document.querySelector('#run-target').click(), true)")
+            until("""!!document.querySelector('#menu [data-hardware=""]:disabled') &&
+                     !document.querySelector('#menu [data-hardware]:enabled')""")
+            until.send("Emulation.setDeviceMetricsOverride", {"width": 320, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+            for page, name, output in (("images", "flux", "image.png"), ("video", "ltx", "video.mp4")):
+                until(f"location.hash = '{page}'")
+                until(f"""innerWidth === 320 && !!document.querySelector('#go[data-how-model="{name}"][aria-haspopup=dialog][aria-describedby=media-setup]') &&
+                         document.querySelector('#media-setup')?.innerText.includes('Engine not installed') &&
+                         !!document.querySelector('#stage [data-use-prompt]')""")
+                until("""document.querySelectorAll('#bar .get').length === 1 &&
+                         document.querySelector('#go').innerText.trim() === 'Generate'""")
+                media_actions_below_prompt(until)
+                until("(document.querySelector('#stage [data-use-prompt]').click(), true)")
+                prompt = until("document.querySelector('#text').value")
+                until("(document.querySelector('#go').click(), true)")
+                until(f"""document.querySelector('#how-model').open && document.querySelector('#how-body').innerText.includes('press Generate') &&
+                         document.querySelector('#how-body').innerText.includes('-o {output}')""")
+                until("""document.querySelector('#how-body .how-state').textContent.includes('missing the engine') &&
+                         document.querySelector('#how-body .how-install')?.textContent.includes('docs/install.md') &&
+                         document.querySelector('main > header').scrollWidth <= innerWidth + 1 &&
+                         document.querySelector('#run-target').textContent === 'CPU'""")
+                until("(document.querySelector('[data-how-close]').click(), true)")
+                assert until("document.querySelector('#text').value") == prompt
+                until("!!document.querySelector('#stage .sample-line')")
+            # Exercise the same video dock with other catalog states, keeping the server unchanged.
+            until("""(import('/ui/app.js').then(({S, drawDock}) => {
+                const model = S.models.get('ltx');
+                window.mediaFixture = (precision, cached = false) => {
+                    S.models.set('ltx', precision ? {...model, devices: [], pulled_precisions: cached ? ['q8_0'] : [],
+                        precisions: [{id: 'q8_0', available: true, ...precision}]} : model);
+                    drawDock();
+                };
+            }), true)""")
+            until("typeof window.mediaFixture === 'function'")
+            for precision, cached, reason in (({"available": False}, False, "Not for this device"),
+                                              ({"needs_conversion": True, "prepared": False}, False, "Model conversion required"),
+                                              ({"needs_conversion": True, "prepared": False}, True, "Not set up for Processor")):
+                until(f"(mediaFixture({json.dumps(precision)}, {json.dumps(cached)}), true)")
+                until(f"""document.querySelector('#media-setup')?.innerText.includes('ltx · {reason}') &&
+                         document.querySelector('#go[data-how-model=ltx]')?.innerText.trim() === 'Generate'""")
+                until("(document.querySelector('#go').click(), true)")
+                until("document.querySelector('#how-model').open && document.querySelector('#how-heading').textContent.includes('ltx')")
+                until("(document.querySelector('[data-how-close]').click(), true)")
+            until("(mediaFixture({download_bytes: 14e9, missing_bytes: 12e9}), true)")
+            until("""(bar => bar.scrollWidth <= bar.clientWidth + 1 && bar.querySelectorAll('.get').length === 1 &&
+                     bar.querySelector('#go[data-act=pull-go]')?.innerText.trim() === 'Download 12.0 GB and generate')(document.querySelector('#bar'))""")
+            until("""(field => (field.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})),
+                     field.value = ' ', field.dispatchEvent(new Event('input', {bubbles:true})), true))(document.querySelector('#text'))""")
+            until("document.querySelector('#go')?.innerText.trim() === 'Download 12.0 GB'")
+            until("(mediaFixture(), true)")
+            until.send("Emulation.clearDeviceMetricsOverride", {})
+            until("""(document.querySelector('#text').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})), true)""")
+            until("document.querySelector('#how-model').open === matchMedia('(pointer:fine)').matches")
+            until("(document.querySelector('#how-model[open] [data-how-close]')?.click(), true)")
+            assert until("""JSON.stringify(performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)
+                         .filter(path => ['/v1/generate', '/v1/models/pull'].includes(path)))""") == "[]"
+            until("location.hash = 'models'")
+            cached = until(f"""document.querySelector('#rows [data-ask="{VOICE}:q8_0"]')?.closest("li").textContent""")
+            assert "Engine not installed" in cached and "Use" not in cached, cached
+            other = until("""[...document.querySelectorAll("#rows li")].find(row =>
+                row.querySelector("b")?.textContent === "flux")?.textContent""")
+            assert "Engine not installed" in other and "Download" not in other, other
+            # Ctrl+K opens the matching entry even if this package cannot run it.
+            until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles:true})),
+                     !!document.querySelector('#go-to')""")
+            until("""(field => (field.value = 'flux t2i', field.dispatchEvent(new Event('input',{bubbles:true})),
+                     !!document.querySelector('#places button')))(document.querySelector('#go-to'))""")
+            until("""(document.querySelector('#places button').click(), true)""")
+            until("""document.activeElement.id === 'model-row-flux' && document.activeElement.textContent.includes('Engine not installed')""")
+
+
+def page_unavailable_pack(router):
+    """The files match the config but this device cannot run the model."""
+    voice = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert voice["pulled_precisions"] == ["q8_0"], voice
+    p, = voice["precisions"]
+    assert p["id"] == "q8_0" and not p["available"] and not p["prepared"], voice
+    assert "missing_runner" not in p, p  # a GPU-only model cannot run on this CPU even with the engine
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+            row = f"""document.querySelector('#rows [data-ask="{VOICE}:q8_0"]')?.closest("li")"""
+            text = until(f"{row}?.textContent")
+            assert "Not for this device" in text and "Use" not in text and "multimodal pull" not in text, text
+
+
+def page_prepared(router):
+    """Keep the other device's pack in the inventory without offering to run it here."""
+    def check(prepared):
+        voice = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+        assert voice["pulled_precisions"] == ["q8_0"], voice
+        assert voice["precisions"][0]["prepared"] is prepared, voice
+        browser = shutil.which("google-chrome") or shutil.which("chromium")
+        if browser:
+            with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+                if prepared:
+                    until("document.querySelector('#go')?.dataset.act === 'speak'")
+                else:
+                    until(f"document.querySelector('#alert')?.textContent.includes('multimodal pull {VOICE}:q8_0 --device cpu')")
+                    until("!document.querySelector('#go')")
+                until("location.hash = 'models'")
+                row = f"""document.querySelector('#rows [data-ask="{VOICE}:q8_0"]')?.closest("li")"""
+                text = until(f"{row}?.textContent")
+                assert ("Use" in text) is prepared, text
+                assert (f"multimodal pull {VOICE}:q8_0 --device cpu" in text) is not prepared, text
+
+    check(False)
+    (router.home / "converted" / VOICE / "q8_0" / "cpu.bin").write_bytes(b"weights")
+    check(True)
+
+
 def page_quiet(router):
     """Loading the page asks nothing of anyone but its own server, with a Cloud address set or not. With one set the page
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
@@ -3060,7 +3234,13 @@ def page_quiet(router):
             until(loaded)
             time.sleep(1)  # a late request would come by now
             assert until(elsewhere) == "[]" and not Cloud.seen, (until(elsewhere), Cloud.seen)
+            if address:
+                until("!document.querySelector('#cloud-invite')")
+            else:
+                until("""!!document.querySelector('#bar button#cloud-invite[type="button"][aria-label="Request Cloud access"]')""")
             until(menu)
+            until("""(button => button && (r => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+                     ?.closest('button') === button)(button.getBoundingClientRect()))(document.querySelector('#menu [data-act=more-models]'))""")
             offered = until("""String(document.querySelectorAll('#menu [data-act="cloud-open"]').length)""")
             assert offered == ("1" if address else "0") and not Cloud.seen, (offered, Cloud.seen)
 
@@ -3074,6 +3254,33 @@ def page_quiet(router):
 
         quiet()
         if not address:
+            # A delayed device response must not submit the current speech draft.
+            hold_device_change(until)
+            until("""(document.querySelector('#text').value = 'draft while switching',
+                     document.querySelector('#menu [data-hardware=cpu]').click(), true)""")
+            until("""!!window.finishSwitch && !!document.querySelector('#go[data-act=speak]:disabled')""")
+            until("""(document.querySelector('#go').click(),
+                     document.querySelector('#text').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})),
+                     location.hash = 'models', true)""")
+            until("!document.querySelector('#models').hidden")
+            until("""(finishSwitch(true), true)""")
+            until("""!document.querySelector('#go').disabled""")
+            until("""location.hash = 'create', !!document.querySelector('#create:not([hidden]) #go[data-act=speak]')""")
+            until("""(document.querySelector('#run-target').click(), true)""")
+            until("""document.querySelector('#text').value === 'draft while switching' &&
+                     !!document.querySelector('#menu [data-hardware=""][aria-pressed=true]')""")
+            assert not router.starts(VOICE)
+
+            # A ready microphone stays on this page and uses the same markup before and
+            # after either outcome. A temporary disable must not persist in the cached button.
+            until("location.hash = 'transcribe', !!document.querySelector('#mic-action #go[data-act=record]:enabled')")
+            for device, success in (("cpu", True), ("", False)):
+                hold_device_change(until)
+                until(f"""(document.querySelector('#menu [data-hardware="{device}"]').click(), true)""")
+                until("""!!window.finishSwitch && !!document.querySelector('#mic-action [data-act=record]:disabled')""")
+                until(f"(finishSwitch({json.dumps(success)}), true)")
+                until("""location.hash === '#transcribe' && !!document.querySelector('#mic-action #go[data-act=record]:enabled') &&
+                         document.querySelector('#fields [data-run-on]')?.value === 'cpu'""")
             return
         until("""(document.querySelector('#menu [data-act="cloud-open"]').click(), true)""")
         until("""!!document.querySelector("#cloud-key")""")
@@ -3129,6 +3336,33 @@ def page_phone(router):
         assert until(opened) == "false" and until(searching) == "false", "the tap went through the dimmed page"
         tap("#search")  # with the sidebar shut, the same tap does press it
         until("!!document.querySelector('#go-to')")
+        # The media settings are below the preview on phones. Both shortcuts move focus too.
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 320, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+        until("location.hash = 'images'")
+        until("""innerWidth === 320 && document.querySelector('#media-jump')?.innerText.trim() === 'Settings' &&
+                 !!document.querySelector('#media-options #size')""")
+        until("""document.querySelectorAll('#bar .get').length === 1 &&
+                 document.querySelector('#bar #go[data-act=create]')?.innerText.trim() === 'Generate'""")
+        media_actions_below_prompt(until)
+        tap("#media-jump")
+        until("document.activeElement.id === 'media-options'")
+        tap("#media-return")
+        until("document.activeElement.id === 'media-jump'")
+        until("location.hash = 'video'")
+        until("""!!document.querySelector('#frames') && document.querySelectorAll('#bar .get').length === 1 &&
+                 document.querySelector('#bar #go[data-act=create]')?.innerText.trim() === 'Generate'""")
+        media_actions_below_prompt(until)
+        until.send("Emulation.setTouchEmulationEnabled", {"enabled": False})
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        for page, kind in (("images", "image"), ("video", "video")):
+            until(f"location.hash = '{page}'")
+            until(f"""innerWidth === 1440 && !!document.querySelector('.studio[data-kind={kind}] #go[data-act=create]')""")
+            media_actions_below_prompt(until)
+            until("(document.querySelector('#text').focus(), true)")
+            for target in ("c-model", "cloud-invite", "go"):
+                for event in ("keyDown", "keyUp"):
+                    until.send("Input.dispatchKeyEvent", {"type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
+                until(f"document.activeElement.id === '{target}'")
 
 
 def page_cloud_stop(router):
@@ -3422,13 +3656,41 @@ def page_find_across(router):
                           segments: [{start: 0, end: 1, text: ' the quick brown'}, {start: 1, end: 2, text: ' fox jumps'}]};
             return Promise.resolve(options.body.get('stream') ? new Response('data: ' + JSON.stringify(done) + '\\n\\n') : Response.json(done));
         })(window.fetch), true""")
-        until(f"""(input => input && !input.disabled && (files => (files.items.add(new File([Uint8Array.from(atob("{base64.b64encode(silence(1)).decode()}"), c => c.charCodeAt(0))],
-                  "talk.wav", {{type: "audio/wav"}})), input.files = files.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#file"))""")
-        until("document.querySelectorAll('#paper [data-line]').length === 2")
+        until(f"""(input => input && !input.disabled && (files => {{
+            const sound = Uint8Array.from(atob("{base64.b64encode(silence(1)).decode()}"), c => c.charCodeAt(0));
+            for (const name of ['first.wav', 'talk.wav']) files.items.add(new File([sound], name, {{type: "audio/wav"}}));
+            input.files = files.files; input.dispatchEvent(new Event("change", {{bubbles: true}})); return true;
+        }})(new DataTransfer()))(document.querySelector("#file"))""")
+        until("""document.querySelectorAll('#transcripts button').length === 2 &&
+                 document.querySelectorAll('#paper [data-line]').length === 2 && !!document.querySelector('#clear-transcript:enabled')""")
         until("""(field => field && (field.value = 'brown fox', field.dispatchEvent(new Event('input', {bubbles: true})), true))(document.querySelector('#find-transcript'))""")
         until("document.querySelector('#transcript-find output').textContent !== ''")
         found = until("document.querySelector('#transcript-find output').textContent + ': ' + [...document.querySelectorAll('#paper mark')].map(m => m.textContent).join('|')")
         assert found == "1 of 1: brown|fox", found
+
+        # Clear closes the view, never an edit, and leaves the corrected take in history.
+        until("""(window.takeId = document.querySelector('#transcripts [aria-current=true]').id,
+                  document.querySelector('#tool-edit').click(), true)""")
+        until("!document.querySelector('#clear-transcript') && !!document.querySelector('#paper [contenteditable]')")
+        until("""(line => { line.textContent = 'Corrected'; line.dispatchEvent(new Event('input', {bubbles: true}));
+                            document.querySelector('#tool-edit').click(); return true; })(document.querySelector('#paper [data-line]'))""")
+        # Close while retry and play read asynchronously. Reopening must not restart either request.
+        until("""(window.plays = [], HTMLMediaElement.prototype.play = function() { plays.push(this); return Promise.resolve(); },
+                  document.querySelector('#tool-again').click(), document.querySelector('#tool-play').click(),
+                  document.querySelector('#clear-transcript').click(), true)""")
+        until("""!!document.querySelector('#paper .paper-empty') && document.querySelector('#player').hidden &&
+                 !document.querySelector('#transcripts [aria-current=true]') && document.activeElement.matches('#mic-action button, #file')""")
+        until("(document.getElementById(takeId).click(), true)")
+        until("document.querySelector('#paper [data-line]')?.textContent === 'Corrected'")
+        until("(document.querySelector('#tool-play').click(), true)")
+        until("plays.length && plays[0].hasAttribute('src')")
+        assert until("plays.length") == 1
+        assert until("document.querySelectorAll('#transcripts button').length") == 2
+        # The player belongs to the previous transcript after changing the selection.
+        until("(document.querySelector('#transcripts button:not([aria-current=true])').click(), true)")
+        until("document.querySelector('#transcripts [aria-current=true]').id !== takeId")
+        until("(document.querySelector('#clear-transcript').click(), true)")
+        until("!plays[0].hasAttribute('src') && !!document.getElementById(takeId)")
 
 
 def page_old_card(router):
@@ -3437,6 +3699,7 @@ def page_old_card(router):
     listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
     assert (listed["device"], listed["devices"]) == ("cuda:0", ["cpu"]), listed
     assert not any(precision["available"] for precision in listed["precisions"]), listed
+    assert all("missing_runner" not in p for p in listed["precisions"]), listed
     refused = expect_error(router.request("/v1/models/pull", {"model": VOICE + ":small"}), 400)  # nor does `pull` take it
     assert "not available on CUDA" in refused["message"], refused
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -3446,22 +3709,93 @@ def page_old_card(router):
         row = f"""document.querySelector('#rows [data-run-on="{VOICE}"]')?.closest("li")"""
         text = until(f"{row}?.textContent")
         assert "Choose Processor under Run on" in text and "Not for this device" not in text, text
+        # A new filter should clear the search but keep the list of recent requests.
+        until("""(document.querySelector('#requests').open = true, !!document.querySelector('#requests li'))""")
+        until("""(document.querySelector('[data-filter=image]').click(), document.querySelector('#find').value = 'absent',
+                 document.querySelector('#find').dispatchEvent(new Event('input', {bubbles: true})), true)""")
         # Search finds it before anything is chosen.
         until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true})),
                  !!document.querySelector("#go-to")""")
         until(f"""(field => (field.value = {json.dumps(listed["name"])}, field.dispatchEvent(new Event("input", {{bubbles: true}})),
-                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === {json.dumps(listed["name"] + "Download")})))
+                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === {json.dumps(listed["name"] + "Choose Processor")})))
                    (document.querySelector("#go-to"))""")
-        # The list of models offers it, and picking it there puts it on the processor.
+        # Search a task, license and model name in one go, without changing the device.
         until("""location.hash = "create", document.querySelector("#c-model") && document.querySelector("#alert").textContent.includes(
                  "Choose Processor under Run on, in Settings.")""")
-        picked = until(f"""(document.querySelector("#menu:popover-open [data-pick]") || document.querySelector("#c-model").click(),
-                           document.querySelector('#menu [data-pick="{VOICE}"] small')?.textContent)""")
-        assert picked == "Processor", picked
-        until(f"""(document.querySelector('#menu [data-pick="{VOICE}"]').click(), true)""")
-        until("""document.querySelector('#go[data-act="pull-go"]') && document.querySelector("#note").textContent.includes(
-                 "Run on is now Processor")""")
-        until(f"""location.hash = "models", !!document.querySelector('#rows [data-pull="{VOICE}:small"]')""")
+        until("""(document.querySelector('#c-model').click(), true)""")
+        until("""(field => (field.focus(), field.value = 'MIT qwen-3 clone', field.dispatchEvent(new Event('input', {bubbles:true})),
+                 document.activeElement === field))(document.querySelector('#model-find'))""")
+        until(f"""document.querySelector('#menu [data-catalog="{VOICE}"] small')?.textContent === "Choose Processor" &&
+                 !!document.querySelector('#menu [data-how-model="{VOICE}"]')""")
+        until(f"""(document.querySelector('#menu [data-catalog="{VOICE}"]').click(), true)""")
+        until(f"""location.hash === '#models' && document.querySelector('#find').value === '{VOICE}' &&
+                 document.activeElement === {row} && document.querySelector('#rows [data-run-on="{VOICE}"]').value === ''""")
+        # Run on is an explicit choice. It survives the round trip via Add a model.
+        until(f"""(field => (field.value = 'cpu', field.dispatchEvent(new Event('change', {{bubbles:true}})), true))
+                 (document.querySelector('#rows [data-run-on="{VOICE}"]'))""")
+        until(f"""!!document.querySelector('#rows [data-pull="{VOICE}:small"]')""")
+        until("""location.hash = "create", document.querySelector('#create:not([hidden]) #go[data-act="pull-go"]') != null""")
+        until("""(document.querySelector('#c-model').click(), document.querySelector('#menu [data-act=more-models]').click(), true)""")
+        until(f"""location.hash === "#models" && document.querySelector("#find")?.value === "" &&
+                 document.activeElement.matches('[data-filter=speech][aria-pressed=true]') &&
+                 !!document.querySelector('#requests[open] li') &&
+                 !document.querySelector('#menu:popover-open') && !!document.querySelector('#rows [data-pull="{VOICE}:small"]')""")
+        # A match outside Speech opens a search, not an exact model ID or a new editor.
+        until("""location.hash = "create", !!document.querySelector('#create:not([hidden]) #c-model')""")
+        until("""(document.querySelector('#text').value = 'Draft', document.querySelector('#c-model').click(), true)""")
+        until("""(field => (field.focus(), field.value = 'FL ux', field.dispatchEvent(new Event('input', {bubbles:true})),
+                 field.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true})),
+                 document.activeElement.matches('#model-list [data-act=all-matches]')))(document.querySelector('#model-find'))""")
+        until("""(document.activeElement.click(), true)""")
+        until("""location.hash === '#models' && document.querySelector('#find').value === 'FL ux' &&
+                 document.activeElement.matches('[data-filter=all][aria-pressed=true]') &&
+                 !!document.querySelector('#model-row-flux') && document.querySelector('#text').value === 'Draft'""")
+        until("""(document.querySelector('[data-filter=speech]').click(), !!document.querySelector('#rows [data-act=all-matches]'))""")
+        until("""(document.querySelector('#rows [data-act=all-matches]').click(), !!document.querySelector('#model-row-flux'))""")
+        until("""(field => (field.value = 'absent', field.dispatchEvent(new Event('input', {bubbles:true})),
+                 document.querySelector('#rows [data-act=clear-model-search]').click(),
+                 document.activeElement === field && !field.value && !!document.querySelector('#model-row-flux')))(document.querySelector('#find'))""")
+
+        # The header follows the model's Run on setting. Models has no active task.
+        until("""(document.querySelector('#run-target').click(), true)""")
+        until("""document.querySelector('#menu.hardware:popover-open')?.textContent.includes('Open a task') &&
+                 !document.querySelector('#menu [data-hardware]:enabled')""")
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 320, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+        until("""location.hash = 'create', innerWidth === 320 && !!document.querySelector('#create:not([hidden]) #go[data-act="pull-go"]') &&
+                 document.querySelector('#run-target').textContent === 'CPU'""")
+        until("""(document.querySelector('#run-target').click(), true)""")
+        until("""document.activeElement.matches('[data-hardware=cpu][aria-pressed=true]') &&
+                 document.querySelector('#menu.hardware').textContent.includes('Devices available to the server') &&
+                 document.querySelectorAll('#menu [data-hardware]:disabled').length === 2 &&
+                 document.querySelector('[data-hardware="cuda:0"]:disabled')?.textContent.includes("Big GPU") &&
+                 document.querySelector('[data-hardware="cuda:1"]:disabled')?.textContent.includes("No compatible")""")
+        until("""(document.querySelector('[data-hardware="cuda:0"] b').textContent = 'LongGPUName'.repeat(20), true)""")
+        until("""['main > header', '#menu'].every(selector => {
+                 const el = document.querySelector(selector);
+                 return el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1;
+                 })""")
+        # Skip both incompatible cards. Auto restores the old card's blocked state.
+        until("""(document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowUp', bubbles:true})),
+                 document.activeElement.dataset.hardware === '')""")
+        until("""(document.activeElement.click(), true)""")
+        until("""document.activeElement.id === 'run-target' && document.querySelector('#alert').textContent.includes('Choose Processor') &&
+                 document.querySelector('#fields [data-run-on]')?.value === ''""")
+        until("""(document.querySelector('#run-target').click(), true)""")
+        until("""document.activeElement.matches('[data-hardware=""][aria-pressed=true]')""")
+        until("""(document.querySelector('[data-hardware=cpu]').click(), true)""")
+        until("""document.querySelector('#fields [data-run-on]')?.value === 'cpu' &&
+                 !!document.querySelector('#go[data-act="pull-go"]') && document.querySelector('#text').value === 'Draft'""")
+        # Leave CPU and its precision intact if refreshing the automatic listing fails.
+        hold_device_change(until)
+        until("""(document.querySelector('#menu [data-hardware=""]').click(), true)""")
+        until("""!!window.finishSwitch && !!document.querySelector('#go[data-act="pull-go"]:disabled')""")
+        until("""(document.querySelector('#go').click(), finishSwitch(false), true)""")
+        until("""document.querySelector('#note').textContent.includes('Could not switch hardware') &&
+                 document.querySelector('#fields [data-run-on]')?.value === 'cpu' &&
+                 document.querySelector('#fields [data-precision]')?.value === 'small' &&
+                 !!document.querySelector('#go[data-act="pull-go"]:enabled') && document.querySelector('#text').value === 'Draft'""")
+        assert until("""JSON.stringify(performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)
+                     .filter(path => ['/v1/generate', '/v1/models/pull'].includes(path)))""") == "[]"
 
 
 def page_no_gpu(router):
@@ -3549,7 +3883,7 @@ def main():
         "page": (page, [], {"missing": {"ltx"}}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
-        "page_phone": (page_phone, [], {"copy_only": True}),
+        "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
@@ -3561,6 +3895,11 @@ def main():
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
+        "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
+        "page_missing_runner": (page_missing_runner, ["--device", "cpu"],
+                                {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
+        "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],
+                                  {"converted_voice": ["cuda"], "without_runners": {RUNNERS[VOICE]}}),
         "page_quiet_cloud": (page_quiet, [], {}),
         "page_cloud_stop": (page_cloud_stop, [], {"preview_fixture": True, "mirror": True, "missing": {VOICE, "whisper"}, "sized": True}),
         "page_destination": (page_destination, [], {"sized": True}),

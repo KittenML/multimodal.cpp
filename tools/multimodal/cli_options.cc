@@ -1030,11 +1030,17 @@ std::string gpu_kind(const Device& device) {
   return capability ? std::to_string(capability->first) + "." + std::to_string(capability->second) : gfx;
 }
 
-bool runs_on(const Precision& precision, const Device& device) {
+bool runs_on(const Precision& precision, const Device& device, bool* missing_runner) {
+  if (missing_runner) *missing_runner = false;
+  if (!contains(precision.backends, device.backend)) return false;
+  if (!runner_installed(precision.runner, device.backend, device.phone)) {
+    // runner_installed also rejects a present runner that needs newer CPU instructions.
+    if (missing_runner)
+      *missing_runner = cpu_can_run(precision.runner, device.backend) && architecture_fits(precision, device) == true;
+    return false;
+  }
   // What check_architecture() accepts: a GPU that cannot be asked does not meet a requirement.
-  return contains(precision.backends, device.backend) &&
-         runner_installed(precision.runner, device.backend, device.phone) &&
-         architecture_fits(precision, device) == true;
+  return architecture_fits(precision, device) == true;
 }
 
 bool runs_here(const Model& model, const Precision& precision, const std::string& phone) {

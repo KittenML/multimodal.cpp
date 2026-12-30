@@ -74,8 +74,8 @@ std::vector<Choice> device_choices();
 Device chosen_device(const std::string& requested);
 // The GPU's compute capability ("8.9") or gfx target ("gfx1100"); "" for the processor or a GPU that does not answer.
 std::string gpu_kind(const Device& device);
-// Whether `pull` and `run` accept the precision on the device.
-bool runs_on(const Precision& precision, const Device& device);
+// Whether `pull` and `run` accept the precision on the device. Report a missing runner only on compatible hardware.
+bool runs_on(const Precision& precision, const Device& device, bool* missing_runner = nullptr);
 // Whether they accept it on any device of this computer, or of the iPhone named as --device iphone[:UDID].
 bool runs_here(const Model& model, const Precision& precision, const std::string& phone = {});
 // GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.

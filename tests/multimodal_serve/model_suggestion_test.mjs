@@ -56,13 +56,40 @@ other.pulled_precisions.push("f32");
 assert.ok(!setup(other.id, prepared));
 assert.ok(setup(other.id, {...prepared, available: false}));
 // The model list says how much a download is, and nothing when the server cannot tell: never "0 MB".
-const menu = source.slice(source.indexOf("const MENU = {"), source.indexOf("\n  code() {")) + "\n};\nMENU.model()";
+const menu = source.slice(source.indexOf("const searchKey ="), source.indexOf("const MENU = {")) + "\nmodelChoices";
 const unsized = model("unsized", "speech", 1), sized = model("sized", "speech", 1);
 sized.precisions[0].download_bytes = 1236970700;
 delete unsized.precisions[0].download_bytes;
-const listing = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, inCloud: () => false, cloud: {models: new Set(), url: ""}, S: {...S, kind: "speech", models: new Map([["unsized", unsized], ["sized", sized]])}});
-assert.match(listing, /<b>sized<\/b><small>1\.2 GB<\/small>/);
+const missing = model("no-engine", "speech", 1, {devices: [], pulled: true, pulled_precisions: ["q8"]});
+Object.assign(missing.precisions[0], {available: false, missing_runner: true});
+const installed = model("local", "speech", 1, {pulled: true, pulled_precisions: ["q8"]});
+Object.assign(sized, {name: "Qwen3-TTS", license: "Apache-2.0", tasks: ["clone"]});
+const cloud = {models: new Set(), url: ""};
+const choices = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, icon: () => "", inCloud: () => false,
+  KIND: {speech: "Speech"}, cloud, S: {...S, kind: "speech", models: new Map([missing, unsized, sized, installed, large].map(m => [m.id, m]))}});
+const listing = choices("");
+assert.match(listing, /<b>Qwen3-TTS<\/b><small>1\.2 GB<\/small>/);
 assert.match(listing, /<b>unsized<\/b><small><\/small>/);
+assert.match(listing, /Engine not installed[\s\S]*engine-note[\s\S]*data-catalog="no-engine"[^>]*><b>no-engine<\/b><small>Files on disk/);
+assert.match(choices("no engine"), /Choose a model for setup instructions/);
+assert.doesNotMatch(choices("local"), /engine-note/);
+assert.ok(listing.indexOf('data-pick="local"') < listing.indexOf('data-catalog="sized"'));
+assert.ok(listing.indexOf('data-catalog="sized"') < listing.indexOf('data-catalog="no-engine"'));
+assert.equal(listing.match(/data-how-model=/g).length, 4);
+assert.doesNotMatch(listing, /large/);
+const result = choices("CLONE Apache 2.0 qwen_3 tts");
+assert.match(result, /data-catalog="sized"/);
+assert.doesNotMatch(result, /unsized|no-engine|data-pick/);
+assert.match(choices("SIZED qwen"), /data-catalog="sized"/);
+const elsewhere = choices("image");
+assert.match(elsewhere, /No matching models in Speech/);
+assert.match(elsewhere, /data-act="all-matches"/);
+assert.doesNotMatch(elsewhere, /data-pick|data-catalog/);
+assert.match(choices("unknown-model"), /data-act="clear-model-search"/);
+cloud.url = "https://example.test";
+cloud.models.add("no-engine");
+assert.match(choices("no engine"), /data-pick="no-engine" data-cloud="on"/);
+assert.match(choices("no engine"), /data-how-model="no-engine" data-how-cloud="on"/);
 
 // Only an uninterrupted key setup can switch the current model to Cloud.
 for (const action of ["save", "not now", "switch model", "choose local"]) {

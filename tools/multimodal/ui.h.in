@@ -31,3 +31,17 @@ inline constexpr unsigned char mm_ui_font[] = {
 @MM_UI_FONT@};
 inline constexpr unsigned char mm_ui_kitten[] = {
 @MM_UI_KITTEN@};
+inline constexpr unsigned char mm_ui_lake_webp[] = {
+@MM_UI_LAKE_WEBP@};
+inline constexpr unsigned char mm_ui_sign_webp[] = {
+@MM_UI_SIGN_WEBP@};
+inline constexpr unsigned char mm_ui_breezy_kite_webp[] = {
+@MM_UI_BREEZY_KITE_WEBP@};
+inline constexpr unsigned char mm_ui_flight_webp[] = {
+@MM_UI_FLIGHT_WEBP@};
+inline constexpr unsigned char mm_ui_flight_webm[] = {
+@MM_UI_FLIGHT_WEBM@};
+inline constexpr unsigned char mm_ui_orchard_webp[] = {
+@MM_UI_ORCHARD_WEBP@};
+inline constexpr unsigned char mm_ui_orchard_webm[] = {
+@MM_UI_ORCHARD_WEBM@};

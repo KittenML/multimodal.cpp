@@ -41,20 +41,21 @@ document.addEventListener("change", event => {
   put(event.target.value); message = ""; redraw(true);
 });
 
-export async function getMicrophone(notify) {
+export async function getMicrophone(notify, signal) {
   const media = navigator.mediaDevices;
   if (!media?.getUserMedia) throw Error(t("Microphone access is unavailable. Open this page on localhost or HTTPS in a supported browser."));
   const id = get();
   try {
     const stream = await media.getUserMedia({audio: id ? {deviceId: {exact: id}} : true});
+    if (signal?.aborted) return stream; // the opener stops late tracks
     const actual = stream.getAudioTracks?.()[0]?.getSettings?.()?.deviceId;
     if (id && (actual !== id || media.getSupportedConstraints?.().deviceId === false)) notify(t("The browser may be using a different microphone. Check your device controls."));
     return stream;
   }
   catch (error) {
-    if (!id || !["NotFoundError", "OverconstrainedError", "DevicesNotFoundError", "ConstraintNotSatisfiedError"].includes(error.name)) throw error;
+    if (signal?.aborted || !id || !["NotFoundError", "OverconstrainedError", "DevicesNotFoundError", "ConstraintNotSatisfiedError"].includes(error.name)) throw error;
     const stream = await media.getUserMedia({audio: true});
-    notify(t("The selected microphone is unavailable. Using the system default."));
+    if (!signal?.aborted) notify(t("The selected microphone is unavailable. Using the system default."));
     return stream;
   }
 }
