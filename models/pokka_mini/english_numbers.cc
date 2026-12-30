@@ -193,6 +193,74 @@ struct Rewrite {
   std::size_t finish;
 };
 
+std::optional<Rewrite> phone_at(std::string_view text, std::size_t i) {
+  if (text.size() - i < 12 || text[i + 3] != '-' || text[i + 7] != '-' || !bound(text, i + 12)) return std::nullopt;
+  const auto area = text.substr(i, 3);
+  const auto prefix = text.substr(i + 4, 3);
+  const auto line = text.substr(i + 8, 4);
+  if (!std::all_of(area.begin(), area.end(), digit) || !std::all_of(prefix.begin(), prefix.end(), digit)
+      || !std::all_of(line.begin(), line.end(), digit)) return std::nullopt;
+  return Rewrite{digits(area) + ", " + digits(prefix) + ", " + digits(line), i + 12};
+}
+
+std::optional<Rewrite> fraction_at(std::string_view text, const Number& n) {
+  if (n.sign || !n.fraction.empty() || n.finish >= text.size() || text[n.finish] != '/') return std::nullopt;
+  const auto start = n.finish + 1;
+  const auto end = skip_digits(text, start);
+  if (end == start || end - start > 2 || !bound(text, end)) return std::nullopt;
+  const auto denominator = integer(text.substr(start, end - start));
+  if (n.whole == "24" && denominator == 7) return Rewrite{"twenty-four seven", end};
+  if (n.whole.size() != 1 || n.whole == "0") return std::nullopt;
+  struct Fraction { unsigned denominator; std::string_view singular, plural; };
+  constexpr Fraction names[]{
+      {2, "half", "halves"}, {3, "third", "thirds"}, {4, "quarter", "quarters"}, {5, "fifth", "fifths"},
+      {6, "sixth", "sixths"}, {8, "eighth", "eighths"}, {10, "tenth", "tenths"},
+  };
+  for (const auto& name : names) {
+    if (denominator == name.denominator) {
+      auto speech = cardinal(n.whole);
+      add(speech, n.whole == "1" ? name.singular : name.plural);
+      return Rewrite{std::move(speech), end};
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<Rewrite> units_at(std::string_view text, const Number& n, std::size_t unit_start, bool american) {
+  struct Unit { std::string_view name, singular, plural; };
+  constexpr Unit units[]{
+      {"km/h", "kilometer per hour", "kilometers per hour"}, {"m/s²", "meter per second squared", "meters per second squared"},
+      {"m/s", "meter per second", "meters per second"}, {"mph", "mile per hour", "miles per hour"},
+      {"kph", "kilometer per hour", "kilometers per hour"}, {"°C", "degree Celsius", "degrees Celsius"},
+      {"℃", "degree Celsius", "degrees Celsius"}, {"°F", "degree Fahrenheit", "degrees Fahrenheit"},
+      {"℉", "degree Fahrenheit", "degrees Fahrenheit"}, {"°", "degree", "degrees"},
+      {"m²", "square meter", "square meters"}, {"m³", "cubic meter", "cubic meters"},
+      {"km²", "square kilometer", "square kilometers"}, {"kWh", "kilowatt hour", "kilowatt hours"},
+      {"Wh", "watt hour", "watt hours"}, {"kHz", "kilohertz", "kilohertz"},
+      {"MHz", "megahertz", "megahertz"}, {"GHz", "gigahertz", "gigahertz"}, {"Hz", "hertz", "hertz"},
+      {"KB", "kilobyte", "kilobytes"}, {"MB", "megabyte", "megabytes"}, {"GB", "gigabyte", "gigabytes"},
+      {"TB", "terabyte", "terabytes"}, {"Mbps", "megabit per second", "megabits per second"},
+      {"Gbps", "gigabit per second", "gigabits per second"}, {"kW", "kilowatt", "kilowatts"},
+      {"MW", "megawatt", "megawatts"}, {"GW", "gigawatt", "gigawatts"}, {"dB", "decibel", "decibels"},
+      {"km", "kilometer", "kilometers"}, {"cm", "centimeter", "centimeters"},
+      {"mm", "millimeter", "millimeters"}, {"kg", "kilogram", "kilograms"}, {"mg", "milligram", "milligrams"},
+      {"ml", "milliliter", "milliliters"}, {"ms", "millisecond", "milliseconds"}, {"oz", "ounce", "ounces"},
+      {"lbs", "pound", "pounds"}, {"lb", "pound", "pounds"}, {"ft", "foot", "feet"}, {"yd", "yard", "yards"},
+      {"m", "meter", "meters"},
+  };
+  for (const auto& unit : units) {
+    if (unit.name == "m" && unit_start == n.finish) continue;
+    if (!text.substr(unit_start).starts_with(unit.name)) continue;
+    const auto end = unit_start + unit.name.size();
+    if (!bound(text, end)) continue;
+    const bool one = cardinal(n.whole) == "one" && n.fraction.find_first_not_of('0') == std::string_view::npos;
+    auto speech = number_words(n, american);
+    add(speech, one ? unit.singular : unit.plural);
+    return Rewrite{std::move(speech), end};
+  }
+  return std::nullopt;
+}
+
 std::optional<Rewrite> numeric_date(std::string_view text, std::size_t i, bool american) {
   const auto start = i;
   const auto first_end = skip_digits(text, i);
@@ -301,6 +369,7 @@ std::optional<Rewrite> calendar_at(std::string_view text, std::size_t i) {
     std::size_t end;
     if (text.substr(i).starts_with(month)) end = i + month.size();
     else if (text.substr(i).starts_with(abbreviation)) end = i + abbreviation.size();
+    else if (month == "September" && text.substr(i).starts_with("Sep")) end = i + 3;
     else continue;
     if (end < text.size() && text[end] == '.') ++end;
     const auto start = skip_space(text, end);
@@ -319,6 +388,7 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
   if (auto currency = currency_at(text, i, american)) return currency;
   if (auto calendar = calendar_at(text, i)) return calendar;
   if (auto date = numeric_date(text, i, american)) return date;
+  if (auto phone = phone_at(text, i)) return phone;
   if (auto time = time_at(text, i)) return time;
   const auto n = number_at(text, i);
   if (!n) return std::nullopt;
@@ -336,9 +406,13 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
   }
   if (!n->sign && after_space < text.size() && text[after_space] == '-') {
     if (const auto end = number_at(text, skip_space(text, after_space + 1)); end && !end->sign && bound(text, end->finish)) {
-      return Rewrite{number_words(*n, american) + " to " + number_words(*end, american), end->finish};
+      const auto right_unit = units_at(text, *end, skip_space(text, end->finish), american);
+      return Rewrite{number_words(*n, american) + " to " + (right_unit ? right_unit->words : number_words(*end, american)),
+                     right_unit ? right_unit->finish : end->finish};
     }
   }
+  if (auto unit = units_at(text, *n, after_space, american)) return unit;
+  if (auto fraction = fraction_at(text, *n)) return fraction;
   if (bound(text, n->finish)) return Rewrite{number_words(*n, american, true), n->finish};
   return std::nullopt;
 }
