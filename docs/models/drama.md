@@ -80,4 +80,15 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 The Small pack uses `iq3_xxs`. Peak memory varies by device.
 
+On an NVIDIA GPU, the experts of the first of the model's 40 MoE layers can run on the CPU, which saves GPU memory and costs speed. The free GPU memory picks how many when the model loads:
+
+| Free GPU memory | Layers on the CPU | Peak GPU memory, text | Peak, cloning a 46-58 s recording | Time for the same audio |
+| --- | --- | --- | --- | --- |
+| 22 GiB or more | 0 | 11.5 GiB | 14 GiB | 0.7 times |
+| 11 to 22 GiB | 4 | 10.8 GiB | 14 GiB | 1 |
+| 9 to 11 GiB | 32 | 8.1 GiB | 10.9 GiB | 2.8 times |
+| under 9 GiB | 40 | 6.1 GiB | 9.7 GiB | 3.4 times |
+
+The peaks and times are from an RTX 4090 with text of up to 3,900 characters. To choose yourself, pass `--set cpu_expert_layers=N` (0 to 40) to `multimodal run` or `serve`, or send `cpu_expert_layers` with the request that loads the model. Different placements give different audio for one seed: set `cpu_expert_layers` to pin one. Cloning a long recording takes more memory than text: if less is free than that column shows, choose more layers, 32 with 11 to 14 GiB free and 40 with about 10 GiB. Below about 9.7 GiB free, which includes every 8 GB card, no setting fits a 46-58 s recording: use a shorter one. ROCm uses 4.
+
 On Android, enable disk-backed experts. See [Android setup](../hardware/android.md) and [build from source](../build.md#development-builds).

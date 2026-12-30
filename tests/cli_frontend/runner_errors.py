@@ -196,7 +196,7 @@ def test(executable, backend="cpu"):
         smi = root / "smi" / "nvidia-smi"
         smi.parent.mkdir()
         smi.write_text('#!/bin/sh\ncase "$1" in --query-gpu=memory.free,memory.total) '
-                       'echo "$MM_TEST_FREE_MIB, 24576" ;; *) exit 1 ;; esac\n')
+                       'echo "$MM_TEST_FREE_MIB, ${MM_TEST_TOTAL_MIB:-24576}" ;; *) exit 1 ;; esac\n')
         smi.chmod(0o700)
         (root / "input.wav").write_bytes(wav_bytes())
         runner = root / "multimodal-server"
@@ -280,6 +280,26 @@ def test(executable, backend="cpu"):
         for mode, status in (("memory", 500), ("vram", 503)):
             serve_and_check(executable, root, dict(env, MM_TEST_RUNNER_MODE=mode, MM_TEST_FREE_MIB="4096", **card),
                             status)
+        # Drama's experts go where the free memory has room: more on the CPU under 11 and 9 GiB, none from 22 GiB. A user's
+        # own setting wins.
+        manifest(catalog, "drama", "speech", "/v1/audio/speech", ["tts"],
+                 {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
+        path = catalog / "drama.json"
+        content = json.loads(path.read_text())
+        content["server_model"] = "drama"
+        content["precisions"]["f32"].update(backends=["cuda"], default_on=["cuda"])
+        content.setdefault("params", {})["cpu_expert_layers"] = {
+            "type": "int", "min": 0, "max": 40, "server": "cpu_expert_layers", "load": True}
+        path.write_text(json.dumps(content))
+        for free, extra, experts in ((8000, [], 40), (10240, [], 32), (11500, [], None), (23000, [], 0),
+                                     (8000, ["--set", "cpu_expert_layers=12"], 12),
+                                     (23000, ["--set", "cpu_expert_layers=4"], 4)):
+            for written in (root / "cache" / "runners").glob("drama--*.json"):
+                written.unlink()
+            cli("memory", "drama", "hello", "--device", "cuda:0", *extra, MM_TEST_FREE_MIB=str(free), **card)
+            written = next((root / "cache" / "runners").glob("drama--*.json"))
+            options = json.loads(written.read_text())["models"][0].get("options", {})
+            assert options.get("cpu_expert_layers") == experts, (free, extra, options)
         # Only a runner that reads --offload stands in for the low-memory warning.
         streamed = json.loads(big.read_text())
         for precision in streamed["precisions"].values():

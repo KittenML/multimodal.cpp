@@ -132,21 +132,41 @@ assert.equal(S.takes.length, 0);
 assert.equal(S.transcription.problem, labels);
 labels = undefined;
 // Leaving Transcribe while browser permission is pending closes the stream without starting a hidden recording.
-let resolveMic, stopped = false, closed = false;
+let resolveMic, finishModule, stopped = false, closed = false;
 Object.defineProperty(globalThis, "navigator", {configurable: true, value: {mediaDevices: {
   getUserMedia: () => new Promise(resolve => { resolveMic = resolve; }),
 }}});
 Object.assign(globalThis, {
   hush() {},
   AudioContext: class {
-    audioWorklet = {addModule: async () => {}};
+    audioWorklet = {addModule: () => new Promise(resolve => { finishModule = resolve; })};
     createMediaStreamSource() { return {connect() {}}; }
     close() { closed = true; }
   },
   AudioWorkletNode: class { port = {}; },
 });
 S.page = "transcribe"; S.kind = "transcription"; S.transcription.job = null;
+// Loading the processor must neither open the microphone early nor ask for it after leaving the page.
+const preparing = record();
+assert.equal(resolveMic, undefined);
+S.page = "create"; S.kind = "speech";
+finishModule();
+await preparing;
+assert.equal(resolveMic, undefined);
+assert.ok(closed && !micOpen());
+S.page = "transcribe"; S.kind = "transcription"; closed = false;
+
+const switching = record();
+S.transcription.model = "other";
+finishModule();
+await switching;
+assert.equal(resolveMic, undefined);
+assert.ok(closed && !micOpen());
+S.transcription.model = "asr"; closed = false;
+
 const opening = record();
+finishModule();
+await Promise.resolve();
 assert.equal(micOpen(), true);
 S.page = "create"; S.kind = "speech";
 resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
@@ -160,6 +180,8 @@ assert.equal(S.transcription.job, null);
 stopped = false; closed = false; labels = undefined;
 S.page = "transcribe"; S.kind = "transcription"; S.transcription.job = null;
 const openingWithLabels = record();
+finishModule();
+await Promise.resolve();
 assert.equal(micOpen(), true);
 labels = {message: "Speaker labels are unavailable on this device."};
 resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
@@ -186,6 +208,8 @@ Object.assign(globalThis, {
 });
 element.setAttribute = () => {};
 const recording = record();
+finishModule();
+await Promise.resolve();
 resolveMic({getTracks: () => [{stop() { stopped = true; }}]});
 await new Promise(resolve => setImmediate(resolve));
 port.onmessage({data: new Float32Array(1600)});

@@ -119,9 +119,9 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .io .box:focus-within #text{outline:2px solid var(--ink);outline-offset:2px}
 .play #text:focus-visible{box-shadow:0 1px 0 var(--ink)}
 #text::placeholder,input::placeholder{color:var(--dim)}
-#bar{display:flex;align-items:center;gap:8px;margin:auto -18px -16px;padding:12px 18px;border-top:1px solid var(--line)}
-#bar:has(.load,#queue-speech){flex-wrap:wrap}
-#bar>:not(#c-model){flex:none}
+#bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:auto -18px -16px;padding:12px 18px;border-top:1px solid var(--line)}
+#bar>:not(#c-model),#c-model .tag{flex:none}
+#c-model span{white-space:normal;overflow-wrap:anywhere;line-height:1.25}
 #bar:empty{display:none}
 #bar .end{margin-left:auto}
 #bar>.chip{min-height:40px;border:1px solid var(--edge);background:var(--card);box-shadow:var(--lift)}
@@ -439,8 +439,6 @@ header{padding:0 10px;gap:8px}
 .rows li{grid-template-columns:36px minmax(0,1fr) auto;padding-inline:14px}.rows .picks{grid-column:2/-1}.rows select{width:100%;height:44px}.acts{grid-column:2/-1;grid-row:auto;justify-content:start;min-width:0}.acts button{min-height:44px}.rows .problem{grid-column:1/-1}
 }
 @media(max-width:480px){#c-voice .glyph{display:none}#bar{gap:6px}#bar>.chip,#bar .get{padding-inline:10px}#bar .get kbd{display:none}}
-@media(max-width:360px){#bar{flex-wrap:wrap}}
-@media(min-width:861px) and (max-width:1050px){#bar{flex-wrap:wrap}}
 /* KittenML Cloud: where a model runs, and what Cloud needs first */
 .tag{display:inline-block;padding:0 6px;border:1px solid var(--edge);border-radius:6px;color:var(--dim);font-style:normal;font-size:11px;font-weight:600;line-height:18px;white-space:nowrap;vertical-align:1px}
 #cloud:not([hidden]){display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:14px 18px;border-color:var(--ink)}

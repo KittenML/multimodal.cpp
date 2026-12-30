@@ -74,7 +74,7 @@ def write_manifests(catalog):
             "schema": "multimodal.model.v1",
             "id": model,
             "aliases": aliases,
-            "name": model,
+            "name": "Qwen3-TTS 12Hz CustomVoice" if model == VOICE else model,
             "kind": kind,
             "runner": RUNNERS[model],
             "server_model": RUNNERS[model],
@@ -585,6 +585,10 @@ def routing(router):
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
     assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
 
+    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+
+
+def preview_routing(router):
     for model in PREVIEW_MODELS:
         base = {"model": model, "prompt": "kite", "params": {"stream": True}}
         for preview in (None, False, True):
@@ -609,7 +613,7 @@ def routing(router):
     assert clip["route"] == CLIPS and clip["request"]["preview"] and clip["request"]["task"] == "t2v", clip
     for change in ({"params": {}}, {"model": "ltx"}, {"inputs": {"image": "aGk="}}, {"task": "i2v"}):
         expect_error(router.request("/v1/generate", {**clip_preview, **change}), 400)
-    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+    print("Preview routing passed")
 
 
 def generic_text_encoder(router):
@@ -1214,6 +1218,17 @@ def within(router, limit_gb, runners):
     assert not over, over[0]
 
 
+def queue_behind_picture(router, pool):
+    # A newly loaded runner gets as long as its load took before it has to yield memory.
+    log = lambda: router.log.read_text(encoding="utf-8", errors="replace")
+    eventually(lambda: "test: model held for memory flux:q8_0" in log(), "Flux was not held for memory")
+    queued = "test: model request queued"
+    before = log().count(queued)
+    later = pool.submit(picture, router)
+    eventually(lambda: log().count(queued) > before, "the later Flux request was not queued")
+    return later
+
+
 def memory_turns(router):
     """Each model counts 1.5 GB of 2 GB. A request for another model than the one at work waits for it to finish."""
     go = lambda name: (router.state / name).touch()
@@ -1229,13 +1244,7 @@ def memory_turns(router):
         assert expect_error(clip(router), 503)["code"] == "model_not_pulled"
         expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
         assert time.monotonic() - began < 1, "a request that cannot be answered waited"
-        # Wait for the first model's post-load turn to end and the router to hold it for the memory waiters.
-        queued = "test: model request queued"
-        log = lambda: router.log.read_text(encoding="utf-8", errors="replace")
-        eventually(lambda: "test: model held for memory flux:q8_0" in log(), "Flux was not held for memory")
-        queued_before = log().count(queued)
-        waiting.append(pool.submit(picture, router))
-        eventually(lambda: log().count(queued) > queued_before, "the later Flux request was not queued")
+        waiting.append(queue_behind_picture(router, pool))
         assert not held.done() and all(not request.done() for request in waiting) and not router.starts(VOICE)
         go("one")
         expect_ok(held.result())
@@ -1243,7 +1252,8 @@ def memory_turns(router):
         expect_ok(waiting[1].result())
         expect_ok(waiting[2].result())
         reserve = "test: model reserved memory "
-        order = [line.removeprefix(reserve) for line in log().splitlines() if line.startswith(reserve)]
+        log = router.log.read_text(encoding="utf-8", errors="replace")
+        order = [line.removeprefix(reserve) for line in log.splitlines() if line.startswith(reserve)]
         assert order == ["flux:q8_0", f"{VOICE}:q8_0", "whisper:q8_0", "flux:q8_0"], order
         starts = [len(router.starts(model)) for model in ("flux", VOICE, "whisper")]
         assert starts == [2, 1, 1], starts
@@ -1470,8 +1480,7 @@ def memory_limit(router):
         before = router.log.read_text().count(f"waiting  {VOICE}")
         refusal = pool.submit(refused, VOICE, "flux")
         waits(router, VOICE, before + 1)
-        time.sleep(0.2)
-        behind = pool.submit(picture, router)
+        behind = queue_behind_picture(router, pool)
         time.sleep(0.2)
         assert not behind.done(), "a later request for the model at work kept the other one waiting"
         assert refusal.result() < 2
@@ -3058,6 +3067,15 @@ def page_cloud_stop(router):
         if sent():
             wrong.append(("the end of a download sent its text to Cloud", sent()))
 
+        # The model name and the destination must fit beside each other even on a phone.
+        for width in (390, 320):
+            until.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+            until(f"innerWidth === {width} && !!document.querySelector('#c-model .tag')")
+            fits = until("""String([...document.querySelectorAll('#c-model span, #c-model .tag')].every(
+                el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1))""")
+            assert fits == "true", f"clipped model or destination at {width}px"
+        until.send("Emulation.clearDeviceMetricsOverride", {})
+
         def queue_up():  # while Cloud starts, one request of each kind waits and another waits behind it
             Cloud.status["state"] = "starting"
             Cloud.seen.clear()
@@ -3308,8 +3326,8 @@ def page_old_card(router):
         # Search finds it before anything is chosen.
         until("""document.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true})),
                  !!document.querySelector("#go-to")""")
-        until(f"""(field => (field.value = "{VOICE}", field.dispatchEvent(new Event("input", {{bubbles: true}})),
-                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === "{VOICE}Download")))
+        until(f"""(field => (field.value = {json.dumps(listed["name"])}, field.dispatchEvent(new Event("input", {{bubbles: true}})),
+                   [...document.querySelectorAll("#places [role=option]")].some(place => place.textContent === {json.dumps(listed["name"] + "Download")})))
                    (document.querySelector("#go-to"))""")
         # The list of models offers it, and picking it there puts it on the processor.
         until("""location.hash = "create", document.querySelector("#c-model") && document.querySelector("#alert").textContent.includes(
@@ -3349,6 +3367,7 @@ def main():
         "batch_seats": (lambda router: batch_seats(router, 2), *batched(4, 2)),
         "one_batch_seat": (lambda router: batch_seats(router, 1), *batched(1, 8)),
         "routing": (routing, [], {"missing": {"ltx"}, "preview_fixture": True}),
+        "preview_routing": (preview_routing, [], {"preview_fixture": True}),
         "idle": (idle, ["--keep-alive", "1s"], {}),
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),
@@ -3429,7 +3448,7 @@ def main():
         "memory_one_by_one": (memory_one_by_one, ["--max-memory", "2GB"], {}),
         "memory_session": (memory_session, ["--max-memory", "2GB"], {"queue_limit": 2}),
         "memory_gone": (memory_gone, ["--max-memory", "2GB"], {"queue_limit": 2}),
-        "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"server_config": {"max_inflight": 2}}),
+        "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"queue_limit": 512, "server_config": {"max_inflight": 2}}),
         "memory_beside": (memory_beside, ["--max-memory", "3GB"], {"video_gb": 2.5}),
         "memory_shutdown": (memory_shutdown, ["--max-memory", "2GB"], {}),
         "memory_run": (memory_run, ["--max-memory", "2GB"], {"mirror": True}),

@@ -44,7 +44,7 @@ Object.assign(globalThis, {
   base64: bytes => Buffer.from(bytes).toString("base64"), download: (blob, name, type) => downloads.push({blob, name: `${name}.${type}`}),
   decode: async file => { if (!(await file.arrayBuffer()).byteLength) throw Error("empty"); return {seconds: 6}; },
 });
-const {drawCopy, useRecording, useVoices} = await import("data:text/javascript," + encodeURIComponent(source));
+const {drawCopy, useRecording, useVoices, stopMic} = await import("data:text/javascript," + encodeURIComponent(source));
 const m = S.manifests.qwen, act = name => useVoices(name, m), turn = () => new Promise(setImmediate);
 const reset = () => { saved.clear(); saved.set("Anna", {text: words, bytes: sound}); S.saved = ["Anna"]; S.values = {qwen: {voice: "Anna"}}; S.speech.problem = null; calls.length = 0; breaks = ""; };
 
@@ -150,4 +150,25 @@ await act("rename");
 assert.deepEqual([db.get(4).cast, db.get(4).text], [[{voice: "Grandma", text: "Redone."}], "Grandma: Redone."]);
 assert.equal(db.get(4).lineEdit.revision, 2, "a tab that still has the old name is told to reload");
 assert.deepEqual(S.takes[0], db.get(4), "this tab shows what is stored");
-console.log("PASS export, import with its checks, and rename that keeps the voice when a step fails");
+
+// Closing the voice sheet can happen while the worklet loads or while permission is pending.
+let wanted, finishOpening, closed = false;
+Object.assign(globalThis, {
+  hush() {}, meterOf: () => ({}),
+  openMic: (rate, heard, lost, active) => new Promise(resolve => { wanted = active; finishOpening = resolve; }),
+});
+S.kind = "speech"; S.page = "create"; S.speech.model = "qwen";
+act("record");
+assert.ok(wanted());
+stopMic();
+assert.ok(!wanted());
+finishOpening(() => { closed = true; });
+await turn();
+assert.ok(closed);
+act("record");
+assert.ok(wanted());
+S.speech.model = "other";
+assert.ok(!wanted());
+finishOpening();
+await turn();
+console.log("PASS export, import with its checks, and rename that keeps the voice when a step fails, and closing pending voice recordings");

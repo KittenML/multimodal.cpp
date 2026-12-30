@@ -19,7 +19,11 @@ struct Boundary {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) { return lower(x) == lower(y); });
   }
   static View neighbour(View s) {
-    if (!s.empty() && View(".,?!:;").find(s.back()) != View::npos) s.remove_suffix(1);
+    // Ignore a closing quote after punctuation, never an apostrophe inside a word.
+    constexpr View punctuation = ".,?!:;";
+    if (s.size() > 1 && (s.back() == '\'' || s.back() == '"') && punctuation.find(s[s.size() - 2]) != View::npos)
+      s.remove_suffix(1);
+    if (!s.empty() && punctuation.find(s.back()) != View::npos) s.remove_suffix(1);
     return plain(s) ? s : View{};
   }
 
