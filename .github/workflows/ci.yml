@@ -284,7 +284,13 @@ jobs:
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
           models='stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;wespeaker;nemotron_diar'
+          # The Qwen3-TTS sampler with its patch, for mm_ggml_qwen_tts_sampler_test.
+          git init -q build/qwentts
+          git -C build/qwentts fetch --depth 1 https://github.com/ServeurpersoCom/qwentts.cpp.git 2edb35f87b709a070b2d5379f77e5c52a1daa585
+          git -C build/qwentts checkout --detach FETCH_HEAD
+          git -C build/qwentts apply "$PWD/tools/qwen_tts_sampler_draw.patch"
           cmake --preset "$preset" -B build/cohere -DMM_MODELS="$models" -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+            -DMM_QWENTTS_SOURCE="$PWD/build/qwentts" \
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
       - name: Run the tests that need no model files

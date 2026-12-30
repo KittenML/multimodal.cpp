@@ -120,6 +120,13 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
 endif()
 
+# A qwentts.cpp checkout with tools/qwen_tts_sampler_draw.patch applied; without the patch the test fails.
+if(MM_QWENTTS_SOURCE)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_ggml_qwen_tts_sampler_test SOURCES qwen_tts_sampler_test.cc LIBS ggml::ggml LABELS cpu)
+  target_include_directories(mm_ggml_qwen_tts_sampler_test PRIVATE "${MM_QWENTTS_SOURCE}/src")
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
