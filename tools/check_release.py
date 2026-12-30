@@ -719,6 +719,14 @@ def unlink(path, tries=20):
 
 # --- the checks ------------------------------------------------------------------------------------------------
 
+def busy_workers():
+    """One competitor per CPU the checker and its children can run on."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, NotImplementedError, OSError):
+        return os.cpu_count() or 1
+
+
 class Checker:
     def __init__(self, package, models, options):
         self.package, self.models, self.options = package, models, options
@@ -1080,10 +1088,12 @@ class Checker:
         if key in self.done:
             return self.done[key]
         self.label = "-".join(key).replace(":", "")
-        self.load = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(os.cpu_count())] \
-            if case == "busy-cpu" else []
         started = time.monotonic()
         try:
+            if case == "busy-cpu":
+                for _ in range(busy_workers()):
+                    self.load.append(subprocess.Popen([sys.executable, "-c", "while True: pass"]))
+                started = time.monotonic()  # exclude load setup from the request time
             detail, measured = function(*args)
             if case == "busy-cpu":
                 idle = self.done.get(("request", model, precision, device), {}).get("wall_s")
