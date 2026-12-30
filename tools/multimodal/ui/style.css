@@ -695,7 +695,7 @@ header{padding:0 10px;gap:8px}
 #media-jump{flex:none}
 }
 .io #bar{container-type:inline-size}
-.io #bar #c-model{min-width:0;max-width:min(100%,260px)}
+.io #bar #c-model{min-width:0;max-width:min(100%,340px);text-align:start}
 .io #bar #c-model .i{flex:none}
 @container (max-width:500px){
   .io #bar #c-model{flex:1 1 calc(100% - 130px);max-width:none}
