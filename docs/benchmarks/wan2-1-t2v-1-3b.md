@@ -10,6 +10,9 @@
 - Mac CPU, stable-diffusion.cpp BF16 returned `sd-server job timeout`. The retry measured cold start only.
 - Windows CPU, PyTorch FP16 was interrupted by a Windows Update restart. The retry measured cold start only.
 - Galaxy S25, the benchmark recorded request latency only.
+- RX 9070 XT, the native mixed warm request returned `a single model ID is required`. The retry reached the 25-minute deadline and returned `runner_unavailable`.
+- RX 9070 XT, the resident peer hit the 25-minute deadline after a device-memory precheck. The measured peer run uses VAE tiling.
+- RX 7900 XTX, both resident-weight samples decoded 81 frames at 832x480. Walking fidelity remains unverified.
 
 ## All results
 
@@ -21,7 +24,7 @@
 | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 1347 s<br>1676 s<br>**1180 s** | **17.8 GiB**<br>23.4 GiB<br>22.0 GiB | 0<br>0<br>0 | 1341 s<br>1698 s<br>**1182 s** |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 262 s<br>**248 s** | **13.6 GiB**<br>21.1 GiB | 0<br>0 | 266 s<br>**251 s** |
 | NVIDIA RTX 4090 | 832x480, 81 frames, 50 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 264 s<br>**247 s** | **10.8 GiB**<br>18.1 GiB | 0<br>0 | 269 s<br>**250 s** |
-| AMD Radeon RX 9070 XT | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | 426 s<br>**378 s** | 15.4 GiB<br>**15.3 GiB** | 0<br>0 | 435 s<br>**391 s** |
+| AMD Radeon RX 9070 XT | 832x480, 81 frames, 10 steps, mixed, peer VAE tiling | Multimodal.cpp<br>stable-⁠diffusion.cpp | NOT RUN<br>217 s | 8.20 GiB<br>11.3 GiB | NOT RUN<br>0 | 286 s<br>566 s |
 | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>232 s | **9.60 GiB**<br>13.4 GiB | 0<br>0 | **171 s**<br>234 s |
 | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **181 s**<br>280 s<br>507 s | **13.7 GiB**<br>18.4 GiB<br>32.1 GiB | 0<br>0<br>0 | **181 s**<br>301 s<br>533 s |
 | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **151 s**<br>239 s<br>451 s | **13.6 GiB**<br>18.4 GiB<br>41.1 GiB | 0<br>0<br>0 | **154 s**<br>244 s<br>475 s |
@@ -34,7 +37,8 @@
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | NOT RUN<br>**410 s**<br>1497 s | NOT RUN<br>11.2 GiB<br>**9.07 GiB** | NOT RUN<br>0<br>0 | NOT RUN<br>**422 s**<br>1498 s |
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **298 s**<br>331 s | **7.30 GiB**<br>11.0 GiB | 0<br>0 | **300 s**<br>335 s |
 | NVIDIA RTX 3060 12 GB | 832x480, 81 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **300 s**<br>332 s | **10.5 GiB**<br>11.0 GiB | 0<br>0 | **302 s**<br>335 s |
-| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s | 15.4 GiB<br>**14.9 GiB** | 0<br>0 | **117 s**<br>343 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed, peer CPU offload | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s | 15.4 GiB<br>**14.9 GiB** | 0<br>0 | **117 s**<br>343 s |
+| AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed, resident weights | Multimodal.cpp<br>stable-⁠diffusion.cpp | 109 s<br>331 s | 15.4 GiB<br>22.6 GiB | 0<br>0 | 115 s<br>353 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **112 s**<br>339 s<br>991 s | 19.5 GiB<br>**14.9 GiB**<br>20.4 GiB | 0<br>0<br>0 | **119 s**<br>346 s<br>1302 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **115 s**<br>338 s<br>1003 s | 19.5 GiB<br>**14.9 GiB**<br>20.3 GiB | 0<br>0<br>0 | **124 s**<br>366 s<br>1040 s |
 | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **427 s**<br>489 s<br>2154 s | **18.8 GiB**<br>21.5 GiB<br>22.2 GiB | 0<br>0<br>0 | **427 s**<br>569 s<br>2260 s |

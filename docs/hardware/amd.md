@@ -161,8 +161,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **41.9 s**<br>57.6 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **29.1 s**<br>69.2 s |
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |
-| Wan2.1 T2V 1.3B | AMD Radeon RX 9070 XT | 832x480, 81 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | 426 s<br>**378 s** |
-| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 9070 XT | 832x480, 81 frames, 10 steps, mixed, peer VAE tiling | Multimodal.cpp<br>stable-⁠diffusion.cpp | NOT RUN<br>217 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed, peer CPU offload | Multimodal.cpp<br>stable-⁠diffusion.cpp | **112 s**<br>337 s |
+| Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, mixed, resident weights | Multimodal.cpp<br>stable-⁠diffusion.cpp | 109 s<br>331 s |
 | Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **112 s**<br>339 s<br>991 s |
 | Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **115 s**<br>338 s<br>1003 s |
 | Wan2.1 T2V 1.3B | AMD Radeon RX 7900 XTX | 832x480, 81 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **427 s**<br>489 s<br>2154 s |
