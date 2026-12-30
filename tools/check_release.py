@@ -1245,8 +1245,15 @@ def main():
     if code != 0:
         raise SystemExit(f"{package.binary} does not start: {failure(code, err)}")
     found, devices, models = discover(package, options.device)
-    only = set(options.models.split(",")) if options.models else None
-    skip = set(filter(None, options.skip.split(",")))
+    def model_names(flag, value):
+        names = {s.strip() for s in value.split(",") if s.strip()}
+        unknown = names.difference(models)
+        if unknown:
+            raise SystemExit(f"Unknown model for {flag}: {', '.join(sorted(unknown))}. See multimodal list --all.")
+        return names
+
+    only = model_names("--models", options.models) if options.models is not None else None
+    skip = model_names("--skip", options.skip)
     cases = set(options.cases.split(",")) if options.cases else None
     kept = {options.judge, *FIXTURE_VOICES}
     kept_files = {f for m in kept & set(models) for p in models[m]["manifest"].get("precisions", {}).values()

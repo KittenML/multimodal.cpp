@@ -521,6 +521,23 @@ class WholeRuns(unittest.TestCase):
         root = self.home / "models/org/repo/rev"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
+    def test_unknown_names_fail_before_overwriting_results(self):
+        results = self.work / "results.jsonl"
+        results.write_text("previous run")
+        for flag in ("--models", "--skip"):
+            for mode in ([], ["--plan"]):
+                with self.subTest(flag=flag, mode=mode):
+                    with self.assertRaisesRegex(SystemExit, f"{flag}: typo"):
+                        self.run_check({"mine": listed_model(q8=[])}, flag, "mine,typo", *mode)
+                    self.assertEqual(results.read_text(), "previous run")
+
+    def test_spaces_between_names_and_unavailable_models_are_allowed(self):
+        models = {name: listed_model(q8=[]) for name in ("a", "b", "c", "d")}
+        models["d"].update(offered={}, status="other platforms")
+        code, rows = self.run_check(models, "--models", "a, b, c, d", "--skip", "a, c", "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["model"]: r["result"] for r in rows}, {"a": "NOT RUN", "b": "PASS", "c": "NOT RUN"})
+
     def test_delete_weights_removes_only_what_the_run_downloaded(self):
         models = {"mine": listed_model(q8=["G/mine-q8.gguf", "G/tokens.json"], f32=["G/mine-f32.gguf", "G/tokens.json"]),
                   "whisper-turbo": listed_model(q8=["W/judge.gguf"])}
