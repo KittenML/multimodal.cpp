@@ -536,12 +536,14 @@ def batch_seats(router, seats):
 
 
 def voices_disabled(router):
+    assert expect_ok(router.request("/v1/audio/models")) == {"models": []}
     error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
     assert error["code"] == "model_disabled", error
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
 
 
 def voices_unpulled(router):
+    assert expect_ok(router.request("/v1/audio/models")) == {"models": [{"id": VOICE}]}
     # The merged list covers downloaded models only; a named model is listed either way.
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
     assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]
@@ -552,6 +554,7 @@ def routing(router):
     assert {model["id"]: model["pulled"] for model in listing} == {
         VOICE: True, "whisper": True, "ltx": False, **dict.fromkeys(PREVIEW_VIDEOS, False), "flux": True, **dict.fromkeys(PREVIEW_MODELS, True),
     }, listing
+    assert expect_ok(router.request("/v1/audio/models")) == {"models": [{"id": VOICE}]}
     manifest = json.loads((router.catalog / f"{VOICE}.json").read_text())
     assert expect_ok(router.request("/v1/models/test-voice")) == manifest
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)

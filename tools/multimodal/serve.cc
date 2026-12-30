@@ -3469,6 +3469,13 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
   }); });
+  server.Get("/v1/audio/models", [&](const auto&, auto& res) {
+    json models = json::array();
+    for (const auto* model : catalog.all())
+      if (model->kind == "speech" && (allowed.empty() || allowed.contains(model->id)))
+        models.push_back({{"id", model->id}});
+    json_response(res, 200, {{"models", std::move(models)}});
+  });
   // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
   server.Get("/v1/audio/voices", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto wanted = req.get_param_value("model");
