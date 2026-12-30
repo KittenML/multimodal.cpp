@@ -4,6 +4,7 @@
 #include "fast_f16_sums.h"
 #include "minimax_h3_weights.h"
 #include "qwen_image_21.h"
+#include "vc/file_range.h"
 
 #include <ggml.h>
 #include <ggml-backend.h>
@@ -13,7 +14,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -236,7 +236,7 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     uint64_t last;
   };
   std::map<std::string, Record> records;
-  std::ifstream file(checkpoint, std::ios::binary);
+  const vc::FileRange file(checkpoint);
   const auto size = std::filesystem::file_size(checkpoint);
   if (!storage_->context || !file) throw std::runtime_error("could not open Qwen Image 2.1 VAE checkpoint");
   if (checkpoint.extension() == ".gguf") {
@@ -247,7 +247,7 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     }
   } else {
     std::array<uint8_t, 8> length_bytes{};
-    if (!file.read(reinterpret_cast<char*>(length_bytes.data()), length_bytes.size()))
+    if (file.read(0, length_bytes.data(), length_bytes.size()) != length_bytes.size())
       throw std::runtime_error("could not open Qwen Image 2.1 VAE Safetensors");
     uint64_t length = 0;
     for (size_t i = 0; i < length_bytes.size(); ++i) length |= uint64_t(length_bytes[i]) << (8 * i);
@@ -255,7 +255,8 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     if (length == 0 || length > 100'000'000 || start > size)
       throw std::runtime_error("invalid Qwen Image 2.1 VAE Safetensors header length");
     std::string header(length, '\0');
-    if (!file.read(header.data(), header.size())) throw std::runtime_error("could not read Qwen Image 2.1 VAE header");
+    if (file.read(length_bytes.size(), header.data(), length) != length)
+      throw std::runtime_error("could not read Qwen Image 2.1 VAE header");
     for (const auto& [name, record] : nlohmann::json::parse(header).items()) {
       if (name == "__metadata__") continue;
       const auto& offsets = record.at("data_offsets");
@@ -315,10 +316,10 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     const size_t count = ggml_nelements(tensor);
     if (record.last - record.first != count * sizeof(float))
       throw std::runtime_error("Qwen Image 2.1 VAE tensor exceeds its checkpoint for " + name);
-    file.seekg(record.first);
     for (size_t offset = 0; offset < count;) {
       const auto values = std::min(data.size(), count - offset);
-      if (!file.read(reinterpret_cast<char*>(data.data()), values * sizeof(float)))
+      const size_t bytes = values * sizeof(float);
+      if (file.read(record.first + offset * sizeof(float), data.data(), bytes) != bytes)
         throw std::runtime_error("could not read Qwen Image 2.1 VAE tensor " + name);
       if (tensor->type == GGML_TYPE_F16) {
         ggml_fp32_to_fp16_row(data.data(), half.data(), values);

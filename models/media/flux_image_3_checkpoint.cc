@@ -4,6 +4,7 @@
 #include "fast_f16_sums.h"
 #include "parallel_load.h"
 #include "registered_memory.h"
+#include "vc/file_range.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -13,7 +14,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -52,7 +52,7 @@ void load(const std::filesystem::path& path, ggml_backend* backend, std::span<co
   const size_t readers = is_cuda(ggml_backend_get_device(backend)) || is_cpu_backend(backend) ? 8 : 1;
   constexpr size_t kScratch = 4 * 1024 * 1024;
   parallel_load(locations.size(), readers, [&] {
-    return [&, input = std::ifstream(path, std::ios::binary), bytes = std::vector<char>(kScratch), whole = std::vector<char>(),
+    return [&, input = vc::FileRange(path), bytes = std::vector<char>(kScratch), whole = std::vector<char>(),
             decoded = std::vector<float>(), bfloat = std::vector<ggml_bf16_t>()](size_t index) mutable {
       const auto& location = locations[index];
       const auto source_type = location.stored->type;
@@ -62,11 +62,11 @@ void load(const std::filesystem::path& path, ggml_backend* backend, std::span<co
       const size_t source_row = ggml_row_size(source_type, width);
       const size_t target_row = ggml_row_size(target_type, width);
       const size_t bytes_total = ggml_nbytes(location.stored);
-      input.seekg(location.offset);
       if (repacked && location.tensor->buffer == repacked) {
         // The repack buffer converts a tensor in one set call, so read it whole.
         whole.resize(bytes_total);
-        if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
+        if (input.read(location.offset, whole.data(), bytes_total) != bytes_total)
+          throw std::runtime_error("FLUX.3 GGUF tensor read failed");
         ggml_backend_tensor_set(location.tensor, whole.data(), 0, bytes_total);
         return;
       }
@@ -96,7 +96,8 @@ void load(const std::filesystem::path& path, ggml_backend* backend, std::span<co
       };
       if (location.rotary) {
         whole.resize(2 * bytes_total);
-        if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
+        if (input.read(location.offset, whole.data(), bytes_total) != bytes_total)
+          throw std::runtime_error("FLUX.3 GGUF tensor read failed");
         // a projection holds one feature per row, a norm scale one per element
         const auto rows = location.stored->ne[1];
         const auto features = size_t(rows > 1 ? rows : width);
@@ -106,8 +107,10 @@ void load(const std::filesystem::path& path, ggml_backend* backend, std::span<co
       }
       for (int64_t row = 0; row < location.stored->ne[1];) {
         const auto rows = std::min<int64_t>(std::max<size_t>(1, kScratch / source_row), location.stored->ne[1] - row);
-        if (bytes.size() < rows * source_row) bytes.resize(rows * source_row);
-        if (!input.read(bytes.data(), std::streamsize(rows * source_row))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
+        const size_t count = rows * source_row;
+        if (bytes.size() < count) bytes.resize(count);
+        if (input.read(location.offset + row * source_row, bytes.data(), count) != count)
+          throw std::runtime_error("FLUX.3 GGUF tensor read failed");
         store(bytes.data(), rows);
         row += rows;
       }
