@@ -694,8 +694,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (const auto other = error.find(". The "); other != std::string::npos && error.ends_with(" precision has it"))
         throw CliError(1, error.substr(0, other), "use " + model->id + ":" +
                        error.substr(other + 6, error.find(' ', other + 6) - other - 6));
-      if (const auto near = error.find(". Closest of "); near != std::string::npos)
-        throw CliError(1, error.substr(0, near), "closest " + error.substr(near + 10) + "; multimodal show " +
+      if (const auto listed = error.find(". Closest of "); listed != std::string::npos)
+        throw CliError(1, error.substr(0, listed), "closest " + error.substr(listed + 10) + "; multimodal show " +
                        model->id + " lists all");
       if (const auto values = error.find(". Valid values: "); values != std::string::npos)
         throw CliError(1, error.substr(0, values), "use one of: " + error.substr(values + 16));
