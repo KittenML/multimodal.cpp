@@ -72,6 +72,8 @@ printf '{"model":"chatterbox-turbo-clone","input":"Hello there.","response_forma
     -H 'Content-Type: application/json' --data-binary @- -o clone.wav
 ```
 
+To repeat a clone, use `--seed 42` or `"seed":42` over HTTP. Keep the device, precision and streaming mode the same. Streaming increments the seed for each sentence. Zero can change the waveform, including when the seed wraps after 4294967295.
+
 ### Streaming
 
 The clone returns watermarked PCM by sentence. Use the same reference WAV.
@@ -91,7 +93,7 @@ printf '{"model":"chatterbox-turbo-clone","input":"[laugh] Hello there. How are 
 
 On NVIDIA GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes about 0.1 GB more GPU memory. This holds for `f32`, `f16` and `q8_0`. Short texts gain the most; texts of several sentences are still spoken almost one after the other. Voice cloning speaks one request at a time.
 
-The same seed gives exactly the same audio only while no other request is spoken, because requests spoken together are computed in one batch, which changes the rounding.
+For the preset, the same seed gives exactly the same audio only while no other request is spoken, because requests spoken together are computed in one batch, which changes the rounding.
 
 ### Watermark
 

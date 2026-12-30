@@ -14,7 +14,9 @@
     "text": {"types": ["txt"], "main": true},
     "ref_audio": {"types": ["wav"], "tasks": ["clone"], "server": "reference_audio_b64", "required": true}
   },
-  "params": {},
+  "params": {
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"}
+  },
   "outputs": {
     "sample_rate": 24000,
     "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],

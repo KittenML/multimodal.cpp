@@ -62,6 +62,15 @@ int main(int argc, char** argv) {
             "OmniVoice accepts an optional unsigned 32-bit seed");
     require(mm::render_show(omni).find("0 to 4294967295") != std::string::npos,
             "OmniVoice should display the exact seed range");
+    const auto& turbo_clone = find(catalog, "chatterbox-turbo-clone");
+    const auto& clone_seed = turbo_clone.params.at("seed");
+    const auto clone_error = [&](int64_t value) {
+      return mm::validate_request(turbo_clone, {{"seed", value}}, {{"text", "Hello."}, {"ref_audio", "me.wav"}}, "clone");
+    };
+    require(clone_seed.flag == "--seed" && clone_seed.server == "seed" && clone_seed.def.is_null() &&
+                clone_error(0).empty() && clone_error(4294967295LL).empty() && !clone_error(-1).empty() &&
+                !clone_error(4294967296LL).empty(),
+            "Chatterbox Turbo Clone accepts an optional unsigned 32-bit seed");
     for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone"})
       for (const auto& [name, precision] : find(catalog, id).precisions)
         require(precision.server_config.contains("max_chunk_chars"),
