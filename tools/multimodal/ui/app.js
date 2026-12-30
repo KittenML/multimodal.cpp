@@ -196,7 +196,7 @@ const refresh = () => refreshing ??= (async () => {
     }
     await findVoices(S.manifests[S.speech.model]);
     $("#offline").hidden = true;
-    api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); if (found.cloud) { cloud.url = found.cloud; if (S.menu === "model") openMenu("model", true); } }, () => {});
+    api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); const other = $("#other-server"); other.hidden = !found.other_server; other.textContent = found.other_server ? t("Another multimodal server runs on port {0}. Your history is there.", found.other_server) : ""; if (found.cloud) { cloud.url = found.cloud; if (S.menu === "model") openMenu("model", true); } }, () => {});
   } catch { $("#offline").hidden = false; }
   refreshing = null;
 })();
