@@ -50,6 +50,7 @@ function giveShapeBack(m) { // no picture is left, also after a reload: unless a
   delete S.before[m.id];
   if (was) for (const side of ["width", "height"]) if (was[side] === undefined) delete S.values[m.id][side]; else set(m, {[side]: was[side]});
 }
+const ltr = text => `\u2066${text}\u2069`; // or Arabic shows 768 x 448 as 448 x 768
 const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
   const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && Math.min(value(m, "frames"), longest(m, w, h));
@@ -61,7 +62,7 @@ export function drawShapes(m) {
   const preview = canPreview(m, inCloud(m.id))
     ? `<label class="check"><input type="checkbox" id="${S.kind}-preview" ${previews[S.kind].enabled ? "checked" : ""}> ${S.kind === "video" ? t("Show rough preview frame while generating") : t("Show rough preview while generating")}</label>` : "";
   return `<h2>${t("Shape")}</h2><div class="cards shapes">${SHAPES.map(([name, ratio, label]) => `<button type="button" id="s-${name}" title="${esc(label)}" aria-label="${esc(label)}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b dir="ltr">${({Square:"1:1",Landscape:"4:3",Portrait:"3:4",Wide:"16:9",Tall:"9:16"})[name]}</b></button>`).join("")}</div>
-    <div class="pair"><label>${t("Size")}<select id="size">${sizes.map(size => `<option ${size.trim() === "x" ? 'value="Automatic" ' : ""}${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? t("Automatic") : size}</option>`).join("")}</select></label>${lengths ? `<label>${t("Length")}<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${t("{0} seconds", (n / fps).toFixed(1))}</option>`).join("")}</select></label>` : `<label>${t("How many")}<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
+    <div class="pair"><label>${t("Size")}<select id="size">${sizes.map(size => `<option value="${size.trim() === "x" ? "Automatic" : size}" ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? t("Automatic") : ltr(size)}</option>`).join("")}</select></label>${lengths ? `<label>${t("Length")}<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${t("{0} seconds", (n / fps).toFixed(1))}</option>`).join("")}</select></label>` : `<label>${t("How many")}<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
 }
 export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
@@ -679,7 +680,7 @@ export async function drawStage(fresh) {
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
 export const pictureTools = take => tool("again", t("Make another")) + tool("edit", t("Change the prompt")) + (take.kind === "image" ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : tool("next", t("Continue from the last frame"))) + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
-export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && `${take.width} x ${take.height}`, take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
+export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
 
 // Returns nothing where the common tools of every result do the work.
 const start = (kind, blob, name) => { // from a result
