@@ -3332,10 +3332,14 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         // and one that the GPU has room for stays on it when the model's default goes to the CPU.
         // Available: pull and run accept it on the device that they take for it.
         const auto named = asked.empty() ? device_for(asked, model, tag, args.text_encoder) : device;
-        json entry = {{"id", tag}, {"available", runs_on(precision, named)}};
+        const bool available = runs_on(precision, named);
+        json entry = {{"id", tag}, {"available", available}};
         if (named.name != device.name) entry["device"] = named.name;
-        if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
-        else if (const auto bytes = download_size(precision.files)) {
+        if (needs_conversion(*model, precision)) {
+          entry["needs_conversion"] = true;
+          // Inventory includes packs prepared for another device. Only offer to run a matching pack.
+          entry["prepared"] = available && converted(precision, named.backend, converted_dir(home, *model, precision));
+        } else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files
           std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
           entry["download_bytes"] = bytes;

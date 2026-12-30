@@ -166,7 +166,8 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, short_card=False, whisper_weights=False):
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, short_card=False, whisper_weights=False,
+                 converted_voice=None):
         self.cli = cli
         self.release = release
         self.state = state
@@ -186,6 +187,19 @@ class Router:
             manifest.update(id="other-asr", aliases=[])
             precision["aliases"] = []
             (self.catalog / "other-asr.json").write_text(json.dumps(manifest))
+        if converted_voice:
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["q8_0"].update(
+                source="convert", convert_command="prepare --backend $backend",
+                backends=converted_voice, default_on=converted_voice,
+                server_config={"pack": "$file:gpu.bin", "$backend": {"cpu": {"pack": "$file:cpu.bin"}}})
+            path.write_text(json.dumps(manifest))
+            pack = self.home / "converted" / VOICE / "q8_0"
+            pack.mkdir(parents=True)
+            (pack / "gpu.bin").write_bytes(b"weights")
+            if "cpu" not in converted_voice:
+                (pack / "cpu.bin").write_bytes(b"weights")
         if sized:  # what the page's picture screen reads of every real picture model
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -3028,6 +3042,45 @@ class Cloud(BaseHTTPRequestHandler):
         self.answer(200, f"data: {json.dumps(event)}\n\n".encode(), "text/event-stream")
 
 
+def page_unavailable_pack(router):
+    """The files match the config but this device cannot run the model."""
+    voice = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert voice["pulled_precisions"] == ["q8_0"], voice
+    p, = voice["precisions"]
+    assert p["id"] == "q8_0" and not p["available"] and not p["prepared"], voice
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+            row = f"""document.querySelector('#rows [data-ask="{VOICE}:q8_0"]')?.closest("li")"""
+            text = until(f"{row}?.textContent")
+            assert "Not for this device" in text and "Use" not in text and "multimodal pull" not in text, text
+
+
+def page_prepared(router):
+    """Keep the other device's pack in the inventory without offering to run it here."""
+    def check(prepared):
+        voice = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+        assert voice["pulled_precisions"] == ["q8_0"], voice
+        assert voice["precisions"][0]["prepared"] is prepared, voice
+        browser = shutil.which("google-chrome") or shutil.which("chromium")
+        if browser:
+            with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+                if prepared:
+                    until("document.querySelector('#go')?.dataset.act === 'speak'")
+                else:
+                    until(f"document.querySelector('#alert')?.textContent.includes('multimodal pull {VOICE}:q8_0 --device cpu')")
+                    until("!document.querySelector('#go')")
+                until("location.hash = 'models'")
+                row = f"""document.querySelector('#rows [data-ask="{VOICE}:q8_0"]')?.closest("li")"""
+                text = until(f"{row}?.textContent")
+                assert ("Use" in text) is prepared, text
+                assert (f"multimodal pull {VOICE}:q8_0 --device cpu" in text) is not prepared, text
+
+    check(False)
+    (router.home / "converted" / VOICE / "q8_0" / "cpu.bin").write_bytes(b"weights")
+    check(True)
+
+
 def page_quiet(router):
     """Loading the page asks nothing of anyone but its own server, with a Cloud address set or not. With one set the page
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
@@ -3544,6 +3597,8 @@ def main():
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
+        "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
+        "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"], {"converted_voice": ["cuda"]}),
         "page_quiet_cloud": (page_quiet, [], {}),
         "page_cloud_stop": (page_cloud_stop, [], {"preview_fixture": True, "mirror": True, "missing": {VOICE, "whisper"}, "sized": True}),
         "page_destination": (page_destination, [], {"sized": True}),
