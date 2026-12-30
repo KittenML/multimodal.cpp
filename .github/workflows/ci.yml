@@ -55,6 +55,8 @@ jobs:
         preset: [cpu-asan, cpu-tsan]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {fetch-depth: 2}  # for kernel-tests
+      - uses: ./.github/actions/kernel-tests
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev python3-numpy
       - uses: ./.github/actions/ccache
         with:
@@ -63,7 +65,7 @@ jobs:
       - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build build/${{ matrix.preset }} --parallel 4
-      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4
+      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4 -E "$SKIP_TESTS"
         env:
           ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
           TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
@@ -136,40 +138,8 @@ jobs:
         if: runner.os != 'Windows'
         with:
           name: cohere-${{ matrix.name }}
-      - id: vcpkg-key
+      - uses: ./.github/actions/windows-vcpkg
         if: runner.os == 'Windows'
-        shell: pwsh
-        # vcpkg checks each binary's ABI itself; a new runner image has a new compiler, so it gets its own entry.
-        run: '"key=vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
-      - id: vcpkg-restore
-        if: runner.os == 'Windows'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .vcpkg-binary
-          key: ${{ steps.vcpkg-key.outputs.key }}
-      - name: Install Windows build dependencies
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $binary = New-Item -ItemType Directory -Force .vcpkg-binary
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$($binary.FullName),readwrite"
-          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git build/vcpkg
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & ./build/vcpkg/bootstrap-vcpkg.bat -disableMetrics
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            & ./build/vcpkg/vcpkg.exe install boost-asio boost-beast nlohmann-json --triplet x64-windows
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($attempt -eq 3) { exit $LASTEXITCODE }
-            Start-Sleep 10
-          }
-      - name: Save the vcpkg binary cache
-        if: runner.os == 'Windows' && steps.vcpkg-restore.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .vcpkg-binary
-          key: ${{ steps.vcpkg-key.outputs.key }}
       - uses: ./.github/actions/cohere-windows-llvm
         if: runner.os == 'Windows'
       - name: Build the shared ggml SDK
