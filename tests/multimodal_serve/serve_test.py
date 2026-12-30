@@ -576,6 +576,10 @@ def routing(router):
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
     assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
 
+    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+
+
+def preview_routing(router):
     for model in PREVIEW_MODELS:
         base = {"model": model, "prompt": "kite", "params": {"stream": True}}
         for preview in (None, False, True):
@@ -600,7 +604,7 @@ def routing(router):
     assert clip["route"] == CLIPS and clip["request"]["preview"] and clip["request"]["task"] == "t2v", clip
     for change in ({"params": {}}, {"model": "ltx"}, {"inputs": {"image": "aGk="}}, {"task": "i2v"}):
         expect_error(router.request("/v1/generate", {**clip_preview, **change}), 400)
-    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+    print("Preview routing passed")
 
 
 def generic_text_encoder(router):
@@ -3333,6 +3337,7 @@ def main():
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
     checks = {
         "routing": (routing, [], {"missing": {"ltx"}, "preview_fixture": True}),
+        "preview_routing": (preview_routing, [], {"preview_fixture": True}),
         "idle": (idle, ["--keep-alive", "1s"], {}),
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),
