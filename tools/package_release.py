@@ -131,6 +131,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
         # A cancelled picture stops inside its denoising step, which takes up to minutes on a small Mac.
         patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
+        # FLUX.3 can widen BF16 text weights in the tensor matmul that consumes them.
+        patches.append(ROOT / "tools" / "ggml_metal_bf16_linear.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")

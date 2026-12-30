@@ -351,6 +351,16 @@ struct FluxImage3Text::Model {
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     if (float32_compute) flux_image_3_float32_weights(operations.get(), features, nullptr, graph);
     ggml_build_forward_expand(graph, features);
+    if (map_on_encode) {
+      // GGML_TENSOR_FLAG_METAL_ENCODER (tools/ggml_metal_fa_sg.patch) opts these casts in to tile-local widening.
+      constexpr int kMetalEncoder = 1 << 30;
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        auto* node = ggml_graph_node(graph, i);
+        if (node->op == GGML_OP_CPY && node->type == GGML_TYPE_F32 &&
+            node->src[0]->op == GGML_OP_NONE && node->src[0]->type == GGML_TYPE_BF16 && node->src[0]->ne[1] > 1)
+          node->flags |= kMetalEncoder;
+      }
+    }
     auto storage = allocate(data.get(), device);
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace(
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(device)), &ggml_gallocr_free);
