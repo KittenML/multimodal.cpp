@@ -3149,6 +3149,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   if (args.device.empty()) {
     for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
     if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
+    if (unusable_virtual_gpu())
+      std::cerr << "note     models run on the CPU: this virtual machine's GPU cannot run them\n";
   }
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));

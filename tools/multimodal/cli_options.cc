@@ -44,6 +44,10 @@ extern char** environ;
 #endif
 #endif
 
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
+
 #ifdef __linux__
 #include <dlfcn.h>
 #if defined(__GLIBC__)
@@ -214,6 +218,26 @@ std::string build_backend() {
 #endif
   return MM_BUILD_BACKEND;
 }
+
+#if defined(__APPLE__)
+// Whether Metal's GPU has SIMD-group reduction, asked as ggml asks it (ggml-metal-device.m): Apple7 or Metal3. Its
+// kernels need it. Metal is loaded here, so that the command does not link it. True when Metal cannot be loaded.
+// CoreGraphics is loaded too, as the runners have it: without it Metal may give a command-line program no GPU.
+bool metal_has_simd_reduction() {
+  dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+  void* const metal = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
+  void* const objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY);
+  if (!metal || !objc) return true;
+  const auto create = reinterpret_cast<void* (*)()>(dlsym(metal, "MTLCreateSystemDefaultDevice"));
+  const auto selector = reinterpret_cast<void* (*)(const char*)>(dlsym(objc, "sel_registerName"));
+  const auto send = reinterpret_cast<bool (*)(void*, void*, long)>(dlsym(objc, "objc_msgSend"));
+  if (!create || !selector || !send) return true;
+  void* const gpu = create();
+  void* const supports = selector("supportsFamily:");
+  constexpr long apple7 = 1007, metal3 = 5001;  // MTLGPUFamily
+  return gpu && (send(gpu, supports, apple7) || send(gpu, supports, metal3));
+}
+#endif
 
 // Driver tools that have not answered this thread in time. What was found out meanwhile is not kept.
 thread_local unsigned unanswered = 0;
@@ -838,6 +862,24 @@ bool fits_main_memory(const Precision& precision) {
 
 }  // namespace
 
+bool unusable_virtual_gpu() {
+  if (build_backend() != "metal") return false;
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the virtual GPU of a macOS virtual machine
+  if (std::getenv("MULTIMODAL_TEST_VIRTUAL_GPU")) return true;
+#endif
+#if defined(__APPLE__)
+  // Metal is asked only in a virtual machine: loading it takes some 30 ms, and a real Mac's GPU is left as it was.
+  static const bool unusable = [] {
+    int guest = 0;
+    std::size_t size = sizeof(guest);
+    return sysctlbyname("kern.hv_vmm_present", &guest, &size, nullptr, 0) == 0 && guest && !metal_has_simd_reduction();
+  }();
+  return unusable;
+#else
+  return false;
+#endif
+}
+
 Device select_device(const std::string& requested, const Model* model, std::string_view tag,
                      std::string_view text_encoder, bool served, bool running) {
   const std::string build = build_backend();
@@ -885,6 +927,11 @@ Device select_device(const std::string& requested, const Model* model, std::stri
         }
       }
     }
+    // Whatever the memory: nothing runs on that GPU.
+    if (result.backend != "cpu" && unusable_virtual_gpu()) {
+      result.backend = "cpu";
+      result.cpu_reason = "this virtual machine's GPU cannot run it";
+    }
   } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
     result.backend = requested.substr(0, colon);
     if (result.backend == "cuda" || result.backend == "rocm") {
@@ -906,6 +953,9 @@ Device select_device(const std::string& requested, const Model* model, std::stri
     if (const auto fix = driver_fix(result.backend); !fix.empty()) hint = fix + ", then " + hint;
     throw CliError(2, device_name(result.backend) + " is not available in this package (" +
                        device_name(build) + " build)", hint);
+  }
+  if (result.backend == "metal" && unusable_virtual_gpu()) {
+    throw CliError(2, "the GPU of this virtual machine cannot run the models", "use --device cpu, or leave the device out");
   }
   if (const auto hidden = running && result.backend != "cpu" ? hidden_gpus() : ""; !hidden.empty())
     throw CliError(2, hidden, "change that setting or use --device cpu");
@@ -1049,7 +1099,8 @@ std::vector<Choice> device_choices() {
       const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
       found.push_back({device.name, hardware_name(device), std::to_string(i), rocm_total_memory(i).value_or(0)});
     }
-    if (build == "metal") found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
+    if (build == "metal" && !unusable_virtual_gpu())
+      found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
     found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
     return found;
   });
@@ -1558,6 +1609,7 @@ json system_info(const Device& device, const fs::path& home) {
   auto result = hardware([&] {
     json result = {{"device", {{"id", device.name}, {"name", device.label}}}};
     if (!device.phone.empty()) return result;
+    if (unusable_virtual_gpu()) result["virtual_gpu"] = true;  // why the page lists no GPU
     result["device"]["name"] = hardware_name(device);
     if (const auto memory = gpu_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
     if (const auto ram = total_ram()) result["ram_gb"] = gb(static_cast<double>(ram));

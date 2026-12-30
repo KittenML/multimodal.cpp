@@ -1774,6 +1774,7 @@ function hardwareMenu() {
   return `<h2>${m ? esc(t("Run {0} on", m.name)) : t("Hardware")}</h2>
     <p>${t("Devices available to the server")}</p>
     <p>${esc(reason || t("Applies to this model’s next request. Switching may change the precision."))}</p>`
+    + (S.computer?.virtual_gpu ? `<p>${t("This virtual machine’s GPU cannot run the models, so they run on the CPU.")}</p>` : "")
     + (m && !remote && devices.length ? choice("", t("Automatic"), auto, !m.devices.length) : "")
     + devices.map(d => {
       const label = d.id === "cpu" ? "CPU · " + d.name : d.name + " (" + d.id + ")";
