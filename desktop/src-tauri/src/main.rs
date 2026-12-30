@@ -24,12 +24,13 @@ struct View {
     notice: bool,
     /// A newer engine to offer: the version here and the new one.
     update: Option<(String, String)>,
+    /// The person took the offer.
+    updating: bool,
 }
 
 enum Answer {
     Notice,
     Retry,
-    Update(bool),
 }
 
 struct Shared {
@@ -77,11 +78,16 @@ fn retry(shared: State<Arc<Shared>>) {
     let _ = shared.answers.send(Answer::Retry);
 }
 
-/// The answer to the offer of a newer engine.
-#[tauri::command]
-fn update(shared: State<Arc<Shared>>, now: bool) {
-    shared.view.lock().unwrap().update = None;
-    let _ = shared.answers.send(Answer::Update(now));
+/// The answer to the offer of a newer engine. Not on the main thread: the engine takes a moment to end.
+#[tauri::command(async)]
+fn update(app: AppHandle, shared: State<Arc<Shared>>, now: bool) {
+    if let Some(window) = app.get_webview_window("update") {
+        let _ = window.destroy();
+    }
+    if now {
+        shared.view.lock().unwrap().updating = true;
+        shared.engine.kill(); // `run` goes on from there. Windows does not replace a program that runs.
+    }
 }
 
 /// What "Report a problem…" would send, for its window to show.
@@ -123,16 +129,21 @@ fn hooked<'a, M: Manager<Wry>>(window: WebviewWindowBuilder<'a, Wry, M>) -> Webv
 }
 
 fn open_report(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("report") {
+    open(app, "report", "Report a problem", (640.0, 720.0));
+}
+
+/// Opens one of the app's own pages in a window beside the main one.
+fn open(app: &AppHandle, page: &'static str, title: &'static str, (width, height): (f64, f64)) {
+    if let Some(window) = app.get_webview_window(page) {
         let _ = window.set_focus();
         return;
     }
     let app = app.clone();
     // Not from inside a menu's handler: Windows would hang.
     std::thread::spawn(move || {
-        let window = WebviewWindowBuilder::new(&app, "report", WebviewUrl::App("report.html".into()))
-            .title("Report a problem")
-            .inner_size(640.0, 720.0);
+        let window = WebviewWindowBuilder::new(&app, page, WebviewUrl::App(format!("{page}.html").into()))
+            .title(title)
+            .inner_size(width, height);
         #[cfg(feature = "e2e")]
         let window = hooked(window);
         match window.build() {
@@ -140,7 +151,7 @@ fn open_report(app: &AppHandle) {
                 #[cfg(not(target_os = "macos"))]
                 let _ = _window.remove_menu();
             }
-            Err(error) => eprintln!("could not open the report window: {error}"),
+            Err(error) => eprintln!("could not open the {page} window: {error}"),
         }
     });
 }
@@ -162,26 +173,26 @@ struct Ready {
     port: u16,
     /// The version and seconds of the engine install, if it took one.
     installed: Option<(Option<String>, u64)>,
-    /// The engine's version and a newer one, if there is one.
-    update: Option<(String, String)>,
+    /// Will hear the engine's version and a newer one, if there is one.
+    newer: Option<mpsc::Receiver<Option<(String, String)>>>,
 }
 
 fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result<Ready, engine::Failure> {
     status(shared, "Starting…", None);
     let port = match engine::port() {
-        engine::Port::Running(port) => return Ok(Ready { port, installed: None, update: None }),
+        engine::Port::Running(port) => return Ok(Ready { port, installed: None, newer: None }),
         engine::Port::Free(port) => port,
     };
-    let (mut installed, mut asked) = (None, None);
+    let (mut installed, mut newer) = (None, None);
     let engine = match engine::find().filter(|_| !reinstall) {
         Some(engine) => {
-            // Asked while the engine starts.
-            let (send, newer) = mpsc::channel();
+            // Asked while the engine starts, and nothing waits for the answer.
+            let (send, asked) = mpsc::channel();
             let file = engine.clone();
             std::thread::spawn(move || {
                 let _ = send.send(engine::newer(&file));
             });
-            asked = Some(newer);
+            newer = Some(asked);
             engine
         }
         None => {
@@ -195,9 +206,7 @@ fn prepare(shared: &Shared, folder: &std::path::Path, reinstall: bool) -> Result
     };
     status(shared, "Starting the engine", None);
     engine::serve(&shared.engine, &engine, port, &folder.join("server.log"))?;
-    // A slow connection holds the page back no longer than this. The next start asks again.
-    let update = asked.and_then(|newer| newer.recv_timeout(Duration::from_secs(1)).ok().flatten());
-    Ok(Ready { port, installed, update })
+    Ok(Ready { port, installed, newer })
 }
 
 /// The app's own page, as Tauri serves it. The window cannot be asked: before that page has loaded it says about:blank.
@@ -241,6 +250,7 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
     let tracker = track::Tracker::new(shared.settings.clone());
     let (mut reinstall, mut opened) = (false, false);
     loop {
+        reinstall |= std::mem::take(&mut shared.view.lock().unwrap().updating);
         let ready = prepare(&shared, &folder, reinstall);
         let base = ready.as_ref().ok().map(|ready| format!("http://127.0.0.1:{}", ready.port));
         if !std::mem::replace(&mut opened, true) {
@@ -248,7 +258,7 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
             tracker.send("app_opened", system.as_ref().map_or_else(|| json!({}), track::hardware));
         }
         let failed = match ready {
-            Ok(Ready { port, installed, update }) => {
+            Ok(Ready { port, installed, newer }) => {
                 reinstall = false;
                 if let Some((version, seconds)) = installed {
                     let mut properties = track::hardware(&track::get_json(&base.unwrap_or_default(), "/v1/system"));
@@ -261,16 +271,20 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
                 while shared.view.lock().unwrap().notice {
                     let _ = answers.recv();
                 }
-                if update.is_some() {
-                    shared.view.lock().unwrap().update = update;
-                    let now = answers.iter().find_map(|answer| if let Answer::Update(now) = answer { Some(now) } else { None });
-                    if now == Some(true) {
-                        shared.engine.kill(); // Windows does not replace a program that runs
-                        reinstall = true;
-                        continue;
-                    }
+                if let Some(newer) = newer {
+                    let (app, shared) = (window.app_handle().clone(), shared.clone());
+                    std::thread::spawn(move || {
+                        if let Ok(Some(versions)) = newer.recv() {
+                            shared.view.lock().unwrap().update = Some(versions);
+                            open(&app, "update", "Update", (480.0, 300.0));
+                        }
+                    });
                 }
-                show(&window, &shared, port, &tracker)
+                let ended = show(&window, &shared, port, &tracker);
+                if shared.view.lock().unwrap().updating {
+                    continue;
+                }
+                ended
             }
             Err(failure) => {
                 reinstall = failure.reinstall;
@@ -285,6 +299,19 @@ fn run(window: WebviewWindow, shared: Arc<Shared>, folder: std::path::PathBuf, a
     }
 }
 
+/// Whether an X11 desktop has a compositor: it owns a selection with this name. Wayland always has one.
+#[cfg(target_os = "linux")]
+fn composited() -> Result<bool, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(true);
+    }
+    let (display, screen) = x11rb::connect(None)?;
+    let name = display.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())?.reply()?.atom;
+    let owner = display.get_selection_owner(name)?.reply()?.owner;
+    Ok(owner != 0)
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--watch") {
@@ -294,6 +321,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     if std::path::Path::new("/proc/driver/nvidia").exists() && std::env::var_os("WEBKIT_GST_DISABLE_GL_SINK").is_none() {
         std::env::set_var("WEBKIT_GST_DISABLE_GL_SINK", "1");
+    }
+    // Without a compositor, this way of drawing leaves the place of a closed menu blank.
+    #[cfg(target_os = "linux")]
+    if !composited().unwrap_or(true) && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     let app = tauri::Builder::default()
         // A second start shows the first window: two apps would share one server, and one quitting would end it.
@@ -429,10 +461,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("could not start the app");
     app.run(|app, event| match event {
-        // The report window does not keep the app open.
+        // The other windows do not keep the app open.
         tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
-            if let Some(report) = app.get_webview_window("report") {
-                let _ = report.destroy();
+            for (_, window) in app.webview_windows().into_iter().filter(|(label, _)| label != "main") {
+                let _ = window.destroy();
             }
         }
         tauri::RunEvent::Exit => app.state::<Arc<Shared>>().engine.stop(),

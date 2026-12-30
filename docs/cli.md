@@ -42,7 +42,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. |
+| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. GPUs that `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides do not count: with none left, the CLI selects the CPU. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
 | `--text-encoder NAME` | Load another of the model's text encoders, for models that list some in `multimodal show`, such as `q8_0` in place of `bf16`. For `run`, `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |

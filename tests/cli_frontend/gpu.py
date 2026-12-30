@@ -366,12 +366,57 @@ esac
                 warning="wan2.2-ti2v-5b:mixed needs about 24 GB and this GPU has 16 GB free (try wan2.2-ti2v-5b:q4_k or --offload auto)",
             )
 
+        hidden_gpu(root, catalog, env, check, binary)
         # Last: these download, or stand in another nvidia-smi.
         if sys.platform == "linux":
             gpu_without_a_driver(root, env, check, backend, binary)
         large_download_asks_first(env, binary)
         if backend == "cuda":
             default_precision_fits_the_card(root, catalog, env, check, binary)
+
+
+def hidden_gpu(root, catalog, env, check, binary):
+    """A list that hides every GPU leaves the work to the processor, once a driver that runs has said that it does."""
+    only = root / "gpu-only-catalog"  # a model that this computer's processor cannot run
+    only.mkdir()
+    model = json.loads((catalog / "kokoro.json").read_text())
+    for precision in model["precisions"].values():
+        precision["cpu_platforms"] = ["android-arm64"]
+    (only / "kokoro.json").write_text(json.dumps(model))
+    system = root / "hidden"
+    driver = system / "dev/kfd"
+    driver.parent.mkdir(parents=True)
+    fetching = "could not download '"
+    saved = dict(env)
+    for backend, name in (("cuda", "CUDA_VISIBLE_DEVICES"), ("rocm", "HIP_VISIBLE_DEVICES")):
+        env.update({"MULTIMODAL_TEST_BACKEND": backend, name: "-1", "MULTIMODAL_SYSTEM_ROOT": str(system),
+                    "PATH": str(system) + os.pathsep + env["PATH"], "MULTIMODAL_TEST_CUDA_ORDER": ""})
+        # Without a driver CUDA and HIP count no GPU either, whatever the list says: the GPU stays the choice, also in a
+        # server that is running when the driver starts.
+        command(system / "nvidia-smi", "exit 9\n")
+        for args in (["pull", "kokoro"], ["run", "kokoro", "Hello"], ["run", "kokoro", "Hello", "--device", backend]):
+            check(args, 3, fetching)
+        with serving(binary, env, []) as call:
+            for _ in range(2):
+                listed = next(entry for entry in call("GET", "/v1/models")["data"] if entry["id"] == "kokoro")
+                assert listed["device"] == backend + ":0", listed["device"]
+                command(system / "nvidia-smi", "echo GPU-one\n")
+                driver.touch()
+        if backend == "rocm":  # a HIP that fails has not said that there is no GPU
+            env[name] = "broken"
+            check(["run", "kokoro", "Hello"], 3, fetching)
+            env[name] = "-1"
+        why = f'no graphics card is visible with {name}="-1"'
+        for args in (["pull", "kokoro"], ["run", "kokoro", "Hello"]):
+            check(args, 3, fetching, note=f"kokoro:f32 runs on the CPU: {why}")
+        for device in (backend, backend + ":1"):
+            check(["run", "kokoro", "Hello", "--device", device], 2, why, "change that setting or use --device cpu")
+        check(["pull", "kokoro", "--device", backend], 3, fetching)  # a download needs no GPU
+        env["MULTIMODAL_CATALOG_DIR"] = str(only)
+        check(["run", "kokoro", "Hello"], 2, f"kokoro is not available on CPU, and {why}", "change that setting to use the GPU")
+        driver.unlink()
+        env.clear()
+        env.update(saved)
 
 
 def gpu_without_a_driver(root, env, check, backend, binary):
@@ -435,12 +480,12 @@ def gpu_without_a_driver(root, env, check, backend, binary):
 
 
 @contextmanager
-def serving(binary, env):
-    """A `multimodal serve` on cuda:0, and a call to its HTTP API."""
+def serving(binary, env, device=("--device", "cuda:0")):
+    """A `multimodal serve` on that device, and a call to its HTTP API."""
     with socket.socket() as free_port:
         free_port.bind(("127.0.0.1", 0))
         port = free_port.getsockname()[1]
-    server = subprocess.Popen([binary, "serve", "--port", str(port), "--device", "cuda:0"], env=env,
+    server = subprocess.Popen([binary, "serve", "--port", str(port), *device], env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     opener = build_opener(ProxyHandler({}))
 

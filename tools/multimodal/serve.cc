@@ -3143,7 +3143,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   }
 #endif
   // The default precision follows the memory that is free now, before this server's own models take some.
-  note_free_memory(select_device(args.device));
+  const auto usual = select_device(args.device);
+  note_free_memory(usual);
+  if (!usual.cpu_reason.empty()) std::cerr << "note     models run on the CPU: " << usual.cpu_reason << '\n';
   if (args.device.empty()) {
     for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
     if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
