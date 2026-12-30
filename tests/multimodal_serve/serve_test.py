@@ -1626,17 +1626,20 @@ def memory_batch(router):
                "ltx": lambda: expect_error(clip(router), 503)}
         loads = lambda: sum(len(router.starts(model)) for model in RUNNERS)
         # Requests that take turns in arriving are answered model by model.
+        began = time.monotonic()
         together = [pool.submit(ask[model]) for _ in range(6) for model in (VOICE, "flux", "whisper")]
         for request in together:
             request.result()
         assert loads() <= 9, f"{loads()} loads for {len(together)} requests"
+        pace = (time.monotonic() - began) / loads()
 
         # Nobody waits for longer than the turns of the others take, however many requests these get. A turn is counted by
         # its load, because a busy computer stretches its seconds. A request is answered in the next turn of its model,
         # the fourth at most, or in the one after that if this turn is too short for all eight users. Two more can start
-        # while the turns are counted. That every model gets three turns in time shows that each turn ends.
+        # while the turns are counted. Three turns of every model take about as long as 13 loads above took, and 25 if the
+        # turns are four times too long.
         turns = lambda: {model: len(router.starts(model)) for model in ask}
-        before, until = turns(), time.monotonic() + 16
+        before, until = turns(), time.monotonic() + max(14, 22 * pace)
         rounds = lambda: min(count - before[model] for model, count in turns().items())
         waited, served = dict.fromkeys(ask, 0), dict.fromkeys(ask, 0)
 
@@ -1647,10 +1650,14 @@ def memory_batch(router):
                 waited[model] = max(waited[model], loads() - began)
                 served[model] += 1
 
-        for request in [pool.submit(user, model) for model, users in ((VOICE, 8), ("flux", 4), ("whisper", 1), ("ltx", 1))
-                        for _ in range(users)]:
+        users = [pool.submit(user, model) for model, count in ((VOICE, 8), ("flux", 4), ("whisper", 1), ("ltx", 1))
+                 for _ in range(count)]
+        while rounds() < 3 and time.monotonic() < until:
+            time.sleep(0.01)
+        in_time = rounds()  # the requests that are still under way take more turns
+        for request in users:
             request.result()
-        assert rounds() >= 3 and max(waited.values()) <= 10, (rounds(), waited, served)
+        assert in_time >= 3 and max(waited.values()) <= 10, (in_time, waited, served)
         taken = loads() - sum(before.values())
         assert (served[VOICE] + served["flux"]) / taken > 1.5, (served, taken)
     print(f"answers {served} in {taken} turns, waited for up to {waited} turns")
