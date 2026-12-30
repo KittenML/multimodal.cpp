@@ -118,6 +118,7 @@ Set these with `--set name=value`, or under the same name in the HTTP request.
 
 | Setting | What it does | Default |
 | --- | --- | --- |
+| `seed` | Repeats a result on the same device, 0 to 4294967295 | the model's own |
 | `temperature`, `top_p`, `top_k`, `cfg_scale` | Sampling | the model's own |
 | `max_tokens` | Longest speech for each piece of text, in frames of 80 ms, up to 16384. Raise it only if speech is cut off: it costs memory and time | 1500, two minutes |
 | `stream_frames_per_event` | Largest piece of a stream, in frames of 80 ms, 1 to 50. Only over HTTP, in `control` | 5 |
