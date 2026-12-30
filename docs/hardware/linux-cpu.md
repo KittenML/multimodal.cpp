@@ -87,6 +87,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS Nano 0.8 | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **375 ms**<br>1.41 s |
 | Kyutai TTS 1.6B | Ryzen 9 7950X3D CPU | 16-bit | Multimodal.cpp<br>PyTorch | **28.2 s**<br>47.1 s |
 | Mithi V1 Flash | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.30 s**<br>4.80 s |
+| Chatterbox Turbo Clone | Ryzen 9 5950X CPU | 32-bit | Multimodal.cpp<br>PyTorch | **11.6 s**<br>11.9 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **2.20 s**<br>3.11 s<br>2.44 s<br>2.57 s |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.28 s<br>2.41 s<br>**1.18 s** |
 | Whisper large-v3-turbo | Ryzen 9 9950X CPU | 8-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2 | 1.95 s<br>1.91 s<br>**1.65 s** |
@@ -110,6 +111,15 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | EPYC 9654 CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **776 ms**<br>2.24 s<br>15.2 s |
 | Moonshine Streaming Medium | EPYC 9654 CPU | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **831 ms**<br>1.81 s |
 | Moonshine Streaming Medium | EPYC 9654 CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **973 ms**<br>1.14 s<br>3.41 s |
+| IndicConformer NeMo Hindi | Ryzen 9 5950X CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **437 ms**<br>1.27 s<br>520 ms |
+| KittenASR Tiny | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.06 s**<br>2.37 s<br>3.36 s |
+| KittenASR Tiny | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **738 ms**<br>1.88 s |
+| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 3.01 s<br>5.31 s<br>**2.82 s**<br>7.60 s |
+| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 1.84 s<br>3.87 s<br>**1.75 s** |
+| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 4-bit | Multimodal.cpp<br>llama.cpp | 1.30 s<br>1.30 s |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 8.18 s<br>10.9 s<br>**7.10 s**<br>14.4 s |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 4.47 s<br>6.67 s<br>**4.17 s** |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 4-bit | Multimodal.cpp<br>llama.cpp | 3.01 s<br>**2.75 s** |
 | AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms |
@@ -148,3 +158,4 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **233 s**<br>338 s |
+| LTX-2.5 distilled | Ryzen 9 9950X CPU | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **290 s**<br>531 s |

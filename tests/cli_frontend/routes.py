@@ -856,6 +856,13 @@ def test_installed(executable, root, backend="cpu"):
                                 cwd=root, env=env, capture_output=True, timeout=15)
         assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
         print("PASS installed ROCm kernel paths")
+        # Kitten ASR's GPU runner waits shorter between the CPU graphs of a decode.
+        shutil.copytree(default_runner, default_runner.with_name("kitten-asr"))
+        voice_path.write_text(json.dumps(dict(voice, runner="kitten-asr")), encoding="utf-8")
+        result = subprocess.run([installed, "run", "voice", "installed", "--device", "rocm:0", "--stream", "-o", "-", "-q"],
+                                cwd=root, env=env, capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+        print("PASS Kitten ASR GPU runner spin setting")
 
 
 if __name__ == "__main__":
@@ -900,6 +907,8 @@ if __name__ == "__main__":
             assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
             default = "1000" if sys.platform == "linux" and os.uname().machine == "x86_64" else ""
             assert os.environ.get("GOMP_SPINCOUNT", "") == os.environ.get("TEST_SPINCOUNT", default)
+        if runner_dir.name == "kitten-asr" and sys.platform == "linux" and os.uname().machine == "x86_64":
+            assert os.environ["GOMP_SPINCOUNT"] == "30000"
         if runner_dir.name == "fake":
             runtime = runner_dir.with_name("runtime")
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")

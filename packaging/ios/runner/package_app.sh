@@ -38,6 +38,9 @@ cp "$repo/packaging/licenses/silero-vad.txt" "$A/silero-vad-LICENSE"
 cp "$repo/NOTICE" "$A/NOTICE"
 cp "$repo/packaging/licenses/umap-learn.txt" "$A/umap-learn-LICENSE"
 cp "$repo/packaging/licenses/hdbscan.txt" "$A/hdbscan-LICENSE"
+# Metal's long-attention kernel (tools/ggml_metal_fa_sg.patch, in the cohere-asr and kitten2 runners' ggml).
+cp "$repo/packaging/licenses/pytorch.txt" "$A/pytorch-LICENSE"
+cp "$repo/packaging/licenses/mlx.txt" "$A/mlx-LICENSE"
 if [ -d "$out/espeak-ng-data" ]; then
   cp -R "$out/espeak-ng-data" "$A/espeak-ng-data"
 fi
