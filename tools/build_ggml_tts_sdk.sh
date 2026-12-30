@@ -46,11 +46,10 @@ fi
 if [[ ";$models;" == *";kokoro_tts;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
 fi
-if [[ $(uname -s) == Darwin ]]; then
-  # A load read a GGUF's embedded files (voices, dictionaries) many times, on macOS one character at a time.
-  patches+=("$tool_dir/../models/ggml_tts/sdk-read-files-in-blocks.patch"
-            "$tool_dir/../models/ggml_tts/sdk-read-gguf-header-once.patch")
-fi
+# A load read a GGUF's embedded files (voices, dictionaries) many times, on macOS one character at a time and on Windows
+# 4 KB at a time.
+patches+=("$tool_dir/../models/ggml_tts/sdk-read-files-in-blocks.patch"
+          "$tool_dir/../models/ggml_tts/sdk-read-gguf-header-once.patch")
 case "$backend" in
   cpu)
     flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON)

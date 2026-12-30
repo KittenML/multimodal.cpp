@@ -4,8 +4,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -13,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "util.h"
+#include "vc/file_range.h"
 
 namespace vc {
 namespace {
@@ -44,8 +43,8 @@ double tenths(size_t samples) {
 
 std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path) {
   try {
-    std::ifstream file(path, std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string bytes;
+    vc::FileRange(path).read_all(bytes);
     uint64_t length = 0;  // safetensors: the length of a JSON header, the header, the numbers (little-endian)
     if (bytes.size() < sizeof length) throw std::runtime_error("cannot read " + path);
     std::memcpy(&length, bytes.data(), sizeof length);

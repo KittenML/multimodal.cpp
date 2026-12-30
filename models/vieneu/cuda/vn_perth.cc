@@ -7,6 +7,7 @@
 //   0-2 kHz sub-band, gated by the energy mask -> back to complex with the original phase -> torch.istft ->
 //   resample 32k -> 48k. fp32 throughout (tolerance tier vs torch/MKL: different FFT and conv summation order).
 #include "vn_perth.h"
+#include "../../../core/include/vc/file_range.h"
 #include "../../turbo/gguf_table.h"
 #include "vn_dl.h"
 
@@ -224,8 +225,7 @@ std::string Perth::load(const std::string& dir) try {
     return "libsoxr lacks the expected symbols";
   g_pm.L.clear();
   const auto folder = std::filesystem::u8path(dir);
-  if (std::ifstream g{folder / "perth.gguf", std::ios::binary}; g) {  // the published pack (tools/vieneu_to_gguf.py)
-    const std::string blob((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+  if (std::string blob; vc::FileRange(folder / "perth.gguf").read_all(blob)) {  // the published pack (tools/vieneu_to_gguf.py)
     turbo_gguf::Table t = turbo_gguf::table(reinterpret_cast<const uint8_t*>(blob.data()), blob.size(), blob.size());
     const std::string act = t.kv["vieneu.perth.act"];  // one '0' or '1' per layer
     for (size_t i = 0; i < act.size(); ++i) {

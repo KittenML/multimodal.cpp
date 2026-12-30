@@ -1,9 +1,10 @@
 #include "gguf_pack.h"
 
+#include "vc/file_range.h"
+
 #include <gguf.h>
 #include <nlohmann/json.hpp>
 
-#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -14,10 +15,7 @@ namespace {
 using Json = nlohmann::json;
 
 size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
-  auto& file = *static_cast<std::ifstream*>(source);
-  file.seekg(static_cast<std::streamoff>(offset));
-  file.read(static_cast<char*>(output), static_cast<std::streamsize>(length));
-  return static_cast<size_t>(file.gcount());
+  return static_cast<const vc::FileRange*>(source)->read(offset, output, length);
 }
 
 int64_t key(const gguf_context* gguf, const char* name, gguf_type type) {
@@ -42,11 +40,10 @@ int dimension(const Json& config, const char* name, int maximum) {
 }  // namespace
 
 DecoderEmbedding load_decoder_embedding(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  const auto length = file.tellg();
-  if (length < 0) throw std::runtime_error("cannot open Cohere GGUF");
+  vc::FileRange file(path);
+  if (!file) throw std::runtime_error("cannot open Cohere GGUF");
   std::unique_ptr<gguf_context, decltype(&gguf_free)> pack(
-      gguf_init_from_callback(read_at, &file, 1 << 20, static_cast<uint64_t>(length),
+      gguf_init_from_callback(read_at, &file, 1 << 20, file.size(),
                               {true, nullptr}),
       gguf_free);
   const auto* gguf = pack.get();
@@ -105,7 +102,7 @@ DecoderEmbedding load_decoder_embedding(const std::filesystem::path& path) {
       shape[2] != 1 || shape[3] != 1) {
     throw std::runtime_error("invalid Cohere decoder embedding shape");
   }
-  const uint64_t file_size = static_cast<uint64_t>(length);
+  const uint64_t file_size = file.size();
   const auto start = gguf_get_data_offset(gguf);
   const auto last = gguf_get_n_tensors(gguf) - 1;
   const auto last_offset = gguf_get_tensor_offset(gguf, last);

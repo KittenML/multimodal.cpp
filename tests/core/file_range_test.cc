@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../models/vieneu/cpu/sha256.h"
 #include "mm_test.h"
 #include "vc/file_range.h"
 #ifdef _WIN32
@@ -61,9 +62,21 @@ TEST(parts_of_a_file_come_out_whole_and_in_few_reads) {
   CHECK(std::string(whole.begin(), whole.end()) == data);
   CHECK(after - before < 10);
 
-  std::printf("20 MB: %llu reads\n", static_cast<unsigned long long>(after - before));
+  // The checksum of a model's files reads them in large parts too.
+  bool ok = false;
+  vcvn::Sha256 digest;
+  digest.update(data.data(), data.size());
+  const auto ascii = dir / "weights.bin";
+  fs::copy_file(path, ascii);
+  const auto start = reads();
+  CHECK(vcvn::Sha256::file(ascii.string(), &ok) == digest.hex());
+  CHECK(ok);
+  const auto end = reads();
+  std::printf("20 MB: %llu reads for the whole file, %llu for its checksum\n",
+              static_cast<unsigned long long>(after - before), static_cast<unsigned long long>(end - start));
+  CHECK(end - start < 40);
 
-  vc::FileRange moved(path);
+  vc::FileRange moved = vc::FileRange(ascii);
   vc::FileRange other;
   CHECK(!other);
   other = std::move(moved);
@@ -73,6 +86,8 @@ TEST(parts_of_a_file_come_out_whole_and_in_few_reads) {
   CHECK(!missing);
   CHECK(missing.read(0, part.data(), 1) == 0);
   CHECK(!missing.read_all(part));
+  CHECK(vcvn::Sha256::file((dir / "missing.bin").string(), &ok).empty());
+  CHECK(!ok);
   file = {};
   other = {};  // Windows does not delete an open file
   fs::remove_all(dir);

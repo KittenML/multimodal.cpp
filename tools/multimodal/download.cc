@@ -8,10 +8,10 @@
 #include "end_wait.h"
 #endif
 #include <nlohmann/json.hpp>
+#include <vc/file_range.h>
 #include <vc/gguf_files.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -176,22 +176,16 @@ bool regular_file(const fs::path& path) {
 }
 
 std::string sha256(const fs::path& path, const DownloadOptions& options) {
-#ifdef _WIN32
-  std::vector<char> buffer(1 << 20);  // must outlive the stream
-#endif
-  std::ifstream input(path, std::ios::binary);
-  if (!input) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
-#ifdef _WIN32
-  // Without a buffer set after opening, Microsoft's stream reads 4 KB at a time, whatever read() asks for. That is slow from disk.
-  input.rdbuf()->pubsetbuf(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-#endif
+  const vc::FileRange input(path);
   vcvn::Sha256 digest;
-  std::array<char, 1 << 16> block;
-  for (input.read(block.data(), block.size()); input.gcount(); input.read(block.data(), block.size())) {
+  std::vector<char> block(1 << 20);
+  std::uint64_t done = 0;
+  while (const auto got = input.read(done, block.data(), block.size())) {
     check_interrupt(options);
-    digest.update(block.data(), static_cast<std::size_t>(input.gcount()));
+    digest.update(block.data(), got);
+    done += got;
   }
-  if (!input.eof() || input.bad()) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
+  if (!input || done != input.size()) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
   return digest.hex();
 }
 
