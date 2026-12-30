@@ -1425,10 +1425,13 @@ function suggestCloud() {
   const slow = last?.took >= 60000 && (S.kind === "speech" ? !last.cast && box.value.trim().length >= last.text.length
     : ["width", "height", "steps", "frames"].every(name => !last.set[name] || settings[name] >= last.set[name]));
   const m = S.models.get(S.model), p = precisionOf(S.model);
-  // Even a nine-frame LTX clip at this size took minutes on a desktop CPU. Distilled has a fixed step count.
-  const cpuVideo = !last && S.kind === "video" && placeOf(m, p) === "cpu" &&
-    settings.width * settings.height >= 768 * 448 && settings.frames >= 9 && (settings.steps == null || settings.steps >= 6);
+  const firstCPU = !last && placeOf(m, p) === "cpu", pixels = settings.width * settings.height;
+  const cpuImage = firstCPU && S.kind === "image" && pixels >= 1024 * 1024 && settings.steps >= 9;
+  // Distilled has a fixed step count.
+  const cpuVideo = firstCPU && S.kind === "video" && pixels >= 768 * 448 &&
+    settings.frames >= 9 && (settings.steps == null || settings.steps >= 6);
   const reason = short(m, p) || (slow && `Your last local run of this model took ${clock(last.took / 1000)}. Try Cloud for this run?`) ||
+    (cpuImage && "An image this size can take several minutes on a CPU. Cloud uses a GPU.") ||
     (cpuVideo && "A video this size can take several minutes on a CPU. Cloud uses a GPU.");
   if (!reason) return false;
   suggested.add(key);

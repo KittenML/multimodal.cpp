@@ -86,6 +86,25 @@ S.model = "large";
 assert.equal(nudge(), true);
 assert.match(offers.at(-1), /memory/);
 
+// A large first image on CPU, even with ample memory. A quick local result takes precedence.
+const photo = model("photo", "image", 3, {device: "cuda:0"});
+S.models.set(photo.id, photo);
+Object.assign(S, {kind: "image", model: photo.id, takes: []});
+Object.assign(settings, {width: 1024, height: 1024, steps: 9});
+assert.equal(nudge(), false);
+photo.precisions[0].device = "cpu";
+for (const name of ["width", "height", "steps"]) {
+  settings[name]--;
+  assert.equal(nudge(), false);
+  settings[name]++;
+}
+S.takes = [{key: "photo:q8", done: true, took: 19000, set: {...settings}}];
+assert.equal(nudge(), false);
+S.takes = [];
+assert.equal(nudge(), true);
+assert.match(offers.at(-1), /image.*CPU/);
+assert.equal(nudge(), false);
+
 // Offer a choice before the first full-size CPU video, even with ample memory.
 const movie = model("movie", "video", 3);
 S.models.set(movie.id, movie);
