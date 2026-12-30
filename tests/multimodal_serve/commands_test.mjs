@@ -5,13 +5,14 @@ import {mkdtempSync, readFileSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {delimiter, dirname, join} from "node:path";
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
-const code = app.slice(app.indexOf("const windows = "), app.indexOf("function command("));
-const page = userAgent => new Function("navigator", "location", code + "return {quote, said, curlJson, inShell}")({userAgent}, {origin: "http://host"});
+const code = app.slice(app.indexOf("const windows = "), app.indexOf("// Results stay in this browser")), S = {};
+const page = userAgent => new Function("navigator", "location", "S", "PICTURES", "fields", "sentDevice", "cloud", "cloudRequest", code + "return {quote, said, curlJson, inShell, command}")(
+  {userAgent}, {origin: "http://host"}, S, {}, () => ({}), () => ({}), {url: "https://cloud"}, (m, {prompt}) => ["/v1/audio/speech", {input: prompt}]);
 const linux = page("X11; Linux"), windows = page("Windows NT 10.0");
 const texts = ["plain.wav", "two words", "it's", 'say "hi"', "$(echo run) `echo run` $HOME", "wow!", "-n", "two\nlines", "a;b & c | d > e",
   '5" & calc & "', "“curly” „quotes”", "back\\slash", "ends with \\", "'; echo run; '", "^old^new", "@file,name;type=x", "100% 'sure'", "-talk.wav", 'back\\"slash"\\', 'He said "hi" for $5, `now` | “later”', "%PATH% “a | b”", '%PATH% and 50% off, "100%"',
   "a & b | c < d > e ^ f ! g", "it's a \\\"quote\\\"", "über 日本\nnext line", "“50%” `x` $HOME",
-  "„Tom“ & Jerry", "a” & calc & “.wav", "„Tom“\t& Jerry", "a”\t& calc\t& “.wav", "a\tb\x1b\x7f"];
+  "„Tom“ & Jerry", "a” & calc & “.wav", "„Tom“\t& Jerry", "a”\t& calc\t& “.wav", "a\tb\x1b\x7f", "— Hello"];
 
 if (process.platform !== "win32") for (const text of texts) {
   const run = spawnSync("bash", ["-c", `printf %s ${linux.quote(text)}`], {encoding: "utf8"});
@@ -61,7 +62,14 @@ const lines = texts.flatMap(text => {
   assert.deepEqual(JSON.parse(args[4]), want, `${shell}: ${line}`);
 }}));
 for (const {line, check} of lines) check(read(line.replace(/^(cmd --% \/c )?\S+ /, "")), "read");
-assert.deepEqual(linux.said("-talk.wav", ["-o", "a.txt"]), ["-o", "a.txt", "--", "'-talk.wav'"]);
+for (const text of ["-talk.wav", "— Hello"]) assert.deepEqual(linux.said(text, ["-o", "a.txt"]), ["-o", "a.txt", "--", `'${text}'`]);
+
+// Every line of a dialog writes a file of its own, also when its text goes last.
+for (const shell of [linux, windows]) for (const [view, cloud] of [["Command"], ["API"], ["API", true]]) {
+  S.view = view;
+  const lines = shell.command({kind: "speech", key: "key", set: {}, format: "wav", cloud, cast: ["— Hola", "-Sí", "Muy bien."].map(text => ({text}))}, {params: {}}).split("\n");
+  assert.deepEqual(lines.map(line => line.match(/ -o (\S+)/)[1]), ["speech-1.wav", "speech-2.wav", "speech-3.wav"], lines.join("\n"));
+}
 
 // On Windows the real shells too: what a program receives, and that nothing else runs.
 if (process.platform === "win32") {

@@ -542,8 +542,9 @@ function inShell(line) {
   if (!windows() || !/""|[`$\u201c\u201d\u201e]|\\"|%.*%/.test(line)) return line;
   return "cmd --% /c " + line.replace(/[\u201c\u201d\u201e]/g, '""').replaceAll("%", '"%"').replace(/\\+(?=")/g, "$&$&");
 }
-// A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option.
-const said = (text, options) => text.startsWith("-") ? [...options, "--", quote(text)] : [quote(text), ...options];
+// A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option. So does one that
+// starts with a longer dash, because the classic console of Windows shortens it as it pastes.
+const said = (text, options) => /^[-\u2013\u2014]/.test(text) ? [...options, "--", quote(text)] : [quote(text), ...options];
 // A copied curl command that posts JSON. On Windows JSON's escapes replace what a shell there reads in its own way.
 function curlJson(path, body, origin = location.origin, extra = "") {
   const json = JSON.stringify(body), escape = c => "\\u" + c.at(-1).charCodeAt().toString(16).padStart(4, "0");
@@ -556,10 +557,10 @@ function cloudCommand(take, m) {
     ...Object.entries(take.set).map(([name, v]) => `-F ${quote(`${m.params[name]?.server || name}=${v}`)}`)].join(" ");
   const inputs = Object.fromEntries(take.ref ? [[refRole(m), "..."]] : Object.keys(take.refs ?? {}).map(role => [role, "..."]));
   const speech = take.kind === "speech", [path, body] = cloudRequest(m, {prompt: take.text, params: take.set, inputs});
-  return curlJson(path, {...body, ...speech && {response_format: take.format}, ...take.kind === "video" && {stream: true}}, cloud.url, auth) + (speech ? ` -o speech.${take.format}` : "");
+  return curlJson(path, {...body, ...speech && {response_format: take.format}, ...take.kind === "video" && {stream: true}}, cloud.url, auth) + (speech ? ` -o speech${take.part ?? ""}.${take.format}` : "");
 }
 function command(take, m) {
-  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m).replace(/speech(\.\w+)$/, `speech-${i + 1}$1`)).join("\n");
+  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, part: `-${i + 1}`, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m)).join("\n");
   return inShell(commandOf(take, m));
 }
 function commandOf(take, m) {
@@ -570,11 +571,11 @@ function commandOf(take, m) {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
     if (sentDevice(take).device) options.push(`--device ${take.device}`);
-    return ["multimodal run", take.key, ...said(take.text, [...options, "-o", "speech." + take.format])].join(" ");
+    return ["multimodal run", take.key, ...said(take.text, [...options, "-o", `speech${take.part ?? ""}.${take.format}`])].join(" ");
   }
   const body = {model: take.key, ...sentDevice(take), input: take.text, response_format: take.format, ...fields(m, take.set)};
   if (take.ref) body.reference_audio_b64 = "...";
-  return `${curlJson("/v1/audio/speech", body)} -o speech.${take.format}`;
+  return `${curlJson("/v1/audio/speech", body)} -o speech${take.part ?? ""}.${take.format}`;
 }
 
 // Results stay in this browser, on disk: the list holds text and wave heights, and a sound is read when it is played.
