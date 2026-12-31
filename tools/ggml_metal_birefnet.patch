@@ -96,25 +96,22 @@ index 8a571370..06bc6351 100644
      int32_t  IW;
      int32_t  IH;
 diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
-index 6bad84fa..d797456c 100644
+index 6bad84fa..700e7554 100644
 --- a/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/src/ggml-metal/ggml-metal-ops.cpp
-@@ -206,6 +206,14 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
-         return 1;
+@@ -301,6 +301,11 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+         }
      }
  
-+    // BiRefNet's sampling op, ahead of the switch: its CUSTOM case belongs to others.
-+    if (node->op == GGML_OP_CUSTOM) {
-+        const char * id = ggml_internal_op_id(node);
-+        if (id != NULL && strcmp(id, "ggml_internal_birefnet_sample") == 0) {
-+            return ggml_metal_op_birefnet_sample(ctx, idx);
-+        }
-+    }
-+
++    // BiRefNet's sampling op, asked for by its internal op id: the switch's CUSTOM case belongs to others.
++    const char * custom = node->op == GGML_OP_CUSTOM ? ggml_internal_op_id(node) : NULL;
++    if (custom != NULL && strcmp(custom, "ggml_internal_birefnet_sample") == 0) {
++        n_fuse = ggml_metal_op_birefnet_sample(ctx, idx);
++    } else
      switch (node->op) {
-         case GGML_OP_NONE:
-         case GGML_OP_RESHAPE:
-@@ -5058,6 +5066,55 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
+         case GGML_OP_CONCAT:
+             {
+@@ -5058,6 +5063,55 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
      return 1;
  }
  
