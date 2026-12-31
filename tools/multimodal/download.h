@@ -14,6 +14,7 @@ namespace mm {
 
 struct Model;
 struct Precision;
+struct Extra;
 
 struct DownloadError : std::runtime_error {
   DownloadError(std::string message, std::string hint, bool interrupted = false, bool offline = false);
