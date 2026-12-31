@@ -1,6 +1,6 @@
 const {invoke} = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
-let now, choosing = false;
+let now, choosing = false, changing = 0;
 
 const NAMES = {Control: "Ctrl", Super: /Mac/.test(navigator.platform) ? "Command" : "Windows", Alt: /Mac/.test(navigator.platform) ? "Option" : "Alt"};
 const said = key => key.split("+").map(part => NAMES[part] ?? part.replace(/^(Key|Digit)/, "").replace(/^Arrow/, "")).join(" + ");
@@ -52,7 +52,10 @@ function drawModels() {
   select.disabled = !models.length;
 }
 
-const set = async key => { choosing = false; await invoke("dictation_set", {on: $("on").checked, key}); $("change").textContent = "Change"; draw(); };
+/// It ends when the old key has been let go. Until then no key is meant for this window.
+const change = (on, key) => { changing++; return invoke("dictation_set", {on, key}).finally(() => changing--); };
+for (const type of ["keydown", "keyup"]) addEventListener(type, event => changing && event.preventDefault());
+const set = async key => { choosing = false; await change($("on").checked, key); $("change").textContent = "Change"; draw(); };
 $("on").onchange = () => set(now.key);
 $("model").onchange = async () => { await invoke("dictation_model", {id: $("model").value}); draw(); };
 $("permit").onclick = () => invoke("dictation_permit");
@@ -60,12 +63,12 @@ $("download").onclick = () => invoke("dictation_download", {model: $("download")
 $("change").onclick = async () => {
   if (choosing) return set(now.key);
   choosing = true;
-  await invoke("dictation_set", {on: now.on, key: ""}); // so that the old key reaches this window
+  await change(now.on, ""); // so that the old key reaches this window
   $("key").textContent = "Press the new keys";
   $("change").textContent = "Cancel";
 };
 addEventListener("keydown", event => {
-  if (!choosing || /^(Control|Shift|Alt|Meta|OS)/.test(event.code)) return;
+  if (!choosing || changing || /^(Control|Shift|Alt|Meta|OS)/.test(event.code)) return;
   event.preventDefault();
   if (event.code === "Escape") return set(now.key);
   const held = [["ctrlKey", "Control"], ["altKey", "Alt"], ["shiftKey", "Shift"], ["metaKey", "Super"]].filter(([flag]) => event[flag]).map(([, name]) => name);

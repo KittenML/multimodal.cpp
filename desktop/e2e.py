@@ -404,9 +404,11 @@ def dictate_words(app, speech):
     x, y = app.said("TITLE E2E switch ").split()[-2:]
     xdotool("windowactivate", "--sync", settings, "mousemove", "--window", settings, x, y, "click", "1")
     wait("the end of the recording", 5, lambda: not records())
-    assert not json.loads((DATA / "settings.json").read_text())["dictation"]
+    time.sleep(1)  # the key repeats
     hold("keyup")
+    time.sleep(1)
     screenshot("dictation-off")
+    assert not json.loads((DATA / "settings.json").read_text())["dictation"], "the held key turned dictation on again"
 
 
 def hooked(path):
