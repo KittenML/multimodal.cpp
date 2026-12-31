@@ -923,6 +923,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (params.contains(name)) continue;
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
+  } else if (options.command == "pull") {
+    params = parse_params(*model, options.params);  // the settings whose extra files are wanted too
   } else if (listening) {
     params = parse_params(*model, options.params);
     use_listed_voice(*model, params);
