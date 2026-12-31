@@ -187,7 +187,7 @@ struct Session::State {
     if (c.map.empty()) return;
     const double t0 = now();
     const int beam = opt.low_cpu && !final_pass ? 1 : opt.beam;
-    std::vector<Token> tk = e.full(c.audio.data(), c.audio.size(), lang, beam);
+    std::vector<Token> tk = e.full(c.audio.data(), c.audio.size(), lang, beam, opt.context);
     const double secs = now() - t0;
     if (!skip_stream && c.audio.size() >= static_cast<size_t>(SR)) {
       if (secs / (static_cast<double>(c.audio.size()) / SR) > 0.45) {
