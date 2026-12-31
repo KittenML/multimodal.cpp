@@ -50,6 +50,8 @@ class Placement {
       : offload_(parse_offload(options)), fixed_(options.value("stream_denoise_blocks", false)),
         partial_(options.value("flash_attention", false)) {
     if (device == "CPU") offload_.mode = Offload::Mode::none;
+    // Turbo in FP32 streams every block by its own settings: "auto" does not keep more on the device.
+    if (fixed_ && offload_.mode == Offload::Mode::automatic) offload_.mode = Offload::Mode::unset;
     // An NVIDIA GPU without the option keeps every block on the card, as before, while that works. When the transformer
     // alone does not fit, or a load or request runs out of memory, the blocks are placed as with "auto".
     // shortcut: Windows pages instead of failing, so a card that holds the transformer but not the request still pages there.

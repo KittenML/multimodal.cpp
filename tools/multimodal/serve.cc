@@ -411,12 +411,19 @@ class RunnerPool {
           if (entry.at("max_inflight") == 1) entry["options"]["max_batch"] = 1;
           else slot.seats = entry["max_inflight"] = entry.at("options").value("max_batch", slot.seats);
         }
-        // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
-        // would add "options": null, which runners refuse.
-        if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
-            settings != entry.end() && settings->value("offload", json()).is_string()) {
-          if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
-          (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        // MiniMax-H3 fills the free memory of its device, and takes a budget. `--offload auto` keeps to the limit too: the
+        // video models have a limit of their own to lower, and the others take a budget when they need more or nobody knows.
+        // Not operator[] on a model without options: it would add "options": null, which runners refuse.
+        if (const auto settings = entry.find("options"); limited_ && settings != entry.end() &&
+            settings->value("offload", json()).is_string()) {
+          const auto runner = entry.value("backend", "");
+          if (offload == "auto" && (runner == "edge-ltx" || runner == "edge-wan")) {
+            const double own = settings->value("max_vram_gb", 21.0);  // 0: all that is free
+            (*settings)["max_vram_gb"] = own > 0 ? std::min(own, limit_) : limit_;
+          } else if (runner == "minimax-h3-image" || (offload == "auto" && (estimate <= 0 || slot.memory_gb >= limit_))) {
+            if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
+            (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+          }
         }
         std::ofstream output(path);
         output << config.dump(2) << '\n';

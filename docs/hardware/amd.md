@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-Choose a GPU with `--device rocm:N`. GPU indices start at zero. If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload auto`. See the [CLI reference](../cli.md).
+Choose a GPU with `--device rocm:N`. GPU indices start at zero. If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload 8GB`. See the [CLI reference](../cli.md).
 
 ## Models
 

@@ -1365,6 +1365,19 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
       try { vc::parse_offload(J{{"offload", bad}}); } catch (const std::invalid_argument&) { threw = true; }
       CHECK(threw);
     }
+    // "auto" never takes more than the model's own settings: LTX-2.5 went from 21 to 41 GiB on a large card.
+    const auto with = [](J options, J offload) { options["offload"] = std::move(offload); return options; };
+    const auto without = [](J options) { options.erase("offload"); return options; };
+    const J ltx{{"max_vram_gb", 23.3}, {"dit_offload", true}, {"vae_offload", true}}, size{{"device_budget_mib", 8192}};
+    CHECK(vc::video_offload(ltx) == ltx && without(vc::video_offload(with(ltx, "auto"))) == ltx);
+    const auto capped = vc::video_offload(with(ltx, size));
+    CHECK(capped.at("max_vram_gb") == 8.0 && capped.at("dit_offload") == false && capped.at("text_encoder_offload") == false);
+    CHECK(vc::video_offload(with(ltx, "none")).at("max_vram_gb") == 0.0);
+    const J klein{{"device", "CUDA0"}};
+    CHECK(without(vc::flux2_offload(with(klein, "auto"), false)) == klein);  // it fits: the text encoder stays on the card
+    CHECK(without(vc::flux2_offload(with(klein, "auto"), true)) == vc::flux2_offload(klein, true));
+    CHECK(vc::flux2_offload(klein, true).at("stream_text") == true && vc::flux2_offload(with(klein, size), false).at("stream_text") == true);
+    CHECK(vc::flux2_offload(with(klein, "none"), true).at("stream_text") == false);
   }
   // base64 (RFC 4648 vectors)
   CHECK(vc::base64("") == "");

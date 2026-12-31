@@ -43,7 +43,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. GPUs that `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides do not count: with none left, the CLI selects the CPU. |
-| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
+| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. A size such as `8GB` sets a limit: what does not fit waits in system memory, which is slower. `auto` does this only when the free GPU memory is too small, and `none` never. Without this flag, each model uses its own default. |
 | `--text-encoder NAME` | Load another of the model's text encoders, for models that list some in `multimodal show`, such as `q8_0` in place of `bf16`. For `run`, `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. For `serve`, only settings that a model is loaded with, such as `lanes`; a request's own value wins. |
@@ -206,7 +206,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 1 | Invalid command, input, parameter or output path | Check `multimodal --help` or the options in `multimodal show kokoro` for Kokoro. |
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
-| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
+| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload 8GB` where supported. |
 | 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. A `qwen-image-2.1` edit needs memory for each picture: use fewer, or add `--set output_resolution=768`. |
 | 130 | Interrupted | Run the command again to retry. |
 
@@ -250,7 +250,7 @@ multimodal run ltx-2.5:q8_0 "A red kite sways over a grassy field" --device cuda
 ```
 
 ```text
-warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)
+warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload 8GB)
 ```
 
 ## Manage models

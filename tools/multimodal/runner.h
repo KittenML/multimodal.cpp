@@ -42,11 +42,11 @@ struct RunnerError : std::runtime_error {
     LoadFailure load_failure;
 };
 
-// The hint for a runner that ran out of device memory. The CLI adds "--offload auto" when the model takes that option.
+// The hint for a runner that ran out of device memory. The CLI adds "--offload 8GB" when the model takes that option.
 inline constexpr const char* device_memory_hint =
     "free device memory, for example by unloading idle models, or choose a smaller precision";
 inline constexpr const char* device_memory_offload_hint =
-    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto";
+    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload 8GB";
 
 // A runner in another process space (the iPhone runner app), reached through a local port.
 struct RemoteRunner {

@@ -660,6 +660,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
                             : select_precision(*model, tag, device, id, &picked);
   const auto& chosen = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
   const auto& precision = options.command == "rm" ? chosen : installed_form(home, *model, chosen, device.backend);
+  if (!check_offload(*model, precision, device, options.offload, id) && options.offload == "auto" && !options.json && !options.quiet)
+    std::cerr << "note     " << id << " does not support --offload\n";
   const auto label = model->id + ":" + precision.tag;
   const auto key = model->id + "--" + precision.tag;
   const bool show_stages = !options.json && !options.quiet;
@@ -1009,11 +1011,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     return named.empty() ? named : "; " + named;
   };
   // Starts this command's own model runner, unless one is kept from the recording before.
-  // --offload auto is worth naming in an out-of-memory hint only when the command did not set --offload and auto would
-  // add offload to this run.
+  // --offload 8GB is worth naming in an out-of-memory hint only when the command did not set --offload.
   const auto offload_untried = [&] {
     return options.offload.empty() &&
-           offload_auto_applies(runner_config(*model, precision, device.backend, model_files), device);
+           offload_size_helps(runner_config(*model, precision, device.backend, model_files), device);
   };
   RunOptions run;
   fs::path path;
@@ -1292,9 +1293,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         if (message.find("memory") == std::string::npos) message += ": out of memory";
         const bool offload = offload_untried();
         hint = model->params.contains("output_resolution") && inputs.contains("image")
-                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload auto"
+                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload 8GB"
                            : "use fewer pictures, or add --set output_resolution=768"
-                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload auto"
+                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload 8GB"
                            : "free memory, or choose a smaller precision, size or length";
         hint += smaller_precision();
       }
