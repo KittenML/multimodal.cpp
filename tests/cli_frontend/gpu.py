@@ -76,7 +76,7 @@ def cpu_for_missing_precisions(root, catalog, env, check, gpu, binary):
     check(["pull", "parakeet:q8_0"], 3, started)
     refused = f"parakeet:bf16 is not available on {gpu}"
     check(["pull", "parakeet:bf16", "--device", gpu.lower()], 2, refused)
-    if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < 100e9 and gpu == "CUDA":  # the files are 134 GB
+    if gpu == "CUDA":  # too large for the main memory that main() gives this test
         for precision in ("f32", "f16"):
             check(["pull", f"ltx-2.5:{precision}"], 2, f"ltx-2.5:{precision} is not available on CUDA",
                   "available here: q8_0 (default), bf16, q4_k")
@@ -229,9 +229,12 @@ def main(binary, catalog, hip, backend="cpu"):
             PATH=str(root) + os.pathsep + os.environ.get("PATH", ""),
             LD_LIBRARY_PATH=str(hip.parent),
             MULTIMODAL_TEST_CUDA_ORDER="GPU-0,GPU-1",
-            MULTIMODAL_SYSTEM_ROOT=str(root / "system"),  # an empty one: this computer's own GPUs are not looked at
+            MULTIMODAL_SYSTEM_ROOT=str(root / "system"),  # this computer's own GPUs are not looked at
         )
         env.pop("HF_TOKEN", None)
+        memory = root / "system/sys/fs/cgroup/memory.max"  # main memory: the same on every computer
+        memory.parent.mkdir(parents=True)
+        memory.write_text(f"{8 << 30}\n")
 
         def check(args, code, message, hint=None, warning=None, note=None):
             started = time.monotonic()
