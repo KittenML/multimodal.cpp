@@ -19,6 +19,19 @@
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <dlfcn.h>
+
+// Windows hands out scratch memory that a full card does not have, and this call fails instead. Linux never does that, so the test
+// stands before the driver's function: the program is searched first.
+static bool refuse_access = false;
+extern "C" int cuMemSetAccess(unsigned long long address, size_t size, const void* access, size_t count) {
+  if (refuse_access) return 600;  // CUDA_ERROR_NOT_READY, as on Windows
+  static const auto driver = reinterpret_cast<decltype(&cuMemSetAccess)>(dlsym(dlopen("libcuda.so.1", RTLD_LAZY), "cuMemSetAccess"));
+  return driver(address, size, access, count);
+}
+#endif
+
 namespace {
 
 using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
@@ -227,6 +240,22 @@ int main(int argc, char** argv) {
     ballast.release();
     expect(allocate(), "and gets its memory when there is room");
   }
+#ifdef __linux__
+  const std::string kind = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
+  if (kind == "CUDA" && (argc < 2 || !std::strcmp(argv[1], "late"))) {
+    const Case& what = cases.front();  // the one that takes scratch space
+    const Backend gpu{ggml_backend_dev_init(device, nullptr), &ggml_backend_free};
+    const Graph graph(gpu.get(), what), on_cpu(cpu.get(), what);
+    on_cpu.upload();
+    ggml_backend_graph_compute(cpu.get(), on_cpu.graph);
+    graph.upload();
+    const auto run = [&] { return ggml_backend_graph_compute(gpu.get(), graph.graph) == GGML_STATUS_SUCCESS; };
+    refuse_access = true;
+    expect(!run() && !run(), "memory that is handed out and then refused fails the graph");
+    refuse_access = false;
+    expect(run() && same(graph.read(), on_cpu.read()), "and the next one is right");
+  }
+#endif
   std::printf("%d problems\n", problems);
   return problems != 0;
 }

@@ -45,6 +45,8 @@ struct PullResult {
 };
 
 std::string format_size(std::uintmax_t bytes);
+// Columns of the terminal behind stderr, 0 when unknown. A line that is redrawn asks each time: windows change size.
+std::size_t terminal_columns();
 // An exclusive lock on the file at `path`, held until the result is gone. While another process holds it this waits,
 // until `options.interrupted` says to give up with a DownloadError. A `shared` lock waits only for an exclusive one.
 std::shared_ptr<void> lock_file(const std::filesystem::path& path, const DownloadOptions& options, bool shared = false);

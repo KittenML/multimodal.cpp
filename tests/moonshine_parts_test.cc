@@ -195,12 +195,12 @@ void check_boundary(vc::LoadContext context, std::vector<std::string> pieces,
     expect(sink.ends == 2, "an unambiguous part triggered the boundary check");
   }
   std::vector<std::string> expected{first, second};
-  std::vector<int64_t> times{0, 2700, 2700, fallback ? 5400 : 5700};
+  std::vector<int64_t> times{0, 2340, 2340, fallback ? 5040 : 5700};
   if (fallback) {
     expect(sink.active_at_failure && sink.before && sink.after && sink.peer_final && sink.peer_text == "Mixed opinions",
            "another slot did not keep decoding across verification failure");
     expected.push_back(" were mixed");
-    times.insert(times.end(), {5400, 8400});
+    times.insert(times.end(), {5040, 8400});
   }
   expect(sink.finals == expected, "wrong words at the cut");
   expect(sink.deltas == std::accumulate(expected.begin(), expected.end(), std::string{}), "partial text differs");
@@ -400,10 +400,10 @@ int main() {
   empty_part(57, 1, nullptr, 0, 5);  // no further splits
 
   // More audio arrives while the first part is being encoded. The louder second half must not make
-  // the following soft word count as the end of a pause. Times must still cover the original 8 s.
+  // the following soft word count as the end of a pause. Times must still cover the original 7.64 s.
   pair = tone(8, 0.12f);
   std::transform(pair.begin(), pair.begin() + 3 * 16000, pair.begin(), [](float x) { return x / 3; });
-  std::fill(pair.begin() + 3 * 16000, pair.begin() + 4 * 16000, 0.f);
+  std::fill_n(pair.begin() + 3 * 16000, 3840, 0.f);  // too short to end the part, long enough for the retry
   std::fill(pair.end() - 11200, pair.end(), 0.f);
   empty_from = 6 * 16000;
   const int pending = sink.done;
@@ -415,8 +415,50 @@ int main() {
   };
   expect(model->asr_stream_feed(55, pair.data(), pair.size() * sizeof(float)).ok(), "feed for retry");
   expect(sink.wait(sink.done, pending + 1), "retry stream did not end");
-  expect(sink.times == std::vector<int64_t>({0, 3100, 3100, 8000, 8000, 9000}), "lost the soft word or its time");
+  expect(sink.times == std::vector<int64_t>({0, 3110, 3110, 7640, 7640, 9000}), "lost the soft word or its time");
   empty_from = 0;
+
+  // A live part ends in a pause and not inside a word, and no sample is left out or given twice.
+  const auto cuts = [&](uint64_t id, const std::vector<std::pair<double, float>>& sounds) {
+    const int ended = sink.done;
+    {
+      const std::lock_guard lock(encoded_mutex);
+      encoded.clear();
+    }
+    expect(model->asr_stream_open({id, 0}, params()).ok(), "open");
+    size_t samples = 0;
+    std::vector<float> pcm;
+    for (const auto& [seconds, level] : sounds) {
+      const auto sound = tone(seconds, level);
+      pcm.insert(pcm.end(), sound.begin(), sound.end());
+    }
+    for (; samples < pcm.size(); samples += 1600) {  // 0.1 s at a time, as a microphone does
+      const size_t n = std::min<size_t>(1600, pcm.size() - samples);
+      expect(model->asr_stream_feed(id, pcm.data() + samples, n * sizeof(float)).ok(), "feed");
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    expect(model->asr_stream_finalize(id).ok(), "finalize");
+    expect(sink.wait(sink.done, ended + 1), "the stream did not end");
+    std::vector<double> at;
+    const std::lock_guard lock(encoded_mutex);
+    double total = 0;
+    for (const int64_t part : encoded) at.push_back(total += double(part) / 16000);
+    expect(std::abs(total - double(pcm.size()) / 16000) < 1e-6, "live audio lost or repeated");
+    return at;
+  };
+  const auto inside = [](const std::vector<double>& at, double begin, double end) {
+    return std::any_of(at.begin(), at.end(), [&](double t) { return t >= begin && t <= end; });
+  };
+  const float quiet = 0.0005f;
+  // The next word has begun in the last 40 ms of the 0.6 s that sounded like a pause.
+  const auto next = cuts(60, {{3, 0.1f}, {0.5, quiet}, {0.3, 0.02f}, {2, 0.1f}});
+  expect(inside(next, 3, 3.5) && !inside(next, 3.51, 5.79), "a cut inside the word after a pause");
+  // A soft word between two louder ones is not a pause.
+  const auto softly = cuts(61, {{4, 0.1f}, {0.2, 0.013f}, {4, 0.1f}});
+  expect(!inside(softly, 4, 4.2), "a cut inside a soft word");
+  // A long silence is no part of the words after it.
+  const auto waited = cuts(62, {{2, 0.1f}, {4, quiet}, {3, 0.1f}});
+  expect(inside(waited, 5.4, 6), "the words after a long silence begin with it");
 
   // The server gives a live stream over whole, however long: each sample goes to the model once, 30 s at most at a time.
   {

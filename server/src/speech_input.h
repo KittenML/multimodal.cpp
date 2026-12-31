@@ -21,4 +21,16 @@ inline std::optional<SpeechInputError> validate_speech_input(const nlohmann::jso
   return std::nullopt;
 }
 
+// The field of a speech request that a refusal is about. Some engines name a group of settings, or nothing.
+inline std::string speech_refused_field(const std::string& param, const std::string& message, const nlohmann::json& sampler,
+                                        const nlohmann::json& control) {
+  if ((param == "sampler" || (param.empty() && message.starts_with("sampler"))) && !sampler.empty()) return sampler.begin().key();
+  if (param == "control_json" || (param == "control" && !control.empty())) {
+    for (const auto& [name, value] : control.items())
+      if (message.find(name) != std::string::npos) return name;
+    return control.size() == 1 ? control.begin().key() : "control";
+  }
+  return param;
+}
+
 }  // namespace vc

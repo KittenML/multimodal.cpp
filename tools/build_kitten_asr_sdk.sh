@@ -94,6 +94,7 @@ fi
 if [[ $backend == cuda || $backend == rocm ]]; then
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$llama" apply --directory=ggml "$root"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
+  if [[ $backend == cuda ]]; then git -C "$llama" apply --directory=ggml "$root/ggml_cuda_report_failure_pool.patch"; fi
 fi
 
 mkdir -p "$destination"
@@ -101,6 +102,10 @@ prefix=$(cd "$destination" && pwd)
 cmake -S "$engine" -B "$scratch/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
       "-DKASR_LLAMA_DIR=$llama" "${options[@]}"
 cmake --build "$scratch/build" --target kasr --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+if [[ -n ${KASR_TEST:-} ]]; then  # for CI: the threads of the CPU engine beside a busy program
+  cmake --build "$scratch/build" --target kasr-busy-cpu-test --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+  "$scratch/build/kasr-busy-cpu-test"
+fi
 cmake --install "$scratch/build" --component sdk --prefix "$prefix"
 if [[ "$backend" == ios ]]; then
   if [[ $(uname -s) == Darwin ]]; then

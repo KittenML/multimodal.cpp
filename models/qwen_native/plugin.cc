@@ -191,7 +191,12 @@ class Instance final : public vc::ModelInstance {
     const auto language = language_name(params.language);
     if (language != "auto" && std::none_of(languages_.begin(), languages_.end(),
                                            [&](const auto& value) { return lowercase(value) == language; }))
-      return invalid("unsupported Qwen TTS language", "language");
+    {
+      std::string known = "auto";
+      for (const auto& value : languages_)
+        if (lowercase(value) != "auto") known += ", " + value;
+      return invalid("unsupported language: use one of " + known, "language");
+    }
     try {
       auto job = std::make_shared<Job>();
       job->id = handle.id;

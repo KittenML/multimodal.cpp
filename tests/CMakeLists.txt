@@ -59,6 +59,7 @@ set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_fronten
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_stream_limits_test SOURCES ggml_tts_stream_limits_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_refusals_test SOURCES ggml_tts_refusals_test.cc LABELS cpu)
+mm_add_test(mm_speech_refused_field_test SOURCES speech_refused_field_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
 mm_add_test(mm_ggml_tts_sampling_test SOURCES ggml_tts_sampling_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_qwen_reference_cache_test SOURCES qwen_reference_cache_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
@@ -67,6 +68,8 @@ mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_wan_prompt_clean_test SOURCES wan_prompt_clean_test.cc LABELS cpu)
 target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
+target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
@@ -193,7 +196,7 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   # Needs ggml with tools/ggml_cuda_flash_f32_sums.patch and an NVIDIA card (skips without one).
   mm_add_test(mm_ggml_cuda_flash_sums_test SOURCES ggml_cuda_flash_sums_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
   set_tests_properties(mm_ggml_cuda_flash_sums_test PROPERTIES SKIP_RETURN_CODE 77)
-  # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
+  # Needs ggml with tools/ggml_cuda_report_failure.patch and its companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
   # Needs an Ampere or newer NVIDIA card with tools/ggml_cuda_f16_sums.patch in ggml, or an AMD card.
@@ -201,6 +204,7 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   target_include_directories(mm_ggml_cuda_long_attention_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media)
   # ggml's CUDA FP32 matmuls are TF32 unless this is off, and TF32 rounds as much as FP16 does.
   set_tests_properties(mm_ggml_cuda_long_attention_test PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT NVIDIA_TF32_OVERRIDE=0)
+  set_target_properties(mm_ggml_cuda_failure_test PROPERTIES ENABLE_EXPORTS ON)  # its cuMemSetAccess stands before the driver's
 endif()
 if(TARGET mm_turbo_engine)
   # Needs an NVIDIA card and MM_TURBO_GGUF, a Chatterbox Turbo GGUF file (skips without them).

@@ -178,7 +178,8 @@ json load_options(const Model&, const json& request);
 // Why the picture of a video is too large to save, or nothing. `params` may leave out a side.
 std::string video_size_error(const Model&, const json& params, std::string_view backend = {});
 std::string validate_request(const Model&, const json& params, const json& inputs,
-                             std::string_view task, const Precision* precision = nullptr, std::string_view backend = {});
+                             std::string_view task, const Precision* precision = nullptr, std::string_view backend = {},
+                             std::string* field = nullptr);
 void use_listed_voice(const Model&, json& params, const Precision* precision = nullptr);
 
 // Pulled entries may be model IDs or model:precision pairs.

@@ -1800,6 +1800,74 @@ def bare_name(router):
     print("A model name alone used what was downloaded")
 
 
+def terminal_output(router):
+    """In a terminal the redrawn lines fit the window, also after it narrows, and a written file is named once."""
+    import fcntl, select, struct, termios
+    env = router.start["env"]
+
+    def terminal(*args, columns=80, meanwhile=None, fails=False, **streams):
+        master, slave = os.openpty()
+        resize = lambda width: fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
+        resize(columns)
+        seen = bytearray()
+
+        def read(seconds):
+            if select.select([master], [], [], seconds)[0]:
+                seen.extend(os.read(master, 4096))
+                return True
+            return False
+
+        process = subprocess.Popen([str(router.cli), *args], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=streams.get("stdout", slave), stderr=slave)
+        try:
+            if meanwhile:
+                meanwhile(read, resize, seen)
+            deadline = time.monotonic() + 20
+            while process.poll() is None:
+                assert time.monotonic() < deadline, bytes(seen)
+                read(0.05)
+            while read(0.1):
+                pass
+            piped = process.stdout.read().decode() if process.stdout else ""
+            assert bool(process.returncode) == fails, (args, bytes(seen))
+            return seen.decode(), piped
+        finally:
+            process.kill()
+            os.close(slave)
+            os.close(master)
+
+    def narrow(read, resize, seen):
+        deadline = time.monotonic() + 10
+        while b"pulling" not in seen:  # the mirror holds the rest of the file back
+            assert time.monotonic() < deadline, bytes(seen)
+            read(0.05)
+        resize(20)
+        seen.extend(b"<narrowed>")
+        router.mirror.flow.set()
+
+    shown, _ = terminal("pull", VOICE, columns=40, meanwhile=narrow)
+    before, after = shown.split("<narrowed>")
+    drawn = lambda text: [line for line in re.split(r"[\r\n]+", text) if line.startswith("pulling")]
+    assert drawn(before) and all(len(line) < 40 and "%" in line for line in drawn(before)), shown
+    assert drawn(after) and all(len(line) < 20 for line in drawn(after)), shown
+
+    audio, out = router.state / "one.wav", router.state / "out.json"
+    audio.write_bytes(b"RIFF")
+    command = ("run", "whisper", str(audio), "--no-ui", "-o", str(out))
+    shown, _ = terminal(*command)
+    assert shown.count(str(out)) == 1, shown
+    shown, piped = terminal(*command, stdout=subprocess.PIPE)
+    assert piped.strip() == str(out) and shown.count(str(out)) == 1, (shown, piped)
+
+    # The line that counts the seconds of a request. This stand-in's reply is no audio, so the run fails after it.
+    shown, _ = terminal("run", VOICE, "work 1500", "--no-ui", "-o", str(router.state / "said.wav"), columns=20, fails=True)
+    counted = [line for line in re.split(r"[\r\n]+", shown) if line.startswith("speaking") or (line and not line.strip())]
+    assert counted and all(len(line) < 20 for line in counted), shown
+
+    slip = subprocess.run([str(router.cli), "rnu"], env=env, capture_output=True, text=True, timeout=15)
+    assert slip.returncode == 1 and "did you mean multimodal run?" in slip.stderr, slip
+
+
 def run_uses_server(router):
     """`run` sends its work to this computer's server, which keeps the model loaded, and runs alone when it cannot."""
     router.mirror.flow.set()
@@ -5323,7 +5391,9 @@ def page_phone(router):
             until(f"""innerWidth === 1440 && !!document.querySelector('.studio[data-kind={kind}] #go[data-act=create]')""")
             media_actions_below_prompt(until)
             until("(document.querySelector('#text').focus(), true)")
-            for target in ("c-model", "c-precision", "cloud-invite", "go"):
+            # A model with one precision shows it as text, which Tab does not stop at.
+            chosen = ("c-precision",) if until("String(document.querySelector('#c-precision')?.tagName)") == "SELECT" else ()
+            for target in ("c-model", *chosen, "cloud-invite", "go"):
                 for event in ("keyDown", "keyUp"):
                     until.send("Input.dispatchKeyEvent", {"type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
                 until(f"document.activeElement.id === '{target}'")
@@ -5588,6 +5658,60 @@ def limits(router):
     # Mithi's 0 is "always the likeliest", here as in its engine.
     for field in ("writer_temp", "top_p"):
         expect_ok(router.request("/v1/generate", {"model": "mithi", "prompt": "Hello.", "params": {field: 0}}))
+
+
+def speech_fields(router):
+    """A speech request names its settings as the catalog does, and every refusal says which field it is about."""
+    say = lambda name, **fields: router.request(SPEECH, {"model": name, "input": "Hello.", **fields})
+    generate = lambda name, params: router.request("/v1/generate", {"model": name, "prompt": "Hello.", "params": params})
+    for name, sent, field, value in (("omnivoice", "instructions", "instruct", "female"),
+                                     ("breeze", "instructions", "instruct", "Calm."),
+                                     ("mithi", "top_p", "top_p", .5), ("mithi", "writer_temp", "writer_temp", .5),
+                                     ("drama", "max_pause_frames", "max_pause_frames", 5),
+                                     ("drama", "text_chunk_mode", "text_chunk_mode", "sentence")):
+        request = expect_ok(say(name, **{sent: value}))["request"]
+        assert request["control"] == {field: value} and sent not in request, (name, request)
+    request = expect_ok(say("qwen3-tts-base", ref_text="Hi.", reference_audio_b64="UklGRg=="))["request"]
+    assert request["reference_text"] == "Hi." and "ref_text" not in request, request
+    # An engine takes more spellings of a language than the entry lists, and an empty one is no language.
+    for language in ("en-GB", "en_US", ""):
+        assert expect_ok(say("sano", language=language))["request"]["language"] == language
+    for name, field, fields, words in (
+            ("omnivoice", "instructions", {"instructions": "female", "control": {"instruct": "male"}}, "both set"),
+            ("omnivoice", "instructions", {"instructions": 5}, "must be text"),
+            ("breeze", "instructions", {"control": {"instruct": 5}}, "must be text"),
+            ("drama", "max_pause_frames", {"max_pause_frames": "a"}, "must be a whole number"),
+            ("drama", "text_chunk_mode", {"control": {"text_chunk_mode": "nope"}}, "one of sentence, tag_aware"),
+            ("mithi", "writer_temp", {"writer_temp": "a"}, "must be a number")):
+        error = expect_error(say(name, **fields), 400)
+        assert error["param"] == field and words in error["message"], (name, fields, error)
+    for name, params, field in (("breeze", {"seed": "a"}, "seed"), ("breeze", {"nope": 1}, "nope"),
+                                ("breeze", {"response_format": "ogg"}, "response_format"),
+                                ("breeze", {"stream_format": "x"}, "stream_format"),
+                                ("breeze", {"stream": 1}, "stream")):
+        error = expect_error(generate(name, params), 400)
+        assert error["param"] == field and "--" not in error["message"], (name, params, error)
+    assert expect_error(router.request("/v1/generate", {"model": "breeze"}), 400)["param"] == "prompt"
+    error = expect_error(router.request("/v1/generate", {"model": "omnivoice", "prompt": "Hi.", "inputs": {"ref_audio": "!"}}), 400)
+    assert error["param"] == "ref_audio", error
+    for fields, field in (({"device": "gpu9"}, "device"), ({"device": 1}, "device"), ({"model": "breeze:"}, "model")):
+        error = expect_error(router.request(SPEECH, {"model": "breeze", "input": "Hi.", **fields}), 400)
+        assert error["param"] == field, (fields, error)
+    # OpenAI's names that the model's entry does not list reach the runner on both routes, which answers for them.
+    named = {"voice": "alloy", "speed": 1, "language": "en", "instructions": "Calm."}
+    for field, value in named.items():
+        request = expect_ok(generate("kitten-tts-nano-0.8", {field: value}))["request"]
+        assert request[field] == value, (field, request)
+    with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "speech.create", "model": "omnivoice", "input": "Hi.", "instructions": "female"}).encode())
+        message = json.loads(ws_frame(stream)[1])
+        assert message["control"] == {"instruct": "female"} and "instructions" not in message, message
+    with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "speech.create", "model": "omnivoice", "input": "Hi.", "instructions": 5}).encode())
+        error = json.loads(ws_frame(stream)[1])["error"]
+        assert error["param"] == "instructions", error
 
 
 def limits_devices(router):
@@ -6163,7 +6287,7 @@ def page_old_card(router):
         until("""(document.querySelector('#go').click(), finishSwitch(false), true)""")
         until("""document.querySelector('#note').textContent.includes('Could not switch hardware') &&
                  document.querySelector('#fields [data-run-on]')?.value === 'cpu' &&
-                 document.querySelector('#fields [data-precision]')?.value === 'small' &&
+                 document.querySelector('#c-precision')?.textContent.startsWith('small') &&
                  !!document.querySelector('#go[data-act="pull-go"]:enabled') && document.querySelector('#text').value === 'Draft'""")
         assert until("""JSON.stringify(performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)
                      .filter(path => ['/v1/generate', '/v1/models/pull'].includes(path)))""") == "[]"
@@ -6291,6 +6415,7 @@ def main():
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "interrupt": (interrupt, [], {"mirror": True}),
         "run": (run_uses_server, [], {"mirror": True}),
+        "terminal_output": (terminal_output, [], {"missing": {VOICE}, "mirror": True}),
         "bare_name": (bare_name, [], {"several": True, "missing": {"whisper"}, "gpus": True, "text_encoder": True, "mirror": True}),
         "playground": (playground, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "run_playground": (run_playground, [], {"mirror": True}),
@@ -6335,6 +6460,8 @@ def main():
         "page_files": (page_files, [], {"missing": {"whisper"}, "mirror": True, "sized": True}),
         "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
+        "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
+                                                       "kitten-tts-nano-0.8", "sano")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),

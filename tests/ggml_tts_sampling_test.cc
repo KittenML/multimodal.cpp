@@ -61,8 +61,8 @@ int main() {
   CHECK(ask(negative).field == std::string("top_k"));
 
   // A field that the model does not have is refused, also one that no model here has.
-  CHECK(vc::ggml_tts::sampling_options(all, [](const char* x) { return x != std::string("preset"); }).unsupported);
+  CHECK(vc::ggml_tts::sampling_options(all, [](const char* x) { return x != std::string("preset"); }).unsupported == std::string("preset"));
   all.present |= MM_SAMPLER_HAS_CFG_SCALE;
-  CHECK(ask(all).unsupported && !ask(all).field);
+  CHECK(ask(all).unsupported == std::string("cfg_scale") && !ask(all).field);
   return 0;
 }

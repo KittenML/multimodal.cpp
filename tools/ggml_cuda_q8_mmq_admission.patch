@@ -98,7 +98,7 @@
 
          void * ptr = (void *) ((CUdeviceptr)((char *)(pool_addr) + pool_used));
          *actual_size = size;
-@@ -4080,6 +4101,34 @@
+@@ -4080,6 +4101,36 @@
      return GGML_STATUS_SUCCESS;
  }
 
@@ -126,14 +126,16 @@
 +        return false;
 +    }
 +    ggml_cuda_set_device(device);
-+    return static_cast<ggml_cuda_pool_vmm &>(ctx->pool(device)).reserve(bytes, true);
++    // ggml_cuda_try is in ggml_cuda_report_failure.patch
++    bool reserved = false;
++    return ggml_cuda_try([&] { reserved = static_cast<ggml_cuda_pool_vmm &>(ctx->pool(device)).reserve(bytes, true); }) && reserved;
 +}
 +#endif
 +
  // backend device
 
  struct ggml_backend_cuda_device_context {
-@@ -5014,6 +5063,11 @@
+@@ -5014,6 +5065,11 @@
          return (void *)ggml_backend_cuda_comm_init_rank;
      }
  #endif // GGML_USE_NCCL

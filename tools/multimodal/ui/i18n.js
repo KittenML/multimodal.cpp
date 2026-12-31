@@ -260,7 +260,7 @@ const translations = {
   "Needs a mask.": ["Necesita una máscara.", "需要蒙版。", "يحتاج إلى قناع."],
   "Needs a picture.": ["Necesita una imagen.", "需要图片。", "يحتاج إلى صورة."],
   "Needs a sound.": ["Necesita un sonido.", "需要音频。", "يحتاج إلى صوت."],
-  "Needs about {0} of memory, and this computer has {1}.": ["Se necesitan unos {0} de memoria y este equipo tiene {1}.", "需要约 {0} 内存，这台电脑有 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، وهذا الكمبيوتر به {1}."],
+  "Needs about {0} of memory, and Multimodal.cpp can use {1} here.": ["Se necesitan unos {0} de memoria y Multimodal.cpp puede usar {1} aquí.", "需要约 {0} 内存，Multimodal.cpp 在此可使用 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، ويمكن لـ Multimodal.cpp استخدام {1} هنا."],
   "Needs about {0} of memory, and the GPU of this Mac can use {1}.": ["Se necesitan unos {0} de memoria y la GPU de este Mac puede usar {1}.", "需要约 {0} 内存，这台 Mac 的 GPU 可以使用 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، ويمكن لمعالج الرسومات في جهاز Mac هذا استخدام {1}."],
   "Needs about {0} of memory, and this graphics card has {1}.": ["Se necesitan unos {0} de memoria y esta tarjeta gráfica tiene {1}.", "需要约 {0} 显存，这张显卡有 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، وبطاقة الرسومات هذه بها {1}."],
   "Needs Guidance above {0}.": ["Necesita una Intensidad de guía mayor que {0}.", "“引导强度”需大于 {0}。", "يحتاج إلى «قوة التوجيه» أعلى من {0}."],
