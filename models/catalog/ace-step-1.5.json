@@ -325,7 +325,8 @@
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -413,7 +414,8 @@
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "windows"
       ],
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
@@ -482,7 +484,8 @@
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows"
       ],
       "backend_platforms": {
         "cuda": [
@@ -563,7 +566,8 @@
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows"
       ],
       "backend_platforms": {
         "cuda": [
