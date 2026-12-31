@@ -26,7 +26,8 @@ Send one PNG or JPEG picture of at most 64 megapixels. `multimodal run` takes a 
 the page [a request holds about 18 MiB](../server.md#post-v1imagesedits). The colours are kept as they are, and
 transparency the picture already had is replaced.
 
-On the page, choose BiRefNet Lite on **Images**, add one or more pictures and press **Generate**.
+On the page, press **Remove background** under a picture on **Images**, or add your own with **Remove a background**.
+Then press **Generate**. Choosing BiRefNet Lite as the model does the same.
 
 ## Mask only
 

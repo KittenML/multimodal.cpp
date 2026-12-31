@@ -1040,7 +1040,7 @@ export function usePicture(take, name) {
     if (name === "save") download(file, take.cutout ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-${take.set.mask_only ? "mask" : "cutout"}` : take.kind === "upscale" ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-upscaled` : take.text.slice(0, 40), take.format);
     else if (name === "upscale") await start("upscale", file, fileName((take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), take.format), screenOf(take));
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
-    else if (name === "cutout") await imagesWith(list("image").find(m => WORDLESS.includes(m.id)).id, [new File([file], fileName(take.text.slice(0, 40), take.format), {type: file.type || "image/png"})]);
+    else if (name === "cutout") await imagesWith(list("image").find(m => WORDLESS.includes(m.id)).id, [new File([file], fileName((take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), take.format), {type: file.type || "image/png"})]);
     else await start(name, file, "picture.png");
   }).catch(() => missing(take, t("This one is no longer in the browser.")));
   else return;
