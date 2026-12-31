@@ -2,6 +2,7 @@
 // The tinyasr plugin: TinyASR recordings and live streams. `batch` workers each run one request at a time on their own
 // ggml backend; the weights are shared. A live stream keeps its recognizer until it ends.
 #include "engine.h"
+#include "lid.h"
 
 #include "../cohere_asr/cpu_backend.h"
 #include "../../core/src/registry/json_lite.h"
@@ -90,7 +91,7 @@ struct Job {
   bool stream = false, words = false, partial = false;
   bool closed = false;  // no more audio
   bool busy = false;    // a worker has it
-  int lang = 0, beam = 4;
+  int lang = 0, beam = 4;  // lang -1: to be identified from the audio
   bool low_cpu = false;
   tinyasr::ContextText context_text;
   std::optional<tinyasr::ContextGraph> context;  // built by the worker from context_text
@@ -101,6 +102,8 @@ struct Job {
   // the worker's own
   std::unique_ptr<Runner> runner;  // a live stream's
   std::unique_ptr<tinyasr::Session> session;
+  std::vector<float> held;       // a live stream's audio while its language is not known
+  size_t identify_at = 0, step = 0;  // the next try: when `held` has this many samples, at the publisher's step
   std::string text;  // the final words so far
   std::vector<tinyasr::Word> shown;  // the words not yet final, as last shown
   int32_t segment = 0;
@@ -108,8 +111,9 @@ struct Job {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::string& path, std::function<Backend()> make, int workers)
-      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()) {
+  Instance(vc::EventSink* sink, const std::string& path, const std::string& lid, std::function<Backend()> make, int workers)
+      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()),
+        lid_(lid.empty() ? nullptr : std::make_unique<const tinyasr::Lid>(lid, first_.get())) {
     for (int i = 0; i < workers; ++i) workers_.emplace_back([this] { work(); });
   }
   ~Instance() override { shutdown(); }
@@ -117,7 +121,7 @@ class Instance final : public vc::ModelInstance {
   void info(mm_model_info* out) const override {
     out->task = MM_TASK_ASR;
     out->sample_rate = tinyasr::kRate;
-    out->caps = kCaps;
+    out->caps = lid_ ? kCaps | MM_CAP_LANGUAGE_DETECT : kCaps;
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& params) override {
@@ -241,7 +245,7 @@ class Instance final : public vc::ModelInstance {
     } else if (model_.weights.langs.size() != 1) {
       job->lang = -1;
     }
-    if (job->lang < 0) {
+    if (job->lang < 0 && (!lid_ || (!code.empty() && code != "auto"))) {
       return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file needs one of the languages " + model_.languages(), "language");
     }
     // prompt is free text about the recording; the controls name the publisher's other kinds of context
@@ -350,6 +354,38 @@ class Instance final : public vc::ModelInstance {
     }
   }
 
+  // Which of the file's languages is spoken, and how sure that is. Empty without speech.
+  std::optional<std::pair<int, float>> identify(const float* audio, size_t n, ggml_backend_t backend) {
+    std::vector<std::string> codes;
+    for (const tinyasr::Lang& l : model_.weights.langs) codes.push_back(l.code);
+    const auto found = lid_->detect(audio, n, codes, model_.weights.vad, backend);
+    if (!found) return std::nullopt;
+    return std::pair{model_.language(found->first), found->second};
+  }
+
+  // Identifies a live stream's language the way the publisher's page does: once 1, 2, 5, 10 and 20 s of speech are
+  // heard, until the answer is sure enough; the last step, or the end of the stream, takes the likeliest.
+  bool decide_language(Job& job, ggml_backend_t backend, bool closed) {
+    static constexpr std::pair<size_t, float> kSteps[] = {{1, .85f}, {2, .75f}, {5, .6f}, {10, .6f}, {20, .6f}};
+    constexpr size_t kLast = std::size(kSteps) - 1, kWait = 60 * tinyasr::kRate;
+    if (!closed && job.held.size() < job.identify_at) return false;
+    const std::vector<float> speech = tinyasr::speech_only(job.held.data(), job.held.size(), model_.weights.vad, 30 * tinyasr::kRate);
+    const bool forced = closed || job.held.size() >= kWait;
+    const size_t need = kSteps[job.step].first * tinyasr::kRate;
+    if (!forced && speech.size() < need) {
+      job.identify_at = job.held.size() + tinyasr::kRate / 2;
+      return false;
+    }
+    const auto found = identify(job.held.data(), job.held.size(), backend);
+    if (!forced && (!found || (found->second < kSteps[job.step].second && job.step < kLast))) {
+      job.step = std::min(job.step + 1, kLast);
+      job.identify_at = job.held.size() + tinyasr::kRate / 2;
+      return false;
+    }
+    job.lang = found ? found->first : 0;  // no speech: nothing will be written
+    return true;
+  }
+
   // The context graph the job's text asks for, if any.
   const tinyasr::ContextGraph* context(Job& job) {
     if (!job.context_text.empty() && !job.context) job.context = model_.decoder.context(job.lang, job.context_text);
@@ -357,6 +393,10 @@ class Instance final : public vc::ModelInstance {
   }
 
   void recording(Job& job, Runner& runner, const std::vector<float>& pcm, Status* status) {
+    if (job.lang < 0) {
+      const auto found = identify(pcm.data(), pcm.size(), runner.backend.get());
+      job.lang = found ? found->first : 0;  // no speech: nothing will be written
+    }
     tinyasr::transcribe(runner.engine, pcm.data(), pcm.size(), job.lang, job.beam, [&](const std::vector<tinyasr::Word>& words) {
       segment(job, words);
       std::lock_guard lock(mutex_);
@@ -370,12 +410,19 @@ class Instance final : public vc::ModelInstance {
 
   // True when the stream has ended.
   bool stream(Job& job, const std::vector<float>& pcm, bool closed) {
+    if (!job.runner) job.runner = std::make_unique<Runner>(model_, make_());
+    const std::vector<float>* audio = &pcm;
+    if (job.lang < 0) {  // hold the audio until the language is known
+      job.held.insert(job.held.end(), pcm.begin(), pcm.end());
+      if (!decide_language(job, job.runner->backend.get(), closed)) return false;
+      audio = &job.held;
+    }
     if (!job.session) {
-      job.runner = std::make_unique<Runner>(model_, make_());
       job.session = std::make_unique<tinyasr::Session>(job.runner->engine, job.lang,
                                                    tinyasr::SessionOptions{job.beam, job.low_cpu, context(job)});
     }
-    publish(job, job.session->push(pcm.data(), pcm.size()));
+    publish(job, job.session->push(audio->data(), audio->size()));
+    job.held = {};
     if (!closed) return false;
     publish(job, job.session->finish());
     return true;
@@ -459,6 +506,7 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
+  const std::unique_ptr<const tinyasr::Lid> lid_;  // null without the language identification file
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
@@ -470,7 +518,7 @@ class Plugin final : public vc::ModelPlugin {
  public:
   const char* name() const override { return "tinyasr"; }
   int32_t task() const override { return MM_TASK_ASR; }
-  uint32_t caps() const override { return kCaps; }
+  uint32_t caps() const override { return kCaps | MM_CAP_LANGUAGE_DETECT; }
   bool supports_metal() const override { return true; }  // without it the registry refuses a Metal engine
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
@@ -492,10 +540,12 @@ class Plugin final : public vc::ModelPlugin {
     }
     const auto* count = options.get("threads");
     const auto* parallel = options.get("batch");
+    const auto* lid = options.get("lid");  // the language identification file
     const auto whole = [](const vc::json::Value* v) { return v->is_number() && v->num >= 1 && v->num <= 1024 && std::floor(v->num) == v->num; };
-    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (parallel != nullptr)) || (count && !whole(count)) ||
-        (parallel && !whole(parallel))) {
-      return Status::Error(MM_ERR_INVALID_ARGUMENT, "TinyASR takes the options threads and batch (whole numbers, 1 to 1024)", "options");
+    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (parallel != nullptr) + (lid != nullptr)) ||
+        (count && !whole(count)) || (parallel && !whole(parallel)) || (lid && !lid->is_string())) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT,
+                           "TinyASR takes the options threads and batch (whole numbers, 1 to 1024) and lid (a file)", "options");
     }
     // one thread a request, as the publisher runs; batch requests at a time
     const int threads = count ? static_cast<int>(count->num) : 1;
@@ -528,7 +578,7 @@ class Plugin final : public vc::ModelPlugin {
                                                   "(multimodal: --device cpu).", "backend");
     }
     try {
-      *out = std::make_unique<Instance>(ctx.sink, ctx.desc->pack, make, batch);
+      *out = std::make_unique<Instance>(ctx.sink, ctx.desc->pack, lid ? lid->str : std::string(), make, batch);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the TinyASR weights", "backend");

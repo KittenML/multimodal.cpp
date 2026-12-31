@@ -37,7 +37,8 @@
       "values": [
         "en",
         "ru",
-        "uk"
+        "uk",
+        "auto"
       ],
       "default": "en",
       "flag": "--language",
@@ -146,7 +147,8 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
+        "TinyASR-GGUF/tinyasr-lid.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -169,6 +171,9 @@
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
+        "options": {
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+        },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "int4"
@@ -204,7 +209,8 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
+        "TinyASR-GGUF/tinyasr-lid.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -227,6 +233,9 @@
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
+        "options": {
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+        },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "none"
@@ -262,7 +271,8 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
+        "TinyASR-GGUF/tinyasr-lid.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -285,6 +295,9 @@
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
+        "options": {
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+        },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp16",
         "quant": "none"
@@ -320,7 +333,8 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
+        "TinyASR-GGUF/tinyasr-lid.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -343,6 +357,9 @@
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
+        "options": {
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+        },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "bf16",
         "quant": "none"
@@ -378,7 +395,8 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
+        "TinyASR-GGUF/tinyasr-lid.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -401,6 +419,9 @@
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
+        "options": {
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+        },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "q8_0"
@@ -436,7 +457,8 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
+        "TinyASR-GGUF/tinyasr-lid.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -459,6 +481,9 @@
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
+        "options": {
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+        },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "q4_k"
@@ -472,6 +497,7 @@
     "word_timestamps": "now",
     "segment_timestamps": "now",
     "prompt": "partial",
+    "language_detection": "now",
     "end_of_turn": "partial",
     "languages": "partial"
   }

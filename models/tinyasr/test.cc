@@ -2,6 +2,7 @@
 // Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
 #include "context.h"
 #include "host.h"
+#include "lid.h"
 #include "pieces.h"
 
 #include <algorithm>
@@ -223,6 +224,18 @@ int main() {
     const auto [first, a] = g->step(0, 2);
     near(a, kContextScore, "first of two pieces");
     near(g->step(first, 3).second, kContextScore, "second of two pieces");
+  }
+  {  // the language among the candidates, as the publisher's own tests
+    const std::vector<std::string> codes{"en", "ru", "uk", "other"}, sisters{"", "uk", "ru", ""};
+    const std::vector<float> uk{0.1f, 0.2f, 0.6f, 0.1f};
+    const auto pick = [&](const std::vector<std::string>& c) {
+      const auto found = pick_language(codes, sisters, uk, c);
+      return found ? found->first : std::string();
+    };
+    check(pick({"en", "ru", "uk"}) == "uk", "the likeliest candidate");
+    check(pick({"en", "ru"}) == "ru", "a close language counts for its sister");
+    check(pick({"en"}) == "en", "never \"other\"");
+    check(pick({"xx"}).empty(), "no known candidate");
   }
   std::puts("tinyasr self-check OK");
   return 0;

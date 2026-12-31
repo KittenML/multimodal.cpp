@@ -1,6 +1,7 @@
 # TinyASR speech-to-text
 
-TinyASR transcribes English, Russian and Ukrainian, from recordings or from live audio.
+TinyASR transcribes English, Russian and Ukrainian, from recordings or from live audio. It can identify which of the
+three is spoken.
 
 ## Models
 
@@ -8,7 +9,7 @@ TinyASR transcribes English, Russian and Ukrainian, from recordings or from live
 | --- | --- |
 | `tinyasr` | `int4` (default), `f32`, `f16`, `bf16`, `q8_0`, `q4_k` |
 
-The `int4` download is 46 MiB. The weights are [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239). [Licences](../licences.md)
+The `int4` download is 51 MiB. The weights are [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239). [Licences](../licences.md)
 
 ## Run it
 
@@ -42,11 +43,24 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Languages
 
-The language is `en` (default), `ru` or `uk`. An HTTP request has to name it, as in the requests on this page.
+The language is `en` (default), `ru`, `uk` or `auto`. With `auto`, or in an HTTP request that names no language,
+TinyASR identifies it from the speech.
+
+CLI:
 
 ```sh
-multimodal run tinyasr speech.wav --language en
+multimodal run tinyasr speech.wav --language auto
 ```
+
+HTTP:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=tinyasr -F file=@speech.wav -F language=auto -F response_format=verbose_json
+```
+
+A `verbose_json` answer names the language found. In live audio with `auto`, text starts after about 1 s of speech, or
+later while the language is still uncertain.
 
 ### Batch transcription
 
@@ -155,12 +169,12 @@ multimodal run tinyasr:q8_0 speech.wav
 
 | Tag | Download | Server memory, CPU | GPU memory, NVIDIA | Word errors, 30 LibriSpeech sentences on CPU |
 | --- | --- | --- | --- | --- |
-| `int4` | 46 MiB | 170 MiB | 630 MiB | 5.1% |
-| `f32` | 243 MiB | 500 MiB | 800 MiB | 5.5% |
-| `f16` | 124 MiB | 270 MiB | 720 MiB | 5.5% |
-| `bf16` | 124 MiB | 280 MiB | 710 MiB | 5.5% |
-| `q8_0` | 69 MiB | 230 MiB | 670 MiB | 5.6% |
-| `q4_k` | 52 MiB | 210 MiB | 660 MiB | 5.6% |
+| `int4` | 51 MiB | 170 MiB | 630 MiB | 5.1% |
+| `f32` | 247 MiB | 500 MiB | 800 MiB | 5.5% |
+| `f16` | 128 MiB | 270 MiB | 720 MiB | 5.5% |
+| `bf16` | 128 MiB | 280 MiB | 710 MiB | 5.5% |
+| `q8_0` | 74 MiB | 230 MiB | 670 MiB | 5.6% |
+| `q4_k` | 56 MiB | 210 MiB | 660 MiB | 5.6% |
 
 - Memory is for one request at a time; it grows with the number of requests served at once.
 - The publisher's own runtime made 5.1% word errors on the same sentences with its INT4 pack.
@@ -178,7 +192,7 @@ multimodal run tinyasr:q8_0 speech.wav
 
 ## TinyASR notes
 
-Paragraph breaks and language identification of the publisher's library are not available.
+Paragraph breaks of the publisher's library are not available.
 
 [Speed and memory](../benchmarks/tinyasr.md)
 
