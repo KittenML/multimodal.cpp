@@ -50,14 +50,14 @@ endif()
 foreach(case playground stuck recording_seats cpu_recording_seats cpu_seats
              memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside
              memory_shutdown memory_run
-             memory_kept memory_kept_card memory_kept_mac memory_dropped runner_ends memory_unlisted default_budget_mac page_engine_stops busy_runner)
+             memory_kept memory_kept_card memory_kept_mac memory_dropped runner_ends memory_unlisted default_budget_mac page_engine_stops busy_runner page_textfile)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
-set_tests_properties(mm_serve_page_engine_stops PROPERTIES TIMEOUT 90)  # it starts a browser
+set_tests_properties(mm_serve_page_engine_stops mm_serve_page_textfile PROPERTIES TIMEOUT 90)  # they start a browser
 
 if(WIN32)
   # Each fixture can launch several runners. Keep the Windows fixtures from competing for their short deadlines.
@@ -71,6 +71,8 @@ find_program(MM_NODE node)
 if(MM_NODE)
   add_test(NAME mm_serve_page_invite COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/invite_test.mjs")
   set_tests_properties(mm_serve_page_invite PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_textfile_rules COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/textfile_test.mjs")
+  set_tests_properties(mm_serve_page_textfile_rules PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_commands COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/commands_test.mjs")
   set_tests_properties(mm_serve_page_commands PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_i18n COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/i18n_test.mjs")

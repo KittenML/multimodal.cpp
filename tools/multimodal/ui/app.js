@@ -8,6 +8,7 @@ import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, dropCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
+import {isTextFile, openText} from "./textfile.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video"), upscale: t("Upscaling")};
@@ -1586,7 +1587,7 @@ $("#script-clear").addEventListener("click", () => {
   box.focus();
 });
 // Through the browser's own editing, so that its Undo takes the change back.
-function insert(words, from, to, cursor = from + words.length) {
+export function insert(words, from, to, cursor = from + words.length) {
   box.focus();
   box.setSelectionRange(from, to);
   if (!document.execCommand("insertText", false, words)) box.setRangeText(words, from, to, "end");
@@ -3191,7 +3192,7 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
   }
   $("#left").classList.toggle("over", type === "dragover" && file);
   if (type !== "drop" || !sound || !m || S.page === "models" || setup) return;
-  if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (refRole(m)) useRecording(sound);
+  if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (S.kind === "speech" && isTextFile(sound)) openText(sound); else if (refRole(m)) useRecording(sound);
 });
 document.addEventListener("paste", event => {
   const files = event.clipboardData?.files;
