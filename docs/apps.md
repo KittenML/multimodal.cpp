@@ -155,6 +155,7 @@ IMAGE_GEN_OAI_MODEL=flux-3-image-klein:q4_k
 | | Voice Model | `af_heart` |
 | Image Generation | Provider | LocalAI |
 | | LocalAI Base URL | `http://127.0.0.1:8000/v1` |
+| | API Key | Any text |
 | | Model | `flux-3-image-klein:q4_k` |
 
 In a chat, `/img A red kite` makes a picture.
