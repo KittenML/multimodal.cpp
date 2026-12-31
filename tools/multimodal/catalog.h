@@ -88,6 +88,13 @@ struct Model {
   std::vector<std::string> text_encoders;  // names a precision's text encoder can be swapped for
   std::vector<std::string> text_tags;  // directions that a speech model takes in its text: "[sad]", "<sigh>", "(((word)))"
   bool gated = false;
+  // Files that only some settings need ("extra_files": a file and the param value that needs it). They are not part of
+  // the model's download: `run` gets them for the first request with that setting, and `pull --extras` ahead of time.
+  struct Extra {
+    std::string file, param;
+    json value;
+  };
+  std::vector<Extra> extras;
   json manifest;
 
   bool accepts_local_weights() const { return id == "whisper-turbo" || id == "kokoro"; }
@@ -105,6 +112,8 @@ struct Catalog {
   std::map<std::string, std::pair<std::string, std::string>, std::less<>> aliases_;  // model ID, precision or ""
 };
 
+// The extra files that these params need; every one of them when `params` is null.
+std::vector<std::string> extra_files(const Model&, const json& params);
 // Names the "[words]" and "<word>" in the text that a model with text_tags does not know; "" without one.
 std::string unknown_tags(const Model&, std::string_view text);
 std::string default_precision(const Model&, std::string_view backend);

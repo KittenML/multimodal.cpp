@@ -390,10 +390,10 @@ function progress(pull) {
 }
 async function pull(key, cancel) {
   S.refused = null;
-  const [model, text_encoder] = key.split("+"), [id] = model.split(":");
+  const extras = key.endsWith(" --extras"), [model, text_encoder] = key.replace(/ --extras$/, "").split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
   try {
-    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...deviceField(id)}})).json(), now = S.pulls[key];
+    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...deviceField(id)}})).json(), now = S.pulls[key];
     // The event stream may already have reported something newer than this reply.
     if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[key] = reply;
   } catch (error) {
@@ -589,7 +589,7 @@ function transcriptLanguage(m, p, v, at) {
 }
 // Before a person chooses, the microphone leaves out silence and a file is sent whole.
 const micOnly = (m, name) => name === "vad" && S.values[m.id]?.vad === undefined && !inCloud(m.id) && leavesOutSilence(m);
-function field(m, name) {
+function fieldInput(m, name) {
   if (!usesSetting(m, name) && !micOnly(m, m.params[name].needs)) return "";
   const p = onDevice(m, m.params[name]), v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
   if (name === "diarizer") {
@@ -622,6 +622,16 @@ function field(m, name) {
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
+// Some values of a setting need files that the model's download leaves out. The setting then offers them.
+const extrasKey = m => jobOf(m.id) + " --extras";
+function extraNote(m, name) {
+  const extra = !inCloud(m.id) && S.models.get(m.id)?.extras?.find(x => x.param === name && x.value === value(m, name) && x.missing_bytes);
+  if (!extra) return "";
+  const key = extrasKey(m), job = S.pulls[key];
+  return `<p class="dim">${esc(t("This setting needs a download of {0}.", size(extra.missing_bytes)))}</p>${job?.state === "failed" ? problem(pullProblem(job)) : ""}<div class="load">`
+    + (active(job) ? `${pulling(key, job)}<button type="button" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `<button type="button" data-pull="${esc(key)}">${t("Download")}</button>`) + "</div>";
+}
+const field = (m, name) => fieldInput(m, name) + extraNote(m, name);
 // A setting with the limits of the engine too, also of the one for the hardware that the model runs on. "page" is for a
 // range of which a part works with some voices only.
 const onDevice = (m, p) => {
@@ -2300,7 +2310,7 @@ function encoders(m) {
 const pullsOf = id => Object.values(S.pulls).filter(pull => active(pull) && pull.model.split(":")[0] === id);
 function modelRow(m) {
   const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), get = jobOf(m.id), job = S.pulls[get], k = esc(key);
-  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", "))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
+  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", ").replace(" --extras", `, ${t("extra files")}`))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
   const failed = S.refused?.key === key ? S.refused.error : job?.state === "failed" ? pullProblem(job) : null;
   const other = otherDevice(m), deviceHint = esc(other ? t("Choose {0} under Run on", deviceName(other)) : setupLabel(p));
   const part = !active(job) && !has(m.id, tag) && p.partial_bytes; // left by a download that stopped
@@ -2430,7 +2440,7 @@ function theme(flip) {
   $("#theme").title = $("#theme").getAttribute("aria-label");
   $("meta[name=theme-color]").content = getComputedStyle($("nav")).backgroundColor;
 }
-function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); }
+function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); if (Object.keys(S.pulls).some(key => key.endsWith(" --extras"))) drawSettings(); }
 
 // The first run: a new install gets one screen that says what this computer has and offers one speech model for it.
 // Nothing is downloaded without a click, and after Skip the screen does not come back.

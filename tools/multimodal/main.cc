@@ -118,7 +118,8 @@ constexpr std::string_view help =
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
     "  --no-ui                                Run without the Playground (API only with no model)\n"
-    "  -y, --yes                              (also pull: download without asking)\n\n"
+    "  -y, --yes                              (also pull: download without asking)\n"
+    "  --extras                               (pull: also the files that only some settings need)\n\n"
     "Listen options (also --set, --language, --device):\n"
     "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
@@ -974,9 +975,16 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   download.reuse_verification = options.command == "run" || listening;
   download.interrupted = interrupted;
   download.offline = std::getenv("MULTIMODAL_MCP_CALL");
+  // Files that only some settings need come with the first request that has one, or ahead of time with `pull --extras`.
+  const bool published = !local_weights && !needs_conversion(*model, precision);
+  const auto extras = !published || (options.command == "pull" && !options.extras)
+                          ? std::vector<std::string>{}
+                          : extra_files(*model, options.command == "pull" ? json() : params);
+  auto wanted = precision.files;
+  wanted.insert(wanted.end(), extras.begin(), extras.end());
   // The size before anything starts, on a terminal. Only a person at a shell is asked; others go ahead.
-  if (progress && !local_weights && !download.offline && !needs_conversion(*model, precision)) {
-    auto missing = precision.files;
+  if (progress && published && !download.offline) {
+    auto missing = wanted;
     std::erase_if(missing, [&](const auto& file) { return files_cached(model_files, {file}); });
     if (const auto size = download_size(missing)) {
       std::cerr << "download " << label << "  " << format_size(size) << '\n';
@@ -987,15 +995,19 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
   // needed and would need the network.
-  const auto pull = (local_weights || needs_conversion(*model, precision)) ? PullResult{}
-                                                        : pull_files(model_files, precision.files, download);
+  auto pull = published ? pull_files(model_files, precision.files, download) : PullResult{};
+  if (!extras.empty()) {
+    const auto more = pull_files(model_files, extras, extra_options(*model, download));
+    pull.downloaded |= more.downloaded;
+    pull.bytes += more.bytes;
+  }
   const double pull_seconds = elapsed(pulling);
   timings["pull"] = pull_seconds;
 
   if (options.command == "pull" && !device.phone.empty()) {
     // pull --device iphone: the computer's cache first, then the phone's runner app.
     const auto copying = Clock::now();
-    const auto copied = iphone::push_files(device.phone, home, files_dir, precision.files);
+    const auto copied = iphone::push_files(device.phone, home, files_dir, wanted);
     timings["copy_to_phone"] = elapsed(copying);
     if (options.json) {
       timings["total"] = elapsed(started);
@@ -1074,7 +1086,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     run.environment = runner_environment(precision, device.backend, model_files);
     run.phone = device.phone;
     run.files_dir = files_dir;
-    run.files = precision.files;
+    run.files = wanted;
     const auto backend = model_config.value("backend", "");
     if (backend == "edge-wan" || backend == "edge-ltx") {
       run.environment["ED_BACKEND"] = device.backend == "rocm" ? "ROCm" + std::to_string(device.index) : device.backend;
