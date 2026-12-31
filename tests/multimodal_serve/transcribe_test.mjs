@@ -82,6 +82,8 @@ assert.equal(S.transcription.problem, null);
   assert.equal(recordingNow(), false);
   S.transcription.job = {doing: "Listening"};
   assert.equal(recordingNow(), true);
+  S.transcription.job = {doing: "Transcribing"};
+  assert.equal(recordingNow(), false, "a file being transcribed blocks the precision list");
   S.transcription.job = null;
   assert.equal(recordingNow(), false);
 }
