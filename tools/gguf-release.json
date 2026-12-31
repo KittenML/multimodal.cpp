@@ -146,6 +146,12 @@
     "SanoTTS-GGUF/espeak/NOTICE.md": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "SanoTTS-GGUF/sano-amy-files.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf": "50fdae746ead37825d316206bcde59cec2343cfc",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf": "50fdae746ead37825d316206bcde59cec2343cfc",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf": "50fdae746ead37825d316206bcde59cec2343cfc",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf": "50fdae746ead37825d316206bcde59cec2343cfc",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": "50fdae746ead37825d316206bcde59cec2343cfc",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf": "50fdae746ead37825d316206bcde59cec2343cfc",
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
@@ -528,7 +534,13 @@
     "Mithi-V1-Flash-GGUF/mithi-v1-flash-text.gguf": "c1b4a8db60b9256151394172a3c630f5d1010c50a7b4e1f844b22c8b51a85d0d",
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf": "91d9947032ffa2dedfb1dacf4a4f6efb81035d89e8b879a89b43d1fb5cfeb4c4",
     "SanoTTS-GGUF/sano-amy-files.gguf": "14e3591548bd0bdf1f5a9ff2c77656b4a352daedeac2cf431abca073d52bd909",
-    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": "587b2357563de761e7786dc0a6a1590f208f42bde145cc9f193973afd516a315"
+    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": "587b2357563de761e7786dc0a6a1590f208f42bde145cc9f193973afd516a315",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf": "5dd5a1b2947252c11800240b6cc0c15c438cbc9b842eb88e787177ff92d8ba52",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf": "29171ef793711b3f020600889b5182b7e83b50c08a1071d467ae8ee81a6a2059",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf": "dbd8318e2a63015c1ba9d03e6540ab97e195bdc2c8922dc8af8097156310dd38",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf": "ede343638cdfec705962b0ab8df6b6ec9d5095ebc5b8ae3c326e1e04df26e986",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf": "69627558dbadd6e789416de5be9335cc3e91930f3af660e2333513d50c3855da",
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": "5227be829493bd2dc8ecfb7f1766b0df68b6e1d7a123e8514970fad73ad4e67e"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -875,7 +887,13 @@
     "Mithi-V1-Flash-GGUF/mithi-v1-flash-text.gguf": 46674240,
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf": 11425120,
     "SanoTTS-GGUF/sano-amy-files.gguf": 18701248,
-    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": 62875712
+    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": 62875712,
+    "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf": 48193280,
+    "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf": 254340032,
+    "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf": 129730752,
+    "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf": 129730752,
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf": 72570016,
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": 54456224
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

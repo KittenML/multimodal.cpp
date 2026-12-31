@@ -180,6 +180,12 @@
     {"model": "whisper-turbo", "lane": "nvidia-rtx3060", "mode": "default", "backend": "whisper-cpp-cuda", "tier": "X", "precision": "fp16w+fp32acc", "evidence": "", "status": "active", "notes": "GGML route reading the Whisper GGUF pack"},
     {"model": "whisper-turbo", "lane": "nvidia-rtx3060", "mode": "custom", "backend": "vck-cuda", "tier": "X", "precision": "fp16+fp32acc+fp32ln", "evidence": "", "status": "active", "notes": "hand-written fast path for plain transcription; reads the same Whisper GGUF pack (old .vcw/.bin packs still load)"},
     {"model": "kyutai", "lane": "amd-rx7900xtx", "mode": "default", "backend": "vck-hip", "tier": "X", "precision": "bf16+fp32", "evidence": "", "status": "active"},
-    {"model": "kyutai", "lane": "amd", "mode": "default", "backend": "vck-hip", "tier": "X", "precision": "bf16+fp32", "evidence": "", "status": "active"}
+    {"model": "kyutai", "lane": "amd", "mode": "default", "backend": "vck-hip", "tier": "X", "precision": "bf16+fp32", "evidence": "", "status": "active"},
+    {"model": "tinyasr", "lane": "cpu-x86_64", "mode": "default", "backend": "tinyasr-ggml-cpu", "tier": "X", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "cpu-arm64", "mode": "default", "backend": "tinyasr-ggml-cpu", "tier": "X", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "android-arm64", "mode": "default", "backend": "tinyasr-ggml-cpu", "tier": "X", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "metal", "mode": "default", "backend": "tinyasr-ggml-metal", "tier": "P", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "nvidia", "mode": "default", "backend": "tinyasr-ggml-cuda", "tier": "P", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "amd", "mode": "default", "backend": "tinyasr-ggml-rocm", "tier": "P", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"}
   ]
 }

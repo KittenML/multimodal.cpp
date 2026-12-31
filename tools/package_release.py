@@ -88,7 +88,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
         "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
-        "ggml_cpu_repack.patch", "ggml_arm_tiled_float.patch", "ggml_cpu_f16_activations.patch",
+        "ggml_cpu_repack.patch", "ggml_cpu_q4_0_vnni.patch", "ggml_arm_tiled_float.patch", "ggml_cpu_f16_activations.patch",
         "ggml_cpu_attention_tiles.patch", "ggml_amx_buffer_free.patch", "ggml_arm_sve_fa_tile.patch",
         "ggml_cpu_attention_avx512.patch", "ggml_failed_buffer_growth.patch")]
     if variables["backend"] == "rocm":

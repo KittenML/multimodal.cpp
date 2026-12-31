@@ -1,0 +1,454 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "tinyasr",
+  "aliases": [],
+  "name": "TinyASR (English, Russian, Ukrainian)",
+  "kind": "transcription",
+  "runner": "tinyasr",
+  "server_model": "tinyasr",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav",
+        "mp3",
+        "flac",
+        "opus",
+        "aac",
+        "m4a",
+        "ogg",
+        "mp4",
+        "mov",
+        "webm",
+        "mkv"
+      ],
+      "main": true,
+      "max_items": 16
+    }
+  },
+  "params": {
+    "language": {
+      "type": "enum",
+      "values": [
+        "en",
+        "ru",
+        "uk"
+      ],
+      "default": "en",
+      "flag": "--language",
+      "server": "language"
+    },
+    "timestamps": {
+      "type": "enum",
+      "values": [
+        "word",
+        "segment"
+      ],
+      "server": "timestamp_granularities[]"
+    },
+    "beam_size": {
+      "type": "int",
+      "min": 0,
+      "max": 16,
+      "default": 0,
+      "server": "beam_size"
+    },
+    "low_cpu": {
+      "type": "bool",
+      "default": false,
+      "server": "control.low_cpu"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
+    },
+    "vad_threshold": {
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "server": "vad_threshold"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "txt",
+      "json",
+      "verbose_json",
+      "srt",
+      "vtt"
+    ],
+    "default": "txt",
+    "stream": true
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "int4": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "linux-arm64",
+        "darwin-arm64",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.3,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.3
+        },
+        "cuda": {
+          "memory_gb": 0.6,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 0.4,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "tinyasr",
+        "backend": "multimodal",
+        "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
+        "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        "dtype": "fp32",
+        "quant": "int4"
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "linux-arm64",
+        "darwin-arm64",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.5
+        },
+        "cuda": {
+          "memory_gb": 0.8,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 0.6,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "tinyasr",
+        "backend": "multimodal",
+        "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
+        "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        "dtype": "fp32",
+        "quant": "none"
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "linux-arm64",
+        "darwin-arm64",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.4
+        },
+        "cuda": {
+          "memory_gb": 0.7,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 0.5,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "tinyasr",
+        "backend": "multimodal",
+        "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
+        "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        "dtype": "fp16",
+        "quant": "none"
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "linux-arm64",
+        "darwin-arm64",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.4
+        },
+        "cuda": {
+          "memory_gb": 0.7,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 0.5,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "tinyasr",
+        "backend": "multimodal",
+        "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
+        "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        "dtype": "bf16",
+        "quant": "none"
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "linux-arm64",
+        "darwin-arm64",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.4
+        },
+        "cuda": {
+          "memory_gb": 0.7,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 0.5,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "tinyasr",
+        "backend": "multimodal",
+        "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
+        "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        "dtype": "fp32",
+        "quant": "q8_0"
+      }
+    },
+    "q4_k": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "linux-arm64",
+        "darwin-arm64",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 0.4,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.4
+        },
+        "cuda": {
+          "memory_gb": 0.7,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 0.5,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "tinyasr",
+        "backend": "multimodal",
+        "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
+        "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        "dtype": "fp32",
+        "quant": "q4_k"
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "stream": "now",
+    "live_microphone": "now",
+    "word_timestamps": "now",
+    "segment_timestamps": "now",
+    "end_of_turn": "partial",
+    "languages": "partial"
+  }
+}

@@ -24,6 +24,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download. KittenTTS 2: [Stellon Labs Community License](https://huggingface.co/KittenML/kitten-tts-2/blob/main/LICENSE.md), which limits commercial use. |
 | KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | Small Enhanced: Apache-2.0. The others list no weight licence. |
 | Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
+| TinyASR | [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239) | Open download |
 | Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
 | BreezeTTS 2 | [BreezeBlue model terms](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Open download |
@@ -53,6 +54,10 @@ The text encoder is Qwen3-VL (Apache-2.0). The publisher's inference code, which
 ### KittenML engines
 
 The KittenTTS and KittenASR engines are KittenML code (Apache-2.0) in `models/kitten_tts` and `models/kitten_asr`. Their third-party notices are in the [Lite](../models/kitten_tts/lite/NOTICE), [kt2n](../models/kitten_tts/kt2n/NOTICE) and [KittenASR](../models/kitten_asr/kasr/NOTICE) engine folders. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream commit with KittenML's patch.
+
+### TinyASR engine
+
+TinyASR in `models/tinyasr` is a C++ port of the [publisher's runtime](https://github.com/dkaraush/tinyasr) (Apache-2.0).
 
 ### Desktop archives
 
