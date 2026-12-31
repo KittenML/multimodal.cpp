@@ -209,11 +209,6 @@
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
       },
-      "kyutai": {
-        "models": ["kyutai"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DMM_KYUTAI_SHARED_CUBLAS=ON"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
-      },
       "mithi": {
         "models": ["mithi"],
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;mithi", "-DMFE_TP=${sdk}/src"],
@@ -394,11 +389,6 @@
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
-      },
-      "kyutai": {
-        "models": ["kyutai"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "mithi": {
         "models": ["mithi"],
