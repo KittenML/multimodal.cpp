@@ -168,7 +168,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
 | `whisper` | Whisper large-v3 turbo |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework). Qwen3-ForcedAligner (Linux x86-64 packages) |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework). Qwen3-ForcedAligner (Linux packages; CUDA and ROCm on x86-64) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, Ideogram 4.6 dev, MiniMax-H3-Image; FLUX.2 Klein, Z-Image Turbo and Qwen Image 2.1 Turbo (Linux, Windows, Android and macOS packages) |
