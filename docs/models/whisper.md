@@ -289,6 +289,12 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 See `multimodal show whisper-large-v3-turbo` for other memory figures.
 
+| `f16` model | NVIDIA device memory | CPU memory |
+| --- | --- | --- |
+| `whisper-base` | 0.8 GB | 0.3 GB |
+| `whisper-small` | 1.3 GB | 0.8 GB |
+| `whisper-large-v3` | 4.8 GB | 4.1 GB |
+
 ## Whisper notes
 
 ### Flash attention

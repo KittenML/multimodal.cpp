@@ -53,6 +53,10 @@
         "quant": "none",
         "plugin": "whisper-turbo"
       },
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 7.33, "memory_gb_source": "measured"},
+        "cpu": {"memory_gb": 6.67, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
+      },
       "source": "convert",
       "convert_command": "python3 tools/get_model.py whisper-large-v3 --backend cpu --precision f32"
     },
@@ -70,6 +74,10 @@
         "quant": "none",
         "$backend": {"cpu": {"dtype": "bf16w+fp32"}},
         "plugin": "whisper-turbo"
+      },
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 4.47, "memory_gb_source": "measured"},
+        "cpu": {"memory_gb": 3.82, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
       },
       "source": "convert",
       "convert_command": "python3 tools/get_model.py whisper-large-v3 --backend cpu --precision bf16"
@@ -89,6 +97,10 @@
         "$backend": {"cpu": {"dtype": "fp16w+fp32"}},
         "plugin": "whisper-turbo"
       },
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 4.46, "memory_gb_source": "measured"},
+        "cpu": {"memory_gb": 3.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
+      },
       "source": "convert",
       "convert_command": "python3 tools/get_model.py whisper-large-v3 --backend cpu --precision f16"
     },
@@ -107,6 +119,10 @@
         "$backend": {"cpu": {"dtype": "q8_0w+fp32"}},
         "plugin": "whisper-turbo"
       },
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 3.12, "memory_gb_source": "measured"},
+        "cpu": {"memory_gb": 2.47, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
+      },
       "source": "convert",
       "convert_command": "python3 tools/get_model.py whisper-large-v3 --backend cpu --precision q8_0"
     },
@@ -124,6 +140,10 @@
         "quant": "q4_k",
         "$backend": {"cpu": {"dtype": "q4_kw+fp32"}},
         "plugin": "whisper-turbo"
+      },
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 2.41, "memory_gb_source": "measured"},
+        "cpu": {"memory_gb": 1.76, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
       },
       "source": "convert",
       "convert_command": "python3 tools/get_model.py whisper-large-v3 --backend cpu --precision q4_k"
