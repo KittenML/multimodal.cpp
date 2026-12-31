@@ -1,0 +1,28 @@
+Metal fused NORM + MUL + ADD also when the norm's output had a second reader, as in add(n, mul(n, s)), the modulation
+of a diffusion transformer. The fused kernel never writes the norm's output, so that reader saw whatever was in memory:
+Wan2.1 made noise on Metal. Upstream ggml has this check. For the shared ggml 4b326040, after ggml_metal_norm_f16.patch.
+
+diff --git a/src/ggml-metal/ggml-metal-fusion.cpp b/src/ggml-metal/ggml-metal-fusion.cpp
+--- a/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -125,12 +125,17 @@ static bool ggml_metal_fusion_check_norm(
+               int                       idx,
+               ggml_metal_fusion_mode    mode) {
+     GGML_UNUSED(mode);
+-    GGML_UNUSED(gf);
+-    GGML_UNUSED(node_idxs);
+-    GGML_UNUSED(idx);
+
+     GGML_ASSERT(fusion->ops.size() >= 2);
+
++    // the fused kernel stores only the last node: a second reader of an earlier one, as in add(n, mul(n, s)),
++    // would read memory that is never written
++    for (int j = 0; j + 1 < (int) fusion->ops.size(); j++) {
++        if (ggml_node_get_use_count(gf, node_idxs[idx + j]) != 1) {
++            return false;
++        }
++    }
++
+     if (fusion->id == GGML_METAL_FUSION_NORM_SCALE) {
+         GGML_ASSERT(fusion->ops.size() == 2);
+

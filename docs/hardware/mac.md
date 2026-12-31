@@ -35,7 +35,7 @@ These models run on Metal.
 | Speaker diarization | Nemotron 3 Diarization |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
-| Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 
 These models run on the CPU:

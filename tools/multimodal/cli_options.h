@@ -91,6 +91,7 @@ json system_info(const Device& device, const std::filesystem::path& home);
 // serve's budget without --max-memory, in GiB, for a server that was started with --device `requested` (empty: none).
 double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
+void check_offload(const Model& model, const Precision& precision, const Device& device, const json& offload);
 // What a request that asks for `asked` gets, or "" for what the server gives the model without it: a request can only lower that.
 // `limited`: the user chose the server's `limit_gib`.
 std::string request_offload(const std::string& asked, const json& server, double limit_gib, bool limited, const Model& model,

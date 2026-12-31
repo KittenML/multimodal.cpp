@@ -457,7 +457,8 @@ class RunnerPool {
           if (wanted == "auto" && (runner == "edge-ltx" || runner == "edge-wan")) {
             const double own = settings->value("max_vram_gb", 21.0);  // 0: all that is free
             (*settings)["max_vram_gb"] = own > 0 ? std::min(own, limit_) : limit_;
-          } else if (runner == "minimax-h3-image" || (wanted == "auto" && (!known || slot.memory_gb >= limit_))) {
+          } else if (runner == "minimax-h3-image" ||
+                     (runner != "wan" && wanted == "auto" && (!known || slot.memory_gb >= limit_))) {
             if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
             (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
           }
@@ -4112,6 +4113,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
+    check_offload(*model, precision, device, offload);
+    check_offload(*model, precision, device, offload_value(asked_offload));
     auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);

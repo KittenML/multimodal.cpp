@@ -1088,6 +1088,13 @@ json offload_value(const std::string& value) {
   return {{"device_budget_mib", static_cast<int64_t>(mib)}};
 }
 
+void check_offload(const Model& model, const Precision& precision, const Device& device, const json& offload) {
+  if (!offload.is_object()) return;
+  const auto config = runner_config(model, precision, device.backend, ".", gpu_kind(device));
+  if (config.at("models").at(0).value("backend", "") == "wan")
+    throw CliError(1, "Wan2.1 numeric offload budgets are unavailable", "leave out offload, or use auto");
+}
+
 namespace {
 
 // The GPU behind a device index does not change while the process runs, so probe it until it answers (serve asks per
@@ -1169,7 +1176,7 @@ bool newer_than_tested(const Precision& precision, const Device& device) {
 bool reads_offload(const std::string& runner) {
   return runner == "qwen-image-21" || runner == "flux2-klein" || runner == "flux-image-3" ||
          runner == "minimax-h3-image" || runner == "edge-wan" || runner == "edge-ltx" || runner == "z-image" ||
-         runner == "ideogram4";
+         runner == "ideogram4" || runner == "wan";
 }
 
 // Those that take much less with a size. On an NVIDIA GPU they also move by themselves what does not fit.
@@ -1704,7 +1711,7 @@ bool offload_size_helps(json config, const Device& device) {
   const auto options = entry.value("options", json::object());
   if (options.value("offload", json("none")) != "none") return false;  // it offloads already
   const auto runner = entry.value("backend", std::string());
-  if (!reads_offload(runner)) return false;
+  if (!reads_offload(runner) || runner == "wan") return false;
   // Each runner's other settings can already do what a size would.
   if (runner == "qwen-image-21")  // on NVIDIA it streams by itself when short (flash_attention: a part of the blocks)
     return !options.value("stream_denoise_blocks", false) && !(device.backend == "cuda" && options.value("flash_attention", false));
@@ -1894,9 +1901,11 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
       else alternatives.push_back(id + ":" + tag);
     }
   }
-  if (card && (model.kind == "video" ||
-               (alternatives.empty() && offload_size_helps(runner_config(model, precision, device.backend, no_files), device)))) {
-    alternatives.push_back("--offload 8GB");
+  if (card && (model.kind == "video" || alternatives.empty())) {
+    const auto config = runner_config(model, precision, device.backend, no_files);
+    const auto& runner = config.at("models").at(0).at("backend");
+    if (runner != "wan" && (model.kind == "video" || offload_size_helps(config, device)))
+      alternatives.push_back("--offload 8GB");
   }
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
             << (card ? " and this GPU has " : metal ? " of memory and this Mac's GPU can use "
