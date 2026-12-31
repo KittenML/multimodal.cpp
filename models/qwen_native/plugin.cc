@@ -30,6 +30,7 @@
 #include "vc/audio.h"
 #include "vc/model.h"
 #include "vc/platform.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 
 namespace {
@@ -136,6 +137,19 @@ class Instance final : public vc::ModelInstance {
       *field = static_cast<int>(threads);
     }
 #endif
+    // The SDK takes half of the processors it sees; a CPU quota hides none of them.
+    if (ctx.device_kind == MM_DEVICE_CPU) {
+      const int own = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 2);
+      if (const int threads = vc::platform::within_cpu_limit(own); threads < own) {
+#if QT_ABI_VERSION >= 7
+        if (!init.cpu_threads) init.cpu_threads = threads;
+#elif defined(__linux__)
+        // This build has no option for it; --threads has none here either, so it goes the same way.
+        const int chosen = static_cast<int>(options.number_or("threads", threads));
+        setenv("MM_QWEN_TTS_CPU_THREADS", std::to_string(chosen).c_str(), 0);
+#endif
+      }
+    }
     model_.reset(qt_init(&init));
     if (!model_) throw std::runtime_error(qt_last_error());
     if (std::string_view(qt_model_type(model_.get())) != type_) throw std::invalid_argument("checkpoint is for a different Qwen TTS mode");

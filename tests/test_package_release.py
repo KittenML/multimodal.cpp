@@ -411,7 +411,7 @@ if os.name != "nt":
         toolkit.mkdir(parents=True)
         for name in ("cudart", "cublas", "cublasLt", "cufft", "curand", "nvrtc", "nvrtc-builtins", "nvJitLink"):
             (toolkit / f"lib{name}.so.12").touch()
-        for extras, count in ((True, 8), (False, 3)):
+        for extras, count in ((True, 4), (False, 3)):
             common = Path(directory) / f"runtime-{count}"
             common.mkdir()
             copied = package_runtime.gpu_runtime(Path(directory) / "stage", common, "cuda", lambda *_: None,

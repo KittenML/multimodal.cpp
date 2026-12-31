@@ -76,16 +76,21 @@ def main(cli, server):
         # A diarizer hears the whole session as one and has no setting for silence.
         diarizer = {**MODEL, "params": {"prompt": {"type": "string", "default": "speakers", "server": "prompt"}}, "precisions": {
             "f32": {**MODEL["precisions"]["f32"], "server_config": {"plugin": "stub-asr", "options": {"max_audio_s": 0}}}}}
-        for name, live, model in (("live", "now", MODEL), ("whole", "planned", MODEL), ("speakers", "now", diarizer)):
-            (root / "catalog" / f"{name}.json").write_text(
-                json.dumps({**model, "id": name, "name": name, "features": {"live_microphone": live}}))
+        labelled = {**MODEL, "params": {**MODEL["params"], "diarizer": {"type": "enum", "values": ["speakers", "broken"],
+                                                                      "server": "diarizer"}}}
+        broken = {**diarizer, "precisions": {"f32": {**diarizer["precisions"]["f32"], "server_config": {"plugin": "none"}}}}
+        for name, live, model in (("live", "now", labelled), ("whole", "planned", MODEL), ("speakers", "now", diarizer),
+                                  ("broken", "now", broken)):
+            model["precisions"]["f32"].update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"])
+            (root / "catalog" / f"{name}.json").write_text(json.dumps(
+                {**model, "id": name, "name": name, "features": {"live_microphone": live, "live_speakers": "now"}}))
         env = dict(os.environ, MULTIMODAL_HOME=str(root / "home"), MULTIMODAL_CATALOG_DIR=str(root / "catalog"),
                    MULTIMODAL_RUNNER_DIR=str(Path(server).parent), MULTIMODAL_FFMPEG=str(root / "ffmpeg"))
         env.pop("MULTIMODAL_MIC_FILE", None)
         turns = [f"stub transcript: {n} samples at 16000 Hz" for n in (45568, 45056)]
 
-        def listen(*args, code=0, model="live"):
-            done = subprocess.run([cli, "listen", model, "--device", "cpu", *args], env=env, capture_output=True,
+        def listen(*args, code=0, model="live", card="cpu"):
+            done = subprocess.run([cli, "listen", model, "--device", card, *args], env=env, capture_output=True,
                                   text=True, timeout=20)
             assert done.returncode == code, (done.returncode, done.stdout, done.stderr)
             return done
@@ -105,6 +110,25 @@ def main(cli, server):
         # Who speaks when comes as `run` writes it, a turn when it has ended.
         assert listen("--set", "prompt=speakers", model="speakers").stdout == (
             "1\n00:00:00,000 --> 00:00:01,500\nspeaker_0\n\n2\n00:00:01,250 --> 00:01:02,500\nspeaker_1\n\n")
+        # With eight names given, a ninth voice would get one of them.
+        full = "note     8 speakers are the most that can be told apart; any other voice gets one of these names"
+        assert [full in listen("--set", f"prompt={who}", model="speakers").stderr for who in ("speakers", "crowd")] == [False, True]
+        # On a graphics card a diarizer hears the same, and each part of the words comes with its speaker.
+        named = lambda *args, **more: listen("--set", "prompt=words", "--set", "diarizer=speakers", *args, **more)
+        assert "need an NVIDIA or AMD graphics card" in named(code=1).stderr
+        if sys.platform == "linux":  # a script stands in for nvidia-smi
+            (root / "nvidia-smi").write_text("""#!/bin/sh
+case "$1" in --query-gpu=compute_cap) echo 8.9 ;; *) echo "20000, 24576" ;; esac""")
+            (root / "nvidia-smi").chmod(0o755)
+            env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(root) + os.pathsep + env["PATH"])
+            said = named(card="cuda:0").stdout.splitlines()
+            assert said == ["speaker_1: " + turn for turn in turns], said
+            events = [json.loads(line) for line in named("--json", card="cuda:0").stdout.splitlines()]
+            assert [part["speaker"] for part in events[-1]["segments"]] == ["speaker_1", "speaker_1"], events[-1]
+            # A diarizer that cannot be loaded, as on a full card, takes no words with it.
+            alone = listen("--set", "prompt=words", "--set", "diarizer=broken", card="cuda:0")
+            assert alone.stdout.splitlines() == turns and "the words come without speakers: " in alone.stderr, alone
+            del env["MULTIMODAL_TEST_BACKEND"]
         assert "No such device" in listen("--mic", "missing", code=5).stderr
         assert "cannot write down a microphone" in listen(code=1, model="whole").stderr
 

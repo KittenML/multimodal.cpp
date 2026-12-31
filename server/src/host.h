@@ -68,11 +68,17 @@ struct TtsParams {
   static Error parse(const json& body, TtsParams* out, size_t max_input_chars);
 };
 
+// A feeling of KittenTTS 2, as a pattern: a way to speak, not a sound.
+inline constexpr char kFeelings[] = R"(\[(?:mundane|nervous|tender|angry|excited|stern|sad|contemplative|surprised|joyful)\])";
+
+// Whether a text uses an expression control of KittenTTS 2. One is enough for the whole request.
+bool has_expression(const std::string& text);
+
 // Cuts a text at its "[pause:1.5s]" and "[voice:af_bella]" marks: the parts with words in them, the seconds of silence
 // before each part and after the last, and the voice of each part, which is `voice` before the first voice mark. All stay
-// empty for a text without a mark.
+// empty for a text without a mark. With `feelings`, a feeling such as "[sad]" is not a word.
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
-                  std::vector<std::string>* voices);
+                  std::vector<std::string>* voices, bool feelings = false);
 
 // Cuts every part longer than `limit` bytes where a sentence ends, else after a comma or between two words, for a model
 // that reads only so much at once. It takes and fills the vectors of split_marks(); a text that fits stays as it is.

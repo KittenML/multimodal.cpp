@@ -221,6 +221,7 @@ class VcBackend final : public Backend {
     rate_ = info_.sample_rate > 0 ? info_.sample_rate : 24000;
     max_input_chars_ = cfg.value("max_input_chars", size_t(40000));
     max_chunk_chars_ = cfg.value("max_chunk_chars", size_t(0));
+    expression_tags_ = cfg.value("expression_tags", plugin_ == "kitten2" || plugin_ == "kitten-tts-2-gguf");
     default_voice_ = str("default_voice");
     effective_ = {{"model", name_}, {"model_revision", info_.revision}, {"engine_version", MM_GIT_SHA}};
     for (const char* key : {"dtype", "quant"}) {
@@ -368,7 +369,7 @@ class VcBackend final : public Backend {
       }
     }
     auto req = std::make_shared<Req>();
-    if (Error e = split_marks(p.input, p.voice, &req->pieces, &req->pauses, &req->voices)) return e;
+    if (Error e = split_marks(p.input, p.voice, &req->pieces, &req->pauses, &req->voices, expression_tags_)) return e;
     for (const auto& voice : req->voices) {
       mm_voice_id known = 0;
       if (Error e = voice_id(voice, &known)) return e;
@@ -385,6 +386,9 @@ class VcBackend final : public Backend {
                         {"content_type", content_type_for(p.response_format, p.stream_format == "sse")}};
     if (req->pieces.empty()) return submit_text(req, p, p.input, handle);
     req->speech = p;
+    // A tag anywhere counts for the whole text, and the model sees one part at a time. A client's own choice stands.
+    if (expression_tags_ && has_expression(p.input) && !req->speech.control.contains("emotion"))
+      req->speech.control["emotion"] = true;
     // Without a seed Qwen3-TTS draws one for each call; the parts of one text are spoken with the same one.
     if (!p.seed && plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native")) req->speech.seed = std::random_device{}();
     return submit_piece(req, handle);
@@ -1111,6 +1115,10 @@ class VcBackend final : public Backend {
                                   {"speaker", fields["speaker"]}});
             break;
           }
+          if (r.asr_stream && fields.is_object() && fields.contains("turns_known")) {
+            r.sink->on_event(json{{"type", "transcript.text.progress"}, {"audio_end_ms", ev.t1_ms}});
+            break;
+          }
           if (r.asr_stream || r.asr.partial_text) {
             if (fields.is_object()) {
               const auto snapshot = fields.find("partial_snapshot");
@@ -1182,10 +1190,13 @@ class VcBackend final : public Backend {
             r.committed_ms = end_ms;
             r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", r.text}, {"audio_end_ms", end_ms}});
           }
-        } else if (seg.contains("speaker")) {
-          // A live stream has no deltas to carry who spoke when: send the segment as OpenAI names it.
+        }
+        if (r.asr_stream && (seg.contains("speaker") || r.asr.segment_timestamps)) {
+          // A live stream has no deltas to carry who spoke when, nor the times: send the segment as OpenAI names it.
           seg["type"] = "transcript.text.segment";
           seg["id"] = std::to_string(r.segments.size() - 1);
+          if (r.words.size() > words_before)
+            seg["words"] = json(r.words.begin() + std::ptrdiff_t(words_before), r.words.end());
           r.sink->on_event(seg);
         }
         break;
@@ -1257,6 +1268,7 @@ class VcBackend final : public Backend {
   json effective_;
   int rate_ = 24000;
   size_t max_input_chars_ = 40000;
+  bool expression_tags_ = false;  // KittenTTS 2: [sad], <sigh> and (((word))) in the text
   size_t max_chunk_chars_ = 0;  // longer text for speech is read sentence by sentence; 0 = never
   double load_ms_ = 0;
   json voices_ = json::array();

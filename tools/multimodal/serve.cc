@@ -14,6 +14,7 @@
 
 #include <httplib.h>
 
+#include "../../server/src/speakers.h"
 #include "../../server/src/speech_input.h"
 #include "../../server/src/util.h"
 #include "vc/audio.h"
@@ -240,6 +241,7 @@ class RunnerPool {
     std::optional<std::list<std::condition_variable>::iterator> waiter;
     bool selecting = false;
     bool live = false;  // nobody knows when it ends: a WebSocket session, or a request that outlasted one in line
+    bool waits = true;  // for memory that others use; one that does not is refused at once
     Clock::time_point arrived;
     double memory_gb = 0;  // what it stands in line for
     Clock::time_point began;  // when it got that memory
@@ -768,6 +770,9 @@ class RunnerPool {
           for (const auto& id : ids) names += (names.empty() ? "" : ", ") + id;
           return names;
         };
+        if (!lease.waits)
+          throw ServeError{503, "not enough free memory for " + key + " beside " + users(),
+                           "free some memory, or raise --max-memory", "memory_busy"};
         if (!counted) {
           if (!waited && waiting_ >= queue_limit_) overloaded();
           ++waiting_;
@@ -2946,36 +2951,49 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
     }
 }
 
+// Which of the streams have something to read, after a wait of at most 0.2 seconds. Nothing when the wait failed.
+template <size_t N>
+std::optional<std::array<bool, N>> readable(const std::array<ProxyStream*, N>& streams) {
+    std::array<bool, N> ready{};
+    int wait_ms = 200;
+    for (size_t i = 0; i < N; ++i)
+        if (streams[i] && streams[i]->pending()) ready[i] = true, wait_ms = 0;
+#ifdef CPPHTTPLIB_USE_POLL
+    std::array<pollfd, N> sockets;
+    // poll skips a negative socket.
+    for (size_t i = 0; i < N; ++i) sockets[i] = {streams[i] ? streams[i]->socket() : INVALID_SOCKET, POLLIN, 0};
+    if (wire::handle_EINTR([&] { return poll(sockets.data(), N, wait_ms); }) < 0) return {};
+    for (size_t i = 0; i < N; ++i) ready[i] |= streams[i] && sockets[i].revents != 0;
+#else
+    fd_set sockets;
+    FD_ZERO(&sockets);
+    socket_t last = 0;
+    for (const auto* stream : streams) {
+        if (!stream) continue;
+#ifndef _WIN32
+        if (stream->socket() >= FD_SETSIZE) return {};
+#endif
+        FD_SET(stream->socket(), &sockets);
+        last = std::max(last, stream->socket());
+    }
+    timeval timeout{0, wait_ms * 1000};
+    if (select(static_cast<int>(last + 1), &sockets, nullptr, nullptr, &timeout) < 0) return {};
+    for (size_t i = 0; i < N; ++i) ready[i] |= streams[i] && FD_ISSET(streams[i]->socket(), &sockets);
+#endif
+    return ready;
+}
+
 void relay_websocket(ProxyStream& client, ProxyStream& runner) {
-    const socket_t from_client = client.socket(), from_runner = runner.socket();
     std::array<char, 16384> buffer{};
     auto transfer = [&](ProxyStream& from, ProxyStream& to) {
         const auto n = from.read(buffer.data(), buffer.size());
         return n > 0 && wire::write_data(to, buffer.data(), static_cast<size_t>(n));
     };
     while (client.listening()) {
-        const bool buffered_client = client.pending(), buffered_runner = runner.pending();
-        const int wait_ms = buffered_client || buffered_runner ? 0 : 200;
-#ifdef CPPHTTPLIB_USE_POLL
-        pollfd sockets[] = {{from_client, POLLIN, 0}, {from_runner, POLLIN, 0}};
-        const auto ready = wire::handle_EINTR([&] { return poll(sockets, 2, wait_ms); });
-        const bool client_ready = sockets[0].revents != 0, runner_ready = sockets[1].revents != 0;
-#else
-#ifndef _WIN32
-        if (from_client >= FD_SETSIZE || from_runner >= FD_SETSIZE) return;
-#endif
-        fd_set readable;
-        FD_ZERO(&readable);
-        FD_SET(from_client, &readable);
-        FD_SET(from_runner, &readable);
-        timeval timeout{0, wait_ms * 1000};
-        const auto ready = select(static_cast<int>(std::max(from_client, from_runner) + 1),
-                                  &readable, nullptr, nullptr, &timeout);
-        const bool client_ready = FD_ISSET(from_client, &readable), runner_ready = FD_ISSET(from_runner, &readable);
-#endif
-        if (ready < 0) return;
-        if ((buffered_client || client_ready) && !transfer(client, runner)) return;
-        if ((buffered_runner || runner_ready) && !transfer(runner, client)) return;
+        const auto ready = readable<2>({&client, &runner});
+        if (!ready) return;
+        if ((*ready)[0] && !transfer(client, runner)) return;
+        if ((*ready)[1] && !transfer(runner, client)) return;
     }
 }
 
@@ -3019,8 +3037,14 @@ struct SelectedRequest {
     std::string backend;
 };
 
-using WebsocketSelector =
-    std::function<std::optional<SelectedRequest>(std::string_view, const std::string&, httplib::Response&)>;
+struct WebsocketSelector {
+    // The model named by the first message, on the device that it names.
+    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, httplib::Response&)> model;
+    // The diarization model that names the speakers of a session with that model. A status of 500 or more says why
+    // there is none for now.
+    std::function<std::optional<SelectedRequest>(const std::string&, const SelectedRequest&, const std::string&,
+                                                 const std::string&, httplib::Response&)> diarizer;
+};
 using FrameMask = std::array<unsigned char, 4>;
 
 std::string websocket_accept(std::string_view key) {
@@ -3097,9 +3121,12 @@ bool write_websocket_frame(ProxyStream& stream, unsigned char opcode, std::strin
            wire::write_data(stream, payload.data(), payload.size());
 }
 
-enum class WebsocketRead { complete, closed, invalid };
+enum class WebsocketRead { complete, closed, invalid, control };
 
-WebsocketRead read_websocket_text(ProxyStream& stream, bool masked, std::string& text, FrameMask& first_mask) {
+// When the other side closes, `text` is what its close frame says. A runner's ping or pong goes to `pass`. It returns
+// `control` then, since the next text may be far away.
+WebsocketRead read_websocket_text(ProxyStream& stream, bool masked, std::string& text, FrameMask& first_mask,
+                                  const std::function<bool(unsigned char, std::string)>& pass = {}) {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() + std::chrono::seconds(30);
     const auto read_exact = [&](void* bytes, size_t size) {
@@ -3137,7 +3164,7 @@ WebsocketRead read_websocket_text(ProxyStream& stream, bool masked, std::string&
             if (length < (count == 2 ? 126u : 65536u)) return WebsocketRead::invalid;
         }
 
-        constexpr size_t max_message = 1 << 20;
+        const size_t max_message = masked ? 1 << 20 : 64 << 20;  // a runner's last event can hold hours of words
         if (!control && (opcode != (fragmented ? 0 : 1) || length > max_message - text.size()))
             return WebsocketRead::invalid;
         FrameMask mask{};
@@ -3150,11 +3177,14 @@ WebsocketRead read_websocket_text(ProxyStream& stream, bool masked, std::string&
 
         if (control) {
             if (opcode == 8) {
+                text = payload;
                 if (masked) write_websocket_frame(stream, 8, std::move(payload));
                 return WebsocketRead::closed;
             }
-            if (opcode == 9 && (!masked || !write_websocket_frame(stream, 10, std::move(payload))))
+            if (masked ? opcode == 9 && !write_websocket_frame(stream, 10, std::move(payload))
+                       : !pass || !pass(static_cast<unsigned char>(opcode), std::move(payload)))
                 return WebsocketRead::invalid;
+            if (!masked && !fragmented) return WebsocketRead::control;
             continue;
         }
         if (!fragmented) first_mask = mask;
@@ -3182,8 +3212,114 @@ void websocket_error(ProxyStream& client, const httplib::Response& error) {
     client.unread_body = true;
 }
 
+// Opens a live session of the selected runner and reads its greeting. Nothing, with the reason in `error`, if it fails.
+std::shared_ptr<RunnerConnection> open_session(const httplib::Request& request, const SelectedRequest& selection,
+                                               httplib::Response& error) {
+    auto runner = open_runner(request, selection.forward, selection.port, error, true);
+    if (!runner) return {};
+    if (runner->response.status >= 400) {
+        runner_error(*runner, error);
+        return {};
+    }
+    std::string welcome;
+    FrameMask ignored{};
+    json event;
+    if (websocket_accepted(runner->response) &&
+        !runner->response.has_header("Sec-WebSocket-Extensions") &&
+        !runner->response.has_header("Sec-WebSocket-Protocol") &&
+        read_websocket_text(runner->stream, false, welcome, ignored) == WebsocketRead::complete)
+        event = json::parse(welcome, nullptr, false);
+    if (!event.is_object() || !event.contains("type") || event["type"] != "session.created") {
+        error_response(error, 502, "The model runner did not initialize the WebSocket session.",
+                       "Check that this runner supports the WebSocket route.", "upgrade_failed");
+        return {};
+    }
+    return runner;
+}
+
+// Why the words of a live session have no speakers. The session goes on without them.
+std::string speakers_unavailable(const httplib::Response& error) {
+    auto event = json::parse(error.body, nullptr, false);
+    if (!event.is_object() || !event.contains("error") || !event["error"].is_object())
+        event = {{"error", {{"message", "The diarization model stopped."}, {"code", "runner_error"}}}};
+    event["type"] = "speakers.unavailable";
+    return event.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+// A live transcription beside a diarization model that hears the same sound. What the client sends goes to both. The
+// speech model's words go on to the client at once, and each finished segment as soon as its speakers are known.
+void relay_with_speakers(ProxyStream& client, ProxyStream& speech, std::shared_ptr<RunnerConnection> diarizer,
+                         bool word_times) {
+    using Clock = std::chrono::steady_clock;
+    std::array<char, 16384> buffer{};
+    vc::LiveSpeakers speakers;
+    bool speaking = true, complete = false;  // the speech model's session is open; it has sent its last event
+    std::string bye;
+    auto heard = Clock::now();  // when a model last said something
+    const auto pass = [&](unsigned char opcode, std::string payload) {
+        return write_websocket_frame(client, opcode, std::move(payload));
+    };
+    const auto lose = [&](std::string why) {
+        diarizer.reset();
+        speakers.lost();
+        httplib::Response error;
+        error.body = std::move(why);
+        return pass(1, speakers_unavailable(error));
+    };
+    while (client.listening()) {
+        const auto ready = readable<3>({&client, speaking ? &speech : nullptr, diarizer ? &diarizer->stream : nullptr});
+        if (!ready) return;
+        if ((*ready)[1] || (*ready)[2]) heard = Clock::now();
+        if ((*ready)[0]) {
+            const auto n = client.read(buffer.data(), buffer.size());
+            if (n <= 0 || (speaking && !wire::write_data(speech, buffer.data(), static_cast<size_t>(n)))) return;
+            if (diarizer && !wire::write_data(diarizer->stream, buffer.data(), static_cast<size_t>(n)) && !lose("")) return;
+        }
+        if ((*ready)[1]) {
+            std::string text;
+            FrameMask ignored{};
+            const auto read = read_websocket_text(speech, false, text, ignored, pass);
+            if (read == WebsocketRead::complete) {
+                auto event = json::parse(text, nullptr, false);
+                const auto type = event.is_object() ? event.value("type", "") : "";
+                complete = type == "transcript.text.done";
+                if (complete && !word_times) event.erase("words");
+                if (complete || type == "transcript.text.segment") speakers.add(std::move(event));
+                else if (!pass(1, std::move(text))) return;
+            } else if (read != WebsocketRead::control) {
+                speaking = false;
+                bye = text;
+            }
+        }
+        if ((*ready)[2] && diarizer) {
+            std::string text;
+            FrameMask ignored{};
+            // The client gets one answer to its ping, the speech model's.
+            const auto read = read_websocket_text(diarizer->stream, false, text, ignored,
+                [&](unsigned char opcode, std::string payload) { return opcode != 9 || pass(9, std::move(payload)); });
+            const auto event = read == WebsocketRead::complete ? json::parse(text, nullptr, false) : json();
+            const auto type = event.is_object() ? event.value("type", "") : "";
+            if (!type.empty() && type != "error") {
+                speakers.turn(event);
+                if (type == "transcript.text.done" || type == "transcript.cancelled") diarizer.reset();
+            } else if (read != WebsocketRead::control && !lose(std::move(text))) {
+                return;
+            }
+        }
+        if (diarizer && complete && Clock::now() - heard > std::chrono::seconds(30) && !lose("")) return;
+        for (const auto& event : speakers.take())
+            if (!pass(1, event.dump(-1, ' ', false, json::error_handler_t::replace))) return;
+        if (!speaking && !(diarizer && complete)) {
+            pass(8, std::move(bye));
+            client.unread_body = true;  // its own close frame is still on its way, see websocket_error
+            return;
+        }
+    }
+}
+
 // An OpenAI Realtime API transcription session. Its events are in the runner; only the model is chosen here.
 constexpr std::string_view kRealtime = "/v1/realtime";
+constexpr std::string_view kLiveTranscription = "/v1/audio/transcriptions/stream";
 
 void relay_selected_websocket(ProxyStream& client, httplib::Request request, const WebsocketSelector& select) {
     static std::atomic<uint64_t> next_session{0};
@@ -3234,8 +3370,33 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         return websocket_error(client, error);
     }
     options->erase("device");
-    auto selection = select((*options)["model"].get_ref<const std::string&>(), device, error);
+    const auto model = (*options)["model"].get<std::string>();
+    std::string diarizer;
+    if (const auto named = options->find("diarizer"); named != options->end() && request.path == kLiveTranscription) {
+        if (!named->is_string()) {
+            error_response(error, 400, "diarizer must be the name of a model.", "", "invalid_request");
+            return websocket_error(client, error);
+        }
+        diarizer = *named;
+        options->erase(named);
+    }
+    auto selection = select.model(model, device, error);
     if (!selection) return websocket_error(client, error);
+    request.headers.erase("Sec-WebSocket-Extensions");
+    request.headers.erase("Sec-WebSocket-Protocol");
+    // Both models are loaded before the first word, so neither runs out of memory during a talk.
+    std::shared_ptr<RunnerConnection> speakers;
+    std::optional<SelectedRequest> turns;
+    std::string unavailable;
+    if (!diarizer.empty()) {
+        turns = select.diarizer(model, *selection, diarizer, device, error);
+        if (turns) speakers = open_session(request, *turns, error);
+        if (!speakers) {
+            if (error.status < 500) return websocket_error(client, error);
+            unavailable = speakers_unavailable(error);
+            error = {};
+        }
+    }
     (*options)["model"] = selection->server_model;
     if (const auto type = message.find("type"); !realtime && type != message.end() && *type == "speech.create") {
         try {  // the body of POST /v1/audio/speech
@@ -3247,33 +3408,25 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     }
     // As for a recording: some models need to be told their language.
     if (!realtime && !selection->language.is_null()) options->emplace("language", selection->language);
-    request.headers.erase("Sec-WebSocket-Extensions");
-    request.headers.erase("Sec-WebSocket-Protocol");
-    auto runner = open_runner(request, selection->forward, selection->port, error, true);
+    const auto runner = open_session(request, *selection, error);
     if (!runner) return websocket_error(client, error);
-    if (runner->response.status >= 400) {
-        runner_error(*runner, error);
-        return websocket_error(client, error);
+    if (!unavailable.empty() && !write_websocket_frame(client, 1, unavailable)) return;
+    if (!speakers) {
+        // A Realtime message goes on as it came: its runner has the model from the URL.
+        if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask)) {
+            relay_websocket(client, runner->stream);
+            runner_ended();
+        }
+        return;
     }
-    std::string welcome;
-    FrameMask ignored{};
-    if (!websocket_accepted(runner->response) ||
-        runner->response.has_header("Sec-WebSocket-Extensions") ||
-        runner->response.has_header("Sec-WebSocket-Protocol") ||
-        read_websocket_text(runner->stream, false, welcome, ignored) != WebsocketRead::complete) {
-        error_response(error, 502, "The model runner did not initialize the WebSocket session.",
-                       "Check that this runner supports the WebSocket route.", "upgrade_failed");
-        return websocket_error(client, error);
-    }
-    const auto event = json::parse(welcome, nullptr, false);
-    if (!event.is_object() || !event.contains("type") || event["type"] != "session.created") {
-        error_response(error, 502, "The model runner did not initialize the WebSocket session.",
-                       "Check that this runner supports the WebSocket route.", "upgrade_failed");
-        return websocket_error(client, error);
-    }
-    // A Realtime message goes on as it came: its runner has the model from the URL.
-    if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask)) {
-        relay_websocket(client, runner->stream);
+    const auto times = options->find("timestamp_granularities");
+    const bool word_times = times != options->end() && times->is_array() &&
+                            std::find(times->begin(), times->end(), "word") != times->end();
+    (*options)["timestamp_granularities"] = json::array({"word"});
+    const json session = {{"type", "session.config"}, {"session", speakers_session(turns->server_model)}};
+    if (write_websocket_frame(runner->stream, 1, message.dump(), &mask) &&
+        write_websocket_frame(speakers->stream, 1, session.dump(), &mask)) {
+        relay_with_speakers(client, runner->stream, std::move(speakers), word_times);
         runner_ended();
     }
 }
@@ -4018,6 +4171,20 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
             language == pending.model->params.end() ? json() : language->second.def, pending.model, pending.device.backend};
   };
 
+  // The speech model's and the diarization model's names, when the one takes speaker labels from the other.
+  const auto speakers_for = [&](const std::string& selector, const std::string& diarizer) {
+    const auto speech = named(selector), turns = named(diarizer);
+    const auto labels = speech.first->params.find("diarizer");
+    if (labels == speech.first->params.end())
+      throw ServeError{400, "model '" + speech.first->id + "' does not time its words, so it cannot say who spoke",
+                       "use a model whose params list diarizer, such as whisper-turbo or parakeet", "invalid_request"};
+    const auto& diarizers = labels->second.values;
+    if (std::find(diarizers.begin(), diarizers.end(), turns.first->id) == diarizers.end())
+      throw ServeError{400, "model '" + turns.first->id + "' is not a diarization model",
+                       "set diarizer to " + diarizers.front(), "invalid_request"};
+    return std::pair(speech, turns);
+  };
+
   // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what
   // went wrong into `res`.
   const auto speaker_turns = [&](PendingRequest& pending, const httplib::Request& turns_request, bool words,
@@ -4057,16 +4224,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   // Loading one must not wait for the other, so the second is admitted only once the first has answered.
   const auto labelled = [&](const httplib::Request& req, const std::string& selector, const std::string& asked) {
     const auto diarizer = req.get_file_value("diarizer").content;
-    const auto [speech, speech_tag] = named(selector);
-    if (!speech->params.contains("diarizer"))
-      throw ServeError{400, "model '" + speech->id + "' does not time its words, so it cannot say who spoke",
-                       "use a model whose params list diarizer, such as whisper-turbo or parakeet", "invalid_request"};
+    const auto [speech_name, turns_name] = speakers_for(selector, diarizer);
+    const auto [speech, speech_tag] = speech_name;
+    const auto [turns_model, turns_tag] = turns_name;
     select_precision(*speech, speech_tag, device_for(asked, speech, speech_tag));  // refused before any work
-    const auto [turns_model, turns_tag] = named(diarizer);
-    const auto& diarizers = speech->params.at("diarizer").values;
-    if (std::find(diarizers.begin(), diarizers.end(), turns_model->id) == diarizers.end())
-      throw ServeError{400, "model '" + turns_model->id + "' is not a diarization model",
-                       "set diarizer to " + diarizers.front(), "invalid_request"};
     select_precision(*turns_model, turns_tag, device_for(asked, turns_model, turns_tag));
     const auto stream = req.has_file("stream") ? req.get_file_value("stream").content : std::string();
     if (stream == "true" || stream == "1" || req.files.count("file") > 1)
@@ -4117,16 +4278,36 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         auto session = runners.admit_session();
         downstream_stream->deferred = [&, session = std::move(session)](const auto& request, auto& response) {
           respond(response, [&] {
-            proxy_deferred_websocket(request, response, [&, request, session](std::string_view id, const std::string& asked,
-                                                                              httplib::Response& error) {
+            const auto on = [](const httplib::Request& request, const std::string& asked) {
+              return asked.empty() ? device_value(request.get_param_value("device")) : asked;
+            };
+            const auto model = [&, request, session, on](const std::string& id, const std::string& asked,
+                                                         httplib::Response& error) {
               std::optional<SelectedRequest> upstream;
               respond(error, [&] {
-                auto pending = select(request, id, asked.empty() ? device_value(request.get_param_value("device")) : asked,
-                                      session);
+                auto pending = select(request, id, on(request, asked), session);
                 upstream = acquire(pending);
               });
               return upstream;
-            });
+            };
+            const auto diarizer = [&, request, on](const std::string& id, const SelectedRequest& speech,
+                                                   const std::string& name, const std::string& asked,
+                                                   httplib::Response& error) {
+              std::optional<SelectedRequest> upstream;
+              const auto log = request_log;  // the request is the speech model's
+              respond(error, [&] {
+                const auto spoken = speakers_for(id, name).first.first;
+                auto pending = select(request, name, on(request, asked));
+                for (const auto& backend : {speech.backend, pending.device.backend})
+                  if (const auto why = no_live_speakers(*spoken, backend); !why.empty())
+                    throw ServeError{501, why, "speaker labels come with the whole recording", "no_live_speakers"};
+                pending.lease->waits = false;
+                upstream = acquire(pending);
+              });
+              request_log = log;
+              return upstream;
+            };
+            proxy_deferred_websocket(request, response, {model, diarizer});
           });
         };
         return;

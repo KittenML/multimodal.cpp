@@ -109,7 +109,7 @@
           "cpu": {
             "defaults": {"num_frames": 9, "steps": 6},
             "options": {
-              "threads": 16,
+              "threads": "$cpu_limit:within:16",
               "max_vram_gb": 0,
               "dit_offload": false,
               "text_encoder_offload": false,
@@ -168,7 +168,7 @@
           "cpu": {
             "defaults": {"num_frames": 9, "steps": 6},
             "options": {
-              "threads": 16,
+              "threads": "$cpu_limit:within:16",
               "max_vram_gb": 0,
               "dit_offload": false,
               "text_encoder_offload": false,
@@ -240,7 +240,7 @@
           "cpu": {
             "defaults": {"num_frames": 9, "steps": 6},
             "options": {
-              "threads": 16,
+              "threads": "$cpu_limit:within:16",
               "max_vram_gb": 0,
               "dit_offload": false,
               "text_encoder_offload": false,
@@ -291,7 +291,7 @@
           "cpu": {
             "defaults": {"num_frames": 9, "steps": 6},
             "options": {
-              "threads": 16,
+              "threads": "$cpu_limit:within:16",
               "max_vram_gb": 0,
               "dit_offload": false,
               "text_encoder_offload": false,
@@ -378,7 +378,7 @@
           "cpu": {
             "defaults": {"num_frames": 9, "steps": 6},
             "options": {
-              "threads": 16,
+              "threads": "$cpu_limit:within:16",
               "max_vram_gb": 0,
               "dit_offload": false,
               "text_encoder_offload": false,

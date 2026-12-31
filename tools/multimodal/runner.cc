@@ -1,3 +1,4 @@
+#include "vc/platform/usable_cpus.h"
 #include "runner.h"
 
 #include "bundled_dlls.h"
@@ -195,6 +196,11 @@ RunOptions runner_launch_options(const fs::path& binary, const std::string& runn
         result.environment.emplace("KMP_BLOCKTIME", "1");
     }
 #endif
+    // OpenMP starts a thread for every CPU it sees, and a CPU quota hides none.
+    if (const unsigned usable = vc::platform::usable_cpus();
+        usable < vc::platform::affinity_cpus() && !std::getenv("OMP_NUM_THREADS")) {
+        result.environment.emplace("OMP_NUM_THREADS", std::to_string(usable));
+    }
     result.environment["ED_LTX_STUCK_EXIT"] = std::to_string(runner_stuck_exit);
     if (runner == "gguf-asr" && options.backend == "cuda") {
         result.environment["GGML_CUDA_MMQ_PREC"] = "q8";

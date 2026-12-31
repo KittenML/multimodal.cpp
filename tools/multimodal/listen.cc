@@ -6,6 +6,8 @@
 #include "mic_list.h"
 #include "runner.h"
 
+#include "../../server/src/speakers.h"
+
 #include <httplib.h>
 #ifdef _WIN32
 #include <mmsystem.h>  // after httplib.h, which brings winsock2.h before windows.h
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +26,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -60,8 +64,12 @@ public:
   LiveSocket(const LiveSocket&) = delete;
   LiveSocket& operator=(const LiveSocket&) = delete;
 
+  // The other model that hears the same: it gets everything that is sent from now on.
+  void share(LiveSocket* other) { other_ = other; }
+
   // One message, from whichever thread. A zero mask leaves the bytes as they are: masks guard proxies, and there is none.
   bool send(unsigned char opcode, std::string_view payload) {
+    if (other_) other_->send(opcode, payload);
     std::string frame(1, static_cast<char>(0x80 | opcode));
     const std::uint64_t size = payload.size();
     if (size <= 125) {
@@ -103,7 +111,10 @@ public:
     return false;
   }
 
-  void shut() { wire::shutdown_socket(socket_); }
+  void shut() {
+    if (other_) other_->shut();
+    wire::shutdown_socket(socket_);
+  }
 
 private:
   [[noreturn]] static void fail() {
@@ -132,6 +143,7 @@ private:
   socket_t socket_ = INVALID_SOCKET;
   std::unique_ptr<wire::SocketStream> stream_;
   std::mutex sending_;
+  LiveSocket* other_ = nullptr;
 };
 
 constexpr const char* kChooseMic = "choose one with --mic; see: multimodal listen --list-mics";
@@ -396,12 +408,21 @@ struct Words {
   std::size_t printed = 0;
   bool shown = false;
   int turns = 0;
+  bool names = false;  // the words are printed with their speakers, once those are known
+  std::set<std::string> voices;
+
+  // Nemotron 3 Diarization has eight names. It gives a ninth voice one of them, and does not know that it did.
+  void count_voice(const std::string& speaker) {
+    if (!speaker.empty() && voices.insert(speaker).second && voices.size() == 8)
+      std::cerr << "note     8 speakers are the most that can be told apart; any other voice gets one of these names\n";
+  }
 
   // What a diarizer hears: who speaks when, as `run` writes it, and in a terminal also who is speaking now.
   void add_turn(const json& event) {
     if (std::exchange(shown, false)) std::cerr << '\r' << std::string(79, ' ') << '\r' << std::flush;
     const auto times = subtitle_time(event.value("start", 0.0)) + " --> " + subtitle_time(event.value("end", 0.0));
     const auto speaker = event.value("speaker", "");
+    count_voice(speaker);
     if (event.value("type", "") == "transcript.text.segment") {
       std::cout << ++turns << '\n' << times << '\n' << speaker << "\n\n" << std::flush;
     } else if (preview) {
@@ -410,7 +431,30 @@ struct Words {
     }
   }
 
+  // A finished segment, with its speaker where one is known.
+  void add_named(const json& segment) {
+    const auto line = vc::speaker_lines(json::array({segment}));
+    // What is printed is no longer among the words still being heard. The two may differ in their spaces.
+    const auto text = segment.value("text", "");
+    const auto letters = std::count_if(text.begin(), text.end(), [](char c) { return c != ' '; });
+    for (auto left = letters; printed < heard.size() && left; ++printed) left -= heard[printed] != ' ';
+    if (std::exchange(shown, false)) std::cerr << '\r' << std::string(79, ' ') << '\r' << std::flush;
+    if (!line.empty()) std::cout << line << '\n' << std::flush;
+    count_voice(segment.value("speaker", ""));
+    show();
+  }
+
+  // The words that are not printed yet.
+  void show() {
+    auto rest = heard.size() > printed ? heard.substr(printed) : std::string();
+    rest.erase(0, rest.find_first_not_of(' '));
+    if (rest.empty() || !preview) return;
+    std::cerr << end_of_line(rest) << std::flush;
+    shown = true;
+  }
+
   void add(const std::string& type, const json& event) {
+    if (type == "transcript.text.segment" && names) return add_named(event);
     if (event.contains("speaker")) return add_turn(event);
     if (turns) return;  // the last event repeats the speakers' names
     if (type == "transcript.text.delta") heard += event.value("delta", "");
@@ -418,17 +462,14 @@ struct Words {
     else return;
     heard.erase(0, heard.find_first_not_of(' '));
     if (std::exchange(shown, false)) std::cerr << '\r' << std::string(79, ' ') << '\r' << std::flush;
+    if (names && type == "transcript.text.done") return;  // all of it came in segments
+    // A guess that may still change carries "snapshot"; the text of a finished turn or part does not.
+    if (names || type == "transcript.text.delta" || event.contains("snapshot")) return show();
     auto rest = heard.size() > printed ? heard.substr(printed) : std::string();
     rest.erase(0, rest.find_first_not_of(' '));
     if (rest.empty()) return;
-    // A guess that may still change carries "snapshot"; the text of a finished turn or part does not.
-    if (type == "transcript.text.done" || (type == "transcript.text.snapshot" && !event.contains("snapshot"))) {
-      std::cout << rest << '\n' << std::flush;
-      printed = heard.size();
-    } else if (preview) {
-      std::cerr << end_of_line(rest) << std::flush;
-      shown = true;
-    }
+    std::cout << rest << '\n' << std::flush;
+    printed = heard.size();
   }
 };
 
@@ -464,8 +505,9 @@ void list_microphones() {
   std::cout << microphone_list(found, numbers);
 }
 
-void listen_to_microphone(int port, const json& session, const std::string& mic, const fs::path& log, bool json_events,
-                          bool status, bool preview, const std::function<bool()>& interrupted) {
+void listen_to_microphone(const LiveModel& speech, const std::optional<LiveModel>& diarizer, const std::string& mic,
+                          const fs::path& log, bool json_events, bool status, bool preview,
+                          const std::function<bool()>& interrupted) {
   const auto inputs = microphones(mic);
   if (!inputs.empty()) require_ffmpeg();  // none: Windows records without it
 #ifdef _WIN32
@@ -473,12 +515,23 @@ void listen_to_microphone(int port, const json& session, const std::string& mic,
   std::unique_ptr<WaveMicrophone> microphone;
   if (inputs.empty()) microphone = std::make_unique<WaveMicrophone>(wave_device(mic));
 #endif
-  LiveSocket socket(port);
-  std::string message;
-  socket.receive(message);  // session.created
-  socket.send(1, json{{"type", "session.config"}, {"session", session}}.dump());
+  const auto open = [](LiveSocket& socket, const json& session) {
+    std::string message;
+    socket.receive(message);  // session.created
+    socket.send(1, json{{"type", "session.config"}, {"session", session}}.dump());
+  };
+  LiveSocket socket(speech.port);
+  open(socket, speech.session);
+  std::unique_ptr<LiveSocket> turns;
+  if (diarizer) {
+    turns = std::make_unique<LiveSocket>(diarizer->port);
+    open(*turns, diarizer->session);
+    socket.share(turns.get());
+  }
 
-  std::string broken;
+  std::string broken, failed, hint;
+  bool done = false;
+  std::atomic<bool> ending{false};
   std::thread feeder([&] {
     try {
 #ifdef _WIN32
@@ -493,21 +546,63 @@ void listen_to_microphone(int port, const json& session, const std::string& mic,
     }
   });
   Words words{preview};
-  std::string failed, hint;
-  bool done = false;
+  words.names = diarizer.has_value();
+  const auto print = [&](const json& event) {
+    if (json_events) std::cout << event.dump() << '\n' << std::flush;
+    else words.add(event.value("type", ""), event);
+  };
+  // Each model's events come in a thread of their own, and either may complete a segment with its speakers.
+  std::mutex printing;
+  vc::LiveSpeakers speakers;
+  const auto print_known = [&] {
+    for (const auto& event : speakers.take()) print(event);
+  };
+  std::thread naming;
+  if (diarizer) {
+    naming = std::thread([&] {
+      std::string message, type;
+      while (type != "transcript.text.done" && type != "error" && turns->receive(message)) {
+        const auto event = json::parse(message, nullptr, false);
+        if (!event.is_object()) continue;
+        type = event.value("type", "");
+        const std::lock_guard lock(printing);
+        speakers.turn(event);
+        print_known();
+      }
+      if (type == "transcript.text.done" || ending) return;
+      const std::lock_guard lock(printing);
+      std::cerr << "note     the diarization model stopped, so the words go on without speakers\n";
+      speakers.lost();
+      print_known();
+    });
+  }
+  std::string message;
   while (!done && failed.empty() && std::cout && socket.receive(message)) {
-    const auto event = json::parse(message, nullptr, false);
+    auto event = json::parse(message, nullptr, false);
     if (!event.is_object()) continue;
-    if (json_events) std::cout << message << '\n' << std::flush;
     const auto type = event.value("type", "");
+    done = type == "transcript.text.done";
+    const std::lock_guard lock(printing);
+    if (diarizer && (done || type == "transcript.text.segment")) {
+      speakers.add(std::move(event));
+      print_known();
+      continue;
+    }
+    if (json_events) print(event);
     if (type == "error") {
       const auto error = event.value("error", json::object());
       failed = error.value("message", "the model could not listen");
       hint = error.value("hint", "");
     } else if (!json_events) {
-      words.add(type, event);
+      print(event);
     }
-    done = type == "transcript.text.done";
+  }
+  if (diarizer) {
+    if (!done) {
+      ending = true;
+      turns->shut();
+    }
+    naming.join();  // the last turns come with the end of the sound
   }
   socket.shut();  // whatever still sends stops
   feeder.join();

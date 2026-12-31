@@ -12,6 +12,7 @@
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/platform/cpu_features.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 #include "vc/split_audio.h"
 
@@ -724,8 +725,7 @@ class Plugin final : public vc::ModelPlugin {
     if (!vc::json::parse(ctx.options_json, &options, &error) || !options.is_object()) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Moonshine options must be a JSON object", "options");
     }
-    // One thread per physical core this process may run on. shortcut: a cgroup CPU quota without a CPU set is not
-    // read; set the threads option there.
+    // One thread per physical core this process may run on, within a CPU quota.
     int threads = static_cast<int>(std::thread::hardware_concurrency() / 2);
 #ifdef __linux__
     cpu_set_t cpus;
@@ -741,7 +741,7 @@ class Plugin final : public vc::ModelPlugin {
       threads = listed == CPU_COUNT(&cpus) ? static_cast<int>(cores.size()) : std::min(threads, CPU_COUNT(&cpus));
     }
 #endif
-    threads = std::clamp(threads, 1, 8);
+    threads = std::clamp(vc::platform::within_cpu_limit(threads), 1, 8);
     int batch = wanted ? 16 : 4;
     const auto* count = options.get("threads");
     const auto* streams = options.get("batch");

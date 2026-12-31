@@ -84,6 +84,7 @@ Drop sound or video files of up to 250 MB each, or speak into the microphone. Se
 
 - With models that support it, words appear as you speak, or after each pause.
 - Nemotron 3 Diarization shows who is speaking. With **Speaker labels**, the speakers are added when you stop.
+- On an NVIDIA or AMD graphics card, Whisper and Nemotron 3.5 ASR also show them beside each finished sentence while you speak.
 - To hide live words, clear **Show words as they come** in Settings.
 - The microphone leaves out silence and noise.
 

@@ -216,4 +216,6 @@ Peak process memory in `bf16` with Metal:
 
 On NVIDIA, starting the server with `KITTEN_ASR_CONV_GROUP_CHUNKS=8` saves about 450 MiB of GPU memory, but a few transcripts change slightly.
 
+On AMD, Tiny and Small Enhanced in `bf16` do this by default, one block at a time. `KITTEN_ASR_CONV_GROUP_CHUNKS=0` turns it off.
+
 [Build from source](../build.md)

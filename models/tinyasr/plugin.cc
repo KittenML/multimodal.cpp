@@ -8,6 +8,7 @@
 #include "vc/audio.h"
 #include "vc/model.h"
 #include "vc/platform.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 
 #include <algorithm>
@@ -450,7 +451,7 @@ class Plugin final : public vc::ModelPlugin {
     }
     // one thread a request, as the publisher runs; batch requests at a time
     const int threads = count ? static_cast<int>(count->num) : 1;
-    const int cores = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    const int cores = static_cast<int>(std::max(1u, vc::platform::usable_cpus()));  // a CPU set or quota counts
     const int batch = parallel ? static_cast<int>(parallel->num) : wanted ? 4 : std::max(1, cores / threads);
 
     mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend as a module

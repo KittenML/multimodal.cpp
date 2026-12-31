@@ -918,8 +918,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     use_listed_voice(*model, params);
     if (const auto error = validate_request(*model, params, nullptr, {}, &precision, device.backend); !error.empty())
       throw CliError(1, error, params_hint(*model));
-    if (params.contains("diarizer"))
-      throw CliError(1, "speaker labels need a whole recording", "record first, then use multimodal run");
+    if (const auto name = params.find("diarizer"); name != params.end()) {
+      const auto [turns, turns_tag] = parse_model(name->get<std::string>());
+      const auto beside = select_device(options.device, catalog.find(turns), turns_tag, {}, false, true);
+      for (const auto& backend : {device.backend, beside.backend})
+        if (const auto why = no_live_speakers(*model, backend); !why.empty())
+          throw CliError(1, why, "record first, then use multimodal run");
+    }
     offload = offload_value(options.offload);
   }
 
@@ -1104,8 +1109,27 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   };
   if (listening) {
     load();
+    if (kept) return 0;  // the caller listens
+    std::optional<LiveModel> diarizer;
+    RunnerHandle turns;
+    if (const auto name = params.find("diarizer"); name != params.end()) {
+      CliOptions loads = options;
+      loads.model = name->get<std::string>();
+      loads.params.clear();
+      loads.offload.clear();  // the speech model's own
+      try {
+        if (const int code = run_model(catalog, loads, home, files_dir, &turns)) return code;
+        diarizer = LiveModel{turns.port, speakers_session(catalog.find(parse_model(loads.model).first)->server_model)};
+      } catch (const RunnerError& error) {  // most often: no room for it beside the speech model
+        if (interrupted()) throw;
+        std::cerr << "note     the words come without speakers: " << error.what() << '\n';
+      }
+      params.erase("diarizer");
+    }
+    auto session = live_session(*model, params);
+    if (diarizer) session["timestamp_granularities"] = json::array({"word"});
 #if !defined(__ANDROID__)  // parse_cli refuses `listen` there, and listen.cc is not built
-    listen_to_microphone(runner.port, live_session(*model, params), options.mic,
+    listen_to_microphone({runner.port, session}, diarizer, options.mic,
                          fs::path(runner.log_path).replace_extension(".mic.log"), options.json, show_stages, progress,
                          interrupted);
 #endif

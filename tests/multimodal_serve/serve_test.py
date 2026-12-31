@@ -175,7 +175,7 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -400,9 +400,9 @@ class Router:
                 path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
-            for model in (VOICE, "whisper"):
+            for model in (VOICE, "whisper", *(name for name in real if name.startswith("kitten-tts"))):
                 path = self.catalog / f"{model}.json"
-                manifest = json.loads(path.read_text())
+                manifest = json.loads(path.read_text(encoding="utf-8"))
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
                 path.write_text(json.dumps(manifest))
@@ -471,6 +471,8 @@ class Router:
         )
         for name in ("MULTIMODAL_CLOUD_URL", "MULTIMODAL_CLOUD_WAITLIST"):
             env.pop(name, None)  # as a user starts it, unless a check gives an address
+        if no_invites:
+            env["MULTIMODAL_CLOUD_WAITLIST"] = "0"
         if "MM_SERVE_TEST_CLOUD" in os.environ:
             env["MULTIMODAL_CLOUD_URL"] = os.environ["MM_SERVE_TEST_CLOUD"]
         if queue_limit is not None:
@@ -3481,6 +3483,100 @@ def websocket_deferred(router):
     print("WebSocket requests selected models from a speech request, a nested ASR session and a Realtime session")
 
 
+@contextmanager
+def talk(router, **session):
+    """A live transcription. say() has the runner of a model answer with events, and hear() is what reaches the client."""
+    with ws_connect(router, f"{ASR}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nemotron-3.5-asr-streaming",
+                "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}}).encode())
+
+        def say(model, *events):
+            ws_send(conn, 1, json.dumps({"to": model, "say": events}).encode())
+
+        yield conn, say, lambda opcode=1: (frame := ws_frame(stream))[0] == opcode and (json.loads(frame[1]) if opcode == 1 else frame[1])
+
+
+def live_speakers(router):
+    """During a talk on a graphics card, a finished segment comes with the names of its speakers."""
+    words, turns = RUNNERS["whisper"], "fake-speakers-nemotron-3-diarization"
+    kind = "transcript.text."
+    turn = lambda start, end, who, more="": {"type": kind + "segment" + more, "start": start, "end": end, "text": who, "speaker": who}
+    known = lambda seconds: {"type": kind + "progress", "audio_end_ms": seconds * 1000}
+    segment = lambda id, start, *said: {"type": kind + "segment", "id": str(id), "start": start, "end": start + len(said),
+        "text": " " + " ".join(said), "words": [{"word": word, "start": start + i, "end": start + i + .9} for i, word in enumerate(said)]}
+    named = lambda events: [(event["id"], event["start"], event["text"].strip(), event.get("speaker")) for event in events]
+    with talk(router) as (conn, say, hear):
+        assert hear()["session"] == {"model": words, "timestamp_granularities": ["word"]}
+        for _ in range(4):  # a second each
+            ws_send(conn, 2, bytes(64000))
+        # The words come at once. A segment waits until every turn up to its end is known, and is cut where the speaker changes.
+        say(turns, turn(0, .95, "speaker_0"), turn(1, 3, "speaker_1", ".partial"), known(3))
+        say(words, segment(0, 0, "Ready?", "Yes.", "Sure."), segment(1, 3, "Fine."), {"type": kind + "delta", "delta": " So"})
+        first = [hear() for _ in range(3)]
+        assert {"type": kind + "delta", "delta": " So"} in first, first
+        first = [event for event in first if "id" in event]
+        assert named(first) == [("0", 0, "Ready?", "speaker_0"), ("1", 1, "Yes. Sure.", "speaker_1")], first
+        # What the diarization model heard is the sound that the client sent.
+        say(turns, turn(3.2, "heard", "speaker_2", ".partial"), known(4))
+        assert named([hear()]) == [("2", 3, "Fine.", "speaker_2")]
+        # A ping gets one pong, and nothing waits for it.
+        ws_send(conn, 9, b"still there?")
+        assert hear(10) == b"still there?"
+        conn.settimeout(2)
+        say(words, {"type": kind + "delta", "delta": " Bye"})
+        assert (more := hear()) == {"type": kind + "delta", "delta": " Bye"}, more
+        # At the end the last event waits for the last turns, and has every segment.
+        say(words, segment(2, 4, "Bye."), {"type": kind + "done", "text": "Ready? Yes. Sure. Fine. Bye.", "words": [], "segments": []}, "close")
+        say(turns, turn(3.2, 5, "speaker_2"), {"type": kind + "done", "text": ""}, "close")
+        assert named([hear()]) == [("3", 4, "Bye.", "speaker_2")]
+        done = hear()
+        assert (done["type"], [part["speaker"] for part in done["segments"]], "words" in done) == \
+            (kind + "done", ["speaker_0", "speaker_1", "speaker_2", "speaker_2"], False), done
+    # A diarization model that stops takes no words with it.
+    with talk(router, timestamp_granularities=["word"]) as (conn, say, hear):
+        hear()
+        say(turns, turn(0, 1, "speaker_0", ".partial"), known(1))
+        say(words, segment(0, 0, "Ready?"), segment(1, 1, "Yes."))
+        assert named([hear()]) == [("0", 0, "Ready?", "speaker_0")]
+        say(turns, "close")
+        assert (lost := hear())["type"] == "speakers.unavailable", lost
+        assert named([hear()]) == [("1", 1, "Yes.", None)]
+        # Nobody knows who speaks from here on.
+        say(words, segment(2, 1800, "Fine."), {"type": kind + "done", "text": "Ready? Yes. Fine.", "words": [1], "segments": []}, "close")
+        assert named([hear()]) == [("2", 1800, "Fine.", None)]
+        done = hear()
+        assert (done["words"], [part.get("speaker") for part in done["segments"]]) == ([1], ["speaker_0", None, None]), done
+    # A session that is cancelled does not say that a model stopped.
+    with talk(router) as (conn, say, hear):
+        hear()
+        say(turns, {"type": "transcript.cancelled"}, "close")
+        time.sleep(.3)
+        say(words, {"type": "transcript.cancelled"}, "close")
+        assert (last := hear()) == {"type": "transcript.cancelled"}, last
+    # Where there are no names during a talk, one event says why, and the words come as before.
+    for session, why in (({"device": "cpu"}, "need an NVIDIA or AMD graphics card"),
+                         ({"model": "parakeet"}, "parakeet does not say who is speaking during a talk")):
+        with talk(router, **session) as (conn, say, hear):
+            lost = hear()
+            assert lost["type"] == "speakers.unavailable" and why in lost["error"]["message"], lost
+            assert hear()["session"] == {"model": words}
+    for diarizer, code in (("whisper", "invalid_request"), ("nope", "model_not_found")):
+        with talk(router, diarizer=diarizer) as (conn, say, hear):
+            assert (refused := hear())["type"] == "error" and refused["error"]["code"] == code, refused
+    print("Speakers named during a talk")
+
+
+def live_speakers_memory(router):
+    """Without room for the diarization model beside the speech model, the talk begins at once, without names."""
+    started = time.monotonic()
+    with talk(router) as (conn, say, hear):
+        lost = hear()
+        assert lost["type"] == "speakers.unavailable" and lost["error"]["code"] == "memory_busy", lost
+        assert "nemotron-3-diarization" in lost["error"]["message"] and time.monotonic() - started < 3, lost
+        assert "session" in hear()
+
+
 def websocket(router):
     with ws_connect(router, f"{SPEECH}/stream?model=test-voice") as (conn, stream):
         opcode, payload = ws_frame(stream)
@@ -6384,6 +6480,76 @@ def page_no_gpu(router):
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
 
 
+SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8")
+
+
+def page_setup(router):
+    """A new install gets one screen: what this computer has and one speech model for it. Nothing is downloaded without
+    a press, a skipped screen stays away but for the hardware list, and a downloaded model is chosen on Speech."""
+    system = expect_ok(router.request("/v1/system"))
+    card, invites = system["device"]["id"] != "cpu", "waitlist" in system
+    name = "KittenTTS 2 GGUF" if card else "KittenTTS Mini 0.8"
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def reload(then="(true)"):
+            until(f"({then}, window.old = true, location.reload(), true)")
+            until("!window.old && !!document.querySelector('#go')")
+
+        shown = "!document.querySelector('#setup').hidden && document.querySelector('#setup h2')?.textContent"
+        hidden = "document.querySelector('#setup').hidden"
+        pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
+        fits = "document.documentElement.scrollWidth <= innerWidth && document.querySelector('main').scrollWidth <= innerWidth"
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
+        assert until(shown) == name
+        facts = until("document.querySelector('#setup dl').textContent")
+        assert "Multimodal.cpp can use" in facts and "Free disk space" in facts and ("None is used" in facts) != card, facts
+        assert until(fits) and until(f"String({pulls})") == "0"
+        click("#setup-skip")
+        until(hidden + " && !!document.querySelector('#go')")
+        reload()
+        assert until(hidden)
+
+        click("#run-target")
+        click('#menu [data-setup="open"]')
+        assert until(shown) == name
+        click("#setup-close")
+        until(hidden)
+        click("#privacy")
+        said = until("document.querySelector('#privacy-view').open && document.querySelector('#privacy-body').textContent")
+        assert "Hugging Face" in said and "no usage statistics" in said and "PostHog" not in said, said
+        assert ("Cloud invite" in said) == invites, said
+        assert "Unless you run a model in KittenML Cloud" in said and "“Use in cloud”): your text, recordings, pictures" in said, said
+        assert "mac-ani.jkcoxson.com" in said and "deviceboxhq.com" in said, said
+        click("[data-privacy-close]")
+
+        reload("localStorage.clear()")  # as new again
+        until(shown)
+        click("#setup-download")
+        until("!!document.querySelector('#setup-cancel') && /^\\d+%$/.test(document.querySelector('#setup [data-percent]')?.textContent)")
+        click("#setup-cancel")
+        click("#setup-download")
+        until("!!document.querySelector('#setup-cancel')")
+        router.mirror.flow.set()
+        note = until(hidden + " && !document.querySelector('#chosen').hidden && document.querySelector('#chosen').textContent")
+        assert f"We chose {name} for this computer." in note and ("Multimodal.cpp Cloud" in note) == invites, note
+        assert until("document.querySelector('#c-model').textContent").strip() == name and until(fits)
+        if invites:
+            click("#chosen-invite")
+            until("document.querySelector('#access-dialog').open")
+            click("#access-close")
+        else:
+            assert until("!document.querySelector('#chosen-invite')")
+        click("#chosen-close")
+        until("document.querySelector('#chosen').hidden")
+        reload()
+        assert until(hidden + " && document.querySelector('#chosen').hidden")
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
@@ -6503,6 +6669,9 @@ def main():
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
+        **{case: (page_setup, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
+                                   "mirror": True, **more})
+           for case, more in (("page_setup", {}), ("page_setup_card", {"gpus": True, "no_invites": True}))},
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
@@ -6513,6 +6682,8 @@ def main():
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
                                                        "kitten-tts-nano-0.8", "sano")}),
+        "live_speakers": (live_speakers, [], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
+        "live_speakers_memory": (live_speakers_memory, ["--max-memory", "2GB"], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),

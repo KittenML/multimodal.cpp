@@ -117,8 +117,6 @@ std::vector<std::string> unshared_phone_files(const Catalog&, const Model&, cons
 // Resolve "$cpu_platform" patches and "$cpu_limit" for another machine (the iPhone: "ios-arm64", 6 cores).
 // `quota` stands in for a container's CPU quota in whole CPUs (0: none), `cores` for its physical cores (0: cpus).
 void set_target_platform(std::string_view cpu_platform, unsigned cpus, unsigned quota = 0, unsigned cores = 0);
-// The CPUs that this process's control groups allow (whole CPUs, at least one), or `cpus` without a limit.
-unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
 // Clamp physical RAM (zero when unknown) to the effective limit on standard Linux cgroup mounts.
 std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& system_root);
 // Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
