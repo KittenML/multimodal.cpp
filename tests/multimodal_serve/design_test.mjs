@@ -33,6 +33,9 @@ assert.equal(spokenWords({model: "kt2n", text: "[happy] Hello <laugh> there (((f
 assert.equal(spokenWords({model: "breeze", text: "Hello there! (laugh) Bye (for now)."}), "Hello there! Bye (for now).");
 assert.equal(spokenWords({model: "omnivoice", text: "Anna: Hi.\n[pause:1s]\nAnna: Bye.", cast: [{voice: "Anna", text: "Hi."}, {voice: "Anna", text: "Bye."}]}), "Hi. Bye.");
 
+// A word written with its sounds, as Kokoro takes it, was spoken as the word.
+assert.equal(spokenWords({model: "kokoro", text: "I met [Siobhan](/ʃɪˈvɔːn/) in [Worcester](/ˈwʊstər/) [pause:1s] today."}), "I met Siobhan in Worcester today.");
+
 // A result that one voice reads can be kept.
 const take = {kind: "speech", done: true, bars: [1]};
 assert.ok(keepable(take) && keepable({...take, cast: [{voice: "a"}, {voice: "a"}]}));

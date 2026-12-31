@@ -143,7 +143,8 @@ export const keepable = take => take.kind === "speech" && take.done && !!take.ba
 export function spokenWords(take) {
   let text = take.cast ? take.cast.map(line => line.text).join(" ") : take.text;
   if (take.model === "breeze") text = text.replace(/\((?:laughs?|sighs?|coughs?|clears throat)\)/gi, " ");
-  return text.replace(/\(\(\(([^()]*)\)\)\)/g, "$1").replace(/\[[^\]\n]*\]|<[a-z][^<>\n]*>/gi, " ").replace(/[ \t]+/g, " ").replace(/ ([,.!?])/g, "$1").trim();
+  return text.replace(/\[([^\]\n]*)\]\(\/[^)\n]*\/\)/g, "$1") // Kokoro's [word](/sounds/) says the word
+    .replace(/\(\(\(([^()]*)\)\)\)/g, "$1").replace(/\[[^\]\n]*\]|<[a-z][^<>\n]*>/gi, " ").replace(/[ \t]+/g, " ").replace(/ ([,.!?])/g, "$1").trim();
 }
 
 let kept = null; // the recording of the open dialog
