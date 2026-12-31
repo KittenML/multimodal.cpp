@@ -25,6 +25,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 import zlib
 
+# An HTTPServer looks up its own name as it binds, which takes 35 s on some Macs; the stand-ins need no name.
+socket.getfqdn = lambda name="": name
+
 
 SPEECH = "/v1/audio/speech"
 ASR = "/v1/audio/transcriptions"
@@ -171,7 +174,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False, needs=None,
+                 preview_fixture=False, text_encoder=False, copy_only=False, upscaler=False, sized=False, params=None, shipped_media=False, needs=None,
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
@@ -186,7 +189,7 @@ class Router:
         write_manifests(self.catalog)
         for name in real:  # a model of the real catalog, with everything it offers, on a stand-in engine
             manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
-            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "video": "ltx"}[manifest["kind"]]
+            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "upscale": "flux", "video": "ltx"}[manifest["kind"]]
             stand_in = json.loads((self.catalog / f"{like}.json").read_text())
             precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
             if gpus:
@@ -305,6 +308,12 @@ class Router:
                 file = self.files / asset
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"fake GGUF")
+        if upscaler:  # the fake image runner as an upscaler with two places
+            model = json.loads((self.catalog / "flux.json").read_text())
+            model.update(id="upscaler", name="upscaler", kind="upscale", route="/v1/images/upscale", aliases=[])
+            model["precisions"]["q8_0"].update(aliases=[])
+            model["precisions"]["q8_0"]["server_config"] = {"kind": "image", "cpu_max_inflight": 2}
+            (self.catalog / "upscaler.json").write_text(json.dumps(model), encoding="utf-8")
         if queue_limit is not None:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -495,7 +504,9 @@ class Router:
         if visible:  # a list of cards, and those that CUDA then counts
             env["CUDA_VISIBLE_DEVICES"], env["MULTIMODAL_TEST_CUDA_ORDER"] = visible
         if driver or short_card:
-            env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
+            env["MULTIMODAL_TEST_PLATFORM"] = "linux-x86_64"
+        if driver:  # one that fails or does not answer; HELD_SMI answers, however long a busy computer takes to start it
+            env["MULTIMODAL_TEST_DRIVER_WAIT_MS"] = "1000"
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -1230,6 +1241,43 @@ def two_seats(router):
     print("The runner had two requests at once and the third one waited")
 
 
+def video_alone(router):
+    def upscale(kind, prompt):
+        return expect_ok(router.request(f"/v1/{kind}s/upscale", {"model": "upscaler", kind: "UklGRg==", "prompt": prompt}))
+
+    def waits_behind(held, *next_one):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            try:
+                first = executor.submit(upscale, *held)
+                time.sleep(0.2)
+                second = executor.submit(upscale, *next_one)
+                time.sleep(0.5)
+                assert not second.done(), f"the {next_one[0]} went to the runner beside the {held[0]}"
+            finally:
+                (router.state / "release").touch()
+            first.result(timeout=20)
+            second.result(timeout=20)
+        (router.state / "release").unlink()
+
+    upscale("image", "load")
+    # A video may be larger than any other request, as a recording may. A picture may not.
+    expect_ok(router.request("/v1/videos/upscale", {"model": "upscaler", "video": "A" * 30_000_000, "prompt": "large"}, timeout=240))
+    assert "25 MiB" in refused_size(router, "/v1/images/upscale", 30_000_000)
+    with ThreadPoolExecutor(max_workers=1) as executor:  # the runner has two places
+        try:
+            held = executor.submit(upscale, "image", "hold")
+            time.sleep(0.2)
+            upscale("image", "beside")
+            assert not held.done()
+        finally:
+            (router.state / "release").touch()
+        held.result(timeout=20)
+    (router.state / "release").unlink()
+    waits_behind(("video", "hold"), "image", "next")
+    waits_behind(("image", "hold"), "video", "next")
+    print("A video had its upscaler to itself")
+
+
 def recording_seats(router, runner_limit=32):
     """serve counts requests and the runner recordings: one request brings up to 16, and they must not wait there."""
     expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
@@ -1483,14 +1531,24 @@ def playground_env(router, port):
     return env
 
 
+PORT_CLAIMS = []  # held until this process ends
+
+
 def port_for_later():
-    """A free port for a server that starts a little later. It is below the range that bind(0) picks from, so no other
-    test's server gets it in between."""
+    """A free port for a server that starts a little later. It is below the range that bind(0) picks from, and a UDP
+    socket holds its number while this test runs, so no test beside this one picks it too and reads the other's server."""
     while True:
         port = random.randrange(20000, 30000)
-        with socket.socket() as probe, suppress(OSError):
-            probe.bind(("127.0.0.1", port))
-            return port
+        claim = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # apart from the TCP port that the server takes
+        try:
+            claim.bind(("127.0.0.1", port))
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", port))
+        except OSError:
+            claim.close()
+            continue
+        PORT_CLAIMS.append(claim)
+        return port
 
 
 @contextmanager
@@ -2192,6 +2250,7 @@ def memory_session(router):
             ready()
             if leave:
                 raise Left
+            assert json.loads(ws_frame(stream)[1])["type"] == "session.waiting"
             return [ws_frame(stream)[1] for _ in range(1 + len(frames))]
 
     def said():
@@ -3488,8 +3547,9 @@ def talk(router, **session):
     """A live transcription. say() has the runner of a model answer with events, and hear() is what reaches the client."""
     with ws_connect(router, f"{ASR}/stream") as (conn, stream):
         ws_frame(stream)
-        ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nemotron-3.5-asr-streaming",
-                "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}}).encode())
+        chosen = {"model": "nemotron-3.5-asr-streaming", "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}
+        ws_send(conn, 1, json.dumps({"type": "session.config",
+                                     "session": {key: value for key, value in chosen.items() if value is not None}}).encode())
 
         def say(model, *events):
             ws_send(conn, 1, json.dumps({"to": model, "say": events}).encode())
@@ -3567,6 +3627,51 @@ def live_speakers(router):
     print("Speakers named during a talk")
 
 
+def live_turns(router, places):
+    """Talks take turns with the model where the catalog says so. A session that has to wait hears that at once."""
+    held = []
+
+    def begin(connected):
+        held.append(ExitStack())
+        return held[-1].enter_context(connected)
+
+    def spoken():
+        return begin(talk(router, model="whisper", diarizer=None, device=None))[2]
+
+    def realtime():
+        conn, stream = begin(ws_connect(router, "/v1/realtime"))
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+            "transcription": {"model": "whisper"}}}}}).encode())
+        return lambda: json.loads(ws_frame(stream)[1])
+
+    with ThreadPoolExecutor(1) as executor:
+        for _ in range(places):
+            assert "session" in spoken()()
+        recording = executor.submit(router.request, "/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}})
+        if places > 1:
+            expect_ok(recording.result(timeout=10))  # it does not wait for the end of a talk
+        else:  # a talk that got in line before it would be served first, and the last one holds the model
+            deadline = time.monotonic() + 10
+            while "test: model request queued" not in router.log.read_text(encoding="utf-8", errors="replace"):
+                assert time.monotonic() < deadline, "the recording did not get in line"
+                time.sleep(.01)
+        for late in (spoken, realtime):
+            started = time.monotonic()
+            hear = late()
+            waits = hear()
+            assert waits["type"] == "session.waiting" and time.monotonic() - started < 2, waits
+            assert ("event_id" in waits) == (late is realtime), waits
+            held.pop(0).close()
+            assert "session" in (goes_on := hear()), goes_on
+        expect_ok(recording.result(timeout=10))
+        for one in held:
+            one.close()
+    config = json.loads(next((router.home / "runners").glob("*whisper*.json")).read_text())["models"][0]
+    assert "live_max_inflight" not in config and config.get("max_inflight", 16) > places, config
+    print(f"{places} talks at once, and the next one heard that it waits")
+
+
 def live_speakers_memory(router):
     """Without room for the diarization model beside the speech model, the talk begins at once, without names."""
     started = time.monotonic()
@@ -3575,6 +3680,12 @@ def live_speakers_memory(router):
         assert lost["type"] == "speakers.unavailable" and lost["error"]["code"] == "memory_busy", lost
         assert "nemotron-3-diarization" in lost["error"]["message"] and time.monotonic() - started < 3, lost
         assert "session" in hear()
+        # Another model waits for that memory, and its session hears so.
+        late = ExitStack()
+        _, _, heard = late.enter_context(talk(router, model="parakeet", diarizer=None))
+        assert (waits := heard())["type"] == "session.waiting", waits
+    assert "session" in (goes_on := heard()), goes_on
+    late.close()
 
 
 def websocket(router):
@@ -4117,7 +4228,7 @@ def devices_held(router, held, name, refused):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -5011,7 +5122,8 @@ def page_same_request(router):
         (folder / name).write_bytes(square)
     (folder / "sound.wav").write_bytes(short_sound())
     (router.state / "events").write_text(json.dumps({"b64_json": base64.b64encode(square).decode()}) + "\n")
-    bodies = lambda: [json.loads(line) for line in (router.state / "bodies").read_text().splitlines()] if (router.state / "bodies").exists() else []
+    # The runner may still be writing the last line: what has no line end yet is not a request.
+    bodies = lambda: [json.loads(line) for line in (router.state / "bodies").read_text().split("\n")[:-1]] if (router.state / "bodies").exists() else []
 
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
         click = lambda selector: until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
@@ -5767,6 +5879,8 @@ def limits(router):
         main = {"prompt": "Hello."} if manifest["kind"] != "transcription" else {"inputs": {"audio": sound}}
         if manifest["tasks"] == ["clone"]:
             main["inputs"] = {"ref_audio": sound, **({"ref_text": "SGku"} if "ref_text" in manifest["inputs"] else {})}
+        if manifest["kind"] == "upscale":  # it takes a picture or a video and no words
+            main = {"inputs": {"image": sound}}
 
         def answer(field, value, more={}):
             status, reply = router.request("/v1/generate", {"model": name, **main, "params": {**more, field: value}})
@@ -6519,13 +6633,14 @@ def page_setup(router):
         assert until(shown) == name
         click("#setup-close")
         until(hidden)
-        click("#privacy")
-        said = until("document.querySelector('#privacy-view').open && document.querySelector('#privacy-body').textContent")
+        click("#privacy")  # opens Settings at its Privacy part
+        said = until("document.activeElement.id === 'settings-privacy' && document.querySelector('#setup').textContent")
         assert "Hugging Face" in said and "no usage statistics" in said and "PostHog" not in said, said
         assert ("Cloud invite" in said) == invites, said
         assert "Unless you run a model in KittenML Cloud" in said and "“Use in cloud”): your text, recordings, pictures" in said, said
         assert "mac-ani.jkcoxson.com" in said and "deviceboxhq.com" in said, said
-        click("[data-privacy-close]")
+        click("#to-playground")  # the same screen as before: no hashchange
+        until(hidden)
 
         reload("localStorage.clear()")  # as new again
         until(shown)
@@ -6548,6 +6663,49 @@ def page_setup(router):
         until("document.querySelector('#chosen').hidden")
         reload()
         assert until(hidden + " && document.querySelector('#chosen').hidden")
+        settings_screen(router, until, click, system, name)
+
+
+def settings_screen(router, until, click, system, name):
+    """Settings holds what is not about one request: the computer, storage, other apps, privacy, look and version."""
+    hidden = "document.querySelector('#setup').hidden"
+    text = "document.querySelector('#setup').textContent"
+    fits = "document.documentElement.scrollWidth <= innerWidth && document.querySelector('main').scrollWidth <= innerWidth"
+    click("#go")  # one result, so there is a history
+    until("!!document.querySelector('[id^=\"t-\"] time')?.textContent")
+    click("#to-settings")
+    said = until(f"document.querySelector('#setup-title')?.textContent === 'Settings' && {text}.includes('Results: 1') && {text}")
+    assert f"127.0.0.1:{router.port}/v1" in said and "claude mcp add multimodal -- multimodal mcp" in said, said
+    assert system["version"] in said and f"Models up to {system['max_memory_gb']:.1f} GB together" in said, (system, said)
+    assert until(fits) and until("document.querySelector('#where').textContent === 'Settings'")
+    assert until("[...document.querySelectorAll('#sidebar [aria-current]')].map(e => e.id).join()") == "to-settings"
+    assert until(f"[...document.querySelectorAll('#setup .links a')].some(a => a.href === {json.dumps(system['repository'])})")
+    example = until("[...document.querySelectorAll('#setup pre')].map(e => e.textContent).find(t => t.includes('/v1/audio/speech'))")
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=20)) as conn:  # the example works
+        conn.request("POST", "/v1/audio/speech", example[example.index("-d '") + 4:example.rindex("' -o")],
+                     {"Content-Type": "application/json"})
+        assert conn.getresponse().status == 200, example
+    assert '"response_format":"wav"' in example, example  # the default is MP3, and the example saves a .wav
+
+    click("#setup-open")  # Run setup again
+    until(f"document.querySelector('#setup-title').textContent === 'This computer' && document.querySelector('#setup h2').textContent === {json.dumps(name)}")
+    click("#setup-close")
+    until(hidden)
+
+    click("#to-settings")
+    theme = until("document.documentElement.dataset.theme")
+    click("#setup-theme")
+    until(f"document.documentElement.dataset.theme !== {json.dumps(theme)} && document.querySelector('#setup-theme').textContent === 'Switch to {theme}'")
+    assert until("document.querySelector('#setup-language').value + document.querySelector('#setup-language').options.length") == "en4"
+    click("#setup-clear")
+    until(f"{text}.includes('Delete the history in this browser (1)?')")
+    click("#setup-clear-no")
+    until("!!document.querySelector('#setup-clear') && !!document.querySelector('[id^=\"t-\"]')")
+    click("#setup-clear")
+    click("#setup-clear-yes")
+    until(f"{text}.includes('Empty') && document.querySelector('#setup-clear').disabled && !document.querySelector('[id^=\"t-\"]')")
+    click("#setup-models")
+    until(f"location.hash === '#models' && {hidden} && !document.querySelector('#models').hidden")
 
 
 def main():
@@ -6575,6 +6733,7 @@ def main():
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {"queue_limit": 24}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
+        "video_alone": (video_alone, [], {"upscaler": True}),
         "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),
         "cpu_recording_seats": (lambda router: recording_seats(router, 48), [],
                                 {"server_config": {"cpu_max_inflight": 2}, "configured": "whisper"}),
@@ -6682,6 +6841,8 @@ def main():
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
                                                        "kitten-tts-nano-0.8", "sano")}),
+        "live_turns": (lambda router: live_turns(router, 2), [], {"server_config": {"live_max_inflight": 2}, "configured": "whisper"}),
+        "live_waits": (lambda router: live_turns(router, 1), [], {"queue_limit": 8}),
         "live_speakers": (live_speakers, [], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
         "live_speakers_memory": (live_speakers_memory, ["--max-memory", "2GB"], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),

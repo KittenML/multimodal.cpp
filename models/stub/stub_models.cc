@@ -106,6 +106,9 @@ EventRecord done_event(int32_t status, const char* message = nullptr) {
   return ev;
 }
 
+// What a text or prompt that begins with "break" gets. The '%' and the dash test how the message travels.
+constexpr const char* kBreaks = "the stub engine stopped at 100%20 of its limit \xe2\x80\x94 raise max_new_tokens";
+
 // ---------------------------------------------------------------- stub-tts
 struct TtsJob {
   uint64_t id = 0;
@@ -153,8 +156,12 @@ class StubTts final : public vc::ModelInstance {
     job->output = p.output;
     track(job);
     worker_.post([this, job] {
-      if (!job->cancelled) render(*job, job->text, -1);
-      finish(job, job->cancelled ? MM_ERR_CANCELLED : MM_OK);
+      // A text that begins with "break" fails as an engine that reaches its token limit: after the audio of a stream.
+      const bool breaks = job->text.starts_with("break");
+      if (!job->cancelled && !(breaks && job->output == MM_OUTPUT_COMPLETE)) render(*job, job->text, -1);
+      if (job->cancelled) finish(job, MM_ERR_CANCELLED);
+      else if (breaks) finish(job, MM_ERR_INVALID_INPUT, kBreaks);
+      else finish(job, MM_OK);
     });
     return Status::Ok();
   }
@@ -248,12 +255,12 @@ class StubTts final : public vc::ModelInstance {
     auto it = jobs_.find(id);
     return it == jobs_.end() ? nullptr : it->second;
   }
-  void finish(const std::shared_ptr<TtsJob>& job, int32_t status) {
+  void finish(const std::shared_ptr<TtsJob>& job, int32_t status, const char* message = nullptr) {
     {
       std::lock_guard<std::mutex> lk(mu_);
       if (jobs_.erase(job->id) == 0) return;  // already finished
     }
-    sink_->publish(job->id, done_event(status));
+    sink_->publish(job->id, done_event(status, message));
   }
   Status flush(uint64_t id, bool close) {
     auto job = find(id);
@@ -335,6 +342,7 @@ struct AsrJob {
   bool silent = false;  // the prompt "silence" stands for a recording without speech
   bool early = false;   // with the prompt "early", live audio gets some text before its end
   bool slow = false;    // the prompt "slow" takes half a second
+  bool breaks = false;  // with the prompt "break", it fails after its text
   bool words = false;   // with the prompt "words", the transcript comes with three timed words
   bool zeros = false;   // with the prompt "zeros", the transcript says how many samples of live audio were zero
   bool speakers = false;  // with the prompt "speakers", or a latency, it is a diarizer: a turn that goes on, then two
@@ -449,6 +457,7 @@ class StubAsr final : public vc::ModelInstance {
     job->silent = p.prompt && std::string_view(p.prompt) == "silence";
     job->early = p.prompt && std::string_view(p.prompt) == "early";
     job->slow = p.prompt && std::string_view(p.prompt) == "slow";
+    job->breaks = p.prompt && std::string_view(p.prompt) == "break";
     job->words = p.prompt && std::string_view(p.prompt) == "words";
     job->zeros = p.prompt && std::string_view(p.prompt) == "zeros";
     job->crowd = p.prompt && std::string_view(p.prompt) == "crowd";
@@ -507,7 +516,7 @@ class StubAsr final : public vc::ModelInstance {
     // The prompt "words" stands for a model that times its words.
     if (job->words) t.fields_json = R"({"words":[{"word":"a<b","start":0.25,"end":0.5},{"word":"二","start":0.5,"end":0.5},{"word":"c","start":1.5,"end":2}]})";
     sink_->publish(job->id, std::move(t));
-    sink_->publish(job->id, done_event(MM_OK));
+    sink_->publish(job->id, job->breaks ? done_event(MM_ERR_INVALID_INPUT, kBreaks) : done_event(MM_OK));
   }
 
   vc::EventSink* sink_;

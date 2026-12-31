@@ -81,6 +81,7 @@ struct Runner {
   Runner(const tinyasr::Model& model, Backend b) : backend(std::move(b)), engine(model, backend.get()) {}
   Backend backend;  // freed after the engine that uses it
   tinyasr::Engine engine;
+  bool reserved = false;  // engine.reserve() ran
 };
 
 struct Job {
@@ -344,6 +345,26 @@ class Instance final : public vc::ModelInstance {
     sink_->publish(job.id, std::move(event));
   }
 
+  // Recordings: the recognizer used last, else a new one. Requests that follow each other then use one graph memory,
+  // not one for every worker that happens to take them.
+  std::unique_ptr<Runner> take() {
+    {
+      std::lock_guard lock(mutex_);
+      if (!idle_.empty()) {
+        std::unique_ptr<Runner> runner = std::move(idle_.back());
+        idle_.pop_back();
+        return runner;
+      }
+    }
+    return std::make_unique<Runner>(model_, make_());
+  }
+
+  // A new one is made only when none is idle, so there are never more than the workers that hold them.
+  void give(std::unique_ptr<Runner> runner) {
+    std::lock_guard lock(mutex_);
+    idle_.push_back(std::move(runner));
+  }
+
   // The oldest request a worker can do something for; requests past their deadline count as cancelled.
   std::list<std::shared_ptr<Job>>::iterator next() {
     const int64_t now = vc::monotonic_ns();
@@ -355,7 +376,6 @@ class Instance final : public vc::ModelInstance {
   }
 
   void work() {
-    std::unique_ptr<Runner> own;  // for recordings
     std::unique_lock lock(mutex_);
     for (;;) {
       const auto it = next();
@@ -380,11 +400,13 @@ class Instance final : public vc::ModelInstance {
         } else if (job->stream) {
           over = stream(*job, pcm, closed);
         } else {
-          if (!own) {
-            own = std::make_unique<Runner>(model_, make_());
-            own->engine.reserve();
+          std::unique_ptr<Runner> runner = take();  // not given back if the recording throws
+          if (!runner->reserved) {
+            runner->engine.reserve();
+            runner->reserved = true;
           }
-          recording(*job, *own, pcm, &status);
+          recording(*job, *runner, pcm, &status);
+          give(std::move(runner));
         }
       } catch (const std::bad_alloc&) {
         status = Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "TinyASR ran out of memory");
@@ -411,6 +433,7 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
+  std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;

@@ -76,7 +76,7 @@ def unix_runtimes(cache, run, env, log):
     ffmpeg = cache / "ffmpeg-install"
     espeak = cache / "espeak-install"
     darwin = platform.system() == "Darwin"
-    if not (ffmpeg / ".ready-v3").is_file():
+    if not (ffmpeg / ".ready-v4").is_file():
         openh264 = build_openh264(cache, run, env, log)
         source = cache / "ffmpeg-8.1.4"
         if not source.is_dir():
@@ -106,6 +106,7 @@ def unix_runtimes(cache, run, env, log):
         ffmpeg_env.pop("PKG_CONFIG_SYSROOT_DIR", None)
         run([source / "configure", f"--prefix={ffmpeg}", "--disable-gpl", "--disable-nonfree",
              "--disable-autodetect", "--disable-doc", "--disable-debug", "--disable-network",
+             "--enable-zlib",  # PNG, for the pictures an upscaler converts; libpng needs zlib anyway
              "--disable-ffplay", "--disable-ffprobe",
              "--enable-shared", "--disable-static", "--enable-libmp3lame", "--enable-libopus",
              "--enable-libopenh264", *flags], ffmpeg_env, log, cwd=build)
@@ -117,7 +118,7 @@ def unix_runtimes(cache, run, env, log):
                 copy_library(library, ffmpeg / "lib")
         shutil.copytree(openh264 / "share" / "licenses", ffmpeg / "share" / "licenses", dirs_exist_ok=True)
         copy_notices(source, ffmpeg / "share" / "licenses" / "ffmpeg", FFMPEG[0])
-        (ffmpeg / ".ready-v3").touch()
+        (ffmpeg / ".ready-v4").touch()
 
     if not (espeak / ".ready-v1").is_file():
         source = cache / "espeak-ng-1.52.0"
@@ -288,8 +289,13 @@ def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
         cuda_files = sorted(set(common.iterdir()) - bundled)
     if backend == "rocm":
         rocm = Path(env.get("ROCM_PATH", "/opt/rocm"))
-        for component in ("amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64",
-                          "amd_comgr", "rocsolver", "roctracer64", "roctx64", "rocprofiler-register", "rocroller"):
+        components = ["amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64", "amd_comgr",
+                      "roctracer64", "roctx64", "rocprofiler-register", "rocroller"]
+        # AMD's hipBLAS links rocSOLVER, 830 MiB. The release build replaces it (build_rocm_hipblas.sh); a local
+        # build against AMD's own still needs rocSOLVER in the package.
+        if any(b"librocsolver.so" in p.read_bytes() for p in (rocm / "lib").glob("libhipblas.so.*") if p.is_file()):
+            components.append("rocsolver")
+        for component in components:
             matches = [p for p in (rocm / "lib").glob(f"lib{component}.so.*") if p.is_file()]
             if not matches:
                 raise ValueError(f"ROCm runtime missing lib{component} under {rocm}/lib")

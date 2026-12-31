@@ -66,6 +66,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Diarization | Nemotron 3 Diarization |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
+| Upscaling | Real-ESRGAN |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
@@ -104,12 +105,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS 2 Mini | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **47.0 ms**<br>225 ms |
 | KittenTTS 2 Nano | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **20.7 ms**<br>63.4 ms |
 | KittenTTS 2 Pico | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **17.0 ms**<br>54.8 ms |
-| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **137 ms**<br>217 ms<br>6.55 s |
-| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **191 ms**<br>222 ms<br>6.59 s |
-| KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **135 ms**<br>4.00 s |
-| KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **169 ms**<br>4.04 s |
-| KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **139 ms**<br>489 ms |
-| KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **167 ms**<br>4.04 s |
+| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp | **133 ms**<br>215 ms |
+| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **192 ms**<br>220 ms<br>798 ms |
+| KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp | 131 ms |
+| KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **165 ms**<br>429 ms |
+| KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **135 ms**<br>218 ms |
+| KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **164 ms**<br>412 ms |
 | Mithi V1 Flash | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **126 ms**<br>1.27 s |
 | Chatterbox Turbo Clone | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **1.11 s**<br>1.64 s |
 | Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | 87.3 ms<br>86.4 ms<br>111 ms<br>106 ms |

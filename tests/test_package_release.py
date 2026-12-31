@@ -415,6 +415,8 @@ for key, profile in platforms.items():
 
 # Of the CUDA libraries, a Kitten package takes only the runtime and cuBLAS. So the shared ggml must not link NCCL.
 assert "-DGGML_CUDA_NCCL=OFF" in manifest["ggml_sdk"]["linux-x64-cuda"]
+# The video engine builds its own ggml: without this it brings NCCL into the CUDA download.
+assert '"-DCMAKE_CUDA_ARCHITECTURES=$arch" -DGGML_CUDA_NCCL=OFF)' in (ROOT / "tools/build_edge_wan_sdk.sh").read_text(encoding="utf-8")
 if os.name != "nt":
     with TemporaryDirectory() as directory:
         toolkit = Path(directory) / "cuda/lib64"
@@ -428,6 +430,22 @@ if os.name != "nt":
                                                  {"CUDA_PATH": str(toolkit.parent)}, None, extras)
             names = {path.name for path in copied if "cudnn" not in path.name}
             assert {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"} <= names and len(names) == count, names
+
+# hipBLAS as AMD ships it links rocSOLVER, so the package needs both. Built without it, rocSOLVER stays out.
+if os.name != "nt":
+    with TemporaryDirectory() as directory:
+        rocm = Path(directory) / "rocm"
+        for name in ("amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64", "amd_comgr",
+                     "rocsolver", "roctracer64", "roctx64", "rocprofiler-register", "rocroller"):
+            (rocm / "lib" / name).mkdir(parents=True)
+            (rocm / "lib" / f"lib{name}.so.1").touch()
+        for linked in (b"librocsolver.so.0", b""):
+            (rocm / "lib/libhipblas.so.1").write_bytes(linked)
+            common = Path(directory) / f"runtime-{len(linked)}"
+            common.mkdir()
+            package_runtime.gpu_runtime(Path(directory) / f"stage-{len(linked)}", common, "rocm", lambda *_: None,
+                                        {"ROCM_PATH": str(rocm), "HIPARCHS": "gfx1100"}, None, False)
+            assert (common / "librocsolver.so.1").exists() == bool(linked) and (common / "libhipblas.so.1").exists()
 
 # A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
 for name, recipe in platforms["linux-arm64-cpu"].items():

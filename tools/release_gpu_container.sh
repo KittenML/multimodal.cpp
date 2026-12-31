@@ -41,6 +41,7 @@ export PATH="$CARGO_HOME/bin:$PATH"
 if [[ "$backend" == rocm ]]; then
   export PATH="/opt/rocm/bin:$PATH"
   export LD_LIBRARY_PATH="/opt/rocm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  bash tools/build_rocm_hipblas.sh
 fi
 if [[ "$backend" == cuda ]] && ! ldconfig -p | grep -q 'libcuda\.so\.1 '; then
   # The image has no NVIDIA driver. Libraries that use the driver API (ggml's VMM pool) need libcuda.so.1 when an

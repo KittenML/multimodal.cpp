@@ -195,6 +195,14 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
   -F stream=true
 ```
 
+### Live audio
+
+```sh
+multimodal listen whisper-turbo
+```
+
+Your own program sends sound over the [live transcription](../server.md#websocket-speech-and-live-transcription). On an NVIDIA GPU, `multimodal serve` takes up to eight live sessions at once and writes their sentences in turn. On other devices it takes one, and the next session waits.
+
 ### Translation
 
 Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation.

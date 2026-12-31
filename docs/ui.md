@@ -1,6 +1,6 @@
 # Local page
 
-The Playground makes speech, transcripts, images and video on your computer. It works offline once a model is downloaded.
+The Playground makes speech, transcripts, images and video, and upscales pictures and videos, on your computer. It works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
@@ -18,7 +18,7 @@ multimodal ui
 
 ## Screens
 
-The **Playground** has four screens: **Speech**, **Transcribe**, **Images** and **Video**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
+The **Playground** has five screens: **Speech**, **Transcribe**, **Images**, **Video** and **Upscale**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
 
 | Control | What it does |
 | --- | --- |
@@ -150,6 +150,14 @@ Describe what you want and press **Generate**. The page shows each step while it
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
 
+## Upscale
+
+Add one or more pictures or videos and press **Upscale**. Each file gets its own result.
+
+- [Real-ESRGAN](models/real-esrgan.md) explains the models and the settings.
+- **File type**, in the settings, chooses the format of a picture. A video comes out as MP4.
+- **Upscale**, under a finished picture or video on another screen, brings it here.
+
 ## Models
 
 ![The Models screen with downloaded models, their sizes and licences](ui/models.png)
@@ -163,7 +171,7 @@ Describe what you want and press **Generate**. The page shows each step while it
 
 ## KittenML Cloud
 
-KittenML Cloud is by invitation. To ask for an invite, choose **Cloud access** on the Speech, Transcribe, Images or Video screen. Asking sends only your email address and, if you fill it in, what you would like to run.
+KittenML Cloud is by invitation. To ask for an invite, choose **Cloud access** on the Speech, Transcribe, Images, Video or Upscale screen. Asking sends only your email address and, if you fill it in, what you would like to run.
 
 ## Good to know
 
