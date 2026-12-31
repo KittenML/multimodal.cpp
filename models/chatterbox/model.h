@@ -98,8 +98,12 @@ class Graph {
 struct Net {
   const Pack& pack;
   ggml_context* c;
+  // Put a batch into the columns of one matrix product. On ROCm a product that broadcasts its weights over a batch takes
+  // BLAS's pointer-array path, which allocates and frees host memory on every call.
+  bool fold_batch = false;
 
   ggml_tensor* w(const std::string& name) const { return pack.at(name); }
+  ggml_tensor* product(ggml_tensor* weight, ggml_tensor* x) const;  // weight x, for 2-D weights and x [in, t, b]
   // W x + b, the bias only when the pack has one. x [in, t, ...].
   ggml_tensor* linear(ggml_tensor* x, const std::string& name) const;
   ggml_tensor* layer_norm(ggml_tensor* x, const std::string& name, float eps = 1e-5f) const;

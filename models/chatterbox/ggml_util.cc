@@ -142,8 +142,14 @@ void Graph::compute() {
   }
 }
 
+ggml_tensor* Net::product(ggml_tensor* weight, ggml_tensor* x) const {
+  if (!fold_batch || x->ne[2] == 1 || x->ne[3] != 1 || !ggml_is_contiguous(x)) return ggml_mul_mat(c, weight, x);
+  ggml_tensor* y = ggml_mul_mat(c, weight, ggml_reshape_2d(c, x, x->ne[0], x->ne[1] * x->ne[2]));
+  return ggml_reshape_3d(c, y, y->ne[0], x->ne[1], x->ne[2]);
+}
+
 ggml_tensor* Net::linear(ggml_tensor* x, const std::string& name) const {
-  ggml_tensor* y = ggml_mul_mat(c, w(name + ".weight"), x);
+  ggml_tensor* y = product(w(name + ".weight"), x);
   ggml_tensor* bias = pack.find(name + ".bias");
   return bias ? ggml_add(c, y, bias) : y;
 }
@@ -165,7 +171,7 @@ ggml_tensor* Net::conv(ggml_tensor* x, const std::string& name, int left, int ri
     if (stride > 1 || (x->ne[2] > 1 && !ggml_is_contiguous(in))) in = ggml_cont(c, in);
     ggml_tensor* tap = ggml_view_2d(c, weight, weight->ne[0], weight->ne[1], weight->nb[1],
                                     static_cast<size_t>(k) * weight->nb[2]);
-    ggml_tensor* term = ggml_mul_mat(c, tap, in);
+    ggml_tensor* term = product(tap, in);
     sum = sum ? ggml_add(c, sum, term) : term;
   }
   ggml_tensor* bias = pack.find(name + ".bias");

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <numbers>
+#include <string_view>
 
 #include "model.h"
 
@@ -141,7 +142,7 @@ std::vector<float> S3Gen::decode(const Voice& voice, const std::vector<float>& m
   std::vector<float> time(320), velocity;
 
   ggml_context* c = graph_.begin();
-  const Net net{pack_, c};
+  const Net net{pack_, c, std::string_view(ggml_backend_name(backend_)).starts_with("ROCm")};
   ggml_tensor* input = graph_.input(GGML_TYPE_F32, {kChannels, t, 2}, in.data());
   ggml_tensor* sinusoid = graph_.input(GGML_TYPE_F32, {320, 1}, time.data());
   ggml_tensor* embedding = net.linear(ggml_silu(c, net.linear(sinusoid, "est.time_mlp.linear_1")), "est.time_mlp.linear_2");
