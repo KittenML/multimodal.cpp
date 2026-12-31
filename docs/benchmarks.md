@@ -1,6 +1,6 @@
 # Benchmarks
 
-Multimodal.cpp compared with audio.cpp, stable-diffusion.cpp and each model's original PyTorch code on the same hardware.
+Multimodal.cpp compared with audio.cpp, stable-diffusion.cpp and each model's original code on the same hardware: PyTorch, or ONNX Runtime for KittenTTS 0.8.
 
 ![Speed: how many times faster Multimodal.cpp finishes one request than each other engine, for each model and device](benchmark-latency.png)
 
@@ -32,9 +32,9 @@ Open a model for its chart and exact numbers on every device.
 | [KittenTTS 2 Mini](benchmarks/kittentts-2-mini.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | Galaxy S25 |
 | [KittenTTS 2 Nano](benchmarks/kittentts-2-nano.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
 | [KittenTTS 2 Pico](benchmarks/kittentts-2-pico.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
-| [KittenTTS Mini 0.8](benchmarks/kittentts-mini-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | Galaxy S25 |
-| [KittenTTS Micro 0.8](benchmarks/kittentts-micro-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
-| [KittenTTS Nano 0.8](benchmarks/kittentts-nano-0-8.md) | RTX 4090 | – | Ryzen 9 7950X3D | – | – |
+| [KittenTTS Mini 0.8](benchmarks/kittentts-mini-0-8.md) | RTX 4090 | – | Ryzen 9 9950X | M6 Mac CPU | Galaxy S25 |
+| [KittenTTS Micro 0.8](benchmarks/kittentts-micro-0-8.md) | RTX 4090 | – | Ryzen 9 9950X | M6 Mac CPU | – |
+| [KittenTTS Nano 0.8](benchmarks/kittentts-nano-0-8.md) | RTX 4090 | – | Ryzen 9 9950X | M6 Mac CPU | – |
 | [Kyutai TTS 1.6B](benchmarks/kyutai-tts-1-6b.md) | – | – | Ryzen 9 7950X3D | – | – |
 | [Mithi V1 Flash](benchmarks/mithi-v1-flash.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | – | – |
 | [Chatterbox Turbo Clone](benchmarks/chatterbox-turbo-clone.md) | RTX 4090 | – | Ryzen 9 5950X | M6 Mac CPU | – |
@@ -95,6 +95,7 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [Wan2.2 TI2V-5B](benchmarks/wan2-2-ti2v-5b.md) | RTX 4090, RTX 5090 | RX 7900 XTX, MI350X | Xeon E5-2673 v3 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [LTX-2.5](benchmarks/ltx-2-5.md) | RTX 4090, RTX 5090, RTX 3060, RTX PRO 6000, H100, L40S | RX 9070 XT, MI350X | Ryzen 9 7950X | M6 Mac GPU | – |
+| [Wan2.1 T2V 1.3B](benchmarks/wan2-1-t2v-1-3b.md) | RTX 4090, RTX 3060 12 GB | RX 9070 XT | – | M6 Mac GPU | – |
 | [LTX-2.5 distilled](benchmarks/ltx-2-5-distilled.md) | RTX 6000 Ada | RX 7900 XTX | Ryzen 9 9950X | – | – |
 
 ## Results by hardware

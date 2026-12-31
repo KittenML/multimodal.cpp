@@ -292,8 +292,13 @@ class QwenImageBackend final : public Backend {
     return queue_.submit(deadline, std::move(sink),
                          [this, prepared, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
                           references = std::move(references), reference_tokens, preview = request.preview]() mutable {
+                           // The pictures differ only in seed. Leave a prompt prepared on the other queue alone.
+                           media::QwenImage21RepeatedInputs inputs;
+                           const bool repeat = count > 1 && device_.starts_with("CUDA") && prepared->positive.empty() &&
+                                               prepared->negative.empty() && !resident_text_layers(options());
                            return queue_.images(count, settings, [&] {
-                             return generate(prompt, settings, references, reference_tokens, *prepared, preview);
+                             return generate(prompt, settings, references, reference_tokens, *prepared, preview,
+                                             repeat ? &inputs : nullptr);
                            });
                          }, handle, std::move(prepare));
   }
@@ -382,7 +387,8 @@ class QwenImageBackend final : public Backend {
   }
 
   json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references,
-                size_t reference_tokens, const media::QwenImage21Prompt& prepared, bool preview) {
+                size_t reference_tokens, const media::QwenImage21Prompt& prepared, bool preview,
+                media::QwenImage21RepeatedInputs* repeated) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -411,7 +417,8 @@ class QwenImageBackend final : public Backend {
       try {
         return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
                                   references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas,
-                                  prepared, [&](int step) { queue_.progress(step, steps, std::exchange(picture, {})); }, show);
+                                  prepared, [&](int step) { queue_.progress(step, steps, std::exchange(picture, {})); }, show,
+                                  repeated);
       } catch (const media::QwenImage21PromptTooLong& error) {  // only the pipeline can count the tokens
         throw MediaRejected(invalid("prompt", error.what() + beyond_base_limits()));
       }
@@ -421,6 +428,7 @@ class QwenImageBackend final : public Backend {
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;
     const auto reload = [&](bool streams) {
       std::lock_guard lock(runtime_mutex_);
+      if (repeated) *repeated = {};
       runtime_.reset();  // free the old placement first
       placement_.unloaded();
       streams_ = streams;
@@ -456,6 +464,7 @@ class QwenImageBackend final : public Backend {
         try {
           return render();
         } catch (const media::QwenImage21OutOfMemory&) {
+          if (repeated) *repeated = {};
           if (streams_ && staged_blocks_ < all)
             staged_blocks_ = runtime_->stream_denoise_blocks(all);  // no reload: only without the copies
           else if (streams_ || !placement_.give_up_resident())

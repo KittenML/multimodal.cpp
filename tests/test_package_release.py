@@ -358,7 +358,7 @@ def chosen(key, only, runners=None):
     return [name for name, _, _ in only_runners(runners or package_runners(key), only, key)]
 
 
-# A model, an alias or name:precision stands for the runners the package uses for it; a runner name stays a runner.
+# A model, alias or name:precision stands for the runners the package uses for it.
 assert chosen("linux-x64-cpu", "kitten-tts-nano-0.8") == ["kitten-tts"]
 assert chosen("linux-x64-cpu", "kitten-tts-nano-0.8-int8") == ["kitten-tts"]  # a precision's alias
 assert chosen("linux-x64-cpu", "whisper-1") == ["whisper"]  # a model's alias
@@ -372,6 +372,15 @@ for only in ("gguf-asr", "parakeet:q8_0", "qwen3-asr:q8_0"):
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
 assert chosen("windows-x64-cpu", "video") == ["video"]
 assert chosen("windows-x64-cuda", "video") == ["video", "video-cpu"]
+# The older Wan2.2 model alias stays available beside the new native Wan2.1 runner.
+assert chosen("windows-x64-cpu", "wan") == ["video"]
+for selector in ("wan", "wan:q4_k", "wan2.2-ti2v-5b"):
+    assert chosen("windows-x64-cuda", selector) == ["video", "video-cpu"]
+for selector in ("wan2.1", "wan2.1-t2v-1.3b"):
+    assert chosen("windows-x64-cuda", selector) == ["wan", "wan-cpu"]
+assert set(chosen("windows-x64-cuda", "wan,wan2.1-t2v-1.3b")) == {"video", "video-cpu", "wan", "wan-cpu"}
+native_wan = [entry for entry in package_runners("windows-x64-cuda") if entry[0].removesuffix("-cpu") == "wan"]
+assert refusal("windows-x64-cuda", "wan", native_wan).startswith("wan cannot run from a windows-x64-cuda package\n")
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
 assert chosen("linux-arm64-cpu", "ast-audioset") == ["cohere-asr"]
@@ -395,16 +404,19 @@ for key in platforms:
     runners = phone if key == "android-arm64" else package_runners(key)
     for model in package_models(runners, key)[0]:
         assert only_runners(runners, model, key), (key, model)
-# Every runner can be named alone: its SDK recipe is its own or its sdk_owner's, never a path into another runner's cache.
+# Every runner can be selected alone: its SDK recipe is its own or its sdk_owner's, never another runner's cache.
 for key, profile in platforms.items():
     for name, recipe in profile.items():
-        assert [kept for kept, _, _ in only_runners(package_runners(key), name, key)][:1] in ([name], [name + "-cpu"])
+        selector = "wan2.1-t2v-1.3b" if name == "wan" else name
+        assert [kept for kept, _, _ in only_runners(package_runners(key), selector, key)][:1] in ([name], [name + "-cpu"])
         assert "../../" not in json.dumps(recipe), (key, name, "borrows an SDK that only another runner's build makes")
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
 
 # Of the CUDA libraries, a Kitten package takes only the runtime and cuBLAS. So the shared ggml must not link NCCL.
 assert "-DGGML_CUDA_NCCL=OFF" in manifest["ggml_sdk"]["linux-x64-cuda"]
+# The video engine builds its own ggml: without this it brings NCCL into the CUDA download.
+assert '"-DCMAKE_CUDA_ARCHITECTURES=$arch" -DGGML_CUDA_NCCL=OFF)' in (ROOT / "tools/build_edge_wan_sdk.sh").read_text(encoding="utf-8")
 if os.name != "nt":
     with TemporaryDirectory() as directory:
         toolkit = Path(directory) / "cuda/lib64"
@@ -418,6 +430,22 @@ if os.name != "nt":
                                                  {"CUDA_PATH": str(toolkit.parent)}, None, extras)
             names = {path.name for path in copied if "cudnn" not in path.name}
             assert {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"} <= names and len(names) == count, names
+
+# hipBLAS as AMD ships it links rocSOLVER, so the package needs both. Built without it, rocSOLVER stays out.
+if os.name != "nt":
+    with TemporaryDirectory() as directory:
+        rocm = Path(directory) / "rocm"
+        for name in ("amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64", "amd_comgr",
+                     "rocsolver", "roctracer64", "roctx64", "rocprofiler-register", "rocroller"):
+            (rocm / "lib" / name).mkdir(parents=True)
+            (rocm / "lib" / f"lib{name}.so.1").touch()
+        for linked in (b"librocsolver.so.0", b""):
+            (rocm / "lib/libhipblas.so.1").write_bytes(linked)
+            common = Path(directory) / f"runtime-{len(linked)}"
+            common.mkdir()
+            package_runtime.gpu_runtime(Path(directory) / f"stage-{len(linked)}", common, "rocm", lambda *_: None,
+                                        {"ROCM_PATH": str(rocm), "HIPARCHS": "gfx1100"}, None, False)
+            assert (common / "librocsolver.so.1").exists() == bool(linked) and (common / "libhipblas.so.1").exists()
 
 # A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
 for name, recipe in platforms["linux-arm64-cpu"].items():

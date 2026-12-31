@@ -154,7 +154,7 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         endif()
         add_test(NAME multimodal_${mm_check} COMMAND "${Python3_EXECUTABLE}"
           "${PROJECT_SOURCE_DIR}/tests/cli_frontend/${mm_check}.py" ${mm_check_args})
-        # download waits out its network-retry backoff (181 s) once; list starts the CLI some hundred times.
+        # download_retries waits out the network-retry backoff (181 s) once; list starts the CLI some hundred times.
         if(mm_check MATCHES "^(download|list)$")
           set(mm_check_timeout 300)
         else()
@@ -165,8 +165,11 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         if(mm_check MATCHES "^(routes|runner_errors)$")
           set_tests_properties(multimodal_${mm_check} PROPERTIES RESOURCE_LOCK mm_cli_fixture_ports)
         endif()
-        if(mm_check STREQUAL "download")
-          set_tests_properties(multimodal_download PROPERTIES COST 200)  # mostly waiting: start it first under ctest -j
+        if(mm_check STREQUAL "download")  # mostly waiting: both parts start first under ctest -j
+          add_test(NAME multimodal_download_retries COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/cli_frontend/download.py" ${mm_check_args} retries)
+          set_tests_properties(multimodal_download_retries PROPERTIES LABELS cpu TIMEOUT ${mm_check_timeout})
+          set_tests_properties(multimodal_download multimodal_download_retries PROPERTIES COST 200)
         endif()
       endif()
     endforeach()

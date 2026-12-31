@@ -8,7 +8,9 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
-| Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **407 ms**<br>1.34 s | **251 MiB**<br>783 MiB | 12<br>– |
-| Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **391 ms**<br>1.38 s | **253 MiB**<br>783 MiB | 13<br>– |
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **135 ms**<br>4.00 s | 990 MiB<br>**724 MiB** | **39**<br>0 |
-| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **169 ms**<br>4.04 s | 914 MiB<br>**726 MiB** | **30**<br>0 |
+| Ryzen 9 9950X CPU | 32-bit | Multimodal.cpp | 296 ms | 254 MiB | 17 |
+| Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **184 ms**<br>502 ms | **224 MiB**<br>777 MiB | **28**<br>10 |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp | 131 ms | 1,000 MiB | 41 |
+| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **165 ms**<br>429 ms | 920 MiB<br>**726 MiB** | **31**<br>11 |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp | 577 ms | 1.24 GiB | 7 |
+| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **330 ms**<br>531 ms | 790 MiB<br>**374 MiB** | **19**<br>7 |

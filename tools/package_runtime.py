@@ -288,8 +288,13 @@ def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
         cuda_files = sorted(set(common.iterdir()) - bundled)
     if backend == "rocm":
         rocm = Path(env.get("ROCM_PATH", "/opt/rocm"))
-        for component in ("amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64",
-                          "amd_comgr", "rocsolver", "roctracer64", "roctx64", "rocprofiler-register", "rocroller"):
+        components = ["amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64", "amd_comgr",
+                      "roctracer64", "roctx64", "rocprofiler-register", "rocroller"]
+        # AMD's hipBLAS links rocSOLVER, 830 MiB. The release build replaces it (build_rocm_hipblas.sh); a local
+        # build against AMD's own still needs rocSOLVER in the package.
+        if any(b"librocsolver.so" in p.read_bytes() for p in (rocm / "lib").glob("libhipblas.so.*") if p.is_file()):
+            components.append("rocsolver")
+        for component in components:
             matches = [p for p in (rocm / "lib").glob(f"lib{component}.so.*") if p.is_file()]
             if not matches:
                 raise ValueError(f"ROCm runtime missing lib{component} under {rocm}/lib")

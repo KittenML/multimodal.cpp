@@ -927,6 +927,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     offload = offload_value(options.offload);
   }
+  check_offload(*model, precision, device, offload);
 
   if (show_stages && !started_before && !picked.empty()) std::cerr << "note     " << picked << '\n';
   if (model->kind == "speech" && show_stages) {

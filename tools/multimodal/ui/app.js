@@ -2136,6 +2136,7 @@ function drawPlaces(text) {
     ...presets().map(p => [p.name, t("Saved settings"), async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); drawSettings(); } }]),
     ...models.filter(m => ready(m.id, false)).map(m => [m.name, KIND[m.kind], () => use(m.id), m]),
     [t("Light or dark look"), t("Page"), () => theme(true)],
+    [t("Settings"), t("Page"), () => openSettings()],
     // The rest shows once something is typed.
     ...words.length ? [
       ...(speech ? voices(speech) : []).map(x => [voiceName(x)[0], t("Voice of {0}", S.models.get(speech.id).name), () => { (S.values[speech.id] ??= {}).voice = x; location.hash = "create"; if (S.kind === "speech") drawBox(); }]),
@@ -2403,13 +2404,14 @@ function side(toggled) { // collapsed to icons on a wide window, opened as a dra
 }
 const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video")};
 const talking = () => Object.entries(TALK).filter(([page]) => offered(PAGES[page][1]));
-const here = page => page === S.page ? ' aria-current="page"' : "";
+const here = page => page === S.page && setup !== "settings" ? ' aria-current="page"' : "";
 function drawTabs() {
   const n = Object.values(S.pulls).filter(active).length, talk = talking();
-  const item = (page, symbol, name, about, more = "", id = `to-${page}`, at = here(page)) => `<a class="item" href="#${page}" id="${id}" title="${name}"${at}><i>${icon(symbol)}</i><span><b>${name}</b><small>${about}</small></span>${more}</a>`;
-  swap($("#tabs"), `<p class="sec">${t("Create")}</p>` + (talk.length ? item(talk[0][0], "speech", t("Playground"), t("Create with models"), "", "to-playground", S.page in TALK ? ' aria-current="true"' : "")
+  const item = (page, symbol, name, about, more = "", id = `to-${page}`, at = setup === "settings" ? "" : here(page)) => `<a class="item" href="#${page}" id="${id}" title="${name}"${at}><i>${icon(symbol)}</i><span><b>${name}</b><small>${about}</small></span>${more}</a>`;
+  swap($("#tabs"), `<p class="sec">${t("Create")}</p>` + (talk.length ? item(talk[0][0], "speech", t("Playground"), t("Create with models"), "", "to-playground", S.page in TALK && setup !== "settings" ? ' aria-current="true"' : "")
       + `<div class="sub">${talk.map(([page, name]) => `<a href="#${page}" id="to-${page}"${here(page)}>${name}</a>`).join("")}</div>` : "")
-    + `<p class="sec">${t("Models")}</p>` + item("models", "models", t("Models"), t("Download and delete"), n ? `<em aria-label="${t("{0} downloading", n)}">${n}</em>` : ""));
+    + `<p class="sec">${t("Models")}</p>` + item("models", "models", t("Models"), t("Download and delete"), n ? `<em aria-label="${t("{0} downloading", n)}">${n}</em>` : "")
+    + `<button type="button" class="item" id="to-settings" data-setup="settings" title="${t("Settings")}"${setup === "settings" ? ' aria-current="page"' : ""}><i>${icon("settings")}</i><span><b>${t("Settings")}</b><small>${t("This computer and privacy")}</small></span></button>`);
 }
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
@@ -2458,25 +2460,28 @@ async function openSetup(asked) {
 }
 function closeSetup() { // for this visit: someone went elsewhere
   if (!setup) return;
+  const settings = setup === "settings";
   setup = "";
   drawSetup();
+  if (settings) drawTabs();
   drawBox();
 }
 function endSetup() { // for good
   store.set("setup", "done");
   closeSetup();
 }
-// What this computer has, as rows of a name and a fact.
-function setupFacts() {
+// What this computer has, as rows of a name and a fact: what it is, and what its disk holds.
+function computerFacts() {
   const c = S.computer, gb = n => n !== undefined && esc(size(n * 1e9)), devices = c.devices ?? [c.device];
   const cards = devices.filter(d => d.id !== "cpu").map(d => esc(d.name) + (d.memory_gb ? `, ${gb(d.memory_gb)}` : ""));
   const unused = c.virtual_gpu ? t("This virtual machine’s GPU cannot run the models, so they run on the CPU.") : t("None is used. Models run on the processor.");
   const card = [...cards, ...c.device.id !== "cpu" ? [] : [cards.length ? t("Models run on the processor.") : unused]].join("<br>");
   const note = c.gpu_note?.replace(/^the /, "The "); // the server's own words: why, and what to do
   return [[t("Processor"), esc(devices.find(d => d.id === "cpu")?.name ?? "")], [t("Memory"), c.ram_gb && t("Multimodal.cpp can use {0}", gb(c.ram_gb))],
-    [t("Models on disk"), gb(c.models_gb)], [t("Free disk space"), gb(c.disk_free_gb)],
     [t("Graphics card"), card + (note ? `<span lang="en" dir="ltr">${esc(note)}</span>` : "")]];
 }
+const diskFacts = () => [[t("Models on disk"), S.computer.models_gb], [t("Free disk space"), S.computer.disk_free_gb]].map(([name, n]) => [name, n !== undefined && esc(size(n * 1e9))]);
+const factRows = rows => rows.filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("");
 function setupChoice(m) {
   const p = precisionOf(m.id), key = jobOf(m.id, p), job = S.pulls[key], link = S.manifests[m.id]?.license_url, warn = short(m, p);
   const license = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
@@ -2491,15 +2496,17 @@ const setupButton = (act, text, look = "chip") => `<button type="button" class="
 function drawSetup() {
   if (S.models.get(wanted)?.pulled) { // it came: on to Speech, where it is chosen
     wanted = "";
-    if (setup) { endSetup(); location.hash = "create"; return drawChosen(); }
+    if (setup && setup !== "settings") { endSetup(); location.hash = "create"; return drawChosen(); }
   }
   const el = $("#setup");
   el.hidden = !setup;
   document.body.classList.toggle("setting-up", !!setup);
+  if (PAGES[S.page]) $("#where").textContent = setup === "settings" ? t("Settings") : S.page in TALK ? t("Playground") : PAGES[S.page][0];
   if (!setup) return;
+  if (setup === "settings") return S.computer && swap(el, screenHTML());
   const m = setupModel(), busy = m && active(S.pulls[jobOf(m.id)]);
   swap(el, `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t(setup === "first" ? "Set up this computer" : "This computer")}</h1><p class="about">${t("Nothing downloads until you press Download.")}</p></div></div>
-    <dl class="card">${setupFacts().filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("")}</dl>
+    <dl class="card">${factRows([...computerFacts().slice(0, 2), ...diskFacts(), ...computerFacts().slice(2)])}</dl>
     ${m ? setupChoice(m) : ""}
     <div class="chips">${setupButton("other", t("Choose another"))}${busy ? "" : setup === "first" ? setupButton("skip", t("Skip")) : setupButton("close", t("Close"))}</div></div>`);
 }
@@ -2528,7 +2535,7 @@ function drawChosen() {
   if (el.innerHTML !== html) swap(el, html);
 }
 // What stays here and what goes online. Every sentence is a fact of the code: change it with the code.
-function openPrivacy() {
+function privacyHTML() {
   const c = S.computer, desktop = !!window.__TAURI__; // this is the desktop app's window
   const counted = !!window.multimodalMade; // and it is a build of the app that sends statistics
   const online = [
@@ -2540,14 +2547,73 @@ function openPrivacy() {
     t("Installing on an iPhone from the command line: your Apple ID and password go to Apple. Signing in can also use the server mac-ani.jkcoxson.com, which gets a device identifier and setup data, not the password. The tools come from GitHub, and the iPhone’s developer disk image can come from deviceboxhq.com."),
     desktop && t("This desktop app checks GitHub for a newer version of the engine."),
   ].filter(Boolean);
-  $("#privacy-body").innerHTML = `<p>${t("Unless you run a model in KittenML Cloud, models run on this computer: your text, recordings and pictures are processed here. Results are kept in this browser.")}</p>
+  return `<p>${t("Unless you run a model in KittenML Cloud, models run on this computer: your text, recordings and pictures are processed here. Results are kept in this browser.")}</p>
     <h3>${t("When something goes online")}</h3><ul>${online.map(line => `<li>${line}</li>`).join("")}</ul>
     <p>${counted ? t("This desktop app sends anonymous usage statistics to PostHog, under a random installation number: versions, downloads, which model and feature each request uses, its status, how long it takes and its size, your hardware and country code. Never your text, sound or pictures. You can turn this off under Help. “Report a problem” sends what it shows you, when you press Send.")
       : t("The page and the command line send no usage statistics.")}</p>`;
-  $("#privacy-view").showModal();
 }
-function useSetup(act) {
-  if (act === "open") { closeMenu(); return openSetup(true); }
+// The Settings screen holds what is not about one request. It takes the setup screen's place.
+let held; // the room that the results in this browser take, once it is counted
+let clearing = false; // Clear history asks first
+const room = value => value instanceof Blob ? value.size : value && typeof value === "object" ? Object.values(value).reduce((sum, part) => sum + room(part), 0) : 0;
+const clearable = () => S.takes.filter(take => take.done && !take.star);
+async function countHistory() {
+  try {
+    held = room(await records("readonly", takes => takes.getAll())) + room(await records("readonly", (_, sounds) => sounds.getAll()));
+  } catch { held = undefined; } // a browser that keeps nothing
+  drawSetup();
+}
+async function openSettings(part) {
+  closeMenu();
+  clearing = false;
+  setup = "settings";
+  drawSetup();
+  drawTabs();
+  if (narrow.matches) side(false);
+  const title = $(part ? `#settings-${part}` : "#setup-title");
+  title?.focus({preventScroll: true});
+  if (part) title?.scrollIntoView(); else $("main").scrollTo(0, 0);
+  await countHistory();
+}
+// One command for another program, with the model that is chosen on Speech.
+function exampleCommand() {
+  const chosen = setupModel(), m = chosen?.pulled ? chosen : S.models.get(S.speech.model) ?? chosen;
+  return m ? inShell(`${curlJson("/v1/audio/speech", {model: jobOf(m.id), input: "Hello from this computer.", response_format: "wav"})} -o hello.wav`) : "";
+}
+const settingsCard = (id, title, body) => `<section class="card" aria-labelledby="settings-${id}"><h2 id="settings-${id}" tabindex="-1">${title}</h2>${body}</section>`;
+const commandBlock = text => `<div class="cmd"><pre dir="ltr" tabindex="0">${esc(text)}</pre><button type="button" class="chip" data-setup="copy">${t("Copy")}</button></div>`;
+const out = (href, text) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+function screenHTML() {
+  const c = S.computer, takes = clearable().length, example = exampleCommand();
+  const memory = c.max_memory_gb && [t("Kept loaded"), esc(t("Models up to {0} together. A bigger one runs alone.", size(c.max_memory_gb * 1e9)))];
+  const history = [t("History"), S.takes.length ? t("Results: {0}", S.takes.length) + (held ? `, ${size(held)}` : "") : t("Empty")];
+  const disk = diskFacts();
+  const clear = clearing ? `<p role="alert">${t("Delete the history in this browser ({0})? Favourites stay.", takes)}</p><div class="chips"><button type="button" class="chip danger" id="setup-clear-yes" data-setup="clear-yes">${t("Delete")}</button><button type="button" class="chip" id="setup-clear-no" data-setup="clear-no">${t("Keep")}</button></div>`
+    : `<div class="chips">${setupButton("models", t("Manage models"))}<button type="button" class="chip" id="setup-clear" data-setup="clear"${takes ? "" : " disabled"}>${t("Clear history")}</button></div>`;
+  const dark = document.documentElement.dataset.theme === "dark", source = esc(c.repository ?? ""); // the server names it: the page's own files hold no address
+  return `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t("Settings")}</h1></div></div>
+    ${settingsCard("computer", t("This computer"), `<dl>${factRows([...computerFacts(), ...memory ? [memory] : []])}</dl><div class="chips">${setupButton("open", t("Run setup again"))}</div>`)}
+    ${settingsCard("storage", t("Storage"), `<dl>${factRows([disk[0], history, disk[1]])}</dl>${clear}`)}
+    ${settingsCard("apps", t("Use from other apps"), `<p>${t("API address")}</p>${commandBlock(location.origin + "/v1")}${example ? `<p>${t("Example")}</p>${commandBlock(example)}` : ""}<p>${t("For coding agents, as in Claude Code:")}</p>${commandBlock("claude mcp add multimodal -- multimodal mcp")}`)}
+    ${settingsCard("privacy", t("Privacy"), privacyHTML())}
+    ${settingsCard("look", t("Theme and language"), `<div class="chips"><button type="button" class="chip" id="setup-theme" data-act="theme">${dark ? t("Switch to light") : t("Switch to dark")}</button><select id="setup-language" aria-label="${t("Interface language")}">${$("#ui-language").innerHTML.replace(`value="${document.documentElement.lang}"`, "$& selected")}</select></div>`)}
+    ${settingsCard("about", t("About"), `<dl>${factRows([[t("Version"), c.version && esc(c.version)]])}</dl>${source ? `<p class="links">${out(source + "/tree/main/docs", t("Documentation"))} ${out(source, "GitHub")} ${out(source + "/blob/main/LICENSE", t("License"))} ${out(source + "/blob/main/NOTICE", t("Third-party notices"))}</p>` : ""}<p class="dim">${t("Each model has its own license. The Models screen names it.")}</p>`)}</div>`;
+}
+async function clearHistory() {
+  clearing = false;
+  const gone = clearable();
+  takeAway(gone);
+  await erase(gone).then(() => tabs?.postMessage(gone.filter(take => !S.takes.includes(take)).map(take => take.id))).catch(() => note(t("The browser could not keep this change.")));
+  await countHistory();
+  $("#settings-storage")?.focus({preventScroll: true});
+}
+function useSetup(act, button) {
+  if (act === "settings") return openSettings();
+  if (act === "open") { closeMenu(); return openSetup(true).then(() => { drawTabs(); $("main").scrollTo(0, 0); }); }
+  if (act === "copy") return navigator.clipboard.writeText($("pre", button.parentElement).textContent).then(() => note(t("Copied.")), () => note(t("Select the text to copy it.")));
+  if (act === "models") { closeSetup(); return location.hash = "models"; }
+  if (act === "clear" || act === "clear-no") { clearing = act === "clear"; drawSetup(); return $(clearing ? "#setup-clear-no" : "#setup-clear")?.focus(); }
+  if (act === "clear-yes") return clearHistory();
   if (act === "download") return downloadSetup();
   if (act === "use") return useModel(setupModel().id);
   if (act === "dismiss") { store.set("setup-model", ""); drawChosen(); return box.focus(); }
@@ -2750,9 +2816,8 @@ document.addEventListener("click", async event => {
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;
   const d = button.dataset, el = button.closest("[id^='t-']"), take = el ? S.takes.find(t => "t-" + t.id === el.id) : d.tool && current();
-  if (d.setup) return useSetup(d.setup);
-  if (d.act === "privacy") return openPrivacy();
-  if (d.privacyClose !== undefined) return $("#privacy-view").close();
+  if (d.setup) return useSetup(d.setup, button);
+  if (d.act === "privacy") return openSettings("privacy");
   if (button.id === "media-jump" || button.id === "media-return") {
     const back = button.id === "media-return", target = back ? $("#media-jump") : $("#media-options");
     target?.focus({preventScroll: true});
@@ -2861,7 +2926,7 @@ document.addEventListener("click", async event => {
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
   else if (d.unload) unload(d.unload, d.device).catch(error => note(error.message));
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
-  else if (d.act === "theme") theme(true);
+  else if (d.act === "theme") { theme(true); drawSetup(); }
   else if (d.act === "side") side(!document.body.classList.contains("side"));
   else if (d.place) goTo(d.place);
   else if (d.preset) usePreset(d.preset);
@@ -3051,7 +3116,7 @@ document.addEventListener("pointerup", event => {
 });
 document.addEventListener("keydown", event => {
   if (event.target.closest?.("#access-dialog")) return;
-  if (howDialog.open || $("#privacy-view")?.open) return;
+  if (howDialog.open) return;
   if (event.key === "Enter" && event.target.id === "preset") return keepPreset(false);
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
     event.preventDefault();
@@ -3150,6 +3215,13 @@ sheet.addEventListener("keydown", event => {
   (cards[at + step] ?? (event.key === "ArrowUp" && !search.hidden ? search : null))?.focus();
 });
 addEventListener("hashchange", () => { closeSetup(); route(); });
+$("#setup").addEventListener("change", event => {
+  if (event.target.id !== "setup-language") return;
+  const picker = $("#ui-language");
+  picker.value = event.target.value;
+  event.target.value = document.documentElement.lang;
+  picker.dispatchEvent(new Event("change"));
+});
 $("#sidebar").addEventListener("click", event => { if (event.target.closest("a")) closeSetup(); });
 addEventListener("pagehide", () => { if (S.transcription.opening) { cancelOpening(); drawBox(); } });
 // Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.

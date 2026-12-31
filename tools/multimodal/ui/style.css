@@ -511,7 +511,12 @@ body.setting-up :is(#create,#models,#player){display:none!important}
 #chosen{position:fixed;z-index:5;top:58px;inset-inline-end:12px;display:flex;flex-direction:column;gap:8px;width:min(320px,calc(100vw - 24px));padding:12px 14px}
 #chosen .chip{min-height:44px}
 #privacy{margin-inline-start:auto;width:36px}#privacy .i{margin:auto}#privacy+#theme{margin-inline-start:0}
-#privacy-view ul{list-style:disc;padding-inline-start:20px}#privacy-view li{margin:6px 0}
+#setup h2[id^="settings-"]{font-size:16px;scroll-margin-top:64px}
+#setup section dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;margin:0}
+#setup h3{font-size:14px;margin:6px 0 0}#setup ul{list-style:disc;padding-inline-start:20px;margin:0}#setup li{margin:6px 0}
+#setup .cmd{display:flex;align-items:flex-start;gap:8px}#setup .cmd pre{flex:1;min-width:0;margin:0;padding:10px 12px;border-radius:10px;background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;text-align:left}
+#setup .links{display:flex;flex-wrap:wrap;gap:6px 18px}
+#setup select{width:auto;min-width:200px;min-height:44px}
 #computer{display:flex;flex-wrap:wrap;gap:10px 48px;padding:14px 18px}
 #computer:empty{display:none}
 #computer dt{color:var(--dim);font-size:12px}
@@ -656,12 +661,12 @@ header{padding:0 10px;gap:8px}
 #access-dialog{box-sizing:border-box;inset:0;margin:auto;width:min(426px,calc(100vw - 32px));max-height:90dvh;padding:24px;overflow:auto;text-align:start;color:var(--ink,#181818);background:var(--card,#fff);border:1px solid var(--line,#ddd);border-radius:18px;box-shadow:0 22px 70px #0002;font:15px/1.45 Figtree,system-ui}
 #access-dialog:not([open]),#access-dialog [hidden]{display:none!important}
 #access-dialog::backdrop{background:#10101466;backdrop-filter:blur(3px)}
-#how-model,#privacy-view{inset:0;margin:auto;width:min(510px,calc(100vw - 32px));max-height:88dvh;overflow:auto;padding:20px;border:1px solid var(--edge);border-radius:18px;background:var(--menu);color:var(--ink);overflow-wrap:anywhere}
-#how-model::backdrop,#privacy-view::backdrop{background:#10101466;backdrop-filter:blur(3px)}
-#how-model .how-head,#how-model .how-command,#privacy-view .how-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
-#how-model h2,#privacy-view h2{font-size:20px;line-height:1.2;letter-spacing:-.025em}
-#how-model h3,#privacy-view h3{font-size:14px;margin:18px 0 8px}
-#how-model p,#privacy-view p{font-size:14px;line-height:1.45;margin:10px 0}
+#how-model{inset:0;margin:auto;width:min(510px,calc(100vw - 32px));max-height:88dvh;overflow:auto;padding:20px;border:1px solid var(--edge);border-radius:18px;background:var(--menu);color:var(--ink);overflow-wrap:anywhere}
+#how-model::backdrop{background:#10101466;backdrop-filter:blur(3px)}
+#how-model .how-head,#how-model .how-command{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#how-model h2{font-size:20px;line-height:1.2;letter-spacing:-.025em}
+#how-model h3{font-size:14px;margin:18px 0 8px}
+#how-model p{font-size:14px;line-height:1.45;margin:10px 0}
 #how-model small{display:block;color:var(--dim);line-height:1.5;margin:8px 0}
 #how-model .how-install{font-size:14px;line-height:1.45}
 #how-model .how-install summary{padding:10px 0;font-weight:600;cursor:pointer}

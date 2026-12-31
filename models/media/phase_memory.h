@@ -95,6 +95,22 @@ class PhaseMemory {
   // Whether the memory of a phase is still held.
   bool held() const { return tensors_ != nullptr; }
 
+  // What release() would give back: the tensors and the graph scratch.
+  size_t kept_bytes() const {
+    return (tensors_ ? ggml_backend_buffer_get_size(tensors_.get()) : 0) +
+           (scratch_ ? ggml_gallocr_get_buffer_size(scratch_.get(), 0) : 0);
+  }
+
+  // Keeps at least `bytes` until a later phase or release() takes them, for a caller that skips the phase that would have
+  // left them. Best effort: nothing is kept when the device has no room.
+  void hold(size_t bytes) {
+    if (bytes <= kept_bytes()) return;
+    ggml_backend_synchronize(backend_);
+    tensors_.reset();
+    if (available() >= bytes)
+      tensors_.reset(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), bytes));
+  }
+
   // These graphs have run, so GGML's pool holds what they took.
   void ran(std::span<ggml_cgraph* const> graphs) { pool_.ran(graphs); }
   // The same for the text encoder's graphs: attention over a long prompt has a loose bound, so the pool is not counted on.

@@ -103,6 +103,11 @@ function hear(take, event) {
     return;
   }
   if (event.error) throw event.error;
+  if (event.type === "session.waiting" || event.type === "session.updated") {
+    const {job} = S.transcription, queued = event.type === "session.waiting";
+    if (queued !== !!job.queued) { job.queued = queued; if (S.kind === "transcription") drawDock(); }
+    return;
+  }
   if (event.speaker) {
     const {job} = S.transcription, before = job.voices?.size;
     (job.voices ??= new Set()).add(event.speaker);
@@ -506,7 +511,7 @@ export async function record() {
     }
     // Speakers are told apart best in the whole recording, so what was shown so far is a draft. The processor needs
     // too long to hear it all again for the turns alone.
-    else if (take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); await post(take, sound, "sound.wav"); }
+    else if (take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); job.queued = false; await post(take, sound, "sound.wav"); }
     else if (!(await session?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
     await end(take, sound);
   } catch (error) { await end(take, sound, error); } // a recording is never thrown away
@@ -527,10 +532,11 @@ export function drawRecorder(m, loading) {
   const action = opening ? "cancel-record" : busy ? "stop" : "record";
   const html = `<button type="button" ${opening || busy || enabled ? 'id="go"' : "disabled"} data-act="${action}" aria-label="${esc(label)}" title="${esc(label)}" aria-describedby="mic-help">${opening ? t("Cancel") : icon(action)}</button>`;
   if (button.drawn !== html || !button.firstChild) button.innerHTML = button.drawn = html;
-  const about = busy && (job.nameless || job.voices && noMoreNames(job.take, job.voices));
+  const about = job?.queued ? t("The model is busy. Your words appear as soon as it is free.")
+    : busy && (job.nameless || job.voices && noMoreNames(job.take, job.voices));
   $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : shows ? t("Live microphone") : t("Record audio");
   $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
-    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : (about ? about + " " : "") + (shows && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.")) : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
+    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : (about ? about + " " : "") + (shows && pauses && !job.queued ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.")) : job ? job.doing === "Finishing" ? about || t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
     : switching ? t("Updating the device…") : !enabled ? available && !needs_conversion ? t("You can record when the model is downloaded.") : t("Choose a ready model to record.") :
     shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + labelsWhen(m) : "") : t("Click the mic to record. Transcription starts when you stop.");
   if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }

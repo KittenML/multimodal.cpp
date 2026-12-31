@@ -154,6 +154,16 @@ def serve_and_offload(executable, root, env):
             if offload:
                 [written] = (root / "cache" / "runners").glob(f"serve-{port}-*-big-klein-f32-*.json")
                 assert json.loads(written.read_text())["models"][0]["options"]["offload"] == offload
+        # A request with a size that Wan2.1 cannot keep to is refused before its runner starts.
+        request = speech(port, "wan")
+        request.data = json.dumps({"model": "wan", "input": "hello", "offload": "8GB"}).encode()
+        try:
+            urllib.request.urlopen(request, timeout=15)
+            raise AssertionError("a numeric offload for wan was accepted")
+        except urllib.error.HTTPError as refused:
+            error = json.load(refused)["error"]
+            assert refused.code == 400 and error["message"] == "Wan2.1 numeric offload budgets are unavailable", error
+        assert not list((root / "cache" / "runners").glob(f"serve-{port}-*-wan-f32-*.json"))
 
 
 def serve_and_check(executable, root, env, status):
@@ -191,6 +201,7 @@ def test(executable, backend="cpu"):
             "z-image": ("z-image", {}),
             "flux3": ("flux-image-3", {}),
             "ltx": ("edge-ltx", {"max_vram_gb": 23.3, "dit_offload": True}),
+            "wan": ("wan", {}),
             "qwen-q8": ("qwen-image-21", {"offload": "auto"}),
             "qwen-turbo-f32": ("qwen-image-21", {"stream_denoise_blocks": True}),
             "klein-f32": ("flux2-klein", {"stream_text": True}),
@@ -303,12 +314,13 @@ def test(executable, backend="cpu"):
             assert not any("--offload" in line for line in without), without
         # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and FLUX.3,
         # Z-Image and Qwen Image on NVIDIA (Metal never names --offload). The fake models are not offered on ROCm.
-        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("flux3", "cuda:0"), ("z-image", "cuda:0"), ("qwen-f32", "cuda:0")):
+        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("flux3", "cuda:0"), ("z-image", "cuda:0"),
+                              ("qwen-f32", "cuda:0"), ("wan", "cuda:0")):
             assert hints(model, device=device) == [
                 "hint: free memory, or choose a smaller precision, size or length",
                 "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
             ]
-        for model in list(offload_runners)[5:]:
+        for model in list(offload_runners)[6:]:
             assert not any("--offload" in line for line in hints(model)), (model, hints(model))
         # A size that a model cannot keep to is refused before anything loads. "auto" is what the others do, said once.
         for model, value, said in (("speech", "8GB", "error: speech does not support --offload"),
@@ -327,6 +339,18 @@ def test(executable, backend="cpu"):
             written = next((root / "cache" / "runners").glob(model + "--*.json"))
             options = json.loads(written.read_text())["models"][0].get("options", {})
             assert options.get("offload") == (None if backend_name == "multimodal" else "auto"), (model, options)
+        native_configs = set((root / "cache" / "runners").glob("wan--*.json"))
+        result = cli("memory", "wan", "hello", "--device", "cuda:0", "--offload", "8GiB",
+                     MULTIMODAL_TEST_BACKEND="cuda")
+        assert result.returncode == 1 and "Wan2.1 numeric offload budgets are unavailable" in result.stderr, result
+        assert set((root / "cache" / "runners").glob("wan--*.json")) == native_configs
+        for written in (root / "cache" / "runners").glob("wan-metal--*.json"):
+            written.unlink()
+        result = cli("memory", "wan-metal", "hello", "--device", "cuda:0", "--offload", "8GiB",
+                     MULTIMODAL_TEST_BACKEND="cuda")
+        assert result.returncode == 5, result
+        edge_config = next((root / "cache" / "runners").glob("wan-metal--*.json"))
+        assert json.loads(edge_config.read_text())["models"][0]["options"]["offload"] == {"device_budget_mib": 8192}
         # An out-of-memory error names the largest smaller precision that fits the free memory, if there is one.
         card = {"MULTIMODAL_TEST_BACKEND": "cuda", "PATH": str(smi.parent) + os.pathsep + env["PATH"]}
         for free, named in ((7168, "big:f16"), (6400, "big:q8_0"), (4096, "big:q8_0"), (1024, None)):

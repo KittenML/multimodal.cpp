@@ -34,6 +34,7 @@ class FluxImage3Checkpoint {
   const FluxImage3DenoiserWeights& denoiser() const { return denoiser_; }
   const std::array<FluxImage3Stream, 3>& streams() const { return streams_; }
   bool fused() const { return fused_; }
+  bool packed_cpu_matmuls() const { return packed_cpu_matmuls_; }
   // The blocks for LentBlocks (lendable), in the order in which to lend them. It may not outlive the checkpoint.
   LentBlocks::Source lend_source();
   // The joint blocks that share a place, and what moves them; null without any.
@@ -46,6 +47,7 @@ class FluxImage3Checkpoint {
   FluxImage3DenoiserWeights denoiser_{};
   std::array<FluxImage3Stream, 3> streams_{};
   bool fused_ = false;
+  bool packed_cpu_matmuls_ = false;
   std::vector<int> turns_;
   std::unique_ptr<SharedLayers> shared_;
 };

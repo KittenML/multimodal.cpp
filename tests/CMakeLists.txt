@@ -69,6 +69,8 @@ mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_mic_list_test SOURCES mic_list_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+mm_add_test(mm_wan_prompt_clean_test SOURCES wan_prompt_clean_test.cc LABELS cpu)
+target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
 target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
@@ -200,6 +202,11 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   # Needs ggml with tools/ggml_cuda_report_failure.patch and its companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  # Needs an Ampere or newer NVIDIA card with tools/ggml_cuda_f16_sums.patch in ggml, or an AMD card.
+  mm_add_test(mm_ggml_cuda_long_attention_test SOURCES ggml_cuda_long_attention_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
+  target_include_directories(mm_ggml_cuda_long_attention_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media)
+  # ggml's CUDA FP32 matmuls are TF32 unless this is off, and TF32 rounds as much as FP16 does.
+  set_tests_properties(mm_ggml_cuda_long_attention_test PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT NVIDIA_TF32_OVERRIDE=0)
   set_target_properties(mm_ggml_cuda_failure_test PROPERTIES ENABLE_EXPORTS ON)  # its cuMemSetAccess stands before the driver's
 endif()
 if(TARGET mm_turbo_engine)
@@ -257,6 +264,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(mm_ast_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_whisper_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_gguf.py")
   set_tests_properties(mm_whisper_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
+  add_test(NAME mm_wan_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_wan_gguf.py")
+  set_tests_properties(mm_wan_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
@@ -321,8 +330,8 @@ if(Python3_Interpreter_FOUND)
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
       # About 75 s under ThreadSanitizer on a CI runner: every case starts its runners again.
       set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 120)
-      if(MM_SANITIZE STREQUAL "thread")
-        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250)
+      if(MM_SANITIZE STREQUAL "thread")  # and more beside other tests on a slow runner
+        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250 TIMEOUT 180)
       endif()
     endif()
   endif()
@@ -332,8 +341,9 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    # About 110 s under ThreadSanitizer. Run it alone and first under ctest -j.
-    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 RUN_SERIAL TRUE COST 300)
+    # About 110 s under ThreadSanitizer. Start it first and give it four of ctest's -j slots: beside tests that mostly wait,
+    # it keeps enough of the computer for its ten-second deadlines.
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 PROCESSORS 4 COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
