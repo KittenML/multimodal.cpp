@@ -243,7 +243,9 @@ struct FluxImage3Text::Model {
       return;
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
-    else if (file_layers && float32_compute && !float32 && !q8 && !prequantized) map_on_encode = true;
+    else if (file_layers && float32_compute && !float32 && !q8 && !prequantized)
+      // Only the base M6 has run this path.
+      map_on_encode = std::string_view(ggml_backend_dev_description(ggml_backend_get_device(stream_device))) == "Apple M6";
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     auto* gpu = ggml_backend_get_device(backend);
     if (shape.ring_upload && buffer && is_cuda(gpu) && WeightRing::available(gpu) &&
@@ -369,11 +371,14 @@ struct FluxImage3Text::Model {
     if (!scratch.fits(graph)) throw std::runtime_error("FLUX text graph scratch allocation failed");
 
     fill_inputs(ids, real, input, cosines, sines, mask, rope);
-    const auto compute = [&] {
+    const auto run = [&] {
       const CoreBinding binding(device);
-      if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS)
-        throw std::runtime_error("FLUX text graph execution failed");
+      if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS) return false;
       scratch.ran(graph);
+      return true;
+    };
+    const auto compute = [&] {
+      if (!run()) throw std::runtime_error("FLUX text graph execution failed");
     };
     std::vector<float> output(count * width * shape.taps.size());
     if (stream_device || mapped_layers) {
@@ -381,16 +386,25 @@ struct FluxImage3Text::Model {
       Buffer view(nullptr, &ggml_backend_buffer_free);
       Buffer staging(nullptr, &ggml_backend_buffer_free);
       size_t next = 0;
+      // Takes the working tensors off their view, so that they can be placed again.
+      const auto unbind = [&] {
+        for (auto member : layer_fields) {
+          auto* working = working_weights.*member;
+          working->buffer = nullptr;
+          working->data = nullptr;
+        }
+        view.reset();
+      };
+      // Only the layer weights are unallocated. From here on each layer is copied from the file, one at a time.
+      const auto copy_layers = [&] {
+        unbind();
+        staging = allocate(data.get(), device);
+      };
       for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
         if (check_cancel) check_cancel();
-        if (map_on_encode && i == next) {
+        if (map_on_encode && !staging && i == next) {
           // Each layer completes synchronously, so its view can be released before binding the next group.
-          for (auto member : layer_fields) {
-            auto* working = working_weights.*member;
-            working->buffer = nullptr;
-            working->data = nullptr;
-          }
-          view.reset();
+          unbind();
           view.reset(wrap_file_layers(i, next));
           if (view) {
             ggml_backend_buffer_set_usage(view.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -398,19 +412,26 @@ struct FluxImage3Text::Model {
               if (ggml_backend_tensor_alloc(view.get(), working_weights.*member, (layers[i].*member)->data) != GGML_STATUS_SUCCESS)
                 throw std::runtime_error("FLUX text weights are misaligned in the file");
           } else {
-            // Only the layer weights are unallocated. Copy one layer at a time for the rest of the prompt.
-            staging = allocate(data.get(), device);
-            next = layers.size();
+            copy_layers();
           }
         }
-        for (auto member : layer_fields) {
-          auto* weight = layers[i].*member;
-          if (mapped_layers || view) (working_weights.*member)->data = weight->data;
-          else if (file_layers && !weight->buffer)
-            ggml_backend_tensor_set(working_weights.*member, weight->data, 0, ggml_nbytes(weight));
-          else ggml_backend_tensor_copy(weight, working_weights.*member);
+        const auto load = [&] {
+          for (auto member : layer_fields) {
+            auto* weight = layers[i].*member;
+            if (mapped_layers || view) (working_weights.*member)->data = weight->data;
+            else if (file_layers && !weight->buffer)
+              ggml_backend_tensor_set(working_weights.*member, weight->data, 0, ggml_nbytes(weight));
+            else ggml_backend_tensor_copy(weight, working_weights.*member);
+          }
+        };
+        load();
+        if (!run()) {
+          if (!view) throw std::runtime_error("FLUX text graph execution failed");
+          // The GPU could not run this layer from the file's pages. Run it again, and the rest, from a copy.
+          copy_layers();
+          load();
+          compute();
         }
-        compute();
         if (mapped_layers)
           for (auto member : layer_fields) weights.release(weights.at(ggml_get_name(layers[i].*member)));
         if (i + 1 < layers.size()) ggml_backend_tensor_copy(features, input);

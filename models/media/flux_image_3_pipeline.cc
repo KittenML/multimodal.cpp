@@ -331,8 +331,11 @@ struct FluxImage3Pipeline::Model {
     const int64_t total = counts[0] + counts[1] + counts[2];
     const int64_t positions_per_token = model_width / FluxImage3Positions::kAxisWidth;
 #if defined(__APPLE__) && TARGET_OS_OSX
-    auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
-    if (!fused_attention && kSpatialRopeScale == 0.5f && registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL")
+    // Only the base M6 has run the interleaved layout.
+    auto* gpu = ggml_backend_get_device(backend);
+    auto* registry = ggml_backend_dev_backend_reg(gpu);
+    if (!fused_attention && kSpatialRopeScale == 0.5f && registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL" &&
+        std::string_view(ggml_backend_dev_description(gpu)) == "Apple M6")
       positions.interleaved = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total * positions_per_token);
 #endif
     // Fused: one table per stream and one for the joint blocks, each with its four axes back to back.
