@@ -51,13 +51,14 @@ class CoreBinding {
     if (size_t(threads) == cores.size()) sched_setaffinity(0, sizeof(cpu_set_t), &cores[thread]);
   }
 
-  // OpenMP keeps its threads between graphs. GGML's own pool starts new ones, which would all inherit the caller's core.
+  // OpenMP keeps its threads between graphs, and so does the CPU backend of tools/ggml_cpu_barrier_sleep.patch, which
+  // says so with KEPT_THREADS. Plain GGML's own pool starts new ones, which would all inherit the caller's core.
   static bool threads_persist(ggml_backend_t backend) {
     const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
     const auto features = reinterpret_cast<ggml_backend_get_features_t>(
         ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features"));
     for (auto* feature = features ? features(reg) : nullptr; feature && feature->name; ++feature)
-      if (std::string_view(feature->name) == "OPENMP") return true;
+      if (std::string_view(feature->name) == "OPENMP" || std::string_view(feature->name) == "KEPT_THREADS") return true;
     return false;
   }
 

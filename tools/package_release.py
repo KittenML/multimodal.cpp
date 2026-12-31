@@ -185,6 +185,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_cuda_conv_transpose_1d_taps.patch")
         # Fuse the scale after SwiGLU and the modulation after weighted RMS normalization.
         patches.append(ROOT / "tools" / "ggml_cuda_dit_fusions.patch")
+    if variables["platform"] == "linux-x64" and variables["backend"] == "cpu":
+        # This ggml has its own threads (GGML_OPENMP=OFF in runners.json), kept between graphs; beside busy programs
+        # a waiting one sleeps.
+        patches.append(ROOT / "tools" / "ggml_cpu_barrier_sleep.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
