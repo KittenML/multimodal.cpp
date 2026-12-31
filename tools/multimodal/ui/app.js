@@ -35,12 +35,18 @@ const S = {
   page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", saved: [], files: [],
   takes: [], shown: 50, after: null, asking: null, editing: null, find: "", filter: "all", view: "Command", menu: null,
   runOn: {}, // the models that have a device of their own
+  media: "image", // the screen that upscaling was opened from
   before: {}, // by model, the size from before a picture set another
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
 const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b", upscale: "real-esrgan-x4plus"};
 for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), stream: store.get(kind + "-stream") !== "off", cloud: false, job: null, on: null, problem: null, refs: {}};
-for (const name of ["model", "job", "on", "problem"]) Object.defineProperty(S, name, {get: () => S[S.kind][name], set: value => { S[S.kind][name] = value; }});
+for (const name of ["model", "job", "problem"]) Object.defineProperty(S, name, {get: () => S[S.kind][name], set: value => { S[S.kind][name] = value; }});
+// Upscaling is done on Images and on Video: the screen's results, with the open one, stay while its form changes.
+Object.defineProperty(S, "screen", {get: () => S.kind === "upscale" ? S.media : S.kind});
+Object.defineProperty(S, "on", {get: () => S[S.screen].on, set: value => { S[S.screen].on = value; }});
+// The screen that lists a result. One upscaled by an earlier version goes by what it is.
+const screenOf = take => take.kind !== "upscale" ? take.kind : take.screen ?? (take.film ? "video" : "image");
 const KEEP = 500; // results kept in this browser, and every favourite
 
 async function api(path, options = {}) {
@@ -1476,7 +1482,7 @@ function drawTakes() {
   drawEmpty();
 }
 function drawEmpty() {
-  $("#empty").hidden = S.takes.some(t => t.kind === S.kind);
+  $("#empty").hidden = S.takes.some(t => screenOf(t) === S.screen);
   $("#results").hidden = S.kind in PICTURES && !$("#empty").hidden;
   showTools();
   $("#empty h2").textContent = PICTURES[S.kind] ?? (S.kind === "speech" ? t("Type something and hear it") : t("Drop a recording and read it"));
@@ -1490,13 +1496,14 @@ function drop(take) {
   S.takes = S.takes.filter(t => t !== take);
   row(take)?.remove();
   dayNames();
-  if (S[take.kind].on === take.id) select(S.takes.findLast(t => t.kind === take.kind), take.kind);
+  const at = screenOf(take);
+  if (S[at].on === take.id) select(S.takes.findLast(t => screenOf(t) === at), at);
   drawEmpty();
 }
-function select(take, kind = take?.kind ?? S.kind, fresh) {
+function select(take, kind = take ? screenOf(take) : S.screen, fresh) {
   if (kind === "transcription" && take?.id !== S.transcription.on) S.transcription.retry = null;
   S[kind].on = take?.id;
-  if (kind !== S.kind) return;
+  if (kind !== S.screen) return;
   if (lineEditor.open && lineDraft?.take !== take) lineEditor.close();
   now.pending = null;
   S.asking = S.editing = null;
@@ -1746,6 +1753,9 @@ function drawDock() {
   if (!m) { swap(bar, invite); $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
   const p = precisionOf(m.id), remote = inCloud(m.id), focus = document.activeElement;
   const media = S.kind in PICTURES;
+  $("#upscale-add").hidden = !(S.kind === "image" || S.kind === "video") || !list("upscale").length;
+  $("#upscale-back").hidden = S.kind !== "upscale" || !list(S.screen).length;
+  $("#upscale-back").href = "#" + S.page;
   const model = S.models.get(m.id), elsewhere = otherDevice(model);
   const hint = elsewhere ? t("Choose {0} under Run on, in Settings.", deviceName(elsewhere)) : t("See: multimodal show {0}", m.id);
   const setup = media && !remote && !S.job && !active(job) && !ready(m.id) &&
@@ -2132,7 +2142,8 @@ function settingsHTML(m) {
   return `<div class="fields">${saved.length ? `<h2>${t("Saved settings")}</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${controls}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? t("Play while it is made") : t("Show words as they come")}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="${t("Name of these settings")}" placeholder="${t("Name these settings")}" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">${t("Save")}</button></div>${!speech && set || saved.some(p => p.name === S.preset) ? `<div class="chips">${!speech && set ? `<button type="button" class="chip" data-act="defaults">${t("Use the defaults")}</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">${esc(t("Delete {0}", S.preset))}</button>` : ""}</div>` : ""}</div>`;
 }
 // Ctrl+K: every screen, model, voice and saved set of settings by its name.
-const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === kind);
+const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === (kind === "upscale" ? S.media : kind));
+const hashOf = (kind, media = S.media) => kind === "upscale" ? `${pageOf(media)}/upscale` : pageOf(kind);
 // Ctrl+K can spend time loading another task before the hash changes.
 function cancelStartupForModelChange(id) {
   if (S.transcription.opening && S.transcription.model !== id) {
@@ -2144,7 +2155,7 @@ const use = async (id, remote = false) => {
   cancelStartupForModelChange(id);
   where(id, remote);
   await pickModel(id);
-  const page = pageOf(S.models.get(id).kind);
+  const page = hashOf(S.models.get(id).kind);
   if (page === "transcribe" && S.page === page) drawBox(); // Ctrl+K on the same screen has no hashchange
   location.hash = page;
 };
@@ -2153,7 +2164,8 @@ function drawPlaces(text) {
   const words = searchWords(text), models = [...S.models.values()].filter(m => m.kind in FIRST_MODEL), speech = S.manifests[S.speech.model];
   places = [
     ...pages().map(([page, [name]]) => [name, t("Screen"), () => location.hash = page]),
-    ...presets().map(p => [p.name, t("Saved settings"), async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); drawSettings(); } }]),
+    ...list("upscale").length ? [[t("Upscale"), t("Images"), () => location.hash = "images/upscale"]] : [],
+    ...presets().map(p => [p.name, t("Saved settings"), async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = hashOf(p.kind); drawSettings(); } }]),
     ...models.filter(m => ready(m.id, false)).map(m => [m.name, KIND[m.kind], () => use(m.id), m]),
     [t("Light or dark look"), t("Page"), () => theme(true)],
     [t("Settings"), t("Page"), () => openSettings()],
@@ -2242,7 +2254,7 @@ function howExample(m) {
     const extra = clone ? " --in ref_audio=voice.wav" + (transcript ? " --in ref_text=voice.txt" : "") : design ? ` --instructions ${quote("A calm, warm voice.")}` : "";
     return [tip, `${quote(words)}${extra} -o speech.wav`, transcript ? t("Use your recording for voice.wav and its exact transcript for voice.txt.") : clone ? t("Replace voice.wav with the reference recording.") : ""];
   }
-  if (m.kind === "upscale") return [t("Add pictures or videos on the Upscale screen and press Upscale."), "photo.png -o large.png", t("Replace photo.png with your file.")];
+  if (m.kind === "upscale") return [t("In Images or Video, add your files with Upscale a file and press Upscale."), "photo.png -o large.png", t("Replace photo.png with your file.")];
   const video = m.kind === "video", edit = m.tasks.includes("i2i"), animate = m.tasks.includes("i2v");
   const tip = video ? t("Describe a scene and how it moves, then press Generate.") + (animate ? " " + t("Add an image to animate it.") : "")
     : t("Describe the picture you want and press Generate.") + (edit ? " " + t("To edit a picture, add it with your prompt.") : "");
@@ -2413,9 +2425,10 @@ async function drawRequests() { // from this page and from every app that uses t
 }
 
 // The frame around it
-const PAGES = {create: [t("Speech"), "speech"], transcribe: [t("Transcribe"), "transcription"], images: [t("Images"), "image"], video: [t("Video"), "video"], upscale: [t("Upscale"), "upscale"], models: [t("Models"), "models"]};
+const PAGES = {create: [t("Speech"), "speech"], transcribe: [t("Transcribe"), "transcription"], images: [t("Images"), "image"], video: [t("Video"), "video"], models: [t("Models"), "models"]};
 // An install can have no model of a kind (the Kitten package has no pictures): its screen is left out unless it has results.
-const offered = kind => kind === "models" || !S.models.size || list(kind).length > 0 || S.takes.some(t => t.kind === kind);
+// Images also stays where only upscalers are installed.
+const offered = kind => kind === "models" || !S.models.size || list(kind).length > 0 || S.takes.some(t => screenOf(t) === kind) || kind === "image" && list("upscale").length > 0;
 const pages = () => Object.entries(PAGES).filter(([, [, kind]]) => offered(kind));
 const ASK = {speech: t("What should it say?"), image: t("Describe the picture"), video: t("Describe the scene and how it moves")};
 const narrow = matchMedia("(max-width:860px)");
@@ -2423,7 +2436,7 @@ function side(toggled) { // collapsed to icons on a wide window, opened as a dra
   document.body.classList.toggle("side", toggled);
   $("#side").setAttribute("aria-expanded", narrow.matches === toggled);
 }
-const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video"), upscale: t("Upscale")};
+const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video")};
 const talking = () => Object.entries(TALK).filter(([page]) => offered(PAGES[page][1]));
 const here = page => page === S.page && setup !== "settings" ? ' aria-current="page"' : "";
 function drawTabs() {
@@ -2731,7 +2744,7 @@ const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to re
   upscale: [t("Upscale"), t("Make pictures and videos larger."), t("Files")]};
 function layout(kind) {
   const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
-  $(".head h1").textContent = title;
+  $(".head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
   $(".head .about").textContent = about;
   $("#left h2").textContent = input;
   swap($("#switch"), S.page in TALK && talking().length > 1 ? talking().map(([page, name]) => `<a href="#${page}" id="at-${page}"${here(page)}>${name}</a>`).join("") : "");
@@ -2748,7 +2761,7 @@ function layout(kind) {
   if (picture) {
     $("#media-options").append($("#voices"), $("#settings"));
     $("#media-options").hidden = false;
-    $("#output .ph h2").textContent = kind === "image" ? t("Canvas") : kind === "video" ? t("Video preview") : t("Result");
+    $("#output .ph h2").textContent = S.screen === "image" ? t("Canvas") : t("Video preview");
   } else {
     $("#media-options").hidden = true;
     if (kind === "speech") $("#output").before($("#settings"));
@@ -2761,7 +2774,7 @@ function layout(kind) {
 // The editor accepts input while the catalog and saved takes are loading.
 function claimDraft() {
   if (S.typing) return;
-  const kind = PAGES[location.hash.slice(1)]?.[1];
+  const kind = PAGES[location.hash.slice(1).split("/")[0]]?.[1];
   S.typing = kind in ASK ? kind : "speech";
 }
 if (box.value) claimDraft();
@@ -2782,10 +2795,10 @@ function show(kind) { // every kind shares one layout
   if (kind in PICTURES) drawTiles();
   $("#create").setAttribute("aria-label", PAGES[S.page][0]);
   layout(kind);
-  $("#results").hidden = kind in PICTURES && !S.takes.some(t => t.kind === kind);
+  $("#results").hidden = kind in PICTURES && !S.takes.some(t => screenOf(t) === S.screen);
   grow();
   drawBox();
-  select(current(), kind);
+  select(current(), S.screen);
   tick();
   // Files that waited for a download which ended while another screen was open.
   if (kind === "transcription" && S.files.length && !S.files.cloud && !S.transcription.job && ready(S.model, false)) useFiles(S.files);
@@ -2793,7 +2806,9 @@ function show(kind) { // every kind shares one layout
 function route() {
   S.deviceChange?.controller.abort();
   asking = false;
-  const page = location.hash.slice(1), left = S.page;
+  let [page, mode] = location.hash.slice(1).split("/");
+  const left = S.page;
+  if (page === "upscale") { window.history.replaceState(null, "", "#images/upscale"); [page, mode] = ["images", "upscale"]; } // an old link
   S.page = page in PAGES && offered(PAGES[page][1]) ? page : pages()[0][0];
   if (left !== S.page) { S.refused = null; if (left !== "models") S.problem = null; } // what went wrong there was seen there
   S.asking = null;
@@ -2808,10 +2823,16 @@ function route() {
   showRecording();
   $("#where").textContent = S.page in TALK ? t("Playground") : PAGES[S.page][0];
   if (narrow.matches) side(false);
-  if (S.page === "models") { drawTarget(); sheet.togglePopover(false); document.body.append($("#player")); drawSettings(); drawModels(); drawPlayer(); } else show(PAGES[S.page][1]);
+  if (S.page === "models") { drawTarget(); sheet.togglePopover(false); document.body.append($("#player")); drawSettings(); drawModels(); drawPlayer(); } else {
+    const kind = PAGES[S.page][1], pictures = kind === "image" || kind === "video";
+    if (pictures) S.media = kind;
+    show(pictures && (mode === "upscale" || !list(kind).length) && list("upscale").length ? "upscale" : kind);
+  }
   drawTabs();
   drawChosen();
 }
+// Like following a link, but done at once: what comes next fills the form that is then on show.
+const openHash = hash => { if (location.hash.slice(1) !== hash) { window.history.pushState(null, "", "#" + hash); route(); } };
 const hush = () => { audio.pause(); endLive(); quiet(); };
 const note = text => { const el = $("#note"); el.textContent = text; clearTimeout(note.timer); note.timer = setTimeout(() => el.textContent = "", 3000); };
 const only = (query, button) => { for (const el of $$(query)) el.setAttribute("aria-pressed", el === button); };
@@ -2910,7 +2931,7 @@ function takeAway(gone) {
   }
   const open = gone.includes(current());
   S.takes = S.takes.filter(t => !gone.includes(t));
-  if (open) select(S.takes.findLast(t => t.kind === S.kind), S.kind);
+  if (open) select(S.takes.findLast(t => screenOf(t) === S.screen), S.screen);
   drawEmpty();
   if (S.kind === "transcription") drawVoices(); // the count of transcripts
 }
@@ -3127,6 +3148,9 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
+  else if (el.id === "upscale-files" && el.files.length) { const files = [...el.files]; el.value = "";
+    while (S.upscale.refs.image?.length) unref("upscale", "image", 0); // a new batch; Add pictures or videos adds to it
+    openHash(hashOf("upscale", S.screen)); addRefs(files); }
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
   else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) { // Shape, Size and Length follow; redrawing Create would eat the click that ends the typing
     const shapes = $("#voices").cloneNode();
@@ -3259,7 +3283,7 @@ document.addEventListener("keydown", event => {
   else if (event.target.id === "voice-new-name" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("#voice-rename").click(); }
   else if (event.target.id === "voice-new-name" && event.key === "Escape") { event.preventDefault(); $("[data-voices=keep]").click(); } // the sheet stays open
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
-  // The Upscale screen has no text box: Enter starts it from the page, the files and the settings.
+  // Upscaling has no text box: Enter starts it from the page, the files and the settings.
   else if (S.kind === "upscale" && S.page === pageOf(S.kind) && event.key === "Enter" && !event.isComposing && !event.repeat && S.upscale.refs.image?.length
     && (event.target === document.body || event.target.matches("#refs input, #fields input")) && matchMedia("(pointer:fine)").matches) {
     event.preventDefault();
@@ -3377,7 +3401,7 @@ try {
 } catch { /* nothing to bring back */ }
 const restored = records("readonly", takes => takes.getAll()).catch(() => []).then(kept => {
   S.takes = kept;
-  for (const kind in FIRST_MODEL) S[kind].on = kept.findLast(t => t.kind === kind)?.id;
+  for (const kind in FIRST_MODEL) S[kind].on = kept.findLast(t => screenOf(t) === kind)?.id;
   if (!kept.some(t => t.kind === "speech")) S.speech.text ??= "The kettle is on. Come sit down, and tell me about your trip.";
 });
 await Promise.all([refresh(), restored]);
@@ -3387,7 +3411,7 @@ await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, missing, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

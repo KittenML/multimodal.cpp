@@ -5451,6 +5451,85 @@ def page_player(router):
         until("document.querySelector('#player time').textContent.startsWith('0:00 ')")
 
 
+def page_upscaling(router):
+    """Upscaling has no screen of its own: every picture and video result has an Upscale button, and Upscale a file takes
+    your own on Images and Video. Earlier results stay, and a link to the old screen lands on Images."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#upscale") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && !el.hidden && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def shows(page, tiles):
+            until(f"location.hash === '#{page}' && document.querySelector('.head h1').textContent === '{page.split('/')[0].title()}'")
+            until(f"document.querySelectorAll('#tiles li').length === {tiles} && !document.querySelector('#tiles progress')")
+            upscaling = page.endswith("/upscale")
+            until(f"document.querySelector('#text').hidden === {str(upscaling).lower()} && document.querySelector('#upscale-add').hidden === {str(upscaling).lower()}")
+            assert until(f"document.querySelector('#upscale-back').hidden === {str(not upscaling).lower()}")
+
+        def add(*files):
+            added = "".join(f"data.items.add(new File([atob({json.dumps(picture)})], {json.dumps(name)}, {{type: {json.dumps(kind)}}})), " for name, kind in files)
+            until(f"""(input => input && (data => ({added}input.files = data.files,
+                      input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#upscale-files"))""")
+
+        def files():
+            return until("[...document.querySelectorAll('#refs [data-unref]')].map(button => button.getAttribute('aria-label'))")
+
+        shows("images/upscale", 0)
+        assert until("!document.querySelector('#at-upscale, #to-upscale') && !!document.querySelector('#refs input[data-ref=image]')")
+        until(f"""(ask => (window.sent = [], window.fetch = async (url, options) => /\\/upscale$/.test(url) && options?.method === "POST"
+            ? (sent.push(url), new Response('data: {{"b64_json": "{picture}"}}\\n\\n', {{headers: {{"content-type": "text/event-stream"}}}})) : ask(url, options), true))(window.fetch)""")
+        click("#upscale-back")
+        shows("images", 0)
+        add(("photo.png", "image/png"), ("clip.mp4", "video/mp4"))
+        shows("images/upscale", 0)
+        assert files() == ["Remove photo.png", "Remove clip.mp4"]
+        click("#go[data-act=create]")
+        shows("images/upscale", 2)  # both stay where they were asked for
+        assert until("sent") == ["/v1/images/upscale", "/v1/videos/upscale"]
+
+        click("#upscale-back")
+        shows("images", 2)
+        click("#tiles li:has([title='photo.png']) button")
+        click("#tool-code")
+        until("document.body.innerText.includes('multimodal run real-esrgan-x4plus:q8_0 photo.png -o photo_out.png')")
+        click("#tool-code")
+        click("#tool-upscale")  # a result goes in as the file to upscale
+        shows("images/upscale", 2)
+        until("document.querySelectorAll('#refs [data-unref]').length === 1")
+        assert files() == ["Remove photo.png"]
+        click("#upscale-back")
+        shows("images", 2)
+        click("#tool-edit")  # Change the settings brings its own file back
+        shows("images/upscale", 2)
+        assert files() == ["Remove photo.png"]
+        click("#tool-again")
+        shows("images/upscale", 3)
+
+        until("location.hash = 'video'")
+        shows("video", 0)
+        add(("own.mp4", "video/mp4"))
+        shows("video/upscale", 0)
+        until("document.querySelectorAll('#refs [data-unref]').length === 1")
+        assert files() == ["Remove own.mp4"]  # what waited on the other screen is not sent along
+        click("#go[data-act=create]")
+        shows("video/upscale", 1)
+        assert until("!!document.querySelector('#tool-upscale')")
+
+        # Results of an earlier version say no screen: pictures show on Images, videos on Video.
+        until("""(indexedDB.open("multimodal", 1).onsuccess = ({target}) => { const takes = target.result.transaction("takes", "readwrite").objectStore("takes");
+            takes.getAll().onsuccess = ({target}) => { for (const {screen, ...take} of target.result) takes.put(take); };
+            takes.transaction.oncomplete = () => window.aged = true; }, true)""")
+        until("window.aged")
+        until("(window.old = true, location.hash = 'images', location.reload(), true)")
+        until("!window.old")
+        shows("images", 2)
+        until("location.hash = 'video'")
+        shows("video", 2)
+
+
 def page_deleted(router):
     """A result that another tab deleted leaves the list, when that tab says so and when nothing is found behind it."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -7163,6 +7242,7 @@ def main():
         "page_two_downloads": (page_two_downloads, [], {"missing": {"whisper"}, "mirror": True}),
         "page_deleted": (page_deleted, [], {"real": ("kokoro",)}),
         "page_player": (page_player, [], {"real": ("kokoro",)}),
+        "page_upscaling": (page_upscaling, [], {"real": ("real-esrgan-x4plus",)}),
         "page_time": (page_time, [], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
