@@ -335,7 +335,7 @@ def main(executable, retries):
 
             try:
                 missing = [{"param": name, "value": True, "missing_bytes": len(extra_payload)}
-                           for name in ("paragraphs", "notes")]
+                           for name in ("notes", "paragraphs")]  # the files in their order
                 assert listed()["extras"] == missing, listed()
                 here = [dict(entry, missing_bytes=0) for entry in missing]
                 for body, wanted in (({"model": "fixture-extra"}, missing), ({"model": "fixture-extra", "extras": True}, here)):
