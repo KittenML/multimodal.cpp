@@ -175,7 +175,7 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -400,9 +400,9 @@ class Router:
                 path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
-            for model in (VOICE, "whisper"):
+            for model in (VOICE, "whisper", *(name for name in real if name.startswith("kitten-tts"))):
                 path = self.catalog / f"{model}.json"
-                manifest = json.loads(path.read_text())
+                manifest = json.loads(path.read_text(encoding="utf-8"))
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
                 path.write_text(json.dumps(manifest))
@@ -471,6 +471,8 @@ class Router:
         )
         for name in ("MULTIMODAL_CLOUD_URL", "MULTIMODAL_CLOUD_WAITLIST"):
             env.pop(name, None)  # as a user starts it, unless a check gives an address
+        if no_invites:
+            env["MULTIMODAL_CLOUD_WAITLIST"] = "0"
         if "MM_SERVE_TEST_CLOUD" in os.environ:
             env["MULTIMODAL_CLOUD_URL"] = os.environ["MM_SERVE_TEST_CLOUD"]
         if queue_limit is not None:
@@ -6384,6 +6386,76 @@ def page_no_gpu(router):
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
 
 
+SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8")
+
+
+def page_setup(router):
+    """A new install gets one screen: what this computer has and one speech model for it. Nothing is downloaded without
+    a press, a skipped screen stays away but for the hardware list, and a downloaded model is chosen on Speech."""
+    system = expect_ok(router.request("/v1/system"))
+    card, invites = system["device"]["id"] != "cpu", "waitlist" in system
+    name = "KittenTTS 2 GGUF" if card else "KittenTTS Mini 0.8"
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def reload(then="(true)"):
+            until(f"({then}, window.old = true, location.reload(), true)")
+            until("!window.old && !!document.querySelector('#go')")
+
+        shown = "!document.querySelector('#setup').hidden && document.querySelector('#setup h2')?.textContent"
+        hidden = "document.querySelector('#setup').hidden"
+        pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
+        fits = "document.documentElement.scrollWidth <= innerWidth && document.querySelector('main').scrollWidth <= innerWidth"
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
+        assert until(shown) == name
+        facts = until("document.querySelector('#setup dl').textContent")
+        assert "Multimodal.cpp can use" in facts and "Free disk space" in facts and ("None is used" in facts) != card, facts
+        assert until(fits) and until(f"String({pulls})") == "0"
+        click("#setup-skip")
+        until(hidden + " && !!document.querySelector('#go')")
+        reload()
+        assert until(hidden)
+
+        click("#run-target")
+        click('#menu [data-setup="open"]')
+        assert until(shown) == name
+        click("#setup-close")
+        until(hidden)
+        click("#privacy")
+        said = until("document.querySelector('#privacy-view').open && document.querySelector('#privacy-body').textContent")
+        assert "Hugging Face" in said and "no usage statistics" in said and "PostHog" not in said, said
+        assert ("Cloud invite" in said) == invites, said
+        assert "Unless you run a model in KittenML Cloud" in said and "“Use in cloud”): your text, recordings, pictures" in said, said
+        assert "mac-ani.jkcoxson.com" in said and "deviceboxhq.com" in said, said
+        click("[data-privacy-close]")
+
+        reload("localStorage.clear()")  # as new again
+        until(shown)
+        click("#setup-download")
+        until("!!document.querySelector('#setup-cancel') && /^\\d+%$/.test(document.querySelector('#setup [data-percent]')?.textContent)")
+        click("#setup-cancel")
+        click("#setup-download")
+        until("!!document.querySelector('#setup-cancel')")
+        router.mirror.flow.set()
+        note = until(hidden + " && !document.querySelector('#chosen').hidden && document.querySelector('#chosen').textContent")
+        assert f"We chose {name} for this computer." in note and ("Multimodal.cpp Cloud" in note) == invites, note
+        assert until("document.querySelector('#c-model').textContent").strip() == name and until(fits)
+        if invites:
+            click("#chosen-invite")
+            until("document.querySelector('#access-dialog').open")
+            click("#access-close")
+        else:
+            assert until("!document.querySelector('#chosen-invite')")
+        click("#chosen-close")
+        until("document.querySelector('#chosen').hidden")
+        reload()
+        assert until(hidden + " && document.querySelector('#chosen').hidden")
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
@@ -6503,6 +6575,9 @@ def main():
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
+        **{case: (page_setup, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
+                                   "mirror": True, **more})
+           for case, more in (("page_setup", {}), ("page_setup_card", {"gpus": True, "no_invites": True}))},
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
