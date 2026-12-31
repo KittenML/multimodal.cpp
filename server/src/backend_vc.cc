@@ -450,6 +450,9 @@ class VcBackend final : public Backend {
     if (!beam && p.beam_size != 0)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
+    if (p.beam_size > 8 && plugin_ != "tinyasr")
+      return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_beam_size",
+                         "beam_size must be an integer from 0 (default) to 8 (1 is greedy)", "beam_size");
     const bool wespeaker = plugin_.starts_with("wespeaker-");
     // For every model but WeSpeaker, vad cuts the recording into the stretches with speech, each transcribed by itself.
     // WeSpeaker gets the whole recording and, from the server, the times of its speech.

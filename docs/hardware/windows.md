@@ -59,6 +59,7 @@ These models run on the CPU:
 | Audio classification | AST |
 | Word timestamps | Qwen3-ForcedAligner 0.6B |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
+| Upscaling | Real-ESRGAN |
 
 ## Benchmarks
 

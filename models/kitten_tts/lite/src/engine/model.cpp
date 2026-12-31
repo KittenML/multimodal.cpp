@@ -3,6 +3,7 @@
 #include <mach/mach.h>
 #endif
 #include "model.hpp"
+#include "weight_upload.hpp"
 #include "arch_loader.hpp"
 #include "weights_loader.hpp"
 #include "tensor_pool.hpp"
@@ -886,6 +887,7 @@ InferenceModel::InferenceModel(const std::string& arch_path,
                               loaded_arch_.arch, loaded_arch_.layers);
     update_buffers({});   // initial sizing: uses InputSpec shapes (variable dims → 1)
 
+    WeightShare share;  // identical weights go to the GPU once
     for (auto& layer : loaded_arch_.layers)
         if (layer) layer->upload_weights(*alloc_);
 }

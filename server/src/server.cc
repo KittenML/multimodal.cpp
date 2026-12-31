@@ -180,6 +180,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   void cancel_backend(int reason);
 #ifdef MM_GGML_MEDIA
   void generate_media(std::string_view task, bool requires_reference);
+  void upscale(bool video);
+  void submit_media(vc::MediaParams&& p, std::string_view task);
 #endif
   void begin_stream(const std::string& ctype);
   void emit_audio(std::string&& b);           // one chunk of the response's audio (raw or SSE delta)
@@ -668,6 +670,10 @@ void HttpSession::route() {
     route_ = path == "/v1/clips" ? "clips" : "images";
     if (!authorized()) return;
     generate_media(path == "/v1/clips" ? "video" : "image", path == "/v1/images/edits");
+  } else if ((path == "/v1/images/upscale" || path == "/v1/videos/upscale") && method == http::verb::post) {
+    route_ = "upscale";
+    if (!authorized()) return;
+    upscale(path == "/v1/videos/upscale");
 #endif
   } else if (path == "/v1/device" && method == http::verb::post) {  // from `multimodal serve`: Backend::share_device
     route_ = "device";
@@ -890,17 +896,63 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   } catch (const json::exception&) {
     return send_error(invalid("body", "invalid media request JSON"));
   }
-  model_ = p.model;
-  chars_ = static_cast<int64_t>(p.prompt.size());
   if (embed && task == "image") {
     picture_ = {{"model", p.model}, {"prompt", p.prompt}};
     if (const auto from = p.image_references.size() + !p.reference.empty(); from) picture_["images"] = from;
   }
+  sse_ = stream;
+  media_event_ = task == "video" ? "video_generation" : requires_reference ? "image_edit" : "image_generation";
+  submit_media(std::move(p), task);
+}
+
+// POST /v1/images/upscale: {"model", "image": base64 of a picture file, the upscaler's settings}, and
+// /v1/videos/upscale with "video". The file reaches the model as it was sent: its depth, grey and alpha channels are
+// part of the result.
+void HttpSession::upscale(bool video) {
+  const auto invalid = [](std::string field, std::string reason) {
+    return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_upscale_request", std::move(reason), std::move(field));
+  };
+  const std::string input = video ? "video" : "image";
+  vc::MediaParams p;
+  p.settings = json::object();
+  p.ffmpeg = srv_.opt.ffmpeg;
+  picture_ = nullptr;
+  bool stream = false;
+  try {
+    const auto body = vc::parse_client_json(req_.body());
+    if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
+    p.model = body.value("model", srv_.host->sole_media_model("upscale"));
+    if (p.model.empty()) return send_error(invalid("model", "select a model for this upscale request"));
+    for (const auto& [key, value] : body.items()) {
+      if (key == "model" || value.is_null() || key == "user") continue;
+      if (key == input) {
+        auto& bytes = video ? p.video : p.reference;
+        if (!value.is_string() || !decode_media_reference(value.get_ref<const std::string&>(), bytes, (video ? 256u : 64u) << 20))
+          return send_error(invalid(input, "expected a base64-encoded " + input + " file"));
+      } else if (key == "stream") {
+        if (!value.is_boolean()) return send_error(invalid("stream", "expected true or false"));
+        stream = value.get<bool>();
+      } else if (key == "response_format") {
+        if (value != "b64_json") return send_error(invalid("response_format", "use b64_json"));
+      } else {
+        p.settings[key] = value;  // checked by the model
+      }
+    }
+  } catch (const json::exception&) {
+    return send_error(invalid("body", "invalid upscale request JSON"));
+  }
+  if (p.reference.empty() && p.video.empty()) return send_error(invalid(input, "a " + input + " to upscale is required"));
+  sse_ = stream;
+  media_event_ = video ? "video_upscale" : "image_upscale";
+  submit_media(std::move(p), "upscale");
+}
+
+void HttpSession::submit_media(vc::MediaParams&& p, std::string_view task) {
+  model_ = p.model;
+  chars_ = static_cast<int64_t>(p.prompt.size());
   const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * p.count * 1000000000LL;  // each image has a request's time
   p.deadline_ns = deadline;
   active_ = media_ = true;
-  sse_ = stream;
-  media_event_ = task == "video" ? "video_generation" : requires_reference ? "image_edit" : "image_generation";
   asr_ = done_ = headers_sent_ = finish_after_write_ = false;
   bytes_ = t_first_ = 0;
   audio_s_ = 0;
@@ -1090,9 +1142,11 @@ void HttpSession::transcriptions() {
     else if (part.name == "beam_size") {
       const auto* end = part.data.data() + part.data.size();
       const auto parsed = std::from_chars(part.data.data(), end, p.beam_size);
-      if (parsed.ec != std::errc{} || parsed.ptr != end || p.beam_size < 0 || p.beam_size > 8)
+      // TinyASR takes a beam of up to 16; the other models' backends refuse more than 8.
+      if (parsed.ec != std::errc{} || parsed.ptr != end || p.beam_size < 0 || p.beam_size > 16)
         return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_beam_size",
-                                          "beam_size must be an integer from 0 (default) to 8 (1 is greedy)", "beam_size"));
+                                          "beam_size must be an integer from 0 (default) to 8, or to 16 for TinyASR (1 is greedy)",
+                                          "beam_size"));
     }
     else if (part.name == "vad_threshold") {
       char* end = nullptr;
@@ -1934,11 +1988,20 @@ void HttpSession::fail_after_done(int status, const json& info) {
     log_done(e.http, status == MM_ERR_OVERLOADED ? "rejected" : "error", json{{"code", e.code}});
     return send_error(e, false);
   }
-  // Mid-stream failure: SSE gets an error event and a clean end; raw audio is aborted (truncated transfer).
+  // Mid-stream failure: SSE gets an error event and a clean end; raw audio is aborted (truncated transfer), unless the
+  // client asked for the error as a trailer.
   log_done(e.http, "error_mid_stream", json{{"code", e.code}});
   if (sse_) {
-    enqueue(chunk("data: " + vc::dump_text(json{{"type", "error"}, {"error", e.to_json()["error"]}}) + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(json{{"type", "error"}, {"error", e.to_json()["error"]}, {"status", e.http}}) +
+                  "\n\n"));
     enqueue("0\r\n\r\n");
+    finish_after_write_ = true;
+    keep_alive_ = false;
+    write_next();
+  } else if (http::token_list(req_[http::field::te]).exists(vc::kStreamError)) {
+    auto failed = e.to_json();
+    failed["status"] = e.http;
+    enqueue(std::string("0\r\n") + vc::kStreamErrorTrailer + ": " + vc::stream_error_value(std::move(failed)) + "\r\n\r\n");
     finish_after_write_ = true;
     keep_alive_ = false;
     write_next();

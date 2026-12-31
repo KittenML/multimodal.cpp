@@ -92,7 +92,7 @@ __global__ void k_rope_write(CodecAttnArgs a, float* __restrict__ qbuf) {
     }
     qbuf[tok * 256 + h * D + 2 * i] = qr;
     qbuf[tok * 256 + h * D + 2 * i + 1] = qi;
-    const size_t rbase = (((size_t)slot * H + h) * a.cap + (size_t)(pos % a.cap)) * D;
+    const size_t rbase = (size_t)slot * a.slot_stride + ((size_t)h * a.cap + (size_t)(pos % a.cap)) * D;
     a.kring[rbase + 2 * i] = kr;
     a.kring[rbase + 2 * i + 1] = ki;
     a.vring[rbase + 2 * i] = row[512 + h * D + 2 * i];
@@ -130,8 +130,8 @@ __global__ void __launch_bounds__(TQ) k_codec_attn(CodecAttnArgs a, const float*
   float m = -FLT_MAX, l = 0.f;
   const long kfirst = max(0L, p0 + q0 - a.ctx + 1);
   const long klast = p0 + q0 + nq - 1;
-  const float* kr = a.kring + ((size_t)slot * 4 + h) * a.cap * 64;
-  const float* vr = a.vring + ((size_t)slot * 4 + h) * a.cap * 64;
+  const float* kr = a.kring + (size_t)slot * a.slot_stride + (size_t)h * a.cap * 64;
+  const float* vr = a.vring + (size_t)slot * a.slot_stride + (size_t)h * a.cap * 64;
   for (long kb = kfirst; kb <= klast; kb += TK) {
     __syncthreads();
     for (int e = tid; e < TK * 16; e += TQ) {
