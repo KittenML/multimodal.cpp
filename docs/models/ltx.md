@@ -69,7 +69,7 @@ NVIDIA on Linux only. Describe the scene and what happens in a few sentences. Th
 ```sh
 multimodal run ltx-2.5-distilled 'A small red sailboat drifts across a calm blue lake in front of green mountains, clear sky, steady camera' \
   --set frames=121 -o boat.mp4
-multimodal run ltx-2.5-distilled 'The red sailboat tips over to the left and sinks into the lake, with big splashes of white water, until only empty blue water is left' \
+multimodal run ltx-2.5-distilled 'A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.' \
   --in video=boat.mp4 --set retake_start_time=2 --set retake_end_time=5 -o edited.mp4
 ```
 

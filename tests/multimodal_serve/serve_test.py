@@ -3945,7 +3945,7 @@ def page_video_change(router):
         until("document.querySelector('#alert').textContent.includes('last 2.4 seconds')")
         until(drop(60))
         until(f"{times} === '0,2'")
-        until("document.querySelector('#text').placeholder.startsWith('For example: The red sailboat')")
+        until("document.querySelector('#text').placeholder.startsWith('For example: A red sailboat')")
         until(change("#f-retake_start_time", "0.7"))
         until(change("#f-retake_end_time", "1.6"))
         until(change("#fields [data-run-on=ltx]", "cpu"))
