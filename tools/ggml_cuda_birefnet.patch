@@ -138,20 +138,16 @@ index 00000000..34a12543
 +bool ggml_cuda_birefnet_supported(const ggml_tensor * op);
 +void ggml_cuda_birefnet_sample(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
-index 2753f369..c6ee6217 100644
+index 2753f369..280b0fe5 100644
 --- a/src/ggml-cuda/internal-ops.cu
 +++ b/src/ggml-cuda/internal-ops.cu
-@@ -1,4 +1,5 @@
- #include "sr-ops.cuh"
+@@ -1,2 +1,3 @@
 +#include "birefnet-ops.cuh"
+ #include "sr-ops.cuh"
  #include "internal-ops.cuh"
- #include "dit-ops.cuh"
+@@ -45,4 +46,5 @@ struct ggml_cuda_internal_op {
  
-@@ -48,6 +49,7 @@ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
-     { "ggml_internal_sr_conv", ggml_cuda_sr_supported, ggml_cuda_sr_conv },
-     { "ggml_internal_sr_emit", ggml_cuda_sr_supported, ggml_cuda_sr_emit },
-     { "ggml_internal_saxpy", ggml_cuda_internal_saxpy_supported, ggml_cuda_internal_saxpy },
+ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
 +    { "ggml_internal_birefnet_sample", ggml_cuda_birefnet_supported, ggml_cuda_birefnet_sample },
-     { "ggml_internal_dit_dequant", ggml_cuda_dit_supported, ggml_cuda_dit_dequant },
-     { "ggml_internal_dit_fp8_mul_mat", ggml_cuda_dit_supported, ggml_cuda_dit_fp8_mul_mat },
-     { "ggml_internal_dit_modnorm", ggml_cuda_dit_supported, ggml_cuda_dit_modnorm },
+     { "ggml_internal_sr_input", ggml_cuda_sr_supported, ggml_cuda_sr_input },
+     { "ggml_internal_sr_conv", ggml_cuda_sr_supported, ggml_cuda_sr_conv },
