@@ -135,10 +135,10 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto main = input.value(tool.needs, "");
   if (main.empty()) throw CliError(1, std::string(tool.name) + " needs '" + tool.needs + "'", "");
   auto ready = downloaded(catalog, home, files, tool.kind);
-  // With no model named, one that was converted by hand does not take the place of a downloaded one.
-  std::stable_partition(ready.begin(), ready.end(), [](const auto& entry) {
-    return !needs_conversion(*entry.first, entry.first->precisions.at(entry.second.front()));
-  });
+  // With no model named, Turbo comes before the other Whisper sizes, which sort ahead of it by name.
+  const auto size = std::find_if(ready.begin(), ready.end(), [](const auto& entry) { return entry.first->id.starts_with("whisper-"); });
+  const auto turbo = std::find_if(size, ready.end(), [](const auto& entry) { return entry.first->id == "whisper-turbo"; });
+  if (turbo != ready.end()) std::rotate(size, turbo, turbo + 1);
   const auto name = input.value("model", "");
   const auto colon = name.find(':');
   const auto* chosen_model = catalog.find(name.substr(0, colon));

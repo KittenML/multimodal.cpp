@@ -42,12 +42,13 @@
     "f32": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "files": [],
-      "memory_gb": 0,
+      "files": ["Whisper-Base-GGUF/whisper-base-f32.gguf"],
+      "memory_gb": 0.87,
+      "memory_gb_source": "estimate",
       "server_config": {
         "name": "whisper-base",
         "backend": "multimodal",
-        "pack": "$file:whisper-base-f32.gguf",
+        "pack": "$file:Whisper-Base-GGUF/whisper-base-f32.gguf",
         "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
         "dtype": "fp32",
         "quant": "none",
@@ -56,19 +57,18 @@
       "memory_by_backend": {
         "cuda": {"memory_gb": 0.87, "memory_gb_source": "measured"},
         "cpu": {"memory_gb": 0.41, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
-      },
-      "source": "convert",
-      "convert_command": "python3 tools/get_model.py whisper-base --backend cpu --precision f32"
+      }
     },
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "files": [],
-      "memory_gb": 0,
+      "files": ["Whisper-Base-GGUF/whisper-base-bf16.gguf"],
+      "memory_gb": 0.74,
+      "memory_gb_source": "estimate",
       "server_config": {
         "name": "whisper-base",
         "backend": "multimodal",
-        "pack": "$file:whisper-base-bf16.gguf",
+        "pack": "$file:Whisper-Base-GGUF/whisper-base-bf16.gguf",
         "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
         "dtype": "bf16w+fp32acc",
         "quant": "none",
@@ -78,19 +78,18 @@
       "memory_by_backend": {
         "cuda": {"memory_gb": 0.74, "memory_gb_source": "measured"},
         "cpu": {"memory_gb": 0.28, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
-      },
-      "source": "convert",
-      "convert_command": "python3 tools/get_model.py whisper-base --backend cpu --precision bf16"
+      }
     },
     "f16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
-      "files": [],
-      "memory_gb": 0,
+      "files": ["Whisper-Base-GGUF/whisper-base-f16.gguf"],
+      "memory_gb": 0.74,
+      "memory_gb_source": "estimate",
       "server_config": {
         "name": "whisper-base",
         "backend": "multimodal",
-        "pack": "$file:whisper-base-f16.gguf",
+        "pack": "$file:Whisper-Base-GGUF/whisper-base-f16.gguf",
         "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
         "dtype": "fp16w+fp32acc",
         "quant": "none",
@@ -100,19 +99,18 @@
       "memory_by_backend": {
         "cuda": {"memory_gb": 0.74, "memory_gb_source": "measured"},
         "cpu": {"memory_gb": 0.28, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
-      },
-      "source": "convert",
-      "convert_command": "python3 tools/get_model.py whisper-base --backend cpu --precision f16"
+      }
     },
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "files": [],
-      "memory_gb": 0,
+      "files": ["Whisper-Base-GGUF/whisper-base-q8_0.gguf"],
+      "memory_gb": 0.68,
+      "memory_gb_source": "estimate",
       "server_config": {
         "name": "whisper-base",
         "backend": "multimodal",
-        "pack": "$file:whisper-base-q8_0.gguf",
+        "pack": "$file:Whisper-Base-GGUF/whisper-base-q8_0.gguf",
         "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
         "dtype": "q8_0w+fp32acc",
         "quant": "q8_0",
@@ -122,19 +120,18 @@
       "memory_by_backend": {
         "cuda": {"memory_gb": 0.68, "memory_gb_source": "measured"},
         "cpu": {"memory_gb": 0.22, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
-      },
-      "source": "convert",
-      "convert_command": "python3 tools/get_model.py whisper-base --backend cpu --precision q8_0"
+      }
     },
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "files": [],
-      "memory_gb": 0,
+      "files": ["Whisper-Base-GGUF/whisper-base-q4_k.gguf"],
+      "memory_gb": 0.64,
+      "memory_gb_source": "estimate",
       "server_config": {
         "name": "whisper-base",
         "backend": "multimodal",
-        "pack": "$file:whisper-base-q4_k.gguf",
+        "pack": "$file:Whisper-Base-GGUF/whisper-base-q4_k.gguf",
         "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
         "dtype": "q4_kw+fp32acc",
         "quant": "q4_k",
@@ -144,9 +141,7 @@
       "memory_by_backend": {
         "cuda": {"memory_gb": 0.64, "memory_gb_source": "measured"},
         "cpu": {"memory_gb": 0.19, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
-      },
-      "source": "convert",
-      "convert_command": "python3 tools/get_model.py whisper-base --backend cpu --precision q4_k"
+      }
     }
   },
   "features": {
@@ -163,7 +158,5 @@
     "vad": "now",
     "diarization": "future",
     "precisions": "now"
-  },
-  "source": "convert",
-  "convert_command": "python3 tools/get_model.py whisper-base --backend cpu"
+  }
 }

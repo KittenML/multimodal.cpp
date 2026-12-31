@@ -13,7 +13,6 @@ Whisper writes down what is said in a recording.
 
 - Turbo also answers to `whisper-1`, the name OpenAI clients send. The examples below use Turbo; the other names work the same way.
 - Base and small are quicker and use less memory, with more mistakes. Large-v3 is the slowest.
-- Base, small and large-v3 are tested on Linux x86-64, on the CPU and on NVIDIA GPUs. [Prepare them first](#base-small-and-large-v3).
 
 ## Run it
 
@@ -29,20 +28,6 @@ Pull the model, then start [`multimodal serve`](../server.md) in another termina
 multimodal pull whisper-large-v3-turbo
 multimodal serve
 ```
-
-### Base, small and large-v3
-
-These are converted on your computer from OpenAI's checkpoint. You need a checkout of this repository, Python, Git and [uv](https://docs.astral.sh/uv/). `pull` prints the command and the folder to copy the result to.
-
-```sh
-multimodal pull whisper-small
-python3 tools/get_model.py whisper-small --backend cpu --precision f16
-mkdir -p ~/.cache/multimodal/converted/whisper-small/f16
-cp packs/whisper-small/cpu-f16/* ~/.cache/multimodal/converted/whisper-small/f16/
-multimodal run whisper-small speech.wav
-```
-
-The same file serves the CPU and the GPU. For another precision, change `f16` in the command and in both folders.
 
 ### Transcription
 

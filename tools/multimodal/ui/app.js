@@ -239,9 +239,10 @@ const refresh = () => refreshing ??= (async () => {
     const unset = kind => S.models.get(S[kind].model)?.kind !== kind;
     if (Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
-      // A model that has to be converted on a computer is not one to open with.
-      const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean)
-        .sort((a, b) => Number(!usable(a).length) - Number(!usable(b).length));
+      const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
+      // Turbo comes before the other Whisper sizes, which sort ahead of it by name.
+      const turbo = best.findIndex(m => m.id === "whisper-turbo"), sizes = best.findIndex(m => m.id.startsWith("whisper-"));
+      if (turbo > sizes) best.splice(sizes, 0, ...best.splice(turbo, 1));
       if (unset(kind)) {
         const previous = S[kind].model, pulled = best.find(m => m.pulled)?.id;
         S[kind].model = pulled ?? best[0]?.id;
