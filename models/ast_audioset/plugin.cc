@@ -9,6 +9,7 @@
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/platform/cpu_features.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 
 #include <algorithm>
@@ -33,8 +34,7 @@
 namespace {
 
 // One thread per physical core this process may run on, up to 16. Many cloud and ARM CPUs have one thread per core,
-// where half the logical count would leave half of them idle. shortcut: a cgroup CPU quota without a CPU set is not
-// read; set the threads option there.
+// where half the logical count would leave half of them idle. A CPU quota holds too.
 int default_threads() {
   int threads = static_cast<int>(std::thread::hardware_concurrency() / 2);
 #ifdef __linux__
@@ -52,7 +52,7 @@ int default_threads() {
     threads = listed == CPU_COUNT(&cpus) ? static_cast<int>(cores.size()) : std::min(threads, CPU_COUNT(&cpus));
   }
 #endif
-  return std::clamp(threads, 1, 16);
+  return std::clamp(vc::platform::within_cpu_limit(threads), 1, 16);
 }
 
 using vc::Status;

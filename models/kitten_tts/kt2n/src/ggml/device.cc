@@ -1,3 +1,4 @@
+#include "../../../../../core/platform/include/vc/platform/usable_cpus.h"
 #include "device.h"
 
 #include <ggml-cpu.h>
@@ -27,7 +28,7 @@ Device::Device(const std::string& name, int threads) {
   if (!device) throw std::runtime_error("no ggml " + name + " device");
   backend_.reset(ggml_backend_dev_init(device, nullptr));
   if (!backend_) throw std::runtime_error("cannot start the ggml " + name + " device");
-  threads_ = threads > 0 ? threads : std::max(1, int(std::thread::hardware_concurrency()) / 2);
+  threads_ = threads > 0 ? threads : vc::platform::within_cpu_limit(std::max(1, int(std::thread::hardware_concurrency()) / 2));
   if (cpu_) {
     // Looked up at run time: release CPU builds load the backend as a module (GGML_BACKEND_DL).
     const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(

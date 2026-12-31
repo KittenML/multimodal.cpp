@@ -12,6 +12,7 @@
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/platform/cpu_features.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 
 #include <algorithm>
@@ -344,6 +345,7 @@ class Plugin final : public vc::ModelPlugin {
     }
     int threads = static_cast<int>(std::clamp<size_t>(
         std::min<size_t>(vc::platform::cpu_topology().cores.size(), std::thread::hardware_concurrency()), 1, 64));
+    threads = vc::platform::within_cpu_limit(threads);
     const auto* count = options.get("threads");
     if (options.obj.size() != static_cast<size_t>(count != nullptr)) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "WeSpeaker supports the option threads", "options");

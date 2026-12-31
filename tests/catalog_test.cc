@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "vc/platform/usable_cpus.h"
 
 #include <algorithm>
 #include <cmath>
@@ -463,6 +464,17 @@ int main(int argc, char** argv) {
                 "Nemotron 16-bit should batch on measured cards only");
       }
     }
+#if defined(__linux__)
+    // Kokoro's threads finish within one time slice, so a CPU quota does not cut their count.
+    {
+      const auto& kokoro = find(catalog, "kokoro");
+      mm::set_target_platform("", 32, 4);
+      const auto entry = mm::runner_config(kokoro, kokoro.precisions.at("f32"), "cpu", path).at("models").at(0);
+      mm::set_target_platform("", 0);
+      require(entry.at("options").at("threads") == 8 && entry.at("options").at("instances") == 4,
+              "Kokoro should keep its thread count under a CPU quota");
+    }
+#endif
     // Drama on a Linux x86-64 CPU: one thread per physical core, at most 4, and two under a small CPU quota.
     {
       const auto& drama = find(catalog, "drama");
@@ -536,13 +548,17 @@ int main(int argc, char** argv) {
       };
       const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
         write_groups(files);
-        return mm::cgroup_cpus(64, system_root);
+        return vc::platform::cpus_within_quota(64, system_root);
       };
       const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/", v1 = "sys/fs/cgroup/cpu/";
       require(cpus_with({}) == 64, "no control groups means no CPU limit");
       require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "max 100000"}}) == 64, "max is not a CPU limit");
       require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "400000 100000"}}) == 4, "a container's CPU limit is ignored");
       require(cpus_with({{v2 + "cpu.max", "50000 100000"}}) == 1, "half a CPU should give one thread");
+      require(cpus_with({{v2 + "cpu.max", "150000 100000"}}) == 2 && cpus_with({{v2 + "cpu.max", "765000 100000"}}) == 8,
+              "part of a CPU should count as one");
+      write_groups({{v2 + "cpu.max", "19200000 100000"}});
+      require(vc::platform::cpus_within_quota(384, system_root) == 192, "a CPU limit above 128 should stay whole");
       require(cpus_with({{self, "0::/a.slice/b.service"}, {v2 + "a.slice/b.service/cpu.max", "800000 100000"},
                          {v2 + "a.slice/cpu.max", "600000 100000"}}) == 6, "a service's CPU limit is ignored");
       require(cpus_with({{self, "5:cpuset:/a\n4:cpu,cpuacct:/a\n0::/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},

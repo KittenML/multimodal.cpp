@@ -37,6 +37,7 @@
 #include "context_memory.h"
 #include "segment_text.h"
 #include "word_timing.h"
+#include "vc/platform/usable_cpus.h"
 
 namespace vc::whisper {
 namespace {
@@ -79,7 +80,8 @@ Options read_options(const std::string& text) {
   constexpr double default_beam = 1;
   constexpr bool default_flash = true;
 #else
-  constexpr double default_threads = 4, default_beam = 5;
+  const double default_threads = vc::platform::within_cpu_limit(4);
+  constexpr double default_beam = 5;
   constexpr bool default_flash = false;
 #endif
   const auto threads = value.number_or("threads", default_threads);

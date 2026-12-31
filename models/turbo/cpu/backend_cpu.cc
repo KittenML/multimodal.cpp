@@ -34,8 +34,10 @@
 #include <random>
 #include <string>
 
+#include "../../../core/platform/include/vc/platform/usable_cpus.h"
 #include "../backend.h"
 #include "src/engine.h"
+#include "src/platform.h"
 #include "vc/model.h"
 #include "vc/registry.h"
 
@@ -362,6 +364,17 @@ Status load_cpu_impl(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstan
   if (o.render_cpus.empty()) o.render_cpus = def_render;
   if (o.t3_cpus.empty()) o.t3_cpus = def_t3;
 #endif
+  // Under a CPU quota the teams take no more threads than it pays for (--threads says how many) and are not held. A CPU
+  // set alone is no limit here: it names the CPUs, so the teams stay held inside it (not holding them was slower).
+  const int seen = static_cast<int>(all.size());
+  const int asked = opt.i("threads", 0), allowed = vc::platform::within_cpu_limit(seen);
+  const bool limited = allowed < seen;
+  if (limited) {
+    const size_t team = std::max(1, asked > 0 ? std::min(asked, seen) : allowed);
+    for (auto* cpus : {&o.render_cpus, &o.render_cpus_busy, &o.t3_cpus})
+      if (cpus->size() > team) cpus->resize(team);
+  }
+  mm_pin_teams = !limited;
   auto eng = std::make_unique<Engine>();
   try {
     eng->load(o);
