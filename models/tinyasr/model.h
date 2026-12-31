@@ -50,6 +50,10 @@ class Weights {
   ggml_tensor* tensor(const std::string& name) const;         // a backend weight; throws if absent
   const std::vector<float>& host(const std::string& name) const;  // throws if absent
   const Int8Matrix* int8(const std::string& name) const;  // a host matrix held as int8, else null (then host())
+  // Frees the int8 codes but the embedding's, once the decoder has packed its matrices from them.
+  void drop_codes() const {
+    std::erase_if(int8_, [](const auto& m) { return m.first != "dec.emb"; });
+  }
   const Wide8* wide(const std::string& name) const;        // an int8 graph matrix packed for the i8mm kernel, else null
   // A float matrix kept for panel_mm on a CPU backend, panel_pack()ed, else null (then tensor()): a linear layer's
   // out x in, or a front-end convolution's out x (9 in), channel fastest, then freq tap, then time tap.
@@ -66,7 +70,7 @@ class Weights {
   ggml_backend_buffer_t buffer_ = nullptr, repack_buffer_ = nullptr;
   std::map<std::string, ggml_tensor*> tensors_;
   std::map<std::string, std::vector<float>> host_;
-  std::map<std::string, Int8Matrix> int8_;
+  mutable std::map<std::string, Int8Matrix> int8_;  // drop_codes()
   std::map<std::string, Wide8> wide_;
   std::map<std::string, Panels> panels_;
   std::map<std::string, std::vector<int64_t>> shapes_;
