@@ -33,8 +33,8 @@ def main(executable, retries):
     extra = "Z-Image-Turbo-GGUF/LICENSE.md"
     extra_payload = (root / "models/kitten_tts/kt2n/licenses/Apache-2.0.txt").read_bytes()
     assert hashlib.sha256(extra_payload).hexdigest() == release["sha256"][extra]
-    other = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
-    assert release["sha256"][other] == release["sha256"][extra]
+    second = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
+    assert release["sha256"][second] == release["sha256"][extra]
 
     seen = []
     mode = "resume"
@@ -152,7 +152,7 @@ def main(executable, retries):
             if mode == "hold" and not release_held.is_set():
                 held.set()
                 release_held.wait(20)
-            if self.path.endswith(("/" + extra, "/" + other)) and mode == "public":  # it can be pinned at its own revision
+            if self.path.endswith(("/" + extra, "/" + second)) and mode == "public":  # it can be pinned at its own revision
                 status, body = 200, extra_payload
             elif self.path != resolve or mode == "missing":
                 status = 404
@@ -234,7 +234,7 @@ def main(executable, retries):
         params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
                       notes=dict(type="bool", default=False))
         (catalog / "fixture-extra.json").write_text(
-            json.dumps(dict(manifest, params=params, extra_files={extra: {"paragraphs": True}, other: {"notes": True}})),
+            json.dumps(dict(manifest, params=params, extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
             encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
@@ -295,10 +295,10 @@ def main(executable, retries):
             # Another setting gets its own file and leaves the first.
             for setting in ("notes=true", "paragraphs=true"):
                 run("run", "fixture-extra", "Hello", "--set", setting, code=4)
-                assert (files / extra).exists() and (files / other).exists(), setting
-            assert len([path for path, _, _ in seen[since:] if path.endswith((extra, other))]) == 2, seen[since:]
+                assert (files / extra).exists() and (files / second).exists(), setting
+            assert len([path for path, _, _ in seen[since:] if path.endswith((extra, second))]) == 2, seen[since:]
             run("rm", "fixture-extra")
-            assert not (files / asset).exists() and not (files / extra).exists() and not (files / other).exists()
+            assert not (files / asset).exists() and not (files / extra).exists() and not (files / second).exists()
             # Ahead of time, two at once: each file is downloaded once.
             since = len(seen)
             pulls = [subprocess.Popen([executable, "pull", "fixture-extra", "--extras"], env=fresh,
