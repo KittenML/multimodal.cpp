@@ -25,6 +25,8 @@ multimodal pull ace-step
 multimodal serve
 ```
 
+Open the address that it prints and choose **Music**, or use the command line:
+
 ```sh
 multimodal run ace-step 'An upbeat pop song with bright synths' --lyrics '[verse]
 Walking down the street tonight
