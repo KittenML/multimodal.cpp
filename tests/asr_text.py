@@ -79,6 +79,12 @@ def main(server):
                 "1\n00:00:00,250 --> 00:00:00,500\na<b\n\n2\n00:00:00,500 --> 00:00:00,700\n二\n\n3\n00:00:01,500 --> 00:00:02,000\nc\n\n")
             assert post(port, wav, response_format="vtt", **fields) == (
                 "WEBVTT\n\n00:00:00.250 --> 00:00:00.500\na&lt;b\n\n00:00:00.500 --> 00:00:00.700\n二\n\n00:00:01.500 --> 00:00:02.000\nc\n\n")
+            # A text to align gets the word times without being asked for them, also in a command that only sets it.
+            align = {"prompt": "words", "control": '{"align_text":"a b c"}'}
+            assert len(json.loads(post(port, wav, response_format="verbose_json", **align))["words"]) == 3
+            assert post(port, wav, response_format="srt", **align).count("-->") == 3
+            error = json.loads(post(port, wav + wav, status=400, **align))["error"]
+            assert error["param"] == "align_text", error
             # Without word times, or when the model returns none, the lines come from the segments.
             line = "\nstub transcript: 8000 samples at 16000 Hz\n\n"
             assert post(port, wav, response_format="srt", prompt="words").endswith(line)

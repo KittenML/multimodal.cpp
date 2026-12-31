@@ -366,7 +366,8 @@ class Instance final : public vc::ModelInstance {
     if (request.language && *request.language) {
       const auto language = Pack::lower(request.language);
       if (language != pack_.language && !language.starts_with(pack_.language + "-"))
-        return Status::Error(MM_ERR_INVALID_LANGUAGE, "language differs from the KittenTTS pack", "language");
+        return Status::Error(MM_ERR_INVALID_LANGUAGE,
+                             "this model speaks " + pack_.language + " only: send that language or leave it out", "language");
     }
     const auto voice = request.voice ? request.voice : 1;
     if (voice > pack_.voices.size()) return Status::Error(MM_ERR_INVALID_VOICE, "unknown KittenTTS voice");

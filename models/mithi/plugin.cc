@@ -211,7 +211,16 @@ class MithiInstance final : public vc::ModelInstance {
             }
             sink_->publish(pub, std::move(d));
         }, &eid, &http, &code, &msg);
-        if (!ok) return Status::Error(mm_status_of_http(http, code), msg, code == "voice_not_found" ? "voice" : "input");
+        if (!ok) {
+            if (code == "invalid_language" && info_["languages"].is_array()) {
+                std::string known;
+                for (const auto& name : info_["languages"])
+                    if (name.is_string()) known += (known.empty() ? "" : ", ") + name.get<std::string>();
+                msg += ": use one of " + known;
+            }
+            return Status::Error(mm_status_of_http(http, code), msg,
+                                 code == "voice_not_found" ? "voice" : code == "invalid_language" ? "language" : "input");
+        }
         ids_[pub] = eid;
         return Status::Ok();
     }
