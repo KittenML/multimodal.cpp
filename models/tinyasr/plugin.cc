@@ -351,9 +351,6 @@ class Instance final : public vc::ModelInstance {
   // A live stream's text so far: the final words, then the open ones and the streaming pass's tail.
   void snapshot(Job& job, std::optional<float> end_of_turn) {
     std::string text = job.text;
-    for (const auto& piece : job.pieces) {
-      for (const tinyasr::Word& w : piece) tinyasr::append(text, w);
-    }
     for (const tinyasr::Word& w : job.shown) tinyasr::append(text, w);
     std::string fields = "{\"partial_snapshot\":{\"text\":" + vc::json::quote(text);
     if (job.words) fields += ",\"words\":[" + words_json(job.shown) + "]";
@@ -378,8 +375,8 @@ class Instance final : public vc::ModelInstance {
     }
     for (const tinyasr::Event& e : events) {
       if (e.kind == tinyasr::Event::kCommit) {
-        if (!job.paragraphs) segment(job, e.words);
-        else if (!e.words.empty()) job.pieces.push_back(e.words);
+        segment(job, e.words);
+        if (job.paragraphs && !e.words.empty()) job.pieces.push_back(e.words);  // for the breaks at the end
         job.shown.clear();
       } else if (e.kind == tinyasr::Event::kPartial) {
         job.shown = e.words;
@@ -443,26 +440,20 @@ class Instance final : public vc::ModelInstance {
     }
   }
 
-  // The end of a live stream: its pieces, with the breaks the whole session asks for.
+  // The end of a live stream: its whole text again, with the breaks the session asks for, as the publisher does.
+  // The segments stay as they were sent.
   void finish_paragraphs(Job& job) {
+    if (job.pieces.size() < 2) return;
     std::vector<tinyasr::Word> all;
     for (const auto& piece : job.pieces) all.insert(all.end(), piece.begin(), piece.end());
-    const std::deque<std::vector<tinyasr::Word>> pieces = std::move(job.pieces);
-    job.pieces.clear();
-    if (pieces.size() < 2) {
-      for (const auto& piece : pieces) segment(job, piece);
-      return;
+    std::string text;
+    for (const tinyasr::Word& w : tinyasr::format_all(*paragraphs_, all, model_.weights.langs[job.lang].code)) {
+      tinyasr::append(text, w);
     }
-    const std::vector<tinyasr::Word> written = tinyasr::format_all(*paragraphs_, all, model_.weights.langs[job.lang].code);
-    size_t at = 0;
-    for (const auto& piece : pieces) {  // as many words as before, with the breaks among them
-      std::vector<tinyasr::Word> words;
-      for (size_t said = 0; said < piece.size() && at < written.size(); ++at) {
-        said += !tinyasr::is_break(written[at]);
-        words.push_back(written[at]);
-      }
-      segment(job, words);
-    }
+    vc::EventRecord event;
+    event.kind = MM_EVENT_TRANSCRIPT;  // not final: a caller that joins the final segments does not get the text twice
+    event.fields_json = "{\"full_text\":" + vc::json::quote(text) + "}";
+    sink_->publish(job.id, std::move(event));
   }
 
   // The context graph the job's text asks for, if any.

@@ -82,7 +82,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 - A transcript shorter than 300 characters, such as the sample's, gets no breaks.
 - A break is a newline in the text. Word timestamps are the same with and without breaks.
-- In live audio the breaks appear when the session ends.
+- In live audio the segments arrive without breaks, and the final `text` has them when the session ends. With `vad`,
+  as on the web page's microphone, each turn is formatted on its own, so short turns get no breaks.
+- The web page shows breaks for files, not for the microphone.
 
 ### Batch transcription
 

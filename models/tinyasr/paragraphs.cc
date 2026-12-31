@@ -189,11 +189,38 @@ ParagraphModel::ParagraphModel(const std::string& path) {
     }
   }
   // every size checked once, so that a wrong file fails at load
+  const auto norm = [this](const std::string& name, size_t size) {
+    weight(name + ".weight", size);
+    weight(name + ".bias", size);
+  };
+  const auto matrix = [this](const std::string& weights, const std::string& bias, size_t in, size_t out) {
+    weight(weights, in * out);
+    weight(bias, out);
+  };
+  const auto wide = [this](const std::string& name) {  // a layer as wide as its bias
+    const auto it = weights_.find(name);
+    if (it == weights_.end() || it->second.empty()) throw std::runtime_error("bad paragraph file: " + name);
+    return it->second.size();
+  };
   weight("emb.weight", kBuckets * kEmbed);
   weight("lang_emb.weight", languages_.size() * kLangEmbed);
-  weight("in_proj.0.weight", kDim * kIn);
   weight("pos_emb.weight", kPositions * kDim);
-  weight("head.3.weight", 3 * kDim);
+  matrix("in_proj.0.weight", "in_proj.0.bias", kIn, kDim);
+  norm("in_proj.1", kDim);
+  for (size_t layer = 0; layer < kLayers; ++layer) {
+    const std::string p = "encoder.layers." + std::to_string(layer) + ".";
+    norm(p + "norm1", kDim);
+    norm(p + "norm2", kDim);
+    matrix(p + "self_attn.in_proj_weight", p + "self_attn.in_proj_bias", kDim, 3 * kDim);
+    matrix(p + "self_attn.out_proj.weight", p + "self_attn.out_proj.bias", kDim, kDim);
+    const size_t inner = wide(p + "linear1.bias");
+    matrix(p + "linear1.weight", p + "linear1.bias", kDim, inner);
+    matrix(p + "linear2.weight", p + "linear2.bias", inner, kDim);
+  }
+  norm("head.0", 2 * kDim);
+  const size_t inner = wide("head.1.bias");
+  matrix("head.1.weight", "head.1.bias", 2 * kDim, inner);
+  matrix("head.3.weight", "head.3.bias", inner, 3);
 }
 
 const std::vector<float>& ParagraphModel::weight(const std::string& name, size_t size) const {
