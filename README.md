@@ -157,6 +157,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`qwen3-tts-design-1.7b`](docs/models/qwen3-tts.md#17b-voicedesign) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`sano`](docs/models/sano.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`vieneu-v3-turbo`](docs/models/vieneu.md) | int8, bf16 | CPU, CUDA, ROCm |
+| Speech | [`zonos3-mini`](docs/models/zonos3.md) | f32, bf16, f16, q8_0, q4_0 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`cohere-transcribe-2.0`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`cohere-transcribe-2.0-nano`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`indic-conformer`](docs/models/indicconformer.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
@@ -168,6 +169,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`moonshine-streaming-tiny`, `-small`, `-medium`](docs/models/moonshine.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`tinyasr`](docs/models/tinyasr.md) | int4, f32, bf16, f16, q8_0, q4_k | CPU (Linux, macOS, Windows, Android, iPhone), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux, Windows), ROCm, Metal |
 | Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA (Linux x86-64, Windows), ROCm (Linux x86-64), Metal |

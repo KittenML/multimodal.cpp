@@ -113,6 +113,8 @@ const encoderField = id => {
 const has = (id, tag, encoder) => (encoder = encoderOf(id, tag, encoder)) ? precisionAt(id, tag).text_encoders[encoder].pulled : S.models.get(id).pulled_precisions?.includes(tag) ?? false;
 const needsSetup = (id, p) => !p.available || (p.needs_conversion && !has(id, p.id));
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
+// The Precision list has those that must be converted in a terminal too: the page says how.
+const offerable = m => m.precisions.filter(p => p.available);
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 const copyTags = m => m.inputs?.[refRole(m)]?.precisions; // the precisions that copy a voice, where not every one does
@@ -1752,6 +1754,7 @@ function drawDock() {
   }
   const failed = S.problem ?? (remote ? null : job?.state === "failed" ? pullProblem(job)
     : p.missing_runner ? {message: setupLabel(p), hint: elsewhere ? hint : t("Install a package that includes the engine for this model.")}
+    : p.available && p.needs_conversion && !has(m.id, p.id) ? {message: t("Model conversion required."), hint: t("For instructions, run {0}", prepareCommand(model, p))}
     : needsSetup(m.id, p) ? {message: t("This model cannot be downloaded here."), hint}
     : p.prepared === false ? {message: t("Set up {0} for {1}.", model.name, placeOf(model, p) === "cpu" ? t("the processor") : deviceName(placeOf(model, p))),
       hint: t("For instructions, run {0}", prepareCommand(model, p))} : null);
@@ -2267,7 +2270,7 @@ const placesOf = m => (S.loaded?.models ?? []).filter(x => x.id.split(":")[0] ==
 // Whether a precision fits here, by the same figures as the warning. Nothing where they are not known.
 const fitMark = (m, p) => short(m, p) ? t("too large") : S.computer?.ram_gb && (p.memory_gb || p.download_bytes) ? t("fits") : "";
 const precisions = (m, at = "p-" + m.id) => {
-  const options = usable(m).map(p => withEncoder(m.id, p)), text = p => esc([p.id, p.download_bytes && size(p.download_bytes), fitMark(m, p)].filter(Boolean).join(", "));
+  const options = offerable(m).map(p => withEncoder(m.id, p)), text = p => esc([p.id, p.download_bytes && size(p.download_bytes), fitMark(m, p), p.needs_conversion && !has(m.id, p.id) && t("needs conversion")].filter(Boolean).join(", "));
   // The only precision is shown as text: a drop-down with one choice looks as if choices are missing.
   if (options.length === 1) return `<span id="${esc(at)}">${text(options[0])}</span>`;
   return options.length ? `<select id="${esc(at)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${options.map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : copying(m.id)?.includes(p.id) === false ? "disabled" : ""}>${text(p)}</option>`).join("")}</select>` : "";
@@ -2289,7 +2292,7 @@ function modelRow(m) {
     : S.asking === key ? `${esc(t("Delete {0}?", part ? size(part) : p.download_bytes ? size(p.download_bytes) : tag))} <button type="button" id="b-${k}" class="danger" data-delete="${k}">${t("Delete")}</button><button type="button" data-act="keep">${t("Keep")}</button>`
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">${t("Delete")}</button>${blocked(p) ? !p.available ? `<span>${deviceHint}</span>` : `<span>${t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>` : m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">${t("Use")}</button>` : ""}`
     : (held ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">${t("Delete")}</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${esc(get)}"${changingDevice(m.id) ? " disabled" : ""}>${part ? t("Resume") : t("Download")}</button>`
-    : `<span>${!p.available ? deviceHint : usable(m).length || !p.needs_conversion ? t("Not for this device") : `${t("In a terminal:")} <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
+    : `<span>${!p.available ? deviceHint : t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>`);
   const sound = videoSoundKey(m);
   const about = [sound !== "Video only" && KIND[m.kind], t(sound), m.license, p.memory_gb && (p.minimum_memory_gb ? t("about {0} to {1} GB of memory", gbFigure(p.minimum_memory_gb), gbFigure(p.memory_gb)) : t("about {0} GB of memory", gbFigure(p.memory_gb))), m.gated && t("needs approval on Hugging Face")].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = !blocked(p) && placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu";

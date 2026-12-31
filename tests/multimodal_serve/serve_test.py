@@ -175,7 +175,7 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -349,7 +349,8 @@ class Router:
             manifest["tasks"].append("retake")
             manifest["inputs"]["video"] = {"types": ["mp4"], "tasks": ["retake"], "required_on": ["retake"], "server": "video_reference"}
             manifest["params"].update({name: {"type": "float", "min": 0, "max": 3600, "server": name} for name in ("retake_start_time", "retake_end_time")},
-                                      seed={"type": "int", "min": -1, "server": "seed"})
+                                      seed={"type": "int", "min": -1, "server": "seed"},
+                                      **{name: {"type": "bool", "server": name} for name in ("retake_video", "retake_audio", "retake_keep_source")})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
             path.write_text(json.dumps(manifest))
         for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
@@ -405,6 +406,14 @@ class Router:
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
                 path.write_text(json.dumps(manifest))
+        if self_checked:  # the image model's engine does not check its file itself
+            path = self.catalog / "flux.json"
+            manifest = json.loads(path.read_text())
+            precision = manifest["precisions"]["q8_0"]
+            precision["files"] = [Mirror.asset]
+            precision["server_config"]["options"] = {"verify_sha256": False}
+            path.write_text(json.dumps(manifest))
+            (self.files / Mirror.asset).write_bytes(Mirror.payload)
         if larger is not None:  # a precision whose files are larger than the default's, listed with less memory
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -2659,6 +2668,34 @@ def runner_options(router, model):
     return json.loads(path.read_text())["models"][0].get("options")
 
 
+def changed_files(router):
+    """A server compares the size and time of files that an engine does not check itself, as `run` does."""
+    file = router.files / Mirror.asset
+    ask = lambda: router.request(IMAGES, {"model": "flux", "prompt": "kite"})
+
+    def told(check):
+        expect_ok(ask())
+        assert runner_options(router, "flux") == {"verify_sha256": check}, runner_options(router, "flux")
+        expect_ok(router.request("/v1/models/unload", {"model": "flux"}))
+
+    def write(data, later):
+        before = file.stat().st_mtime_ns
+        file.write_bytes(data)
+        os.utime(file, ns=(before, before + later * 10**9))
+
+    told(True)  # copied by hand: there is no record of a check, so the engine checks
+    pull = subprocess.run([str(router.cli), "pull", "flux"], capture_output=True, text=True, timeout=15, env=router.start["env"])
+    assert pull.returncode == 0, pull
+    told(False)
+    write(b"X" + Mirror.payload[1:], 1)  # damaged: the same size, another time
+    error = expect_error(ask(), 503)
+    assert "damaged file" in error["message"] and "multimodal pull flux" in error["hint"], error
+    assert len(router.starts("flux")) == 2, "a runner was started on a damaged file"
+    write(Mirror.payload, 2)  # whole again: checked once more, and recorded
+    told(False)
+    print("A server checks a changed file again before an engine that does not")
+
+
 def h3_budget(router, expected):
     speech(router)
     assert runner_options(router, VOICE) is None, "a model without options got some"
@@ -4458,7 +4495,7 @@ def page_video_change(router):
     change = lambda field, value: f"""(el => el && (el.value = "{value}", el.value === "{value}") && (["input", "change"].forEach(type =>
         el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector('{field}'))"""
     generate = """(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))"""
-    place, times = "!!document.querySelector('#refs [data-ref=video]')", "[...document.querySelectorAll('#voices [data-param^=retake]')].map(x => x.value).join()"
+    place, times = "!!document.querySelector('#refs [data-ref=video]')", "[...document.querySelectorAll('#voices input[type=number][data-param^=retake]')].map(x => x.value).join()"
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#video") as until:
         until(place)
         until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
@@ -4482,10 +4519,13 @@ def page_video_change(router):
         assert until("[window.sent ?? null]") == [None], "a request went out without the video"
         until(change("#fields [data-run-on=ltx]", ""))
         until(f"{times} === '0.7,1.6' && !document.querySelector('#refs .shot.off')")
+        until("(document.querySelector('#f-retake_audio').click(), true)")
+        until("(document.querySelector('#f-retake_keep_source').click(), true)")
         until(generate)
         sent = json.loads(until("window.sent"))
         assert base64.b64decode(sent["inputs"]["video"]) == clip(60), sent["inputs"].keys()
         assert (sent["model"], sent["params"]["retake_start_time"], sent["params"]["retake_end_time"]) == ("ltx:card", .7, 1.6), sent
+        assert (sent["params"].get("retake_video"), sent["params"]["retake_audio"], sent["params"]["retake_keep_source"]) == (None, False, False), sent
 
 
 def page_precision(router):
@@ -5020,6 +5060,16 @@ def page_prepared(router):
                 assert ("Use" in text) is prepared, text
                 assert (f"multimodal pull {VOICE}:q8_0 --device cpu" in text) is not prepared, text
 
+    pack = router.home / "converted" / VOICE / "q8_0" / "gpu.bin"
+    pack.rename(pack.with_suffix(".away"))  # not converted anywhere: the list still has it, and the page says what to run
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+            until(f"document.querySelector('#alert')?.textContent.includes('multimodal pull {VOICE}:q8_0 --device cpu')")
+            until("location.hash = 'models'")
+            until(f"""(row => row?.querySelector('.picks').textContent.includes('needs conversion') &&
+                     row.querySelector('.acts').textContent.includes('multimodal pull {VOICE}:q8_0 --device cpu'))(document.querySelector('#model-row-{VOICE}'))""")
+    pack.with_suffix(".away").rename(pack)
     check(False)
     (router.home / "converted" / VOICE / "q8_0" / "cpu.bin").write_bytes(b"weights")
     check(True)
@@ -6384,6 +6434,7 @@ def main():
         "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True, "mirror": True}),
         "server_text_encoder": (server_text_encoder, ["--text-encoder", "q4_k"], {"text_encoder": True, "mirror": True}),
         "load_option": (load_option, [], h3),
+        "changed_files": (changed_files, [], {"self_checked": True}),
         "recording_load_option": (recording_load_option, [], {"whisper_weights": True}),
         "serve_set": (serve_set, ["--set", "lanes=5", "--set", "pack_weights=on"], {}),
         "h3_budget": (lambda router: h3_budget(router, {"offload": "auto"}), [], h3),

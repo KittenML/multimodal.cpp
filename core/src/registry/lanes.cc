@@ -152,6 +152,14 @@ const LanesTable& LanesTable::builtin() {
     // The plugin's own defaults apply (fp32 direct conv); load options choose the Winograd row.
     add("kokoro", "android-arm64", "vcn-arm64", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_TINYASR)
+    add("tinyasr", "cpu-x86_64", "tinyasr-ggml-cpu", "X", "int4", "");
+    add("tinyasr", "cpu-arm64", "tinyasr-ggml-cpu", "X", "int4", "");
+    add("tinyasr", "android-arm64", "tinyasr-ggml-cpu", "X", "int4", "");
+    add("tinyasr", "metal", "tinyasr-ggml-metal", "P", "int4", "");
+    add("tinyasr", "nvidia", "tinyasr-ggml-cuda", "P", "int4", "");
+    add("tinyasr", "amd", "tinyasr-ggml-rocm", "P", "int4", "");
+#endif
 #if defined(MM_HAVE_MODEL_COHERE_ASR)
     // Cohere and Cohere Nano run on the shared ggml: its CPU backend on the CPU lanes, and Metal, CUDA and ROCm through ggml's GPU backends.
     add("cohere-transcribe-2.0", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");
@@ -182,6 +190,14 @@ const LanesTable& LanesTable::builtin() {
     add("nemotron-3-diarization", "android-arm64", "nemotron-diar-ggml-cpu", "X", "fp32", "");
     add("nemotron-3-diarization", "nvidia", "nemotron-diar-ggml-cuda", "P", "fp32 (TF32 matmul), fp16 attention K/V", "");
     add("nemotron-3-diarization", "amd", "nemotron-diar-ggml-rocm", "X", "fp32, fp16 attention K/V", "");
+#endif
+#if defined(MM_HAVE_MODEL_ZONOS3)
+    add("zonos3", "cpu-x86_64", "zonos3-ggml-cpu", "P", "checkpoint", "");
+    add("zonos3", "cpu-arm64", "zonos3-ggml-cpu", "P", "checkpoint", "");
+    add("zonos3", "android-arm64", "zonos3-ggml-cpu", "P", "checkpoint", "");
+    add("zonos3", "metal", "zonos3-ggml-metal", "P", "checkpoint", "");
+    add("zonos3", "nvidia", "zonos3-ggml-cuda", "P", "checkpoint", "");
+    add("zonos3", "amd", "zonos3-ggml-rocm", "P", "checkpoint", "");
 #endif
 #if defined(MM_HAVE_MODEL_NEMOTRON_ASR)
     add("nemotron-3.5-asr-streaming", "cpu-x86_64", "nemotron-asr-ggml-cpu", "X", "fp32", "");

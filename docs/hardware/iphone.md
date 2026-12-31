@@ -166,6 +166,7 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 | `indic` | IndicConformer 600M | `indic` |
 | `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced | `kitten-asr` |
 | `kitten2` | KittenTTS 2 GGUF (`ternary`) | — |
+| `tinyasr` | TinyASR | — |
 | `video` | Wan2.2 TI2V-5B | `wan` |
 
 ## Benchmarks

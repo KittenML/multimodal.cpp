@@ -48,6 +48,7 @@
 #include "backend.h"
 #include "indic_engine.h"
 #include "vc/registry.h"
+#include "vc/platform/usable_cpus.h"
 
 namespace vc::indic {
 namespace {
@@ -556,9 +557,11 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
     return Status::Error(MM_ERR_INVALID_ARGUMENT, "decoders must be ctc, rnnt or both", "options_json");
   const std::string default_decoder = str("default_decoder", decoders == "rnnt" ? "rnnt" : "ctc");
   const auto cores = cores_in_affinity();
-  const int threads = std::max(1, (int)num("threads", cores.empty() ? 1 : (double)cores.size()));
+  const int own = cores.empty() ? 1 : (int)cores.size(), allowed = vc::platform::within_cpu_limit(own);
+  const int threads = std::max(1, (int)num("threads", (double)allowed));
   const int workers = std::max(1, (int)num("workers", threads));
-  const std::string pin = str("pin", "auto");
+  // Pins would hold a team under a CPU quota on the first cores, where others on this computer may be held too.
+  const std::string pin = str("pin", allowed < own ? "off" : "auto");
   if (pin != "auto" && pin != "off") return Status::Error(MM_ERR_INVALID_ARGUMENT, "pin must be auto or off", "options_json");
   Placement place = pin == "auto" ? auto_placement(cores, threads, workers) : Placement{"", std::vector<int>(workers, -1)};
   if (const json::Value* v = opt(lane_opts, desc_opts, "affinity"); v && v->is_string()) place.pool_affinity = v->str;

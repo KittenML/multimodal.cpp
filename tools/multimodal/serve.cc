@@ -358,6 +358,24 @@ class RunnerPool {
         const bool part = std::ranges::any_of(precision.files, [&](const auto& file) { return fs::exists(files_dir_ / file); });
         throw ServeError{503, key + (part ? " is incomplete" : " is not pulled"), pull_hint(model, precision, device), "model_not_pulled"};
       }
+      // `run` has compared these files with their last check already. A server does it here, before an engine that does
+      // not check them itself.
+      bool engine_checks = !device.phone.empty();  // the phone's copy has no record of a check
+      if (slot.weights.empty() && !convert && !engine_checks &&
+          !runner_config(model, precision, device.backend, files, gpu_kind(device)).at("models").at(0)
+               .value("options", json::object()).value("verify_sha256", true)) {
+        lock.unlock();  // a changed file is read whole
+        DownloadOptions check;
+        check.label = key;
+        check.interrupted = [this] { return bool(closing_); };
+        try {
+          engine_checks = !recheck_changed(files, precision.files, check);
+        } catch (const std::exception& ex) {
+          throw ServeError{503, ex.what(), pull_hint(model, precision, device), "model_not_pulled"};
+        }
+        lock.lock();
+        check_open();
+      }
       // A device holds one copy of a precision: an idle one with another text encoder or offload makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
       check_open();
@@ -400,6 +418,7 @@ class RunnerPool {
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        if (engine_checks) keep_engine_check(entry);
         if (!slot.weights.empty()) {
           entry["pack"] = utf8(slot.weights);
           for (const char* field : {"revision", "dtype", "quant"}) entry.erase(field);

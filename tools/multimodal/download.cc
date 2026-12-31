@@ -1480,6 +1480,32 @@ bool verified(const fs::path& files_dir, const std::vector<std::string>& files) 
   });
 }
 
+bool recheck_changed(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
+  bool all = true;
+  for (const auto& file : files) {
+    const auto stamp = files_dir / ".verified" / file;
+    if (!regular_file(stamp)) {
+      all = false;
+      continue;
+    }
+    const auto& hash = pinned_hash(file);
+    const auto signature = verification_stamp(files_dir / file, hash);
+    if (cache_file_matches(stamp, signature)) continue;
+    if (sha256(files_dir / file, options) != hash)
+      throw DownloadError(options.label + " has a damaged file: " + file, "run multimodal pull " + options.label);
+    try {
+      write_cache_file(stamp, signature);
+    } catch (const std::exception&) {  // a folder that cannot be written: the file is checked again next time
+    }
+  }
+  return all;
+}
+
+void keep_engine_check(nlohmann::json& entry) {
+  if (const auto settings = entry.find("options"); settings != entry.end() && settings->contains("verify_sha256"))
+    (*settings)["verify_sha256"] = true;
+}
+
 // True when an earlier pull finished this model and its files have not changed since.
 bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
            const std::vector<std::string>& sidecars) {

@@ -60,6 +60,13 @@ const Precision* cached_variant(const std::filesystem::path& files_dir, const Pr
 // The weights are here: downloaded, or converted on this computer.
 bool pulled(const std::filesystem::path& home, const std::filesystem::path& files_dir, const Model& model, const Precision& precision);
 std::uint64_t download_size(const std::vector<std::string>& files);
+// Before an engine loads files that it does not check itself. As `run` does, a file whose size or time is not that of its
+// last check is checked again, and a damaged one is a DownloadError. False when a file has no record of a check, such as
+// one copied by hand: then the engine has to check.
+bool recheck_changed(const std::filesystem::path& files_dir, const std::vector<std::string>& files,
+                     const DownloadOptions& options);
+// Lets the engine of this runner entry check its files again, where the catalog turns that off.
+void keep_engine_check(nlohmann::json& entry);
 DownloadOptions download_options(const Model& model, const Precision& precision);
 PullResult pull_files(const std::filesystem::path& files_dir, const std::vector<std::string>& files,
                       const DownloadOptions& options = {});
