@@ -7,8 +7,10 @@ The Playground makes speech, transcripts, images and video on your computer. It 
 ## Open it
 
 ```sh
-multimodal run
+multimodal ui
 ```
+
+`multimodal run` with no model does the same.
 
 If the browser does not open, visit the address that it prints, normally http://127.0.0.1:8000. Press Ctrl+C in the terminal to stop the server. `multimodal serve` also hosts the page and lets you choose another port.
 

@@ -828,5 +828,7 @@ $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {
     [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
 }
-Write-Output 'open the page with: multimodal ui'
+# an older release has no `ui` command; read the help, so that nothing is written to the error stream
+$open = if ((& "$bin\multimodal.exe" --help | Out-String) -match '(?m)^\s+ui\s') { 'ui' } else { 'run' }
+Write-Output "open the page with: multimodal $open"
 }

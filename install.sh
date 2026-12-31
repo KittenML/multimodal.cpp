@@ -1036,7 +1036,9 @@ if [ -n "$replaced" ]; then
         place="MULTIMODAL_PREFIX='$(printf '%s' "$prefix" | sed "s/'/'\\\\''/g")' "
     say '' "get everything back with: curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | ${place}sh"
 fi
-say '' 'open the page with: multimodal ui'
+# an older release has no `ui` command
+if "$bin/multimodal" ui --help >/dev/null 2>&1; then say '' 'open the page with: multimodal ui'
+else say '' 'open the page with: multimodal run'; fi
 
 # Whether a program may still run from this folder: the CLI, or an engine it started.
 may_run_from() {

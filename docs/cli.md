@@ -2,6 +2,7 @@
 
 ```text
 multimodal pull <model[:precision]>
+multimodal ui
 multimodal run [--no-ui]
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
@@ -16,7 +17,7 @@ multimodal mcp
 multimodal --version
 ```
 
-`multimodal run` opens the [Playground](ui.md) at http://127.0.0.1:8000. Press Ctrl+C to stop it. `multimodal run --no-ui` serves only the API.
+`multimodal ui`, or `multimodal run` with no model, opens the [Playground](ui.md) at http://127.0.0.1:8000. Press Ctrl+C to stop it. `multimodal run --no-ui` serves only the API.
 
 If port 8000 is in use, the Playground takes the next free port and prints its address. A browser keeps the history for each address, so close the other server to get back to it.
 
