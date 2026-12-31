@@ -36,6 +36,7 @@
 #include "../kokoro/spoken_text.h"
 #include "clone.h"
 #include "perth.h"
+#include "refusals.h"
 #include "sampling.h"
 #include "stream_limits.h"
 #include "vc/audio.h"
@@ -316,6 +317,7 @@ struct Job {
   std::string text;  // sentence streaming only: synthesized one sentence at a time, sentence i with seed + i
   uint32_t seed = 0;
   bool batchable = false;  // may share a batch with other requests
+  std::vector<std::string> fields;  // the engine options that the request set
 #if defined(MM_GGML_TTS_SPEECH_CPP)
   SpeechRequest speech{nullptr, speech_request_free};
 #endif
@@ -736,7 +738,10 @@ class Instance final : public vc::ModelInstance {
         else if (family_.default_voice && reference_.empty())
           check(audiocpp_request_set_voice_id(request.get(), presets()[voice - 1].data()));
         if (speed) check(audiocpp_request_set_option(request.get(), "speed", std::to_string(params.speed).c_str()));
-        for (const auto& [option, value] : sampling) check(audiocpp_request_set_option(request.get(), option, value.c_str()));
+        for (const auto& [option, value] : sampling) {
+          check(audiocpp_request_set_option(request.get(), option, value.c_str()));
+          job.fields.emplace_back(option);
+        }
         if (clone_) {
           // The SDK takes 32 bits and reads 0 as one fixed seed, so an unseeded request draws its own.
           job.seed = params.flags & MM_REQ_SEED ? static_cast<uint32_t>(params.seed) : std::random_device{}() | 1u;
@@ -754,6 +759,7 @@ class Instance final : public vc::ModelInstance {
             char number[40];
             std::snprintf(number, sizeof(number), "%.9g", value);
             check(audiocpp_request_set_option(request.get(), key, number));
+            job.fields.emplace_back(key);
           };
           const auto& sampler = params.sampler;
           if (sampler.present & MM_SAMPLER_HAS_TEMPERATURE) set_number("temperature", sampler.temperature);
@@ -878,6 +884,7 @@ class Instance final : public vc::ModelInstance {
             return Status::Error(MM_ERR_INVALID_REQUEST, "invalid synthesis control", field.first);
           }
           check(audiocpp_request_set_option(request.get(), field.first.c_str(), value.c_str()));
+          job.fields.push_back(field.first);
         }
       }
       std::lock_guard lock(mutex_);
@@ -1013,6 +1020,11 @@ class Instance final : public vc::ModelInstance {
     }
     return Status::Ok();
   }
+  static Status failure(const Job& job, const std::exception& error) {
+    const auto field = vc::ggml_tts::refused_field(error.what(), job.fields);
+    if (field.empty()) return Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what());
+    return Status::Error(MM_ERR_INVALID_REQUEST, error.what(), field);
+  }
   vc::EventRecord synthesize(const Job& job, Worker& worker, size_t offset = 0, int index = 0, int final = 1) {
 #if defined(MM_GGML_TTS_SPEECH_CPP)
     if (job.speech) {
@@ -1057,7 +1069,7 @@ class Instance final : public vc::ModelInstance {
     for (auto* output : outputs) results.emplace_back(output, audiocpp_result_free);
     for (size_t k = 0; k < ready.size(); ++k) {
       try { audio[ready[k]] = result_audio(worker.running[ready[k]], results[k].get(), 0, 0, 1); }
-      catch (const std::exception& error) { status[ready[k]] = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
+      catch (const std::exception& error) { status[ready[k]] = failure(worker.running[ready[k]], error); }
     }
     return true;
   }
@@ -1194,7 +1206,7 @@ class Instance final : public vc::ModelInstance {
           status[i] = attach_reference(jobs[i]);
           if (status[i].ok()) ready.push_back(i);
         }
-        catch (const std::exception& error) { status[i] = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
+        catch (const std::exception& error) { status[i] = failure(jobs[i], error); }
       }
       const auto started = std::chrono::steady_clock::now();
       bool spoken = false;
@@ -1211,7 +1223,7 @@ class Instance final : public vc::ModelInstance {
 #endif
             else audio[i] = synthesize(job, worker);
           }
-          catch (const std::exception& error) { status[i] = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
+          catch (const std::exception& error) { status[i] = failure(job, error); }
         }
       }
       const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

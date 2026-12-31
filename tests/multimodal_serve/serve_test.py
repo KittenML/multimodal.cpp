@@ -967,8 +967,8 @@ def memory(router):
     listed(router, "decode failed: out of memory")
 
     # A refusal that does not say what would be accepted gets that as its hint.
-    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "instruct"}), 503)
-    assert "comma-separated" in error["hint"], error
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "instruct"}), 400)
+    assert error["param"] == "instructions" and "comma-separated" in error["hint"], error
 
     error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "die"}), 503)
     assert error["message"] == "The model runner stopped: out of memory." and "smaller precision" in error["hint"], error
@@ -4809,7 +4809,7 @@ def limits(router):
                                ("breeze", "cfg_scale", -1), ("qwen3-tts-custom", "repetition_penalty", 0),
                                ("omnivoice", "seed", 2 ** 32)):
         error = expect_error(say(name, field, value), 400)
-        assert field in error["message"], error
+        assert field in error["message"] and error["param"] == field, error
     for name, field, value in (("kokoro", "seed", 1767139200123), ("breeze", "top_k", -1), ("breeze", "temperature", 6),
                                ("chatterbox-turbo", "temperature", 6), ("kitten-tts-nano-0.8", "speed", .32),
                                ("mithi", "control", {"writer_temp": 0, "top_p": 0})):

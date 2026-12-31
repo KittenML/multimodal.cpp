@@ -190,8 +190,8 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
     } else if (input == "instruct") {
-      res.result(http::status::service_unavailable);
-      res.body() = R"({"error":{"message":"unsupported OmniVoice instruct items: sad","code":"runner_error"}})";
+      res.result(http::status::bad_request);
+      res.body() = R"({"error":{"message":"unsupported OmniVoice instruct items: sad","code":"invalid_request","param":"instructions"}})";
     } else if (input == "fail" || input == "memory" || (body.is_object() && body.value("prompt", json()) == "memory")) {
       if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);

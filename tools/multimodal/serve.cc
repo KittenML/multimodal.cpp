@@ -1975,7 +1975,10 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             if (param.type == "int" && !value->is_number_integer()) continue;  // the engine's to judge
             auto error = engine_error(model, param, *value, backend);
             if (error.starts_with("--set ")) error.erase(0, 6);
-            if (!error.empty()) invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
+            if (!error.empty()) {
+                throw ServeError{400, std::move(error), "see accepted params at GET /v1/models/" + model.id,
+                                 "invalid_request", inside ? param.server.substr(8) : param.server};
+            }
         }
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
