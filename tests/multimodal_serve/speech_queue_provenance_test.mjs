@@ -19,7 +19,7 @@ const context = vm.createContext({
   names: () => [], builtIn: () => false, cast: () => [{voice: 'Studio', text: 'First'}, {voice: 'Other', text: 'Second'}],
   formatOf: () => 'wav', copyProblem: () => null, tagOf: () => 'f32',
   SOUND_ONLY: 'x_vector_only', isRefText: p => p.server === 'reference_text',
-  speechOptions: () => ({response_format: 'wav'}), speechTake: () => ({ref: 'Unrelated.wav', set: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}, values: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}}), deviceField: () => ({}),
+  speechOptions: () => ({response_format: 'wav'}), sentDevice: take => ({...take.threads && {threads: take.threads}}), speechTake: () => ({threads: 4, ref: 'Unrelated.wav', set: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}, values: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}}), deviceField: () => ({}),
   params: () => ({ref_text: 'unrelated', x_vector_only: true, speed: 1.2}), watching: () => false, grow() {}, drawSpeechQueue() {}, drawDock() {}, note() {},
 });
 vm.runInContext(provenance + '\n' + helpers + '\n' + queue + `
@@ -30,6 +30,7 @@ vm.runInContext(provenance + '\n' + helpers + '\n' + queue + `
   globalThis.removeVoice = name => savedVoiceTokens.delete(name);
   globalThis.saveVoice = name => savedVoiceTokens.set(name, Symbol());
 `, context);
+assert.equal(context.queued.body.threads, 4); // what the take was started with goes with its request
 assert.equal(context.queued.reference, null);
 assert.equal(context.queued.take.ref, '');
 assert.equal('referenceText' in context.queued, false);

@@ -100,7 +100,7 @@ const float* Pack::dev(const std::string& name) const {
   TB_CUDA(cudaMemcpy(d, t.data, t.bytes, cudaMemcpyHostToDevice));
   dev_[name] = d;
   dev_bytes_ += t.bytes;
-  drop_owned(name);
+  drop_host(name);
   return d;
 }
 
@@ -117,7 +117,7 @@ const uint8_t* Pack::dev_raw(const std::string& name) const {
   return reinterpret_cast<const uint8_t*>(d);
 }
 
-void Pack::drop_owned(const std::string& name) const {
+void Pack::drop_host(const std::string& name) const {
   std::lock_guard<std::recursive_mutex> lk(lazy_mu_);
   auto it = owned_.find(name);
   if (it == owned_.end()) return;
