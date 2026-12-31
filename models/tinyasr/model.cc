@@ -1361,11 +1361,6 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
       const std::vector<float> scales;
       const std::vector<float> f = to_f32(t, read(name), &scales);
       const size_t in = static_cast<size_t>(t->ne[0]), out = static_cast<size_t>(t->ne[1]);
-      if (accelerated(out, in)) {
-        panels_[name] = {f, static_cast<int>(in), static_cast<int>(out)};
-        panels_[name].plain = true;
-        continue;
-      }
 #ifdef TA_NEON
       if (int4_model_ && QMat::usable(64, 64, true)) {
         QMat q = int4_mat(f, out, in);
@@ -1375,6 +1370,12 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
         }
       }
 #endif
+      // After the int4 product: an int4 model keeps the publisher's, on Apple too.
+      if (accelerated(out, in)) {
+        panels_[name] = {f, static_cast<int>(in), static_cast<int>(out)};
+        panels_[name].plain = true;
+        continue;
+      }
       panels_[name] = {panel_pack(f.data(), out, in), static_cast<int>(in), static_cast<int>(out)};
       continue;
     }
