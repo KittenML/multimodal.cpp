@@ -519,6 +519,7 @@
       }
     },
     "q4_k": {
+      "cpu_default_platforms": ["android-arm64"],
       "backends": [
         "cpu",
         "cuda",

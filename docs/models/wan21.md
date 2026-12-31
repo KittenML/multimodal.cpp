@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > cat.mp4
 ```
 
-The default clip uses 50 steps and 81 frames at 16 fps. CPUs use 17 frames and Metal 33. Android phones make 416x240 clips of 17 frames with 10 steps. Prompts are limited to 512 tokens.
+The default clip uses 50 steps and 81 frames at 16 fps. CPUs use 17 frames and Metal 33. Android phones use `q4_k` weights and make 416x240 clips of 17 frames with 10 steps. Prompts are limited to 512 tokens.
 
 ### Generation settings
 
@@ -48,7 +48,7 @@ Fewer steps or a smaller size are faster but look worse. The publisher recommend
 
 ## Precision and memory
 
-CPU, CUDA, ROCm and Metal default to mixed weights (F16 transformer and VAE, Q8_0 text encoder). See `multimodal show wan2.1-t2v-1.3b` for all precisions.
+CPU, CUDA, ROCm and Metal default to mixed weights (F16 transformer and VAE, Q8_0 text encoder); Android phones default to `q4_k`. See `multimodal show wan2.1-t2v-1.3b` for all precisions.
 
 [Benchmarks](../benchmarks/wan2-1-t2v-1-3b.md) list time and peak memory by device and precision.
 

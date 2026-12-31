@@ -316,10 +316,12 @@ int main(int argc, char** argv) {
                   "Wan2.1 " + tag + " on " + backend + " should default to the publisher's clip: " + name);
       }
     {
-      // An Android phone starts smaller and shorter, from the command line and from `serve`.
+      // An Android phone starts smaller and shorter, from the command line and from `serve`, with 4-bit weights.
       mm::override_cpu_platform("android-arm64");
       const auto there = mm::Catalog::load(argv[1]);
       const auto& phone = find(there, "wan2.1-t2v-1.3b");
+      require(mm::default_precision(phone, "cpu") == "q4_k" && mm::default_precision(small, "cpu") == "mixed",
+              "Wan2.1 should default to 4-bit weights on an Android phone only");
       for (const auto& [tag, precision] : phone.precisions) {
         const auto defaults = mm::runner_config(phone, precision, "cpu", path).at("models").at(0).at("defaults");
         for (const auto& [name, value] :
