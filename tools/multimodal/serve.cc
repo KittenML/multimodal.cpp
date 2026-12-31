@@ -905,6 +905,7 @@ class PullQueue {
     std::uint64_t total = 0;
     std::atomic<std::uint64_t> done{0};  // kept when a cancelled or failed pull is asked for again: it resumes there
     std::atomic<bool> cancel{false};
+    std::atomic<bool> retrying{false};  // no connection: it is tried again until bytes arrive
     const Model* model = nullptr;
     const Precision* precision = nullptr;
     json error;
@@ -985,6 +986,7 @@ class PullQueue {
     json entry = {{"type", "pull"}, {"model", key}, {"attempt", job.attempt},
                   {"state", key == running_ && job.cancel ? "cancelling" : job.state},
                   {"done", job.done.load()}, {"total", job.total}};
+    if (key == running_ && job.retrying) entry["retrying"] = true;
     if (!job.error.is_null()) entry["error"] = job.error;
     return entry;
   }
@@ -998,6 +1000,7 @@ class PullQueue {
       Job& job = jobs_.at(key);
       job.state = "downloading";
       job.cancel = false;
+      job.retrying = false;
       job.error = nullptr;
       const auto files = job.precision->files;
       auto options = download_options(*job.model, *job.precision);
@@ -1005,7 +1008,10 @@ class PullQueue {
       options.reuse_verification = true;
       lock.unlock();
       options.interrupted = [&] { return job.cancel || stop.stop_requested(); };
-      options.on_bytes = [&](std::uint64_t bytes) { job.done = bytes; };
+      options.on_bytes = [&](std::uint64_t bytes) {
+        if (job.done.exchange(bytes) != bytes) job.retrying = false;
+      };
+      options.on_retry = [&] { job.retrying = true; };
       std::string_view state = "done";
       json error;
       const auto started = Clock::now();
@@ -1014,6 +1020,7 @@ class PullQueue {
       } catch (const DownloadError& ex) {
         state = ex.interrupted ? "cancelled" : "failed";
         if (!ex.interrupted) error = {{"message", ex.what()}, {"hint", ex.hint}};
+        if (ex.offline) error["code"] = "no_connection";
       } catch (const std::exception& ex) {
         state = "failed";
         error = {{"message", ex.what()}, {"hint", "check the router log and MULTIMODAL_HOME"}};

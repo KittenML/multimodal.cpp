@@ -155,8 +155,8 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .round{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;background:var(--act);color:var(--on)}
 .get{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 18px;border-radius:9px;background:var(--act);color:var(--on);font-weight:600}
 .get kbd{border:0;padding:0;opacity:.6}
-.load{display:flex;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
-.load progress{width:90px}
+.load{display:flex;max-width:100%;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
+.load progress{flex:0 1 90px;width:90px;min-width:24px}
 .problem{padding:10px 14px;border-radius:10px;background:var(--warn)}
 .fields .beside p{display:block}
 @media(min-width:861px){.beside{display:none}}

@@ -98,7 +98,7 @@ data: {"models":[{"id":"kokoro:f32","memory_gb":1.8,"object":"model","ram_gb":0.
 data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","total":365758240,"type":"pull"}
 ```
 
-For a `pull`, `state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
+For a `pull`, `state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `retrying` is `true` while there is no connection and the download is tried again. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
 
 The server that a model run leaves open for its page first sends `{"type":"temporary"}`: it ends five minutes after its page is closed.
 

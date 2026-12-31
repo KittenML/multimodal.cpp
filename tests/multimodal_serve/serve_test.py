@@ -129,8 +129,8 @@ class Mirror(ThreadingHTTPServer):
     payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
     daemon_threads = True
 
-    def __init__(self, release):
-        super().__init__(("127.0.0.1", 0), self.Handler)
+    def __init__(self, release, port=0):
+        super().__init__(("127.0.0.1", port), self.Handler)
         assert hashlib.sha256(self.payload).hexdigest() == release["sha256"][self.asset]
         assert len(self.payload) == release["sizes"][self.asset]
         self.flow = threading.Event()
@@ -4814,6 +4814,25 @@ def earlier_pack(router):
     assert not pack.exists() and pulled == [] and taken == ("f32", "f32") and entry["missing_bytes"] == entry["download_bytes"], entry
 
 
+def page_offline(router):
+    """Without internet the page says so while a download is tried again, and the download goes on by itself."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    port = router.mirror.server_port
+    router.mirror.shutdown()
+    router.mirror.server_close()
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#transcribe") as until:
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
+        until("(el => el && (el.click(), true))(document.querySelector('#go[data-act=\"pull-go\"]'))")
+        until("document.querySelector('#bar .load span')?.textContent === 'No connection, trying again'")
+        until("document.querySelector('#bar .load button').getBoundingClientRect().right <= document.querySelector('#bar').getBoundingClientRect().right")
+        router.mirror = Mirror(router.release, port)
+        until("document.querySelector('#bar .load span')?.textContent.includes(' of ')")
+        router.mirror.flow.set()
+        until("document.querySelector('#mic-help').textContent.startsWith('Click the mic')")
+
+
 def page_quiet(router):
     """Loading the page asks nothing of anyone but its own server, with a Cloud address set or not. With one set the page
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
@@ -5900,6 +5919,7 @@ def main():
                         ["--device", "cpu"], {"gpus": True}),
         "page_engine_stops": (page_engine_stops, [], {"sized": True, "mac": True}),
         "page_off": (page_off, ["--no-ui"], {}),
+        "page_offline": (page_offline, [], {"missing": {"whisper"}, "mirror": True}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),

@@ -267,6 +267,8 @@ const translations = {
   "New name for {0}": ["Nuevo nombre para {0}", "“{0}”的新名称", "الاسم الجديد لـ {0}"],
   "Next": ["Siguiente", "下一个", "التالي"],
   "Next match": ["Siguiente coincidencia", "下一个匹配项", "النتيجة التالية"],
+  "No connection to the download server.": ["No hay conexión con el servidor de descargas.", "无法连接到下载服务器。", "لا يوجد اتصال بخادم التنزيل."],
+  "No connection, trying again": ["Sin conexión, reintentando", "无网络连接，正在重试", "لا يوجد اتصال، جارٍ إعادة المحاولة"],
   "No key yet? Get one at platform.kittenml.com. It is kept in this browser.": ["¿Aún no tienes clave? Consigue una en platform.kittenml.com. Se guarda en este navegador.", "还没有密钥？请到 platform.kittenml.com 获取。密钥将保存在此浏览器中。", "ليس لديك مفتاح؟ احصل عليه من platform.kittenml.com. سيُحفظ في هذا المتصفح."],
   "No lines in this recording.": ["Esta grabación no tiene líneas.", "此录音中没有台词。", "لا توجد أسطر في هذا التسجيل."],
   "No matches": ["Sin coincidencias", "无匹配结果", "لا توجد نتائج"],
