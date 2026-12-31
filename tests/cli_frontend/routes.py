@@ -11,11 +11,13 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -401,6 +403,40 @@ def test(executable, root):
         assert (players / "played").read_bytes() == b"\n\n\n", "three pieces were not played one each"
         with wave.open(str(root / "piped.wav"), "rb") as audio:
             assert audio.getframerate() == VOICE_RATE and audio.readframes(audio.getnframes()) == PCM * 3
+        # The runner ends after the first sentence and another program opens its port: that one is sent nothing.
+        env["TEST_RUNNER_PID"] = str(root / "runner")
+        (players / "played").unlink()
+        asked = []
+
+        class Stranger(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+
+            do_POST = do_GET
+
+        with subprocess.Popen([*piped[:-1], "ended.wav"], stdin=subprocess.PIPE, **options) as run:
+            run.stdin.write(b"The first sentence. ")
+            run.stdin.flush()
+            deadline = time.monotonic() + 15
+            while not (players / "played").exists():
+                assert time.monotonic() < deadline and run.poll() is None, "the first sentence was not played"
+                time.sleep(0.02)
+            pid, port = map(int, (root / "runner").read_text().split())
+            os.kill(pid, signal.SIGKILL)
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    stranger = HTTPServer(("127.0.0.1", port), Stranger)
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, "the port stayed taken"
+                    time.sleep(0.02)
+            with stranger:
+                threading.Thread(target=stranger.serve_forever, daemon=True).start()
+                _, err = run.communicate(b"The second.", timeout=15)
+                stranger.shutdown()
+        del env["TEST_RUNNER_PID"]
+        assert run.returncode == 5 and not asked and b"signal 9" in err, (run.returncode, asked, err)
         # A line with nothing to say is not sent, long text without spaces is cut between characters, and with no
         # player the whole .wav is still written.
         (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
@@ -1014,7 +1050,11 @@ if __name__ == "__main__":
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
             assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
             assert "GOMP_SPINCOUNT" not in os.environ
-        HTTPServer((args.host, args.port), Runner).serve_forever()
+        server = HTTPServer((args.host, args.port), Runner)
+        if os.environ.get("TEST_RUNNER_PID"):
+            Path(os.environ["TEST_RUNNER_PID"]).write_text(f"{os.getpid()} {args.port}")
+        print('{"event":"ready"}', flush=True)
+        server.serve_forever()
     else:
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())

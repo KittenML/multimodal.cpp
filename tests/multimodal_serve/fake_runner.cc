@@ -7,6 +7,8 @@
 #include <boost/beast/websocket.hpp>
 #include <nlohmann/json.hpp>
 
+#include "vc/ready.h"
+
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -264,9 +266,25 @@ int main(int argc, char** argv) {
       std::_Exit(42);
     }
 
-    std::cout << "fake runner ready for " << id << " on port " << port << std::endl;
     net::io_context context;
-    tcp::acceptor acceptor(context, {net::ip::make_address(host), static_cast<unsigned short>(port)});
+    tcp::acceptor acceptor(context);
+    try {
+#if defined(_WIN32)
+      constexpr bool reuse = false;
+#else
+      constexpr bool reuse = true;
+#endif
+      if (fs::exists(state / "no-port")) throw boost::system::system_error(net::error::address_in_use);
+      const tcp::endpoint endpoint(net::ip::make_address(host), static_cast<unsigned short>(port));
+      acceptor = tcp::acceptor(context, endpoint, reuse);
+    } catch (const boost::system::system_error& e) {  // as the runners say it
+      const auto error = "listen on " + host + ":" + std::to_string(port) + ": " + e.code().message();
+      std::cerr << json({{"event", "listen_failed"}, {"error", error}}) << std::endl;
+      return 1;
+    }
+    // Runners up to 0.1.7 only write the line, and on a full disk only the sign arrives.
+    if (!fs::exists(state / "no-ready-line")) std::cout << R"(loading ... {"event": "ready", "model": ")" << id << "\"}" << std::endl;
+    if (!fs::exists(state / "no-ready-sign")) vc::say_ready();
     std::thread([state] {
       while (fs::exists(state) && !fs::exists(state / "stop")) std::this_thread::sleep_for(20ms);
       std::_Exit(0);

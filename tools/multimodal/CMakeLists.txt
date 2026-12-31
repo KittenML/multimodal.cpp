@@ -124,6 +124,11 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(multimodal_version PROPERTIES LABELS cpu
     ENVIRONMENT "MULTIMODAL_CATALOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-catalog"
     PASS_REGULAR_EXPRESSION "^multimodal ${mm_version_regex}\n$")
+  add_executable(mm_log_lines_test "${PROJECT_SOURCE_DIR}/tests/cli_frontend/log_lines_test.cc")
+  target_include_directories(mm_log_lines_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  mm_target(mm_log_lines_test)
+  add_test(NAME multimodal_log_lines COMMAND mm_log_lines_test)
+  set_tests_properties(multimodal_log_lines PROPERTIES LABELS cpu)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

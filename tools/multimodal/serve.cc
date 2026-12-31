@@ -459,7 +459,7 @@ class RunnerPool {
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
-            if (retried || ex.load_failure == LoadFailure::none) throw;
+            if (retried || ex.load_failure == LoadFailure::none || ex.load_failure == LoadFailure::port_taken) throw;
             lock.lock();
             if (closing_) throw;
             const bool evicted = evict_idle(lock);
@@ -587,7 +587,7 @@ class RunnerPool {
           std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
             return &entry.second != &slot && entry.second.shared_on == slot.shared_on && entry.second.memory_gb > 0;
           }));
-      if (closing_ || !slot.runner || slot.shared == shared) continue;
+      if (closing_ || !slot.runner || slot.shared == shared || !runner_alive(*slot.runner)) continue;
       // shortcut: a runner that does not answer counts as told and is not told again. A model then loads beside what it
       // still holds, and that load is tried once more.
       slot.shared = shared;

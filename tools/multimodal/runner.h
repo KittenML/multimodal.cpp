@@ -33,7 +33,7 @@ struct RunOptions {
 };
 
 struct RunnerError : std::runtime_error {
-    enum class LoadFailure { none, exited, out_of_memory };
+    enum class LoadFailure { none, exited, out_of_memory, port_taken };
 
     explicit RunnerError(const std::string& message, std::filesystem::path log = {}, std::string hint = {},
                          LoadFailure load_failure = LoadFailure::none);
@@ -72,7 +72,7 @@ private:
     std::unique_ptr<Process> process_;
     std::unique_ptr<RemoteRunner> remote_;
 
-    friend RunnerHandle start_runner(const std::string&, const std::filesystem::path&, const RunOptions&);
+    friend RunnerHandle start_once(const std::string&, const std::filesystem::path&, const RunOptions&);
     friend bool runner_alive(const RunnerHandle&);
     friend std::uint64_t runner_ram(const RunnerHandle&);
     friend bool runner_stuck(const RunnerHandle&);
