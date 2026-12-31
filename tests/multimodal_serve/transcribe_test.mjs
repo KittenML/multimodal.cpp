@@ -13,11 +13,11 @@ globalThis.document = {addEventListener() {}};
 globalThis.localStorage = {getItem() { return null; }};
 const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
-let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
+let saving = () => {}, downloaded = true, card = false, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, await import("data:text/javascript," + encodeURIComponent(streamSource)), {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
-  speakerProblem: () => labels,
+  speakerProblem: () => labels, onCard: () => card,
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
   sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
@@ -649,6 +649,19 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
   assert.deepEqual([take.voice, take.whole, take.numbers], ["Recording", true, {chances: [2, 2000]}]);
   assert.match(FILES.rttm(take), /^SPEAKER recording 1 0\.000 4\.000 <NA> <NA> speaker_0 <NA> <NA>\n/);
   assert.match(saveMenu(), /Everything the model returned/);
+  // A graphics card is quick enough to hear the whole recording once more after Stop. Those turns are the better ones.
+  reset();
+  card = true;
+  answer = () => ({text: "speaker_1", duration: 1, segments: [{start: 0, end: 1, text: "speaker_1", speaker: "speaker_1"}]});
+  const again = record();
+  for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
+  opened.say("segment.partial", {start: 0, end: 1, speaker: "speaker_0"});
+  S.transcription.job.stop.abort();
+  await again;
+  card = false;
+  assert.ok(!opened.sent.some(piece => String(piece).includes("input_audio.done")));
+  assert.deepEqual([sent.length, posted.get("response_format"), posted.get("frame_probabilities")], [1, "verbose_json", "true"]);
+  assert.deepEqual([S.takes[0].text, S.takes[0].whole, S.takes[0].lines.map(line => line.text)], ["speaker_1", true, ["speaker_1"]]);
   // A file still goes whole, with the reply that has all of the model's numbers.
   reset();
   answer = () => ({text: "speaker_0", duration: 1, segments: [{start: 0, end: 1, text: "speaker_0", speaker: "speaker_0"}]});

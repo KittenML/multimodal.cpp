@@ -125,6 +125,8 @@ const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes &
 const listedSize = p => p.download_bytes ? size(p.download_bytes) : ""; // the server leaves it out when it cannot tell
 // Where the server runs this precision by itself: a precision that only the processor can run has its own device.
 const placeOf = (m, p) => p.device ?? m.device;
+// Metal is not one of them until it is measured.
+const onCard = id => /^(cuda|rocm)/.test(placeOf(S.models.get(id), precisionOf(id) ?? {}));
 // Why this precision may not work here, or "". The memory figures are estimates, so a near miss passes.
 function short(m, p, memoryOnly = false) {
   const c = S.computer, key = jobOf(m.id, p);
@@ -2395,6 +2397,7 @@ async function restore(take, edit) { // the model and settings a result was made
   if (!take.cloud && moved === false) return;
   S.picked[take.model] = tag;
   S.values[take.model] = {...take.values};
+  S.preset = "";
   if (take.kind === "speech" && !take.cast) S.format = take.format; // a play is always WAV
   where(take.model, !!take.cloud);
   if (await choose(take.model) === false) return;
@@ -2882,7 +2885,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who, needsWords};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {
