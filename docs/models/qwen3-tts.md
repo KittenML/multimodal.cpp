@@ -263,7 +263,7 @@ multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav -
 
 ## 1.7B CustomVoice
 
-The 1.7B checkpoint has the same voices as the 0.6B CustomVoice and also follows a style instruction.
+The 1.7B checkpoint has the same voices as the 0.6B CustomVoice and also follows a style instruction. Windows, macOS and iPhone are not verified for it.
 
 ```sh
 multimodal pull qwen3-tts-custom-1.7b
