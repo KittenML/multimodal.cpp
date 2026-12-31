@@ -553,14 +553,14 @@ async function work() {
     });
   } catch (error) {
     const cancelled = error.name === "AbortError" || job.stop.signal.aborted;
-    const offer = snapshot && !cancelled && !replay && !last?.b64_json && terminal?.code === "media_generation_failed";
+    const offer = snapshot && !cancelled && !replay && !last?.b64_json && ["media_generation_failed", "runner_out_of_memory"].includes(terminal?.code);
     if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed."))});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
     }
     giveBack(take.kind, take.text);
-    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json
+    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json && !["runner_unavailable", "runner_out_of_memory"].includes(error.code)
       ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
       : error.message ? error : {message: String(error), hint: ""};

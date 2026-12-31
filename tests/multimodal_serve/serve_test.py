@@ -89,7 +89,7 @@ def write_manifests(catalog):
             "tasks": tasks,
             "inputs": inputs,
             "params": params,
-            "outputs": {"formats": ["wav" if kind == "speech" else "json"], "stream": True},
+            "outputs": {"formats": ["wav", "pcm"] if kind == "speech" else ["json"], "stream": True},
             "route": route,
             "precisions": {
                 "q8_0": {
@@ -172,6 +172,7 @@ class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False, needs=None,
+                 mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
                  real=(), larger=None):
@@ -245,6 +246,7 @@ class Router:
                 manifest = json.loads(path.read_text())
                 for side in ("width", "height"):
                     manifest["params"][side] = {"type": "int", "default": 1024, "min": 256, "max": 2048, "step": 16}
+                manifest["params"]["seed"] = {"type": "int"}
                 if name == "ltx":
                     manifest["params"]["frames"]["default"] = 49
                     manifest["params"]["fps"] = {"type": "int", "default": 24, "min": 1, "max": 60}
@@ -314,6 +316,12 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["memory_by_backend"]["cpu"]["memory_gb"] = video_gb * 1e9 / 2**30
             path.write_text(json.dumps(manifest))
+        if unlisted:  # the image model without a memory figure
+            path = self.catalog / "flux.json"
+            manifest = json.loads(path.read_text())
+            for field in ("memory_gb", "memory_by_backend"):
+                del manifest["precisions"]["q8_0"][field]
+            path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
             for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"],
                                            "server_config": {"kind": "speech", "max_inflight": 4}}),
@@ -335,8 +343,8 @@ class Router:
                                       seed={"type": "int", "min": -1, "server": "seed"})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
             path.write_text(json.dumps(manifest))
-        if virtual_mac:  # the speech model runs on Metal and on the processor
-            path = self.catalog / f"{VOICE}.json"
+        for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
+            path = self.catalog / f"{model}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"].update(backends=["cpu", "metal"], default_on=["cpu", "metal"])
             path.write_text(json.dumps(manifest))
@@ -439,6 +447,8 @@ class Router:
             env["MULTIMODAL_CLOUD_URL"] = os.environ["MM_SERVE_TEST_CLOUD"]
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
+        if mac:
+            env["MULTIMODAL_TEST_BACKEND"] = "metal"
         if gpus or driver or short_card:  # a test build stands in for the CUDA package, and a script for nvidia-smi
             smi = state / "bin" / "nvidia-smi"
             smi.parent.mkdir()
@@ -2118,6 +2128,137 @@ def memory_beside(router):
     print("A model that needs all memory got it, and the others worked until its turn came")
 
 
+def memory_kept(router):
+    """A runner that refuses one request for its memory goes on with the others. It does not start again, and nobody waits."""
+    speech(router)
+    with ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
+        ws_frame(stream)
+        error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "memory"}), 500)
+        assert error["message"] == "decode failed: out of memory" and error["code"] == "media_generation_failed", error
+        begun = time.monotonic()
+        speech(router)
+        assert time.monotonic() - begun < 3, "a request waited for the live session"
+        ws_send(conn, 1, b"still here")
+        assert ws_frame(stream) == (1, b"still here")
+    speech(router)
+    assert len(router.starts(VOICE)) == 1, router.starts(VOICE)
+
+
+def memory_dropped(router):
+    """After a failed command of a Mac's GPU nothing works in that runner any more, so the next request gets a new one."""
+    ids = lambda: {model["id"].split(":")[0] for model in expect_ok(router.request("/v1/models/loaded"))["data"]}
+    speech(router)
+    expect_ok(picture(router))
+    expect_ok(words(router))
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "metal"}), 500)
+    assert error["code"] == "runner_out_of_memory" and error["message"] == "GGML graph compute failed on MTL0: out of memory", error
+    eventually(lambda: ids() == {"flux", "whisper"}, "a runner that works no more was kept")
+    speech(router)
+    assert len(router.starts(VOICE)) == 2 and ids() == {VOICE, "whisper"}, ids()  # whisper is not on the GPU
+    speech(router)
+    assert len(router.starts(VOICE)) == 2, "a runner that works was started again"
+
+    # A live session in it holds nobody up, and ends.
+    waited = left = None
+    with suppress(AssertionError, OSError), ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
+        ws_frame(stream)
+        expect_error(router.request(SPEECH, {"model": VOICE, "input": "metal"}), 500)
+        begun = time.monotonic()
+        speech(router)
+        waited = time.monotonic() - begun
+        left = stream.read()
+    assert waited is not None and waited < 4 and left is not None, (waited, left)
+    assert len(router.starts(VOICE)) == 3, router.starts(VOICE)
+
+    # The end of a stream and a session of its own can bring it too. Not only memory does.
+    (router.state / "release").touch()
+    with closing(router.stream("sse-metal")) as conn:
+        event = json.loads(conn.getresponse().read().decode().split("data: ")[-1])
+    assert event["error"]["code"] == "runner_out_of_memory", event
+    speech(router)
+    assert len(router.starts(VOICE)) == 4, router.starts(VOICE)
+    with suppress(AssertionError, OSError), ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, b"fail on Metal")
+        ws_frame(stream)
+    eventually(lambda: VOICE not in ids(), "a runner that works no more was kept after a session")
+    speech(router)
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "metal hang"}), 500)
+    assert error["code"] == "runner_unavailable" and error["message"] == "The model runner stopped.", error
+
+
+def runner_ends(router):
+    """A request whose runner ends says so, with a code for the page, and the next one gets a new runner at once."""
+    speech(router)
+    (router.state / "release").touch()
+    last = lambda: expect_ok(router.request("/v1/requests"))["data"][0]
+    def cut(text):
+        with closing(router.stream(text)) as conn, suppress(http.client.IncompleteRead):
+            conn.getresponse().read()
+        return last()
+    failed = lambda text: expect_error(router.request(SPEECH, {"model": VOICE, "input": text}), 503)
+    # One that was asked to end runs on for a while.
+    for ask, code, message in ((lambda: cut("sse-die"), "runner_unavailable", "the model runner stopped during the answer"),
+                               (lambda: cut("sse-drain"), "runner_unavailable", "the model runner stopped during the answer"),
+                               (lambda: cut("sse-full"), "runner_out_of_memory", "the model runner stopped: out of memory"),
+                               (lambda: failed("drain"), "runner_unavailable", "The model runner stopped."),
+                               (lambda: failed("die"), "runner_out_of_memory", "The model runner stopped: out of memory.")):
+        count, said = len(router.starts(VOICE)), ask()
+        assert said["code"] == code and message == said.get("error", said.get("message")), said
+        assert ("Unload idle models" in said.get("hint", "")) == (code == "runner_out_of_memory"), said
+        speech(router)
+        assert len(router.starts(VOICE)) == count + 1, (said, router.starts(VOICE))
+    assert "code" not in cut("sse-memory")  # the runner said why, and works on
+
+
+def busy_runner(router):
+    """A runner that runs but does not accept for a second keeps its job; one whose process has ended is noticed at once."""
+    if sys.platform != "linux":
+        return print("SIGSTOP and a full backlog are tried on Linux only")
+    speech(router)
+    port, pid = router.starts(VOICE)[0], int((router.state / f"pid-{RUNNERS[VOICE]}").read_text())
+    held = []
+    os.kill(pid, signal.SIGSTOP)
+    resume = threading.Timer(1, os.kill, (pid, signal.SIGCONT))
+    try:
+        with suppress(socket.timeout):
+            while len(held) < 16:  # until the backlog takes no more
+                held.append(socket.create_connection(("127.0.0.1", port), timeout=0.2))
+        assert len(held) < 16, "the backlog did not fill"
+        resume.start()
+        begun = time.monotonic()
+        speech(router)
+        assert time.monotonic() - begun > 0.9, "the runner was not busy"
+        assert len(router.starts(VOICE)) == 1, router.starts(VOICE)
+    finally:
+        resume.cancel()
+        os.kill(pid, signal.SIGCONT)
+        for conn in held:
+            conn.close()
+
+    with closing(router.stream("sse")) as conn, suppress(http.client.IncompleteRead):
+        response = conn.getresponse()
+        assert response.read1() == b"data: first\n\n"
+        begun = time.monotonic()
+        os.kill(pid, signal.SIGKILL)
+        response.read()
+    last = expect_ok(router.request("/v1/requests"))["data"][0]
+    assert last["code"] == "runner_unavailable" and time.monotonic() - begun < 1, last
+    speech(router)
+    assert len(router.starts(VOICE)) == 2, router.starts(VOICE)
+
+
+def memory_unlisted(router):
+    """A model without a memory figure counts as its files, not as next to nothing."""
+    expect_ok(picture(router))
+    loaded, = expect_ok(router.request("/v1/models/loaded"))["data"]
+    files = json.loads(Path(sys.argv[4]).read_text())["sizes"][WEIGHTS["flux"]]
+    assert abs(loaded["memory_gb"] - files / 1e9 - 0.5) < 0.01, (loaded, files)
+    speech(router)
+    loaded = expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert [model["id"] for model in loaded] == [f"{VOICE}:q8_0"], loaded  # both do not fit
+
+
 def memory_shutdown(router):
     with ThreadPoolExecutor(8) as pool:
         held = pool.submit(picture, router, "until never")
@@ -3616,7 +3757,9 @@ def page(router):
     # The page compares these with what a model needs.
     system = expect_ok(router.request("/v1/system"))
     assert "cloud" not in system, system
-    assert system["device"]["id"] == ("metal" if sys.platform == "darwin" and os.uname().machine == "arm64" else "cpu") and system["device"]["name"] and "memory_gb" not in system["device"], system
+    assert system["device"]["id"] == ("metal" if sys.platform == "darwin" and os.uname().machine == "arm64" else "cpu") and system["device"]["name"], system
+    # The GPU of a Mac can use a part of its memory.
+    assert (0 < system["device"].get("memory_gb", 0) <= system["ram_gb"]) == (system["device"]["id"] == "metal"), system
     assert system["ram_gb"] > .1 and system["disk_free_gb"] >= 0 and system["models_gb"] >= 0, system
     assert {model["device"] for model in models.values()} == {"cpu"}, models
     voice = models[VOICE]
@@ -3675,9 +3818,13 @@ def page(router):
 
 
 def default_budget(router):
-    """Without --max-memory: 24 GB, or what this computer has when that is less. Its cards count together."""
+    """Without --max-memory: 24 GB, or what this computer has when that is less. Its cards count together, and a Mac counts
+    the part of its memory that its GPU can use."""
     system = expect_ok(router.request("/v1/system"))
-    want = min(24, max(system["ram_gb"], sum(device.get("memory_gb", 0) for device in system["devices"])))
+    cards = sum(device.get("memory_gb", 0) for device in system["devices"])
+    mac = system["device"]["id"] == "metal"
+    assert not mac or .6 * system["ram_gb"] < cards < .8 * system["ram_gb"] or sys.platform == "darwin", system
+    want = min(24, cards if mac else max(system["ram_gb"], cards))
     step = 10 ** (math.floor(math.log10(want)) - 1)  # the banner shows two digits
     said = float(re.search(r"runner memory (\S+) GB", router.log.read_text()).group(1))
     assert abs(said - round(want / step) * step) < 1e-6, (said, system)
@@ -3840,6 +3987,52 @@ class Cloud(BaseHTTPRequestHandler):
         picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
         event = {"type": "image_generation.completed", "b64_json": picture}
         self.answer(200, f"data: {json.dumps(event)}\n\n".encode(), "text/event-stream")
+
+
+def page_engine_stops(router):
+    """When the engine ends while it works, the page says so and keeps the text, and the next request starts the engine again."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    (router.state / "release").touch()
+
+    def generate(until, text):
+        until(f"""(document.querySelector('#text').value = {json.dumps(text)},
+                   document.querySelector('#text').dispatchEvent(new Event('input', {{bubbles: true}})), true)""")
+        until("(button => button && !button.disabled && (button.click(), true))(document.querySelector('#go[data-act=speak]'))")
+
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        until("!!document.querySelector('#go[data-act=speak]')")
+        loads = 1
+        # An answer that never begins, one that breaks off, and an engine without memory.
+        stops, full = "stopped while it worked", "ran out of memory"
+        for text, streamed, said in (("stuck otherwise", False, stops), ("sse-die", True, stops), ("sse-die", False, stops),
+                                     ("drain", False, stops), ("sse-drain", True, stops),
+                                     ("die", False, full), ("sse-full", True, full), ("sse-full", False, full), ("metal", True, full)):
+            until(f"(import('/ui/app.js').then(({{S}}) => {{ S.speech.stream = {json.dumps(streamed)}; S.speech.problem = null; window.ready = {loads}; }}), window.ready === {loads})")
+            generate(until, text)
+            until(f"""document.querySelector('.problem')?.textContent.includes('The engine {said}. The next request starts it again.') &&
+                      document.querySelector('.problem').textContent.includes('Unload idle models') === {json.dumps(said == full)} &&
+                      document.querySelector('#text').value === {json.dumps(text)}""")
+            generate(until, f"hello {loads}")
+            loads += 1
+            eventually(lambda: f"hello {loads - 1}" in (router.state / f"request-{RUNNERS[VOICE]}").read_text(), "the next request did not run", 20)
+            assert len(router.starts(VOICE)) == loads, (text, router.starts(VOICE))
+            until("!document.querySelector('.problem')")
+
+        # An engine that goes on keeps its own words.
+        generate(until, "memory")
+        until("""document.querySelector('.problem')?.textContent.includes('decode failed: out of memory') &&
+                 !document.querySelector('.problem').textContent.includes('starts it again')""")
+        generate(until, "hello after that")
+        until("!document.querySelector('.problem')")
+        assert len(router.starts(VOICE)) == loads, router.starts(VOICE)
+
+        # A picture comes as a stream of steps.
+        until("location.hash = 'images'")
+        until("""(go => go && !go.disabled && (document.querySelector('#text').value = 'sse-die', go.click(), true))(document.querySelector('#go[data-act=create]'))""")
+        until("""document.querySelector('.problem')?.textContent.includes('The engine stopped while it worked. The next request starts it again.') &&
+                 document.querySelector('#text').value === 'sse-die'""")
 
 
 def media_actions_below_prompt(until):
@@ -5662,6 +5855,7 @@ def main():
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
+        "page_engine_stops": (page_engine_stops, [], {"sized": True, "mac": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
@@ -5683,6 +5877,7 @@ def main():
         "page_cloud_stop": (page_cloud_stop, [], {"preview_fixture": True, "mirror": True, "missing": {VOICE, "whisper"}, "sized": True}),
         "page_destination": (page_destination, [], {"sized": True}),
         "default_budget": (default_budget, [], {}),
+        "default_budget_mac": (default_budget, [], {"mac": True}),
         # Two 12 GiB cards: 24 GB together, and one of them alone for the server that only uses that one.
         "default_budget_cards": (default_budget, [], {"gpus": True, "card_mib": 12288}),
         "default_budget_card": (default_budget, ["--device", "cuda:1"], {"gpus": True, "card_mib": 12288}),
@@ -5693,6 +5888,13 @@ def main():
         "memory_gone": (memory_gone, ["--max-memory", "2GB"], {"queue_limit": 2}),
         "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"queue_limit": 512, "server_config": {"max_inflight": 2}}),
         "memory_beside": (memory_beside, ["--max-memory", "3GB"], {"video_gb": 2.5}),
+        "memory_kept": (memory_kept, [], {"server_config": {"max_inflight": 4, "cpu_max_inflight": 4}, "configured": VOICE}),
+        "memory_kept_card": (memory_kept, [], {"gpus": True}),
+        "memory_kept_mac": (memory_kept, [], {"mac": True, "server_config": {"max_inflight": 4}, "configured": VOICE}),
+        "memory_dropped": (memory_dropped, [], {"mac": True, "server_config": {"max_inflight": 4}, "configured": VOICE}),
+        "runner_ends": (runner_ends, [], {}),
+        "busy_runner": (busy_runner, [], {}),
+        "memory_unlisted": (memory_unlisted, ["--max-memory", "8GB"], {"unlisted": True}),
         "memory_shutdown": (memory_shutdown, ["--max-memory", "2GB"], {}),
         "memory_run": (memory_run, ["--max-memory", "2GB"], {"mirror": True}),
         "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
@@ -5711,6 +5913,8 @@ def main():
         stand_in = ThreadingHTTPServer(("127.0.0.1", 0), Cloud)
         threading.Thread(target=stand_in.serve_forever, daemon=True).start()
         os.environ["MM_SERVE_TEST_CLOUD"] = f"http://127.0.0.1:{stand_in.server_port}"
+    if case == "busy_runner":
+        os.environ["MM_SERVE_TEST_BACKLOG"] = "1"
     if case == "upload_pause":
         os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
     if case == "memory_limit":

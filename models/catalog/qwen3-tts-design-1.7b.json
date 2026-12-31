@@ -106,7 +106,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 2.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 3.9, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 3.85, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 3.85, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 4.7, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",

@@ -679,6 +679,16 @@ int main(int argc, char** argv) {
     require(mm::default_max_memory_gib(128 * gib, 0) == usual && mm::default_max_memory_gib(0, 0) == usual,
             "a large or unknown memory keeps 24 GB");
     require(mm::default_max_memory_gib(16 * gib, 24) == usual, "a card with more memory than the computer counts");
+    // Metal's own figures: Apple names 21 GB of 32 and 48 of 64. Logs of an M1 with 16 GB say 11453.25 MB.
+    for (const auto& [ram, gpu] : std::map<std::uint64_t, double>{{8, 5.33}, {16, 10.67}, {24, 16}, {32, 21.33}, {64, 48}})
+      require(std::abs(static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib - gpu) < 0.01, "the GPU's part of a Mac's memory");
+    require(mm::metal_memory(16 * gib, 14336) == 14 * gib && mm::metal_memory(16 * gib, 99999) == 16 * gib,
+            "a limit that the user has set counts, up to the whole memory");
+    require(mm::default_max_memory_gib(mm::metal_memory(16 * gib, 0), 0) < 10.67 + 0.01, "a Mac's budget is the GPU's part");
+    const auto fits_mac = [&](const char* tag, std::uint64_t ram) {
+      return mm::minimum_memory_gb(find(catalog, "flux").precisions.at(tag), "metal") <= static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib;
+    };
+    require(fits_mac("q8_0", 16) && !fits_mac("q8_0", 8) && fits_mac("q4_k", 8), "a 16 GB Mac keeps FLUX.3 in Q8_0, a smaller one takes Q4_K");
 
     // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
