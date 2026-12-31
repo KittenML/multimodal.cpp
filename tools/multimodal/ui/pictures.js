@@ -1,11 +1,12 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, missing, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
+import {addSources, drawSources, upscaleAll, upscaleCommand, upscaleRequest} from "./upscale.js";
 
-export const PICTURES = {image: t("Describe a picture and see it"), video: t("Describe a scene and watch it")};
+export const PICTURES = {image: t("Describe a picture and see it"), video: t("Describe a scene and watch it"), upscale: t("Add a picture or a video to upscale")};
 const SHAPES = [["Square", 1, t("Square")], ["Landscape", 4 / 3, t("Landscape")], ["Portrait", 3 / 4, t("Portrait")], ["Wide", 16 / 9, t("Wide")], ["Tall", 9 / 16, t("Tall")]];
 const STEP = 32; // the page's sides are multiples of 32, or of a model's larger step
 const PIXELS = 160e6; // the most a video may have in all its frames
@@ -17,7 +18,15 @@ let now = null; // the one the model is working on
 export const picturesBusy = () => !!now || queue.length > 0;
 export const picturesAsked = () => [...now ? [now.take] : [], ...queue];
 const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
-const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}};
+const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}, upscale: {enabled: false, generation: 0}};
+// An upscaled video is one too, and so is an upscaled GIF.
+const isClip = take => take.kind === "video" || !!take.film;
+// A large picture or video: Uint8Array.from would first make an array of every byte, which can end the tab.
+function bytesOf(base64) {
+  const text = atob(base64), bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (picturesBusy()) event.preventDefault(); });
 
@@ -101,6 +110,7 @@ function giveShapeBack(m) { // no picture is left, also after a reload: unless a
 export const ltr = text => `\u2066${text}\u2069`; // or Arabic shows 768 x 448 as 448 x 768
 const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
+  if (m.kind === "upscale") return ""; // the input gives the shape
   const film = source(m);
   if (film) {
     const now = partOf(m, film);
@@ -152,6 +162,7 @@ export function resetPreview(kind = S.kind) {
 // What a picture starts from
 const slot = (kind, role, input) => isFilm(input) ? t("Video to change") : isSound(input) ? t("Sound") : role === "mask" ? t("Mask") : role === "end_image" ? t("Last frame") : kind === "video" ? t("First frame") : t("Add a picture");
 export function drawRefs(m) {
+  if (m.kind === "upscale") return drawSources();
   const {refs} = S[S.kind];
   if (!pictured(S.kind)) giveShapeBack(m);
   const film = source(m), left = unused(m);
@@ -311,6 +322,7 @@ async function filmed(ref, m) {
 }
 // With no role, the first free place takes the file.
 export async function addRefs(files, role) {
+  if (S.kind === "upscale") return addSources(files);
   const {kind} = S, at = S[kind], m = S.manifests[at.model], order = ++selection;
   let stale = () => false;
   at.problem = null;
@@ -437,6 +449,7 @@ export function sameDraftAfterDownload() {
 const sentEncoder = take => take.text_encoder ? {text_encoder: take.text_encoder} : {};
 const chance = () => Math.floor(Math.random() * 2 ** 31);
 export async function create() {
+  if (S.kind === "upscale") return upscaleAll();
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
   if (!text) return $("#text").focus();
   at.problem = null;
@@ -491,7 +504,7 @@ export async function create() {
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
     add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: film ? film.width : all.width, height: film ? film.height : all.height, preview: requestedPreview && requestedPreviewGeneration === preview.generation});
 }
-function add(what) {
+export function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
   if (take.kind === "video") take.silent = silentVideo(take); // History can open before the model loads.
   if (take.preview) previewTakes.add(take);
@@ -510,24 +523,25 @@ function add(what) {
 async function work() {
   if (now || !queue.length) return;
   const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
-  const asked = isCold(job);
+  const asked = isCold(job), made = take.kind === "upscale";
   redraw(take);
   const replay = retrying.get(take);
   retrying.delete(take);
   let snapshot = replay, response, terminal, last;
   try {
     const m = replay && !take.cloud ? null : await manifest(take.model); // Cloud's request is built from the model each time
-    const fields = replay ? null
+    const fields = replay || made ? null
       : {model: take.key, ...sentDevice(take), ...sentEncoder(take), prompt: take.text, params: {...take.set, stream: true}};
-    const roles = replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
+    const roles = made ? [] : replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
       ({role, multiple: m.inputs[role].max_items > 1, blobs: list.map(ref => ref.blob)}));
-    if (!replay && (take.kind === "image" || !take.cloud)) snapshot = {settings: JSON.stringify(fields), roles};
+    if (!replay && !made && (take.kind === "image" || !take.cloud)) snapshot = {settings: JSON.stringify(fields), roles};
     const inputs = {};
     for (const {role, multiple, blobs} of roles) {
       const all = await Promise.all(blobs.map(async blob => base64(new Uint8Array(await blob.arrayBuffer()))));
       inputs[role] = multiple ? all : all[0];
     }
-    if (take.cloud) {
+    if (made) await asked, response = await upscaleRequest(take, m, job.stop.signal);
+    else if (take.cloud) {
       const [path, body] = cloudRequest(m, {prompt: take.text, params: {...take.set, stream: true}, inputs});
       response = await cloudFetch(path, {body, signal: job.stop.signal, take});
     } else await asked, response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
@@ -550,13 +564,14 @@ async function work() {
     }
     abortIfStopped(job);
     if (!last?.b64_json) throw {message: t("The model stopped before the end."), hint: t("Try again, or choose a smaller size.")};
-    const file = new Blob([Uint8Array.from(atob(last.b64_json), c => c.charCodeAt(0))], {type: take.kind === "video" ? "video/mp4" : "image/png"});
+    const file = new Blob([bytesOf(last.b64_json)], {type: isClip(take) ? "video/mp4" : made ? `image/${take.format === "jpg" ? "jpeg" : take.format}` : "image/png"});
     abortIfStopped(job);
     take.took = performance.now() - job.began;
     if (last.effective?.retake) Object.assign(take, {fps: last.effective.fps, silent: !last.effective.audio}); // those of the video it changed
+    if (made) Object.assign(take, {width: last.effective?.width, height: last.effective?.height, fps: last.effective?.fps});
     take.done = true;
     await keep(take, file);
-    look(take.kind, file).then(seen => { // not awaited: a hidden tab opens no video until somebody looks
+    look(isClip(take) ? "video" : "image", file).then(seen => { // not awaited: a hidden tab opens no video until somebody looks
       if (!seen || !S.takes.includes(take)) return;
       Object.assign(take, seen);
       retile(take);
@@ -571,10 +586,11 @@ async function work() {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
     }
-    giveBack(take.kind, take.text);
+    if (!made) giveBack(take.kind, take.text);
     if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json && !["runner_unavailable", "runner_out_of_memory"].includes(error.code)
       ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
+      : made && /memory/i.test(error.message) ? {...error, hint: t("Set Tile size, for example 512, and try again.")}
       : error.message ? error : {message: String(error), hint: ""};
   }
   clearInterval(watch);
@@ -613,7 +629,7 @@ const picture = async (kind, url) => {
   await new Promise((done, fail) => { film.onloadeddata = done; film.onerror = () => fail(film.error); });
   return film;
 };
-async function see(kind, file) { // a small copy for the grid
+export async function see(kind, file) { // a small copy for the grid
   const url = URL.createObjectURL(file);
   try {
     const image = await picture(kind, url), width = image.videoWidth ?? image.naturalWidth, height = image.videoHeight ?? image.naturalHeight, k = Math.min(1, 320 / Math.min(width, height));
@@ -641,15 +657,17 @@ async function lastFrame(file) {
 
 // Results
 function state(take) {
-  if (now?.take !== take) return now && now.take.kind !== take.kind ? now.take.kind === "image" ? t("Waiting for the picture to finish") : t("Waiting for the video to finish") : t("Waiting");
+  if (now?.take !== take) return now && now.take.kind !== take.kind && take.kind !== "upscale" && now.take.kind !== "upscale" ? now.take.kind === "image" ? t("Waiting for the picture to finish") : t("Waiting for the video to finish") : t("Waiting");
   const elapsed = clock((performance.now() - now.began) / 1000);
   if (!now.steps) {
     if (take.cloud) return cloud.status?.state === "starting" ? t("Cloud is starting, {0}", elapsed) : t("Waiting for a free GPU, {0}", elapsed);
     if (isLoading(now)) return t("Loading the model, {0}", elapsed);
+    if (take.kind === "upscale") return t("Upscaling, {0}", elapsed);
     if (now.cold === undefined) return t("Starting, {0}", elapsed);
     return Object.keys(take.refs).length ? t("Reading the prompt and your files, {0}", elapsed) : t("Reading the prompt, {0}", elapsed);
   }
-  const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step + 1, now.steps); // the one being computed
+  // A video to upscale counts the frames that are done, the others the step being computed.
+  const step = now.step === now.steps ? t("Finishing") : take.kind === "upscale" ? t("Frame {0} of {1}", now.step, now.steps) : t("Step {0} of {1}", now.step + 1, now.steps);
   const status = now.preview ? t("Rough preview, {0}", step) : step;
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
   return left >= 90 ? t("{0}, {1} min left", status, Math.round(left / 60)) : left >= 1 ? t("{0}, {1} s left", status, Math.round(left)) : t("{0}, {1}", status, elapsed);
@@ -910,12 +928,12 @@ export async function drawStage(fresh) {
     el.innerHTML = `<div class="wait"><canvas width="${take.width ?? side}" height="${take.height ?? side}"></canvas><div><b data-of="${take.id}" role="status">${esc(state(take))}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">${t("Cancel")}</button></div></div><p>${esc(take.text)}</p>`;
   } else {
     const file = await soundOf(take).catch(() => null);
-    const data = file && take.kind === "video" && await videoData(file);
+    const data = file && isClip(take) && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
     if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; missing(take, t("This one is no longer in the browser.")); }
     else {
       shown = data ? "" : URL.createObjectURL(file);
-      el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
+      el.innerHTML = isClip(take) ? `<video controls loop playsinline></video>` : take.format === "tiff" ? `<p>${t("This browser cannot show a TIFF. Save the file instead.")}</p>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
       if (revealRetry.delete(take)) (film ?? $("img", el))?.addEventListener(film ? "loadedmetadata" : "load", () => revealRetryFocus(take), {once: true});
       if (film) {
@@ -929,15 +947,17 @@ export async function drawStage(fresh) {
   if (focus) $("#picture-failure,button:not([hidden]),video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
-export const pictureTools = take => tool("again", t("Make another")) + tool("edit", t("Change the prompt")) + (take.kind === "image" ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : tool("next", t("Continue from the last frame"))) + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
-export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
+export const pictureTools = take => (take.kind === "upscale" ? tool("again", t("Upscale again")) + tool("edit", t("Change the settings")) : tool("again", t("Make another")) + tool("edit", t("Change the prompt")))
+  + (take.kind === "image" || take.kind === "upscale" && !take.film ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : take.kind === "video" ? tool("next", t("Continue from the last frame")) : "")
+  + (take.kind !== "upscale" && list("upscale").length ? tool("upscale", t("Upscale")) : "") + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
+export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), take.set.seed !== undefined && t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
 
 // Returns nothing where the common tools of every result do the work.
 const start = (kind, blob, name) => { // from a result
   for (const role of ["image", "video"]) S[kind].refs[role]?.slice().forEach(() => unref(kind, role, 0));
   S.kind = kind;
-  location.hash = kind === "image" ? "images" : "video";
-  return addRefs([new File([blob], name, {type: "image/png"})], "image").then(() => $("#text").focus());
+  location.hash = {image: "images", video: "video", upscale: "upscale"}[kind];
+  return addRefs([new File([blob], name, {type: blob.type || "image/png"})], "image").then(() => $(kind === "upscale" ? "#go" : "#text")?.focus());
 };
 export function usePicture(take, name) {
   if (name === "select" && failed.has(take)) {
@@ -966,15 +986,16 @@ export function usePicture(take, name) {
   } else if (name === "cancel") {
     if (failed.has(take)) return true;
     retrying.delete(take);
-    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); drawQueue(); }
+    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); if (take.kind !== "upscale") giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
     if (take.cloud && !cloud.opened) note(t("Open KittenML Cloud from the model list first."));
     else if (!S.models.has(take.model) || !take.cloud && !has(take.model, take.key.split(":")[1], take.text_encoder ?? "")) note(t("Download that model again first."));
-    else { moveToCloud(take); add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}}); }
+    else { moveToCloud(take); add({...take, thumb: null, took: 0, set: take.kind === "upscale" ? {...take.set} : {...take.set, seed: chance()}}); }
   } else if (name === "edit") edit(take);
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
-  else if (["image", "video", "next", "save"].includes(name)) soundOf(take).then(async file => {
-    if (name === "save") download(file, take.text.slice(0, 40), take.format);
+  else if (["image", "video", "next", "upscale", "save"].includes(name)) soundOf(take).then(async file => {
+    if (name === "save") download(file, take.kind === "upscale" ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-upscaled` : take.text.slice(0, 40), take.format);
+    else if (name === "upscale") await start("upscale", file, fileName(take.text.slice(0, 40), take.format));
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
     else await start(name, file, "picture.png");
   }).catch(() => missing(take, t("This one is no longer in the browser.")));
@@ -993,16 +1014,19 @@ async function edit(take) {
   if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
-  for (const role in take.refs) at.refs[role] = role === "video" ? [await filmed({...take.refs[role][0]}, await manifest(take.model))]
+  // The files to upscale are added as before: that gives each its look, where a browser has one.
+  if (take.kind === "upscale") await addSources(take.refs.image.map(ref => new File([ref.blob], ref.name, {type: ref.blob.type})));
+  else for (const role in take.refs) at.refs[role] = role === "video" ? [await filmed({...take.refs[role][0]}, await manifest(take.model))]
     : take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
   where(take.model, !!take.cloud);
   if (await choose(take.model) === false) return;
-  $("#text").value = take.text;
+  if (take.kind !== "upscale") $("#text").value = take.text;
   grow();
   drawBox();
-  $("#text").focus();
+  $(take.kind === "upscale" ? "#go" : "#text")?.focus();
 }
 export function pictureCommand(take, m, view) {
+  if (take.kind === "upscale") return upscaleCommand(take, m, view);
   // The terminal fills in what is left out: some defaults go by its hardware, and with output_resolution it leaves out the size.
   const usual = (name, v = take.set[name]) => name !== "seed" && v === m.params[name].default && !Object.values(m.params[name].$backend ?? {}).some(own => "default" in own);
   const sized = "output_resolution" in take.set && !usual("output_resolution");

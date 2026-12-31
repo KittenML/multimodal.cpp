@@ -76,7 +76,7 @@ def unix_runtimes(cache, run, env, log):
     ffmpeg = cache / "ffmpeg-install"
     espeak = cache / "espeak-install"
     darwin = platform.system() == "Darwin"
-    if not (ffmpeg / ".ready-v3").is_file():
+    if not (ffmpeg / ".ready-v4").is_file():
         openh264 = build_openh264(cache, run, env, log)
         source = cache / "ffmpeg-8.1.4"
         if not source.is_dir():
@@ -106,6 +106,7 @@ def unix_runtimes(cache, run, env, log):
         ffmpeg_env.pop("PKG_CONFIG_SYSROOT_DIR", None)
         run([source / "configure", f"--prefix={ffmpeg}", "--disable-gpl", "--disable-nonfree",
              "--disable-autodetect", "--disable-doc", "--disable-debug", "--disable-network",
+             "--enable-zlib",  # PNG, for the pictures an upscaler converts; libpng needs zlib anyway
              "--disable-ffplay", "--disable-ffprobe",
              "--enable-shared", "--disable-static", "--enable-libmp3lame", "--enable-libopus",
              "--enable-libopenh264", *flags], ffmpeg_env, log, cwd=build)
@@ -117,7 +118,7 @@ def unix_runtimes(cache, run, env, log):
                 copy_library(library, ffmpeg / "lib")
         shutil.copytree(openh264 / "share" / "licenses", ffmpeg / "share" / "licenses", dirs_exist_ok=True)
         copy_notices(source, ffmpeg / "share" / "licenses" / "ffmpeg", FFMPEG[0])
-        (ffmpeg / ".ready-v3").touch()
+        (ffmpeg / ".ready-v4").touch()
 
     if not (espeak / ".ready-v1").is_file():
         source = cache / "espeak-ng-1.52.0"

@@ -1,3 +1,4 @@
+#include "engine/weight_upload.hpp"
 #include "conv_fp32.hpp"
 #include "backend/cpu/ops_neon.hpp"
 #include "backend/backend.hpp"
@@ -94,9 +95,7 @@ void ConvFp32::upload_weights(Allocator& alloc)
     if (alloc.mem_space() == MemSpace::Host) return;
     auto upload = [&](Buffer& tb) {
         if (!tb.valid()) return;
-        Buffer d = alloc.make_buffer(tb.bytes());
-        alloc.copy_h2d(d.ptr(), tb.ptr(), tb.bytes());
-        tb = std::move(d);
+        tb = upload_weight(alloc, tb.ptr(), tb.bytes(), &tb);
     };
     upload(w_packed_f32);
     for (int p = 0; p < 16; ++p) upload(w_wino_f32_packed[p]);

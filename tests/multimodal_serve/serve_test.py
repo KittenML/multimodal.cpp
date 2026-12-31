@@ -171,7 +171,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False, needs=None,
+                 preview_fixture=False, text_encoder=False, copy_only=False, upscaler=False, sized=False, params=None, shipped_media=False, needs=None,
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
@@ -186,7 +186,7 @@ class Router:
         write_manifests(self.catalog)
         for name in real:  # a model of the real catalog, with everything it offers, on a stand-in engine
             manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
-            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "video": "ltx"}[manifest["kind"]]
+            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "upscale": "flux", "video": "ltx"}[manifest["kind"]]
             stand_in = json.loads((self.catalog / f"{like}.json").read_text())
             precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
             if gpus:
@@ -305,6 +305,12 @@ class Router:
                 file = self.files / asset
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"fake GGUF")
+        if upscaler:  # the fake image runner as an upscaler with two places
+            model = json.loads((self.catalog / "flux.json").read_text())
+            model.update(id="upscaler", name="upscaler", kind="upscale", route="/v1/images/upscale", aliases=[])
+            model["precisions"]["q8_0"].update(aliases=[])
+            model["precisions"]["q8_0"]["server_config"] = {"kind": "image", "cpu_max_inflight": 2}
+            (self.catalog / "upscaler.json").write_text(json.dumps(model), encoding="utf-8")
         if queue_limit is not None:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -1230,6 +1236,43 @@ def two_seats(router):
     threads = (router.state / "threads-fake-image").read_text()
     assert threads == "4", f"two places, {threads} network threads"
     print("The runner had two requests at once and the third one waited")
+
+
+def video_alone(router):
+    def upscale(kind, prompt):
+        return expect_ok(router.request(f"/v1/{kind}s/upscale", {"model": "upscaler", kind: "UklGRg==", "prompt": prompt}))
+
+    def waits_behind(held, *next_one):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            try:
+                first = executor.submit(upscale, *held)
+                time.sleep(0.2)
+                second = executor.submit(upscale, *next_one)
+                time.sleep(0.5)
+                assert not second.done(), f"the {next_one[0]} went to the runner beside the {held[0]}"
+            finally:
+                (router.state / "release").touch()
+            first.result(timeout=20)
+            second.result(timeout=20)
+        (router.state / "release").unlink()
+
+    upscale("image", "load")
+    # A video may be larger than any other request, as a recording may. A picture may not.
+    expect_ok(router.request("/v1/videos/upscale", {"model": "upscaler", "video": "A" * 30_000_000, "prompt": "large"}, timeout=60))
+    assert "25 MiB" in refused_size(router, "/v1/images/upscale", 30_000_000)
+    with ThreadPoolExecutor(max_workers=1) as executor:  # the runner has two places
+        try:
+            held = executor.submit(upscale, "image", "hold")
+            time.sleep(0.2)
+            upscale("image", "beside")
+            assert not held.done()
+        finally:
+            (router.state / "release").touch()
+        held.result(timeout=20)
+    (router.state / "release").unlink()
+    waits_behind(("video", "hold"), "image", "next")
+    waits_behind(("image", "hold"), "video", "next")
+    print("A video had its upscaler to itself")
 
 
 def recording_seats(router, runner_limit=32):
@@ -4182,7 +4225,7 @@ def devices_held(router, held, name, refused):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -5833,6 +5876,8 @@ def limits(router):
         main = {"prompt": "Hello."} if manifest["kind"] != "transcription" else {"inputs": {"audio": sound}}
         if manifest["tasks"] == ["clone"]:
             main["inputs"] = {"ref_audio": sound, **({"ref_text": "SGku"} if "ref_text" in manifest["inputs"] else {})}
+        if manifest["kind"] == "upscale":  # it takes a picture or a video and no words
+            main = {"inputs": {"image": sound}}
 
         def answer(field, value, more={}):
             status, reply = router.request("/v1/generate", {"model": name, **main, "params": {**more, field: value}})
@@ -6685,6 +6730,7 @@ def main():
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {"queue_limit": 24}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
+        "video_alone": (video_alone, [], {"upscaler": True}),
         "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),
         "cpu_recording_seats": (lambda router: recording_seats(router, 48), [],
                                 {"server_config": {"cpu_max_inflight": 2}, "configured": "whisper"}),
