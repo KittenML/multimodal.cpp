@@ -607,16 +607,30 @@ struct Graph {
     ggml_tensor* causal = ggml_add(c, depthwise(pad, weight(name + ".causal.w"), 0), weight(name + ".causal.b"));
     // chunkwise part: centred kernel inside this chunk, zero outside, edge scaled
     ggml_tensor* chunk = ggml_add(c, depthwise(gated, weight(name + ".chunk.w"), static_cast<int>(lp)), weight(name + ".chunk.b"));
-    const std::vector<float>& scale = w.host(name + ".scale");  // left then right edge, each k x d
-    std::vector<float> factor(static_cast<size_t>(d * t), 1.f);
-    for (int64_t i = 0; i < t; ++i) {
-      const int64_t l = (t < k || i < k) ? i : -1, r = t < k ? k - t + i : (i >= t - k ? i - (t - k) : -1);
-      for (int64_t j = 0; j < d; ++j) {
-        if (l >= 0) factor[i * d + j] += scale[l * d + j];
-        if (r >= 0) factor[i * d + j] += scale[(k + r) * d + j];
+    if (!cpu && t >= 2 * k) {
+      // x (1 + scale) on the first and last k frames, from the weight on the card: a d x t matrix per layer would be
+      // built on the host and copied over on every run. Both edges come from one tensor, [d, k, left or right].
+      ggml_tensor* edge = weight(name + ".scale");
+      const auto columns = [&](ggml_tensor* a, int64_t from, int64_t n) {
+        return ggml_view_2d(c, a, d, n, a->nb[1], static_cast<size_t>(from) * a->nb[1]);
+      };
+      ggml_tensor* left = ggml_mul(c, columns(chunk, 0, k), ggml_scale_bias(c, columns(edge, 0, k), 1.f, 1.f));
+      ggml_tensor* right = ggml_mul(c, columns(chunk, t - k, k), ggml_scale_bias(c, columns(edge, k, k), 1.f, 1.f));
+      if (t > 2 * k) left = ggml_concat(c, left, columns(chunk, k, t - 2 * k), 1);
+      chunk = ggml_concat(c, left, right, 1);
+    } else {
+      const std::vector<float>& scale = w.host(name + ".scale");  // left then right edge, each k x d
+      std::vector<float> factor(static_cast<size_t>(d * t), 1.f);
+      for (int64_t i = 0; i < t; ++i) {
+        const int64_t l = (t < k || i < k) ? i : -1, r = t < k ? k - t + i : (i >= t - k ? i - (t - k) : -1);
+        for (int64_t j = 0; j < d; ++j) {
+          if (l >= 0) factor[i * d + j] += scale[l * d + j];
+          if (r >= 0) factor[i * d + j] += scale[(k + r) * d + j];
+        }
       }
+      chunk = ggml_mul(c, chunk, input(std::move(factor), d, t));
     }
-    ggml_tensor* y = ggml_add(c, causal, ggml_mul(c, chunk, input(std::move(factor), d, t)));
+    ggml_tensor* y = ggml_add(c, causal, chunk);
     return linear(swoosh(y, kSwooshR), name + ".out");
   }
 
