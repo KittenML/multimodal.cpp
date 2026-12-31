@@ -197,6 +197,8 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
+    "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": "298b367af4687b3067a7b47e8ff9c61ffe0839aa58a451a3b060f55866ca0594",
+    "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": "825b8f186b5ad8a35ffea00692053a4062ad98c72548c73b649040c4c569856d",
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
     "Ideogram-4.6-dev-GGUF/NOTICE-text-encoder.txt": "3921e69b5604451753c76524072c26f869fdd96f19b023df3cf947498928bdec",
     "Ideogram-4.6-dev-GGUF/Notice": "e60774727ccf92a4e075c28fbb60cc3f8ef661216d81596a4eea18b1d8580b2e",
@@ -557,6 +559,8 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
   },
   "sizes": {
+    "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": 90506048,
+    "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": 179352064,
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
     "Ideogram-4.6-dev-GGUF/NOTICE-text-encoder.txt": 273,
     "Ideogram-4.6-dev-GGUF/Notice": 433,
