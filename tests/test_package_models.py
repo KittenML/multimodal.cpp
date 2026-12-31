@@ -95,8 +95,8 @@ GAPS = {
 
 
 
-    ("android-arm64", "birefnet-lite", "f32"),  # NOT RUN: no phone run yet
-    ("android-arm64", "birefnet-lite", "f16"),  # NOT RUN: no phone run yet
+
+
     ("android-arm64", "flux-2-klein-4b", "f32"),  # a 16 GB phone ran out of memory
     ("android-arm64", "flux-2-klein-4b", "bf16"),  # no picture in 30 minutes, then out of memory, on 16 GB phones
     ("android-arm64", "flux-2-klein-4b", "fp8"),  # no picture in 20 minutes on a 16 GB phone
@@ -127,8 +127,8 @@ GAPS = {
 
 
 
-    ("ios-arm64", "birefnet-lite", "f32"),  # NOT RUN: no phone run yet
-    ("ios-arm64", "birefnet-lite", "f16"),  # NOT RUN: no phone run yet
+
+
     ("ios-arm64", "chatterbox-turbo-clone", "f32"),  # CLI: is not available on iPhone Metal
     ("ios-arm64", "chatterbox-turbo-clone", "bf16"),  # CLI: is not available on iPhone Metal
     ("ios-arm64", "chatterbox-turbo-clone", "f16"),  # CLI: is not available on iPhone Metal
