@@ -12,7 +12,7 @@ It is [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-I
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to image | an NVIDIA GPU with 48 GB and, with `bf16`, x86-64 CPUs, both on Linux |
+| Text to image | NVIDIA GPUs with 48 GB, an AMD GPU with 24 GB, x86-64 CPUs, and an Apple M6 Mac with 16 GB (`q4_k` and `q8_0` with Metal, `q4_k` on its CPU) |
 
 ## Run it
 
@@ -62,4 +62,11 @@ The text encoder stays beside the transformer when the card has room. With less 
 
 ## CPU
 
-`--device cpu` runs `bf16` in about 25 GiB of memory.
+`--device cpu` needs about this much memory:
+
+| `bf16` | `f16` | `f32` | `q8_0` | `q4_k` |
+| --- | --- | --- | --- | --- |
+| 25 GiB | 23 GiB | 33 GiB | 13 GiB | 7 GiB |
+
+On an AMD card with 24 GB every precision runs; `bf16`, `f16` and `f32` warn that they need more, and read part of the model from the file.
+On a 16 GB Mac use `q4_k`; `q8_0` also runs, with a memory warning.
