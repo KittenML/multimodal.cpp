@@ -619,6 +619,7 @@ struct Graph {
     if (in != x->ne[0]) fail("bad shape of " + name + ".w");
     if (!ggml_is_contiguous(x)) x = ggml_cont(c, x);
     ggml_tensor* args[] = {x, w.has(name + ".b") ? weight(name + ".b") : nullptr};
+    if (args[1] && ggml_nelements(args[1]) != out) fail("bad shape of " + name + ".b");  // the kernel adds `out` of them
     return ggml_custom_4d(c, GGML_TYPE_F32, out, x->ne[1], x->ne[2], x->ne[3], args, args[1] ? 2 : 1, op, GGML_N_TASKS_MAX,
                           const_cast<void*>(m));
   }
