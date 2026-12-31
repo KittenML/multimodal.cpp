@@ -361,6 +361,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_speech_pauses COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_pauses.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_pauses PROPERTIES LABELS cpu TIMEOUT 60)
+    if(UNIX AND TARGET multimodal)
+      add_test(NAME multimodal_stream_errors COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/stream_errors.py" "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>"
+        "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+      set_tests_properties(multimodal_stream_errors PROPERTIES LABELS cpu TIMEOUT 120)
+    endif()
   endif()
   find_package(PNG QUIET)
   if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)

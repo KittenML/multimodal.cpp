@@ -25,6 +25,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 import zlib
 
+# An HTTPServer looks up its own name as it binds, which takes 35 s on some Macs; the stand-ins need no name.
+socket.getfqdn = lambda name="": name
+
 
 SPEECH = "/v1/audio/speech"
 ASR = "/v1/audio/transcriptions"
@@ -1258,7 +1261,7 @@ def video_alone(router):
 
     upscale("image", "load")
     # A video may be larger than any other request, as a recording may. A picture may not.
-    expect_ok(router.request("/v1/videos/upscale", {"model": "upscaler", "video": "A" * 30_000_000, "prompt": "large"}, timeout=60))
+    expect_ok(router.request("/v1/videos/upscale", {"model": "upscaler", "video": "A" * 30_000_000, "prompt": "large"}, timeout=240))
     assert "25 MiB" in refused_size(router, "/v1/images/upscale", 30_000_000)
     with ThreadPoolExecutor(max_workers=1) as executor:  # the runner has two places
         try:

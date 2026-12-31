@@ -51,11 +51,21 @@ class Weights {
   const std::vector<float>& host(const std::string& name) const;  // throws if absent
   const Int8Matrix* int8(const std::string& name) const;  // a host matrix held as int8, else null (then host())
   const Wide8* wide(const std::string& name) const;        // an int8 graph matrix packed for the i8mm kernel, else null
+#ifdef TA_NEON
+  const QMat* qmat(const std::string& name) const;  // an int4 or int8 graph matrix packed for QMat::mm, else null
+#endif
+  // Whether this is an int4 model on Arm (false elsewhere): only then are activations quantized to int8, as in the
+  // publisher's runtime.
+  bool int4_model() const { return int4_model_; }
   // A float matrix kept for panel_mm on a CPU backend, panel_pack()ed, else null (then tensor()): a linear layer's
   // out x in, or a front-end convolution's out x (9 in), channel fastest, then freq tap, then time tap.
+  // On Arm the front end's two narrow convolutions keep [tap][in][out] for conv_points (direct), and its wide one is
+  // held as int8 rows for the i8mm kernel (wide) when the float weights are exact int8 multiples.
   struct Panels {
     std::vector<float> w;
     int in = 0, out = 0;  // channels
+    bool direct = false;
+    Wide8 wide{};
   };
   const Panels* panels(const std::string& name) const;
   std::vector<int64_t> shape(const std::string& name) const;  // ggml order: ne0 (inputs) first
@@ -69,6 +79,10 @@ class Weights {
   std::map<std::string, std::vector<float>> host_;
   std::map<std::string, Int8Matrix> int8_;
   std::map<std::string, Wide8> wide_;
+#ifdef TA_NEON
+  std::map<std::string, QMat> qmat_;
+#endif
+  bool int4_model_ = false;
   std::map<std::string, Panels> panels_;
   std::map<std::string, std::vector<int64_t>> shapes_;
 };

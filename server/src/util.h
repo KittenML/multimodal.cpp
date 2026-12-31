@@ -116,6 +116,23 @@ inline std::string dump_text(const nlohmann::json& j) {
   return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
+// A stream of raw audio has no place for an error, so the server cuts it off. A client that sends "TE: x-stream-error"
+// gets the engine's error as a trailer instead: {"status":N,"error":{...}}. TE is for one connection, so
+// `multimodal serve` asks its runner for itself, and an older one passes nothing on.
+inline constexpr char kStreamError[] = "x-stream-error";
+inline constexpr char kStreamErrorTrailer[] = "X-Stream-Error";
+
+// The trailer's value: one line of ASCII that fits a header. httplib percent-decodes what it reads.
+inline std::string stream_error_value(nlohmann::json failed) {
+  if (auto& message = failed["error"]["message"]; message.is_string() && message.get_ref<std::string&>().size() > 1000)
+    message.get_ref<std::string&>().resize(1000);
+  std::string value;
+  for (const char c : failed.dump(-1, ' ', true, nlohmann::json::error_handler_t::replace))
+    if (c == '%') value += "%25";
+    else value += c;
+  return value;
+}
+
 // The same bytes as dump_text for the reply of a picture or a clip, with its base64 ("image_b64", "video_b64" and the
 // "b64_json" of "data") copied as it stands. nlohmann::json writes a string a byte at a time and checks each one for
 // UTF-8 and escapes, which base64 never needs: that was tens of milliseconds for the megabytes of one picture.
