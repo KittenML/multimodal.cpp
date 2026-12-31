@@ -14,8 +14,16 @@
     "text": {"types": ["txt"], "main": true}
   },
   "params": {
-    "voice": {"type": "enum", "values": ["Bruno"], "default": "Bruno", "flag": "--voice", "server": "voice"}
+    "voice": {"type": "enum", "values": ["Bruno"], "default": "Bruno", "flag": "--voice", "server": "voice"},
+    "preset": {"type": "enum", "values": ["stable", "expressive"], "server": "preset"},
+    "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
+    "temperature": {"type": "float", "min": 0.3, "max": 2, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0.5, "max": 1, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 200, "server": "top_k"},
+    "min_p": {"type": "float", "min": 0, "max": 0.5, "server": "min_p"}
   },
+  "text_tags": ["[angry]", "[contemplative]", "[excited]", "[joyful]", "[mundane]", "[nervous]", "[sad]", "[stern]", "[surprised]", "[tender]",
+    "<gasp>", "<giggle>", "<growl>", "<gulp>", "<laugh>", "<pause>", "<scoff>", "<sigh>", "<sob>", "<um>", "(((word)))"],
   "outputs": {
     "sample_rate": 24000,
     "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
@@ -129,6 +137,7 @@
   "features": {
     "tts": "now",
     "preset_voices": "partial",
+    "expression_tags": "now",
     "clone": "future",
     "stream": "partial",
     "languages": "partial",

@@ -189,6 +189,7 @@ Model load_model(const std::filesystem::path& path) {
   model.inputs = doc.at("inputs");
   model.outputs = doc.at("outputs");
   model.features = doc.at("features");
+  model.text_tags = doc.value("text_tags", std::vector<std::string>{});
   if (!model.inputs.is_object() || !model.outputs.is_object() || !model.features.is_object() ||
       !doc.at("params").is_object() || !doc.at("precisions").is_object())
     throw std::runtime_error("inputs, outputs, features, params and precisions must be objects");
@@ -888,6 +889,27 @@ std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& syste
   return bytes;
 }
 
+std::string unknown_tags(const Model& model, std::string_view text) {
+  std::vector<std::string> unknown;
+  if (model.text_tags.empty()) return {};
+  const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+  const auto lower = [](std::string value) {
+    for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return value;
+  };
+  for (std::size_t at = text.find_first_of("[<"); at != text.npos; at = text.find_first_of("[<", at + 1)) {
+    const bool square = text[at] == '[';
+    auto end = at + 1;
+    // A tag starts with a letter: not "[3]", "[pause:2s]" or "a < b".
+    while (end < text.size() && (letter(text[end]) || (square && end > at + 1 && (text[end] == ' ' || text[end] == '-')))) ++end;
+    if (end == at + 1 || end == text.size() || text[end] != (square ? ']' : '>')) continue;
+    const std::string tag(text.substr(at, end + 1 - at));
+    if (!contains(model.text_tags, lower(tag)) && !contains(unknown, tag)) unknown.push_back(tag);
+  }
+  if (unknown.empty()) return {};
+  return model.name + " has no tag " + join(unknown) + " and may read it aloud. Its tags: " + join(model.text_tags, " ");
+}
+
 std::string default_precision(const Model& model, std::string_view backend) {
   std::string general;
   for (const auto& [tag, precision] : model.precisions) {
@@ -1385,6 +1407,7 @@ std::string render_show(const Model& model) {
   if (model.features.value("annotations", "") == "now")
     out << "Details  emotion, pauses, emphasis and accent: multimodal run " << model.id
         << " speech.wav -o speech.verbose_json\n";
+  if (!model.text_tags.empty()) out << "Tags     " << join(model.text_tags, " ") << '\n';
   const auto sample_rate = model.outputs.find("sample_rate");
   if (sample_rate != model.outputs.end() && sample_rate->is_number_integer() && *sample_rate > 0)
     out << "PCM      " << sample_rate->get<double>() / 1000 << " kHz, mono s16le\n";

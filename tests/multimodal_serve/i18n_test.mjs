@@ -43,6 +43,9 @@ for (const file of readdirSync(ui).filter(name => name.endsWith(".js"))) {
   for (const [, key] of readFileSync(new URL(file, ui), "utf8").matchAll(/\bt\("([^"\\]+)"/g))
     assert.ok(key in translations || ["KittenML Cloud"].includes(key), `${file}: ${key}`);
 }
+// The page shows what a tag means beside it.
+const tags = JSON.parse(readFileSync(new URL("../../models/catalog/kitten-tts-2-gguf.json", import.meta.url), "utf8")).text_tags;
+for (const word of [...tags.slice(0, -1).map(tag => tag.slice(1, -1)), "emphasis"]) assert.ok(word in translations, word);
 picker.value = "en";
 change();
 assert.equal(asked, 0);

@@ -101,6 +101,7 @@ std::string model_list(const Catalog& catalog, const fs::path& home, const fs::p
     if (!voice_fields(*model).audio.empty())
       for (auto& name : saved_voices()) voices.push_back(std::move(name));
     if (!voices.empty()) entry["voices"] = std::move(voices);
+    if (!model->text_tags.empty()) entry["text_tags"] = model->text_tags;
     list.push_back(std::move(entry));
   }
   return list.empty() ? "No model is downloaded. The user can see all models with: multimodal list --all" : list.dump();
