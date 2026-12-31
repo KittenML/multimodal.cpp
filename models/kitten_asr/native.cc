@@ -238,7 +238,8 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
 }
 
 json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& hint,
-                                const std::string& prompt, double max_chunk_sec, int32_t parallel_chunks,
+                                const std::string& prompt, const std::string& reference, double max_chunk_sec,
+                                int32_t parallel_chunks,
                                 const std::function<bool()>& cancelled, int64_t stream_id,
                                 const std::function<void(const std::string&)>& partial,
                                 std::vector<int32_t>* stream_draft,
@@ -269,10 +270,8 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
     input = &prepared;
   }
 
-  const auto context = enriched_ ? "Reference Transcript: " + trim(prompt) + "\nEnriched Transcript:" : prompt;
-  const std::string head = "<|im_start|>system\n" + context + "<|im_end|>\n<|im_start|>user\n";
-  std::string tail = "<|im_end|>\n<|im_start|>assistant\n";
-  if (!language->empty()) tail += "language " + *language + "<asr_text>";
+  const ChatText chat = chat_text(prompt, reference, *language, enriched_);
+  const std::string &head = chat.head, &tail = chat.tail;
   std::vector<float> padded;
   const auto infer = [&](size_t start, size_t end) {
     if (cancelled()) throw std::runtime_error("KittenASR request cancelled between chunks");
@@ -311,7 +310,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
           const size_t open = raw.rfind('[');
           if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
         }
-        partial(decode_result(raw, *language, prompt, enriched_).string_or("text", ""));
+        partial(decode_result(raw, *language, reference, enriched_).string_or("text", ""));
       };
     }
     const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
@@ -340,7 +339,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       if (result.n_tokens > 0) stream_draft->assign(result.tokens, result.tokens + result.n_tokens);
       else stream_draft->clear();
     }
-    return decode_result(result.text ? result.text : "", *language, prompt, enriched_);
+    return decode_result(result.text ? result.text : "", *language, reference, enriched_);
   };
 
   const size_t chunk_size = max_chunk_sec > 0 ? size_t(max_chunk_sec * kSampleRate) : input->size();
@@ -377,7 +376,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
                                        proceed, const_cast<std::function<bool()>*>(&cancelled), results.data())) {
       for (const auto& result : results)
         parts.push_back(result.finish == 2 ? decode_error("KittenASR decoder context exhausted")
-                                           : decode_result(result.text ? result.text : "", *language, prompt, enriched_));
+                                           : decode_result(result.text ? result.text : "", *language, reference, enriched_));
     } else if (!cancelled()) {
       // Most often the memory for several chunks is missing. One chunk at a time needs none on top.
       std::fprintf(stderr, "KittenASR decodes this upload one chunk at a time: %s\n", kasr_last_error());

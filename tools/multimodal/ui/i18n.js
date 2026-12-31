@@ -326,6 +326,8 @@ const translations = {
   "Processor": ["Procesador", "处理器", "المعالج"],
   "Progress": ["Progreso", "进度", "التقدم"],
   "Prompt": ["Descripción", "提示词", "الوصف"],
+  "Names and terms in the language of the recording": ["Nombres y términos en el idioma de la grabación", "用录音的语言填写名称和术语", "أسماء ومصطلحات بلغة التسجيل"],
+  "Reference transcript": ["Transcripción de referencia", "参考文本", "النص المرجعي"],
   "Publisher precision": ["Precisión del autor", "发布者使用的精度", "دقة ناشر النموذج"],
   "Put commas between them, for example {0}.": ["Sepáralos con comas, por ejemplo, {0}.", "用逗号分隔，例如 {0}。", "افصل بينها بفواصل، مثلًا {0}."],
   "Queue speech": ["Añadir voz a la cola", "加入语音队列", "إضافة الصوت إلى الطابور"],

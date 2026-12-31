@@ -46,7 +46,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Prompting
 
-On Linux CPU, provide context such as a name mentioned in the recording. With Medium Enhanced, a prompt can make the model leave out much of the text. Check the result, or use Tiny.
+Provide context such as a name mentioned in the recording. Small Enhanced and Medium Enhanced use the prompt to help spell names and terms.
+A prompt helps with names and terms, not with instructions. Write it in the language of the recording.
 
 ```sh
 multimodal run kitten-asr-tiny speech.wav --set prompt=Kennedy
@@ -57,6 +58,24 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=kitten-asr-tiny -F file=@speech.wav \
   -F prompt=Kennedy -F response_format=text
 ```
+
+### Reference transcript
+
+If you already have the words of a recording, give them to Small Enhanced or Medium Enhanced as `reference_transcript`. The model follows them and marks how they were said.
+
+```sh
+multimodal run kitten-asr-small-enhanced speech.wav \
+  --set reference_transcript='And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.'
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-small-enhanced -F file=@speech.wav \
+  -F 'control={"reference_transcript":"And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."}' \
+  -F response_format=verbose_json
+```
+
+It works for a recording of up to 60 seconds, without `vad`. For one of up to 300 seconds, also set `max_chunk_sec` to its length or more.
 
 ### Timestamps and subtitles
 

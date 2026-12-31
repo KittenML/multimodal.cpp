@@ -274,7 +274,7 @@ std::string fix_repetitions(std::string_view raw) {
   return result;
 }
 
-Value annotated(std::string_view raw, const std::string& language, const std::string& prompt) {
+Value annotated(std::string_view raw, const std::string& language, const std::string& reference) {
   auto words = array(), emotions = array(), delivery = array();
   std::vector<Span> active_emotions, active_delivery;
   std::vector<size_t> emphasis;
@@ -333,8 +333,8 @@ Value annotated(std::string_view raw, const std::string& language, const std::st
   auto result = object();
   result.obj = {{"text", text(cleaned)}, {"language", text(language)}, {"plain_text", text(cleaned)},
                 {"lang", text(language)}, {"accent", std::move(accent_value)}, {"enrich_text", text(raw)},
-                {"reference_transcript_provided", boolean(!prompt.empty())},
-                {"reference_transcript", prompt.empty() ? Value{} : text(prompt)},
+                {"reference_transcript_provided", boolean(!reference.empty())},
+                {"reference_transcript", reference.empty() ? Value{} : text(reference)},
                 {"emotions", std::move(emotions)}, {"delivery", std::move(delivery)},
                 {"word_level_annotations", std::move(words)}};
   return result;
@@ -374,7 +374,19 @@ std::optional<std::string> canonical_language(std::string_view hint) {
   return std::nullopt;
 }
 
-json::Value decode_result(std::string_view raw, const std::string& language, const std::string& prompt,
+ChatText chat_text(const std::string& prompt, const std::string& reference, const std::string& language, bool enhanced) {
+  // The Enhanced models read their system message as a transcript of the recording and answer with it. Only a
+  // reference transcript goes there. Their prompt follows the audio, after a label,
+  // as names and context.
+  const auto system = enhanced ? "Reference Transcript: " + trim(reference) + "\nEnriched Transcript:" : prompt;
+  const auto context = enhanced ? trim(prompt) : std::string();
+  ChatText chat{"<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n",
+                (context.empty() ? context : "Names and context: " + context) + "<|im_end|>\n<|im_start|>assistant\n"};
+  if (!language.empty()) chat.tail += "language " + language + "<asr_text>";
+  return chat;
+}
+
+json::Value decode_result(std::string_view raw, const std::string& language, const std::string& reference,
                           bool enhanced) {
   auto transcript = fix_repetitions(trim(raw));
   std::string detected = transcript.empty() ? "" : language;
@@ -396,12 +408,12 @@ json::Value decode_result(std::string_view raw, const std::string& language, con
       transcript = trim(std::string_view(transcript).substr(tag + 10));
     }
   }
-  return transcription_result(transcript, detected, prompt, enhanced);
+  return transcription_result(transcript, detected, reference, enhanced);
 }
 
 json::Value transcription_result(std::string_view transcript, const std::string& language,
-                                 const std::string& prompt, bool enhanced) {
-  if (enhanced) return annotated(transcript, language, prompt);
+                                 const std::string& reference, bool enhanced) {
+  if (enhanced) return annotated(transcript, language, reference);
   auto result = object();
   result.obj = {{"text", text(transcript)}, {"language", text(language)}};
   return result;

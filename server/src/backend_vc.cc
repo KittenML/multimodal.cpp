@@ -462,6 +462,9 @@ class VcBackend final : public Backend {
     if ((too_long || speech_only) && p.control.contains("align_text"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
+    if ((too_long || speech_only) && p.control.contains("reference_transcript"))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "reference_transcript needs the whole recording at once, without vad", "reference_transcript");
     if (too_long || (speech_only && !stream)) {
       // In parts of 60 seconds Parakeet can leave out long stretches of speech, so a longer recording gets parts of 30.
       const size_t part = plugin_ == "parakeet" && too_long ? std::min<size_t>(limit, 30 * 16000) : limit;

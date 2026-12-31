@@ -40,6 +40,8 @@ mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABE
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
+mm_add_test(mm_kitten_asr_prompt_test SOURCES kitten_asr_prompt_test.cc ../models/kitten_asr/native_result.cc
+  LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
 set(_kitten_frontend ../models/kitten_tts/lite/src/frontend)
 mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_kitten_frontend}/spoken_numbers.cpp
