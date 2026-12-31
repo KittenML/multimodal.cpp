@@ -254,6 +254,12 @@ class Dictionary {
 
 }  // namespace
 
+bool speakable_english(const EnglishPart& part) {
+  const auto points = from_utf8(part.text);
+  return std::any_of(points.begin(), points.end(),
+                     [](char32_t ch) { return latin_letter(ch) || (ch >= U'0' && ch <= U'9'); });
+}
+
 std::vector<EnglishPart> split_normalized_english(std::string_view normalized) {
   const auto points = from_utf8(normalized);
   std::vector<std::size_t> offsets;

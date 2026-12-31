@@ -1,5 +1,6 @@
 // Pokka Mini 1.1: English preset speech, buffered or streamed, on any ggml device.
 #include "english_frontend.h"
+#include "long_text.h"
 #include "synthesis.h"
 #include "weights.h"
 
@@ -182,8 +183,8 @@ class Instance final : public vc::ModelInstance {
       if (p.flags & MM_REQ_SEED) job->options.seed = p.seed;
       if (p.sampler.present & MM_SAMPLER_HAS_TEMPERATURE) {
         const float temperature = static_cast<float>(p.sampler.temperature);
-        if (!std::isfinite(temperature) || temperature < 0.0f)
-          return Status::Error(MM_ERR_INVALID_REQUEST, "temperature must be finite and nonnegative", "temperature");
+        if (!(temperature >= 0.0f && temperature <= 100.0f))
+          return Status::Error(MM_ERR_INVALID_REQUEST, "temperature must be from 0 to 100", "temperature");
         job->options.temperature = temperature;
       }
       {
@@ -252,12 +253,9 @@ class Instance final : public vc::ModelInstance {
 
   Status synthesize(const Request& job, EventRecord& final_audio) {
     const auto language = job.variety == "en" ? "en-US" : job.variety;
-    const auto tokens = frontend_->encode(job.text, language);
-    if (tokens.empty()) return Status::Error(MM_ERR_INVALID_INPUT, "Pokka found no English tokens", "input");
-
-    auto options = job.options;
-    // The publisher's frame budget for one text: a voice that never ends stops in proportion to what it was given.
-    options.max_frames = static_cast<int32_t>(std::clamp<size_t>(4 * tokens.size() + 20, 32, 300));
+    const auto parts = frontend_->encode(job.text, language, mm_pokka::kPartTokens);
+    if (parts.empty())
+      return Status::Error(MM_ERR_INVALID_INPUT, "Pokka Mini found no English words or numbers to say", "input");
 
     std::vector<uint8_t> buffer;
     int64_t position = 0;
@@ -268,9 +266,7 @@ class Instance final : public vc::ModelInstance {
       append_pcm(buffer, pcm);
       return !cancelled();
     };
-    mm_pokka::SynthesisRunner::AudioSink on_final_audio;
-    if (job.stream) on_final_audio = collect_pcm;
-    runner_.synthesize(tokens, job.voice, options, [&](std::span<const float> pcm) {
+    const auto publish_pcm = [&](std::span<const float> pcm) {
       if (!collect_pcm(pcm)) return false;
       if (job.stream) {
         std::lock_guard lock(mutex_);
@@ -280,7 +276,20 @@ class Instance final : public vc::ModelInstance {
         sink_->publish(job.id, std::move(event));
       }
       return true;
-    }, cancelled, {}, {}, on_final_audio);
+    };
+    for (size_t i = 0; i < parts.size() && !cancelled(); ++i) {
+      const auto& tokens = parts[i];
+      auto options = job.options;
+      // The publisher's frame budget for one text: a voice that never ends stops in proportion to what it was given.
+      options.max_frames = static_cast<int32_t>(std::clamp<size_t>(4 * tokens.size() + 20, 32, 300));
+      // The last piece's last audio is held back: it is published with the end of the request.
+      mm_pokka::SynthesisRunner::AudioSink on_final_audio;
+      if (job.stream && i + 1 == parts.size()) on_final_audio = collect_pcm;
+      const auto stats = runner_.synthesize(tokens, job.voice, options, publish_pcm, cancelled, {}, {}, on_final_audio);
+      if (stats.cancelled) break;
+      if (const auto error = mm_pokka::cut_error(stats.frames, stats.eos_frame, options.max_frames); !error.empty())
+        return Status::Error(MM_ERR_INVALID_INPUT, error, "input");
+    }
     if (cancelled()) return Status::Ok();
     if (buffer.empty())
       return Status::Error(MM_ERR_SPEECH_GENERATION_FAILED,

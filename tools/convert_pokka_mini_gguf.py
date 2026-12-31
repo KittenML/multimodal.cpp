@@ -59,7 +59,10 @@ def read_blob(path, blob_id):
 
 def verify_file(path, expected_sha256):
     with path.open("rb") as f:
-        actual = hashlib.file_digest(f, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    actual = digest.hexdigest()
     if actual != expected_sha256:
         raise ValueError(f"{path}: expected SHA-256 {expected_sha256}, got {actual}")
 

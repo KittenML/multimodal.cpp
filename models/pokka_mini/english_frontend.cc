@@ -3,9 +3,11 @@
 #include "english_numbers.h"
 #include "english_pos.h"
 #include "english_tokens.h"
+#include "long_text.h"
 
 #include <gguf.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -66,12 +68,29 @@ struct EnglishFrontend::Data {
 
 EnglishFrontend::EnglishFrontend(const gguf_context* metadata) : data_(std::make_shared<Data>(metadata)) {}
 
-std::vector<int32_t> EnglishFrontend::encode(std::string_view text, std::string_view variety) const {
+std::vector<std::vector<int32_t>> EnglishFrontend::encode(std::string_view text, std::string_view variety,
+                                                         std::size_t max_tokens) const {
   const bool american = variety.empty() || variety == "en" || variety == "en-US" || variety == "en-CA" || variety == "en-PH";
   const auto normalized = normalize_english_numbers(clean_english_text(text), american);
   auto parts = split_normalized_english(normalized);
   if (data_->tokenizer.requires_pos(parts, variety)) data_->pos.tag(parts);
-  return data_->tokenizer.encode(parts, variety);
+  if (!std::any_of(parts.begin(), parts.end(), [](const EnglishPart& part) { return speakable_english(part); }))
+    return {};
+  const std::span<const EnglishPart> all(parts);
+  const auto encoded = [&](std::size_t begin, std::size_t end) {
+    return data_->tokenizer.encode(all.subspan(begin, end - begin), variety);
+  };
+  std::vector<std::string_view> texts;
+  for (const auto& part : parts) texts.push_back(part.text);
+  std::vector<std::vector<int32_t>> result;
+  std::size_t begin = 0;
+  for (const auto end : split_points(texts, max_tokens, [&](auto from, auto to) { return encoded(from, to).size(); })) {
+    if (std::any_of(parts.begin() + begin, parts.begin() + end,
+                    [](const EnglishPart& part) { return speakable_english(part); }))
+      result.push_back(encoded(begin, end));
+    begin = end;
+  }
+  return result;
 }
 
 }  // namespace mm_pokka

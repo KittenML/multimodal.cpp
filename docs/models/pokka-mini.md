@@ -32,7 +32,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-Numbers, dates, money and common units are read out. A word written as `[word](/IPA/)` is said as given.
+Whole and decimal numbers, ordinals, years, dates, times, percentages, phone numbers, amounts such as $3.50 or £1.2 billion and common units such as km, kg or mph are read out. Write these in words: amounts such as $5k or $1.5M, abbreviations such as Prof., Jr., e.g. or etc., initialisms with full stops, the `#` sign, ranges with a dash, and email and web addresses.
+
+A word written as `[word](/IPA/)` is said as given. Long text is spoken in pieces, cut after a sentence or a clause where possible. If the speech of a piece reaches the length limit before it ends, the request fails; use a shorter text.
 
 ### Preset voices
 
