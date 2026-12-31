@@ -761,6 +761,16 @@ Model::Model(const Model& other, ggml_backend_t backend) : p_(std::make_unique<I
 
 Model::~Model() = default;
 
+void Model::trim() {
+  Impl& p = *p_;
+  p.encode_graph.drop();
+  p.step_graph.drop();
+  p.caches.reset();  // encode() makes new ones, of the size its recordings need
+  p.length_cap = p.states_cap = p.slot_cap = 0;
+}
+
+void Model::drop_encoder() { p_->encode_graph.drop(); }
+
 void Model::set_threads(int threads) {
   if (p_->set_threads) p_->set_threads(p_->backend, threads);
 }

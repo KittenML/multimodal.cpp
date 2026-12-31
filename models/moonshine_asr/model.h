@@ -44,6 +44,10 @@ class Model {
   void step(std::span<const int> slots, int32_t* tokens);
   // Frees the slot's place for the next recording.
   void release(int slot);
+  // Frees the caches and graph buffers, which the next encode() makes again. Every slot must be free.
+  void trim();
+  // Frees the encoder's graph buffer, which the next encode() makes again. Decoding does not use it.
+  void drop_encoder();
 
  private:
   struct Impl;

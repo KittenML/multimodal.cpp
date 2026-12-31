@@ -1,11 +1,15 @@
 // The Moonshine Streaming plugins (tiny, small, medium). A worker encodes the recordings that have arrived and decodes
 // all of them together, one token per step, so a new request joins while others are being written.
-// The lanes option gives a CPU more workers, over the same weights: threads that share one graph wait for each other,
-// which is slow between L3 caches, so under load a server with many caches does more with workers that share the threads.
-// A recording that is alone keeps them all.
+// A CPU has a worker for each of its threads (Linux x86-64; the lanes option sets the number), over the same weights:
+// threads that share one graph wait for each other, so under load workers that share the threads get more done. A
+// recording that is alone keeps them all. To hold memory down, the workers share a limit on the encoder states they
+// hold, a busy one frees its encoder's buffer after each encode, and glibc maps large blocks, which it returns.
 #include "model.h"
 #include "repeat.h"
 #include "../cohere_asr/cpu_backend.h"
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "vc/audio.h"
 #include "../../core/src/registry/json_lite.h"
@@ -469,6 +473,16 @@ class Instance final : public vc::ModelInstance {
     model.release(job.slot);
   }
 
+  // Workers that run side by side allocate and free buffers of many sizes, which glibc's arenas keep. From then on,
+  // blocks over 1 MiB are mapped instead, and so go back to the system when freed. This holds for the whole process,
+  // a runner of this model. A recording that has always been alone leaves the allocator as it was.
+  static void map_large_blocks() {
+#ifdef __GLIBC__
+    static const bool set = mallopt(M_MMAP_THRESHOLD, 1 << 20) && mallopt(M_TRIM_THRESHOLD, 128 << 10);
+    static_cast<void>(set);
+#endif
+  }
+
   // A CPU worker after the first gets its backend and caches when it first starts, and keeps them.
   bool equip(int lane) noexcept {
     try {
@@ -540,6 +554,15 @@ class Instance final : public vc::ModelInstance {
       copies.clear();
       int64_t longest = 0;
       int free = 0;
+      // Several workers hold at most two full encodes' states between them (two of the longest parts, or about a
+      // dozen recordings of a few seconds), so that their caches stay below what one worker's can come to.
+      const bool shared = lanes_.size() > 1;
+      int64_t held_states = 0;
+      if (shared) {
+        for (const auto& job : jobs_) {
+          if (job->slot >= 0) held_states += static_cast<int64_t>(job->part) / mm_moonshine::kSamplesPerState + 1;
+        }
+      }
       // New recordings go to idle workers, the first of them first (a lone user stays on one, and so does its memory),
       // spread evenly over them. Once every worker is busy, each fills its free slots.
       const auto arrived = std::count_if(jobs_.begin(), jobs_.end(), due);
@@ -556,6 +579,9 @@ class Instance final : public vc::ModelInstance {
         if (!part) continue;
         const int64_t states = std::max<int64_t>(longest, static_cast<int64_t>(part) / mm_moonshine::kSamplesPerState + 1);
         if (!admitted.empty() && states * static_cast<int64_t>(admitted.size() + 1) > states_budget_) break;
+        const int64_t own = static_cast<int64_t>(part) / mm_moonshine::kSamplesPerState + 1;
+        if (shared && held_states && held_states + own > 2 * states_budget_) break;
+        held_states += own;
         longest = states;
         job->slot = free;
         job->lane = lane;
@@ -576,6 +602,7 @@ class Instance final : public vc::ModelInstance {
         // A worker after the first returns when idle for a second, and its OpenMP threads with it: while there are
         // more of those than CPUs, libgomp hardly spins, which would slow a lone user.
         if (lane && now - worked > 1'000'000'000) {
+          model.trim();  // it holds no recording; the model itself stays
           alive_[lane] = false;
           return;
         }
@@ -593,6 +620,12 @@ class Instance final : public vc::ModelInstance {
       running = std::max(running, 1);
       lock.unlock();
       model.set_threads(std::max(1, threads_ / running + (before < threads_ % running)));
+      // Beside other busy workers, size this one's buffers for the recordings it is about to take, not for the longest
+      // it has ever had. A worker that is alone keeps its buffers.
+      if (running > 1 && active.empty() && !admitted.empty()) {
+        model.trim();
+        map_large_blocks();
+      }
       for (const auto& [job, status] : finished) done(*job, status);
       finished.clear();
       try {
@@ -601,6 +634,7 @@ class Instance final : public vc::ModelInstance {
             audio.push_back({admitted[i]->slot, copies[i].data(), static_cast<int64_t>(copies[i].size())});
           }
           model.encode(audio);
+          if (running > 1) model.drop_encoder();  // decoding does not use it, and the other workers need theirs
           active.insert(active.end(), admitted.begin(), admitted.end());
         }
         if (!active.empty()) {
@@ -763,8 +797,14 @@ class Plugin final : public vc::ModelPlugin {
     }
     if (count) threads = static_cast<int>(count->num);
     if (streams) batch = static_cast<int>(streams->num);
-    // CPU only, and no more workers than threads to give them.
-    const int lanes = workers && !wanted ? std::min(static_cast<int>(workers->num), threads) : 1;
+    // CPU only, and no more workers than threads to give them. By default one for each thread, up to the catalog's 8,
+    // where it has been measured.
+#if defined(__linux__) && defined(__x86_64__)
+    const int usual = std::min(threads, 8);
+#else
+    const int usual = 1;
+#endif
+    const int lanes = wanted ? 1 : std::min(workers ? static_cast<int>(workers->num) : usual, threads);
 
     ggml_backend_t backend = nullptr;
     mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend, CUDA too, as a module

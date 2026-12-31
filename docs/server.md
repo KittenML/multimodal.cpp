@@ -43,7 +43,7 @@ On the same computer, [`multimodal run`](cli.md#manage-models) uses a running se
 | `--device`, `--offload`, `--threads` | Configure inference |
 | `--keep-alive` | How long a model stays loaded after its last request. The default is `5m`. `--keep-alive 0` unloads it as soon as it goes idle. |
 | `--max-memory` | The memory that loaded models may use. See [Memory and queueing](#memory-and-queueing). |
-| `--set key=value` | A setting that is read when a model loads, such as `lanes=8`, for every served model that has it. A request that loads the model with its own value wins. |
+| `--set key=value` | A setting that is read when a model loads, such as `lanes=1`, for every served model that has it. A request that loads the model with its own value wins. |
 | `--allow-origin` | Let a web page on another address call the API |
 | `--no-ui` | Serve only the API |
 

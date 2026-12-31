@@ -276,6 +276,8 @@ void Model::step(std::span<const int> slots, int32_t* tokens) {
   std::lock_guard lock(encoded_mutex);
   most_slots = std::max(most_slots, slots.size());
 }
+void Model::trim() {}
+void Model::drop_encoder() {}
 void Model::release(int slot) {
   if (boundary && slot == boundary->peer_slot) boundary->peer_slot = -1;
 }
