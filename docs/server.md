@@ -579,6 +579,8 @@ If a session with a speech model asks for times, it also gets each finished segm
 
 Send `{"type":"cancel"}` or close the socket to cancel.
 
+If others use the model, your session may have to wait. The server then sends `session.waiting` at once, and `session.updated` when your session goes on. You can send audio meanwhile.
+
 A live transcription can go on for hours.
 
 - If the model takes a limited length of audio at once, such as 60 seconds, the server moves on to the next part at a quiet moment and returns one text.

@@ -501,6 +501,7 @@ const translations = {
   "The favourite stays.": ["Se conservará el favorito.", "将保留收藏的那一项。", "ستبقى النتيجة المفضّلة."],
   "The limit starts again at 00:00 UTC.": ["El límite se restablece a las 00:00 UTC.", "额度将在协调世界时 00:00 重置。", "يتجدد الحد اليومي عند الساعة 00:00 بالتوقيت العالمي المنسق."],
   "The microphone cannot be used.": ["No se puede usar el micrófono.", "无法使用麦克风。", "يتعذّر استخدام الميكروفون."],
+  "The model is busy. Your words appear as soon as it is free.": ["El modelo está ocupado. Tus palabras aparecerán en cuanto esté libre.", "模型正忙。空闲后会立即显示你说的话。", "النموذج مشغول. ستظهر كلماتك فور أن يصبح متاحًا."],
   "The model cannot read this kind of video.": ["El modelo no puede leer este tipo de vídeo.", "该模型无法读取这种视频。", "لا يستطيع النموذج قراءة هذا النوع من الفيديو."],
   "The model returned no complete sound for this line.": ["El modelo no generó audio completo para esta línea.", "模型未能为这一行生成完整的音频。", "لم يُنشئ النموذج صوتًا كاملًا لهذا السطر."],
   "The model returned no sound.": ["El modelo no generó audio.", "模型未生成音频。", "لم يُنتج النموذج أي صوت."],

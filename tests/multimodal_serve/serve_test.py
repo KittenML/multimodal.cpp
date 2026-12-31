@@ -2192,6 +2192,7 @@ def memory_session(router):
             ready()
             if leave:
                 raise Left
+            assert json.loads(ws_frame(stream)[1])["type"] == "session.waiting"
             return [ws_frame(stream)[1] for _ in range(1 + len(frames))]
 
     def said():
@@ -3488,8 +3489,9 @@ def talk(router, **session):
     """A live transcription. say() has the runner of a model answer with events, and hear() is what reaches the client."""
     with ws_connect(router, f"{ASR}/stream") as (conn, stream):
         ws_frame(stream)
-        ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nemotron-3.5-asr-streaming",
-                "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}}).encode())
+        chosen = {"model": "nemotron-3.5-asr-streaming", "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}
+        ws_send(conn, 1, json.dumps({"type": "session.config",
+                                     "session": {key: value for key, value in chosen.items() if value is not None}}).encode())
 
         def say(model, *events):
             ws_send(conn, 1, json.dumps({"to": model, "say": events}).encode())
@@ -3567,6 +3569,51 @@ def live_speakers(router):
     print("Speakers named during a talk")
 
 
+def live_turns(router, places):
+    """Talks take turns with the model where the catalog says so. A session that has to wait hears that at once."""
+    held = []
+
+    def begin(connected):
+        held.append(ExitStack())
+        return held[-1].enter_context(connected)
+
+    def spoken():
+        return begin(talk(router, model="whisper", diarizer=None, device=None))[2]
+
+    def realtime():
+        conn, stream = begin(ws_connect(router, "/v1/realtime"))
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+            "transcription": {"model": "whisper"}}}}}).encode())
+        return lambda: json.loads(ws_frame(stream)[1])
+
+    with ThreadPoolExecutor(1) as executor:
+        for _ in range(places):
+            assert "session" in spoken()()
+        recording = executor.submit(router.request, "/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}})
+        if places > 1:
+            expect_ok(recording.result(timeout=10))  # it does not wait for the end of a talk
+        else:  # a talk that got in line before it would be served first, and the last one holds the model
+            deadline = time.monotonic() + 10
+            while "test: model request queued" not in router.log.read_text(encoding="utf-8", errors="replace"):
+                assert time.monotonic() < deadline, "the recording did not get in line"
+                time.sleep(.01)
+        for late in (spoken, realtime):
+            started = time.monotonic()
+            hear = late()
+            waits = hear()
+            assert waits["type"] == "session.waiting" and time.monotonic() - started < 2, waits
+            assert ("event_id" in waits) == (late is realtime), waits
+            held.pop(0).close()
+            assert "session" in (goes_on := hear()), goes_on
+        expect_ok(recording.result(timeout=10))
+        for one in held:
+            one.close()
+    config = json.loads(next((router.home / "runners").glob("*whisper*.json")).read_text())["models"][0]
+    assert "live_max_inflight" not in config and config.get("max_inflight", 16) > places, config
+    print(f"{places} talks at once, and the next one heard that it waits")
+
+
 def live_speakers_memory(router):
     """Without room for the diarization model beside the speech model, the talk begins at once, without names."""
     started = time.monotonic()
@@ -3575,6 +3622,12 @@ def live_speakers_memory(router):
         assert lost["type"] == "speakers.unavailable" and lost["error"]["code"] == "memory_busy", lost
         assert "nemotron-3-diarization" in lost["error"]["message"] and time.monotonic() - started < 3, lost
         assert "session" in hear()
+        # Another model waits for that memory, and its session hears so.
+        late = ExitStack()
+        _, _, heard = late.enter_context(talk(router, model="parakeet", diarizer=None))
+        assert (waits := heard())["type"] == "session.waiting", waits
+    assert "session" in (goes_on := heard()), goes_on
+    late.close()
 
 
 def websocket(router):
@@ -6682,6 +6735,8 @@ def main():
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
                                                        "kitten-tts-nano-0.8", "sano")}),
+        "live_turns": (lambda router: live_turns(router, 2), [], {"server_config": {"live_max_inflight": 2}, "configured": "whisper"}),
+        "live_waits": (lambda router: live_turns(router, 1), [], {"queue_limit": 8}),
         "live_speakers": (live_speakers, [], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
         "live_speakers_memory": (live_speakers_memory, ["--max-memory", "2GB"], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
