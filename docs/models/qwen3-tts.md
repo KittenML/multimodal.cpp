@@ -11,7 +11,7 @@ Qwen3-TTS turns text into speech with a preset voice, a cloned voice or a voice 
 | `qwen3-tts-base-1.7b` | 1.7B | Base: [cloned](#17b-base) from a recording |
 | `qwen3-tts-design-1.7b` | 1.7B | VoiceDesign: [made from a description](#17b-voicedesign) |
 
-All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B models.
+All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B Base and VoiceDesign models, or for 1.7B CustomVoice on an NVIDIA GPU.
 
 ## Run it
 
