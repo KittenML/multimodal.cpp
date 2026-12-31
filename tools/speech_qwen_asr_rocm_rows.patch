@@ -1,5 +1,67 @@
+diff --git a/src/common/qwen3-decoder.cpp b/src/common/qwen3-decoder.cpp
+index ff369f0..4fc8bf2 100644
+--- a/src/common/qwen3-decoder.cpp
++++ b/src/common/qwen3-decoder.cpp
+@@ -263,6 +263,7 @@ int64_t Qwen3Decoder::cache_capacity() const {
+ size_t Qwen3Decoder::graph_bytes() const {
+     size_t bytes = ggml_gallocr_get_buffer_size(allocr_, 0);
+     if (token_step_) bytes += ggml_gallocr_get_buffer_size(token_step_->allocr, 0);
++    if (narrow_step_) bytes += ggml_gallocr_get_buffer_size(narrow_step_->allocr, 0);
+     if (chain_) bytes += ggml_gallocr_get_buffer_size(chain_->allocr, 0);
+     return bytes;
+ }
+@@ -302,6 +303,7 @@ void Qwen3Decoder::read_cache(int layer, std::vector<float> & keys, std::vector<
+ void Qwen3Decoder::resize_cache(int64_t positions) {
+     // The kept step and chain read the cache they were built on.
+     token_step_.reset();
++    narrow_step_.reset();
+     chain_.reset();
+     auto next = std::make_unique<Cache>(backend_, cache_type_, shape_, positions, flash_);
+     // On the device, layer by layer, the positions so far are copied into the new buffer and, for flash attention, the
+@@ -515,7 +517,10 @@ std::vector<int32_t> Qwen3Decoder::step_many(const std::vector<int32_t> & ids, c
+                                              ggml_tensor * head) {
+     if (readback_ != Qwen3Readback::Pick || !cache_) throw std::logic_error("the decoder " + tensors_ + " holds no sequences to step");
+     const int64_t rows = (int64_t) ids.size(), n_kv = cache_->capacity;
+-    TokenStep * s = token_step_.get();
++    // A step of 4 rows keeps a graph of its own: a queue starts at 4 rows again each time, and on HIP the host memory
++    // grows with each graph that is built.
++    std::unique_ptr<TokenStep> & kept = rows > 4 ? token_step_ : narrow_step_;
++    TokenStep * s = kept.get();
+     if (s && s->cells && s->table == table && s->head == head && s->id->ne[0] == rows) {
+         s->graph.set(s->id, ids);
+         s->graph.set(s->inputs.positions, positions);
+@@ -523,7 +528,7 @@ std::vector<int32_t> Qwen3Decoder::step_many(const std::vector<int32_t> & ids, c
+         s->graph.set(s->inputs.mask, mask);
+         s->graph.compute_again(backend_);
+     } else {
+-        token_step_.reset();
++        kept.reset();
+         auto built = std::make_unique<TokenStep>(backend_, table, head, n_kv);
+         s = built.get();
+         s->id = s->graph.input(ids, rows);
+@@ -534,7 +539,7 @@ std::vector<int32_t> Qwen3Decoder::step_many(const std::vector<int32_t> & ids, c
+         ggml_tensor * x = layers(s->graph, ggml_get_rows(s->graph.ctx(), table, s->id), rows, true, s->inputs);
+         s->outputs = outputs(s->graph, x, head);
+         s->graph.compute(backend_, s->allocr);
+-        token_step_ = std::move(built);
++        kept = std::move(built);
+     }
+     std::vector<int32_t> picks((size_t) rows);
+     ggml_backend_tensor_get(s->outputs.pick, picks.data(), 0, picks.size() * sizeof(int32_t));
+diff --git a/src/common/qwen3-decoder.h b/src/common/qwen3-decoder.h
+index 69fc3cf..da89b20 100644
+--- a/src/common/qwen3-decoder.h
++++ b/src/common/qwen3-decoder.h
+@@ -291,6 +291,7 @@ private:
+ 
+     std::unique_ptr<Cache> cache_;
+     std::unique_ptr<TokenStep> token_step_;
++    std::unique_ptr<TokenStep> narrow_step_;  // step_many() of 4 rows
+     std::unique_ptr<KeptChain> chain_;
+     ggml_gallocr_t allocr_ = nullptr;
+     int64_t positions_ = 0;
 diff --git a/src/families/qwen3-asr/recognizer.cpp b/src/families/qwen3-asr/recognizer.cpp
-index 55161a1..9d0d2d4 100644
+index 55161a1..641726f 100644
 --- a/src/families/qwen3-asr/recognizer.cpp
 +++ b/src/families/qwen3-asr/recognizer.cpp
 @@ -25,8 +25,8 @@ struct Timer {
@@ -18,7 +80,7 @@ index 55161a1..9d0d2d4 100644
      std::vector<Queued> lone;  // cannot share the cache: run once no row does, and nothing is admitted before that
      const int64_t shared = kCells - kBlock;  // the last block is the idle rows'
 +    // The rows one step decodes: 4, or all 16 once a higher row is in use (on the RX 7900 XTX an 8-row step is slower
-+    // than a 16-row one). It only grows while the queue runs, so the kept step graph is rebuilt at most once.
++    // than a 16-row one). It only grows while the queue runs. step_many() keeps a graph for each of the two widths.
 +    size_t width = 4;
  
      // A recognition on its own, as recognize() runs it: the same text as without a queue.
