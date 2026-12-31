@@ -148,7 +148,11 @@ The words are still the speech model's. The [diarization model](models/nemotron-
 
 ## Your microphone
 
-`multimodal listen` writes down what you say as you speak. It works on Linux, macOS and Windows; on Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+`multimodal listen` writes down what you say as you speak. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once.
+
+It works on Linux, macOS and Windows. On Android the microphone is not supported yet.
+
+Use a model for which `multimodal show` lists `live_microphone` as `now` (words as you speak) or `partial` (words after each pause).
 
 ```sh
 multimodal listen whisper-turbo

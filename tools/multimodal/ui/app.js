@@ -1,10 +1,11 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
-import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFiles} from "./transcribe.js";
+import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
 import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, leaveBox, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, plain, wavHeader} from "./cast.js";
 import {speechOptions, switchShown, watching} from "./stream.js";
+import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
@@ -361,7 +362,7 @@ try { [S.values, S.format, S.picked = {}, S.runOn = {}, S.before = {}] = JSON.pa
 function tidy(m) {
   for (const [name, set] of Object.entries(S.values[m.id] ?? {})) {
     const p = m.params[name];
-    if (p?.values && !(name === "voice" && refRole(m)) && !(name === "voice" ? presetVoices(m) : p.values).some(v => String(v) === String(set)) || set > p?.max || set < p?.min) delete S.values[m.id][name];
+    if (p?.values && !(name === "voice" && refRole(m)) && !(name === "voice" ? hasVoice(m, set) : p.values.some(v => String(v) === String(set))) || set > p?.max || set < p?.min) delete S.values[m.id][name];
   }
   return m;
 }
@@ -429,11 +430,15 @@ const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise"
 const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 const label = name => t(LABEL[name] ?? title(name).replaceAll("_", " "));
-const voiceName = (voice, display = true) => { const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), display ? t(REGION[m[1]]) : REGION[m[1]]] : [voice.split("_").filter(Boolean).map(title).join(" "), ""]; };
+const voiceName = (voice, display = true) => { if (voice.includes("+")) return [partsOf(voice).map(x => voiceName(x)[0]).join(" + "), voiceName(partsOf(voice)[0], display)[1]]; const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), display ? t(REGION[m[1]]) : REGION[m[1]]] : [voice.split("_").filter(Boolean).map(title).join(" "), ""]; };
+// Some models mix voices: their names are joined with "+", and each may have its weight in parentheses.
+const partsOf = voice => String(voice).split("+").map(part => part.replace(/\(.*\)$/, ""));
+const blends = m => m.features?.voice_blending === "now" && !inCloud(m.id);
+const hasVoice = (m, voice) => presetVoices(m).includes(voice) || blends(m) && partsOf(voice).every(part => presetVoices(m).includes(part));
 // Some models name no default voice: the first one is chosen, and its card shows it.
 // Transcripts have times, so that they can play in step with their sound: for every word where the model gives them freely.
-const value = (m, name) => (name === "voice" && m.params.voice?.values && !refRole(m) && !presetVoices(m).includes(S.values[m.id]?.voice)
-  ? undefined : S.values[m.id]?.[name]) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name]?.default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
+const value = (m, name) => (name === "voice" && m.params.voice?.values && !refRole(m) && !hasVoice(m, S.values[m.id]?.voice)
+  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name]?.default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
 // Settings that have one possible value, that another setting covers, or that belong to a video to change, which has them beside it.
 const fixed = p => p.type === "array" && !["sigmas", "boxes"].includes(p.server) || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
 const isRefText = param => param.server === "reference_text";
@@ -484,8 +489,11 @@ function transcriptLanguage(m, p, v, at) {
   return `<label>${t("Language")}<select ${at}>${options.join("")}</select></label>`
     + (p.values ? "" : `<label ${custom ? "" : "hidden"}>${t("Language code")}<input type="text" id="language-code" data-param="language" value="${esc(custom ? v : "")}" placeholder="${t("Automatic")}"></label>`);
 }
+// Before a person chooses, the microphone leaves out silence and a file is sent whole.
+const micOnly = (m, name) => name === "vad" && S.values[m.id]?.vad === undefined && !inCloud(m.id) && leavesOutSilence(m);
 function field(m, name) {
-  const p = m.params[name], v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
+  if (!usesSetting(m, name) && !micOnly(m, m.params[name].needs)) return "";
+  const p = onDevice(m, m.params[name]), v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
   if (name === "diarizer") {
     const models = diarizers(m);
     if (!models.length && !v) return "";
@@ -497,7 +505,7 @@ function field(m, name) {
   }
   if (p.values?.length === 1) return "";
   if (m.kind === "transcription" && name === "language") return transcriptLanguage(m, p, v, at);
-  if (p.type === "bool") return `<label class="check"><input type="checkbox" ${at} ${v ? "checked" : ""}> ${esc(label(name))}</label>`;
+  if (p.type === "bool") return `<label class="check"><input type="checkbox" ${at} ${v ? "checked" : micOnly(m, name) ? 'checked aria-describedby="mic-only"' : ""}> ${esc(label(name))}</label>${micOnly(m, name) ? `<p class="dim" id="mic-only">${t("On for the microphone, not for files.")}</p>` : ""}`;
   if (p.values) {
     const option = x => `<option value="${esc(x)}" ${x === v ? "selected" : ""}>${esc(typeof x === "string" && name !== "voice" ? t(x) : x)}</option>`;
     return `<label>${esc(label(name))}<select ${at}>${v === "" ? `<option value="">${t("Automatic")}</option>` : ""}${p.values.map(option).join("")}</select></label>`;
@@ -511,6 +519,24 @@ function field(m, name) {
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
+// A setting with the limits of the engine too, also of the one for the hardware that the model runs on. "page" is for a
+// range of which a part works with some voices only.
+const onDevice = (m, p) => {
+  const entry = S.models.get(m.id), own = entry && !inCloud(m.id) && p.$backend?.[placeOf(entry, precisionOf(m.id) ?? entry)?.split(":")[0]];
+  const more = [p.engine, p.page, own].filter(Boolean);
+  if (!more.length) return p;
+  const numbers = (...all) => all.filter(Number.isFinite), limits = [p, ...more];
+  const min = numbers(...limits.map(x => x.min), ...more.map(x => x.above + .001)), max = numbers(...limits.map(x => x.max));
+  return {...p, min: min.length ? Math.max(...min) : undefined, max: max.length ? Math.min(...max) : undefined, status: own?.status ?? p.status};
+};
+// What the person chose. A number that only the engine for other hardware takes waits for that hardware.
+const chosen = (m, name) => {
+  const v = S.values[m.id]?.[name], p = m.params[name];
+  if (!p || v == null || v === "" || p.type !== "int" && p.type !== "float") return v;
+  const outside = ({min, max}) => v < min || v > max;
+  return outside(onDevice(m, p)) && !outside(p) ? undefined : v;
+};
+const usesSetting = (m, name) => !fixed(onDevice(m, m.params[name])) && onDevice(m, m.params[name]).status !== "unsupported" && (!m.params[name].needs || Boolean(value(m, m.params[name].needs)));
 // The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
 const withoutReference = (m, set) => Object.fromEntries(Object.entries(set).filter(([name]) => name !== SOUND_ONLY && !isRefText(m.params[name] ?? {})));
 const lineSet = (m, set, voice) => ({...withoutReference(m, set), voice});
@@ -534,7 +560,7 @@ const levels = text => String(text).split(/[\s,;\[\]،，、]+/).filter(Boolean)
 function params(m, all) {
   const out = {};
   for (const [name, p] of Object.entries(m.params)) {
-    if (fixed(p) || ["sigmas", "boxes"].includes(name) && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
+    if (!usesSetting(m, name) || ["sigmas", "boxes"].includes(name) && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
     if (m.kind in PICTURES && needs(m, name)) continue;
     const v = isRefText(p) ? S.ref && S.refText : value(m, name);
     if (v === "" || v == null || v === false && !p.default || (!all && v === p.default)) continue;
@@ -647,7 +673,7 @@ async function erase(gone, more) {
     // In private WebKit a refused Blob write can stall the next transaction unless it comes first.
     more?.(takes, sounds);
     for (const t of gone) takes.get(t.id).onsuccess = ({target: {result}}) => {
-      if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); }
+      if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); sounds.delete(-t.id); }
     };
   });
   if (!stay.length) return;
@@ -692,15 +718,16 @@ const amend = (take, fields) => inTurn(async () => {
     takes.get(take.id).onsuccess = ({target: {result}}) => { if (result) takes.put({...result, ...kept, ...fields}); else note(t("This result is no longer stored in the browser.")); };
   });
 }, () => note(t("The browser could not keep this change.")));
-async function keep(take, sound) {
+async function keep(take, sound, reply) { // `reply`: what a speaker model answered, whole. It stays on disk, under the negative of the id.
   const old = S.takes.filter(t => t.done && !t.star).slice(0, -KEEP);
   S.takes = S.takes.filter(t => !old.includes(t));
   for (const t of old) row(t)?.remove();
   try {
-    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); takes.put(take); });
-  } catch { unsaved.set(take.id, sound); note(t("The browser could not keep this result. Save it if you need it.")); }
+    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); if (reply) sounds.put(reply, -take.id); takes.put(take); });
+  } catch { unsaved.set(take.id, sound); if (reply) unsaved.set(-take.id, reply); note(t("The browser could not keep this result. Save it if you need it.")); }
 }
 const soundOf = async take => take.lineEdit ? editableSound(take) : unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
+export const replyOf = async take => unsaved.get(-take.id) ?? await records("readonly", (_, sounds) => sounds.get(-take.id));
 
 // Sound. A stream is scheduled piece by piece as it arrives. Afterwards one player reads the stored file.
 const audio = new Audio();
@@ -832,7 +859,7 @@ const readers = (m, lines) => [...new Set(lines.map(({voice}) => !voice ? voiceO
 const nextSpeechTakeId = () => Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1);
 function speechTake(m, key, text, lines, format) {
   const role = refRole(m), voice = lines.length ? readers(m, lines) : voiceOf(m), first = lines[0]?.voice || m.params.voice && value(m, "voice");
-  const tone = (voices(m).includes(first) ? voices(m).indexOf(first) : letters(lines[0]?.voice || copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
+  const tone = (hasVoice(m, first) ? voices(m).indexOf(partsOf(first)[0]) : letters(lines[0]?.voice || copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
   return {
     kind: "speech", tone,
     text, key, model: m.id, ...placed(m, params(m)), voice,
@@ -1358,7 +1385,7 @@ function drawPlayer() {
     + (seen ? "" : `<label class="volume">${t("Volume")} <input id="volume" type="range" min="0" max="100" value="${Math.round(volume * 100)}" aria-label="${nativeVolume ? t("Playback volume") : t("Live playback volume; use device controls for saved sound")}">${nativeVolume ? "" : `<span>${t("Use device controls for saved sound")}</span>`}</label>`)
     + (!take.done ? `<div class="tools"></div>` : S.asking === take.id ? `<div class="tools"><span>${t("Delete it?")}</span><button type="button" class="chip danger" data-tool="delete">${t("Delete")}</button><button type="button" class="chip" id="tool-keep" data-tool="keep">${t("Keep")}</button></div>`
       : `<div class="tools">${seen ? pictureTools(take) : take.kind === "speech" ? tool("again", t("Say it again"), noLines) + tool("edit", t("Edit the text"), noLines) + tool("save", t("Save {0}", take.format.toUpperCase()), noLines)
-        : tool("again", t("Transcribe again")) + (take.lines.length ? tool("edit", t("Correct the text"), `aria-pressed="${S.editing === take.id}"`) + tool("copy", t("Copy the text")) : "") + tool("save", t("Save"), menuOf("save"))}${tool("star", take.star ? t("Remove from favourites") : t("Keep in favourites"), `aria-pressed="${!!take.star}"`)}${tool("code", t("Command and API request"), menuOf("code"))}${tool("bin", t("Delete"))}</div>`)
+        : tool("again", t("Transcribe again")) + (take.lines.length ? (take.compared ? "" : tool("edit", t("Correct the text"), `aria-pressed="${S.editing === take.id}"`)) + tool("copy", t("Copy the text")) : "") + tool("save", t("Save"), menuOf("save"))}${tool("star", take.star ? t("Remove from favourites") : t("Keep in favourites"), `aria-pressed="${!!take.star}"`)}${tool("code", t("Command and API request"), menuOf("code"))}${tool("bin", t("Delete"))}</div>`)
     + `<p${vietnamese(who(take))}>${seen ? esc(pictureFacts(take)) : `${esc(who(take))}<span>${facts(take) && ", " + facts(take)}</span>`}</p>`);
   if (!seen) mark(take);
 }
@@ -1649,8 +1676,19 @@ function drawVoices() {
   }
   $("#voice-find").hidden = all.length <= 12;
   $("#voice-find").value = "";
-  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2>${blends(m) ? `<label class="check"><input type="checkbox" id="blend-on" aria-describedby="blend" ${blending(m) ? "checked" : ""}> ${t("Blend voices")}</label><p class="dim" id="blend" aria-live="polite" ${blending(m) ? "" : "hidden"}>${blendLine(m)}</p>` : ""}<div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${partsOf(value(m, "voice")).includes(x)}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : ""));
   drawCast();
+}
+// With "Blend voices" on, a card adds its voice to the chosen ones or takes it away. One always stays.
+const blending = m => blends(m) && (S.blend || partsOf(value(m, "voice")).length > 1);
+const blendLine = m => esc((partsOf(value(m, "voice")).length > 1 ? voiceLabel(m) + ". " : t("Pick two or more voices.") + " ") + t("The first one sets the language."));
+function blendVoice(m, voice) {
+  const chosen = value(m, "voice").split("+"), at = partsOf(value(m, "voice")).indexOf(voice);
+  if (at < 0) chosen.push(voice); else if (chosen.length > 1) chosen.splice(at, 1);
+  S.blend = true;
+  (S.values[m.id] ??= {}).voice = chosen.join("+");
+  for (const card of $$("[data-voice]")) card.setAttribute("aria-pressed", partsOf(chosen.join("+")).includes(card.dataset.voice));
+  $("#blend").innerHTML = blendLine(m);
 }
 function filterVoices(text) {
   const find = text.trim().toLowerCase(), cards = $$("[data-voice]");
@@ -1666,7 +1704,7 @@ function filterVoices(text) {
 }
 const voiceLabel = m => S.ref && refRole(m) ? t("Your recording") : copied(m) || (value(m, "voice") ? voiceName(value(m, "voice"))[0] : refRequired(m) ? t("Choose a voice") : t("Voice"));
 function voiceButton(m) {
-  const id = value(m, "voice"), index = voices(m).indexOf(id), name = voiceLabel(m);
+  const id = value(m, "voice"), index = voices(m).indexOf(partsOf(id)[0]), name = voiceLabel(m);
   const region = index >= 0 && !(S.ref && refRole(m)) && !copied(m) ? voiceName(id)[1] : "";
   return `<button type="button" class="chip" id="c-voice" popovertarget="voice-sheet" data-tone="${index % TONES}" aria-label="${esc(t("Voice: {0}", name + (region ? ", " + region : "")))}">${glyph(name)}<span>${esc(name)}${region ? `<small>${region}</small>` : ""}</span>${icon("down")}</button>`;
 }
@@ -2337,6 +2375,7 @@ function discard(gone) {
     if (live.take === take) endLive();
     if (S.speech.job?.take === take) S.speech.job.stop.abort();
     unsaved.delete(take.id);
+    unsaved.delete(-take.id);
     row(take)?.remove();
   }
   const open = gone.includes(current());
@@ -2393,6 +2432,7 @@ document.addEventListener("click", async event => {
   else if (d.save) { closeMenu("save"); save(current(), d.save); }
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
+  else if (d.voice && blending(S.manifests[S.model])) { blendVoice(S.manifests[S.model], d.voice); drawDock(); drawCast(); }
   else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); sheet.togglePopover(false); drawDock(); drawCast(); $("#c-voice")?.focus(); }
   else if (d.pick) { where(d.pick, !!d.cloud); await pickModel(d.pick); closeMenu(); drawBox(); drawEmpty(); $("#c-model").focus(); }
   else if (d.catalog) browseModels(S.kind, d.catalog);
@@ -2428,6 +2468,8 @@ document.addEventListener("click", async event => {
   else if (d.act === "cancel-all") { cancelAll(); if (matchMedia("(pointer:fine)").matches) box.focus(); }
   else if (d.shape) pickSize(S.manifests[S.model], d);
   else if (d.unref) { const [role, i] = d.unref.split(" "); unref(S.kind, role, Number(i)); drawBox(); $("#refs input")?.focus(); }
+  else if (d.unhold) { unhold(Number(d.unhold)); $("#file")?.focus(); }
+  else if (d.act === "compare") useFiles([]);
   else if (d.act === "record") record();
   else if (d.act === "cancel-record") { cancelOpening(); drawBox(); }
   else if (d.act === "stop") S.job?.stop.abort();
@@ -2492,11 +2534,18 @@ document.addEventListener("input", ({target: el}) => {
         return;
       }
     }
+    const m = S.manifests[S.model], quiet = m && leavesOutSilence(m);
     (S.values[S.model] ??= {})[name] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     if (S.kind === "speech") $("#speech-reset").disabled = false;
     showNeeds(S.manifests[S.model]);
     const shown = $("output", el.parentNode);
     if (shown) shown.textContent = el.value;
+    if (Object.values(m?.params ?? {}).some(p => p.needs === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); }
+    else if (m && quiet !== leavesOutSilence(m)) { // the tick of another setting follows; this one is still being typed in
+      const fresh = document.createElement("template");
+      fresh.innerHTML = settingsHTML(m);
+      $("#asr-options").replaceWith(fresh.content.querySelector("#asr-options"));
+    }
   }
 });
 // A number that the model does not take would be refused when it is used, so it moves to the nearest one that it takes.
@@ -2512,6 +2561,14 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) { const files = [...el.files]; el.value = ""; useFiles(files); }
   else if (el.id === "format") S.format = el.value;
+  else if (el.id === "blend-on") {
+    const m = S.manifests[S.model];
+    if (!el.checked) (S.values[m.id] ??= {}).voice = partsOf(value(m, "voice"))[0];
+    S.blend = el.checked;
+    drawVoices();
+    drawDock();
+    $("#blend-on").focus({preventScroll: true});
+  }
   else if (el.id === "image-preview" || el.id === "video-preview") setPreview(el.checked);
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
@@ -2531,7 +2588,7 @@ document.addEventListener("change", ({target: el}) => {
     drawSettings(); // the sizes under Precision
   } else if (el.dataset.param === "audio" && S.kind === "video") drawDock();
   else if (el.dataset.runOn) changeDevice(el.dataset.runOn, el.value, !!el.closest("#fields"));
-  if (S.kind === "transcription" && S.manifests[S.model]) drawRecorder(S.manifests[S.model], active(S.pulls[keyOf(S.model)]));
+  if (S.kind === "transcription" && S.manifests[S.model]) { drawDrop(); drawRecorder(S.manifests[S.model], active(S.pulls[keyOf(S.model)])); }
   const choice = $("#stream-row"); // the file type and the precision decide whether it shows
   if (choice) choice.hidden = !streamShown(S.manifests[S.model]);
 });

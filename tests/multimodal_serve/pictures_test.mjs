@@ -630,8 +630,8 @@ for (const [answer, said] of [
 // Noise levels: typed with commas, sent as numbers in place of Steps, and back with a saved picture.
 {
   assert.ok(!fixed(zimage.params.sigmas));
-  const read = new Function("PICTURES", "needs", "fixed", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
-  const typed = sigmas => { const set = read({image: ""}, () => "", fixed, zimage, S, (m, name) => name === "sigmas" ? sigmas : m.params[name].default ?? "", () => false, () => false, () => null, () => null); return [set.sigmas, set.steps]; };
+  const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
+  const typed = sigmas => { const set = read({image: ""}, () => "", (m, name) => !fixed(m.params[name]), zimage, S, (m, name) => name === "sigmas" ? sigmas : m.params[name].default ?? "", () => false, () => false, () => null, () => null); return [set.sigmas, set.steps]; };
   const {steps} = zimage.params;
   for (const text of ["1, 0.6, 0.2", "[1,0.6,0.2]", "1، 0.6، 0.2", "1 0.6 0.2,"]) assert.deepEqual(typed(text), [[1, .6, .2], undefined], text);
   for (const text of ["", " , "]) assert.deepEqual(typed(text), [undefined, steps.default], text);

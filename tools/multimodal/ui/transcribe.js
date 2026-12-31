@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -24,6 +24,17 @@ function begin(name, doing, there) {
   tick();
   return take;
 }
+// A microphone also hears silence and noise, and some models write words for them. So the server looks for speech
+// first, as `multimodal listen` does; words still come while somebody speaks. What the person set wins. Words to align
+// need the whole recording, and the server takes them without this only.
+export const leavesOutSilence = m => Boolean(m.params?.vad) && !NUMBERS.includes(m.id) && !S.values[m.id]?.align_text;
+function fromMicrophone(take, m) {
+  if (leavesOutSilence(m) && !take.cloud) {
+    const {vad = true, vad_threshold: limit = ""} = S.values[m.id] ?? {};
+    take.set = {...take.set, vad, ...vad && limit !== "" && {vad_threshold: Number(limit)}};
+  }
+  return Object.assign(take, {mic: true});
+}
 async function end(take, sound, error) {
   const at = S.transcription;
   if (error?.name === "AbortError") error = {message: t("It was stopped before the text was ready."), hint: ""};
@@ -32,7 +43,7 @@ async function end(take, sound, error) {
   take.took = performance.now() - at.job.began;
   take.done = true;
   if (take.mic && take.text) take.voice = take.text.length > 48 ? take.text.slice(0, 48).replace(/\s+\S*$/, "") + "…" : take.text; // a recording is known by its first words
-  await keep(take, sound);
+  await keep(take, sound, at.job.reply);
   at.job = null; // only now: until it is saved, Stop still ends the files that wait
   if (at.on === take.id) select(take);
   drawBox();
@@ -42,17 +53,38 @@ const speakersFrom = (m, take) => take.cloud ? take.set.diarizer : diarizerKey(m
 const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) =>
   [name, typeof v === "object" ? JSON.stringify(v) : name === "diarizer" ? speakersFrom(m, take) : v]);
 const asTheyCome = (m, take) => !take.set.diarizer && textInPieces(m, tagOf(m.id), S.transcription.stream);
-async function post(take, sound, name) {
+// The speaker models answer with numbers too. Save has their whole reply, and the screen says what the numbers are.
+const NUMBERS = ["nemotron-3-diarization", "wespeaker-resnet34-lm"];
+const numbersIn = ({segments, duration, frame_probabilities: chances, frame_embeddings: sound}) => ({
+  ...segments?.[0]?.embedding && {embedding: segments[0].embedding.length},
+  ...chances?.length && {chances: [chances[0].length, Math.round(duration * 1000 / chances.length)]},
+  ...sound && {sound: [sound.dim, sound.frame_ms]},
+});
+const aboutNumbers = ({embedding, chances, sound}) => [
+  embedding && t("The voice as {0} numbers. The more alike two voices are, the closer their numbers.", embedding),
+  chances && t("How likely each of {0} speakers is to be talking, every {1} ms.", ...chances),
+  sound && t("The sound as {0} numbers, every {1} ms.", ...sound),
+  t("Save has the numbers, as JSON."),
+].filter(Boolean).join(" ");
+async function post(take, sounds, name) { // one recording, or several to compare
   const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
-  const stream = asTheyCome(m, take), how = take.set.diarizer ? {response_format: "verbose_json"} : transcriptOptions(stream, take.set.timestamps);
+  const stream = asTheyCome(m, take), whole = !take.cloud && NUMBERS.includes(take.model), how = take.set.diarizer || whole && !take.compared ? {response_format: "verbose_json"} : take.compared ? {response_format: "json"} : transcriptOptions(stream, take.set.timestamps);
   for (const [name, v] of [["model", take.cloud ? take.model : take.key], ...take.device ? [["device", take.device]] : [], ...Object.entries(how), ...form(m, take)]) body.append(name, v);
-  body.append("file", sound, name);
+  for (const sound of [sounds].flat()) body.append("file", sound, name ?? sound.name);
   isCold(job);
   const response = take.cloud ? await cloudFetch("/v1/audio/transcriptions", {body, signal: job.stop.signal, take})
     : await api(`/v1/audio/${take.translate ? "translations" : "transcriptions"}`, {body, signal: job.stop.signal});
   let last;
   if (stream) for await (const event of eventsOf(response)) last = hear(take, event);
-  else last = hear(take, {type: "transcript.text.done", ...await response.json()});
+  else {
+    if (whole) job.reply = await response.blob();
+    const reply = whole ? JSON.parse(await job.reply.text()) : await response.json();
+    last = hear(take, {type: "transcript.text.done", ...reply});
+    if (whole) take.whole = true;
+    const numbers = whole ? numbersIn(reply) : {};
+    if (Object.keys(numbers).length) take.numbers = numbers;
+    if (numbers.embedding) { take.lines = []; take.text = ""; }
+  }
   if (!last) throw {message: t("The model stopped before the end."), hint: t("Try again, or choose another model.")};
 }
 // Returns true for the last event of a transcript.
@@ -60,6 +92,7 @@ function hear(take, event) {
   if (event.error) throw event.error;
   if (event.type === "transcript.text.delta") take.text += event.delta;
   else if (event.type === "transcript.text.snapshot") take.text = event.text;
+  else if (event.transcripts) { take.lines = scores(event.transcripts, take.compared); take.text = take.lines.map(transcriptLine).join("\n"); return true; }
   else if (event.type === "transcript.text.done") { take.text = event.text.trim(); take.lines = lines(event, take.set.diarizer); return true; }
   const draft = $("#draft");
   if (draft && S.on === take.id && (draft.textContent !== take.text || event.snapshot)) {
@@ -71,6 +104,8 @@ function hear(take, event) {
     if (low) box.scrollTop = box.scrollHeight;
   }
 }
+// How alike the first recording and each of the others are
+const scores = (transcripts, files) => transcripts.slice(1).map(({similarity}, i) => ({speaker: `${files[0].name} · ${files[i + 1].name}`, text: similarity.toFixed(3)}));
 // Lines with their times. A line is cut into its words only where every word is found in it, so that no text is lost.
 function lines({text, segments = [], words = []}, diarizer) {
   let next = 0;
@@ -105,6 +140,59 @@ const lengthOf = file => new Promise(done => {
   probe.onerror = () => end(0);
   probe.src = url;
 });
+// Speakers are compared in one request, which holds every recording. One alone waits for the next.
+const compares = (id, there = inCloud(id)) => !there && !!S.manifests[id] && !!params(S.manifests[id]).similarity;
+let held = {files: []}; // what waits for another recording, or what could not be compared
+const waiting = () => held.model === S.transcription.model && compares(held.model) ? held.files : [];
+async function compare(files) {
+  const at = S.transcription;
+  held = files.length < 2 ? {model: at.model, files} : {files: []};
+  at.problem = null;
+  if (files.length < 2) { drawBox(); return note(t("Choose a recording to compare with {0}", files[0].name)); }
+  if (!ready(at.model)) { S.files = Object.assign([...files], {cloud: false}); return drawBox(); }
+  const compared = files.map(({name}) => ({name, length: 0}));
+  const take = Object.assign(begin(files.map(file => file.name).join(", "), "Transcribing"), {format: "wav", compared}), {signal} = at.job.stop;
+  try {
+    if (files.some(file => !file.size)) throw {message: t("This file is empty."), hint: t("Choose an audio or video file.")};
+    if (files.reduce((sum, file) => sum + file.size, 0) > LIMIT) throw {message: t("This file is too large."), hint: t("Use a file under 250 MB, for example an MP3.")};
+    // The files go as they are. What is kept, to play and to compare again, is one sound with all of them.
+    const meter = meterOf(RATE), parts = [];
+    for (const [i, file] of files.entries()) {
+      const seconds = await lengthOf(file), {pcm} = seconds && seconds < WHOLE && await decode(file, RATE).catch(() => null) || {pcm: new Int16Array(0)};
+      signal.throwIfAborted();
+      measure(meter, Float32Array.from(pcm, s => s / 32768));
+      parts.push(pcm);
+      compared[i].length = pcm.length;
+    }
+    take.seconds = meter.count / RATE;
+    take.bars = meter.heights.length ? squeeze(meter.heights) : [0];
+    await post(take, files);
+    await end(take, wav(parts, meter.count * 2));
+  } catch (error) {
+    at.job = null;
+    drop(take);
+    if (error.name !== "AbortError" && !signal.aborted) {
+      at.problem = error.param === "file" ? {message: error.message, hint: ""} : error.message ? error : {message: String(error), hint: ""};
+      held = {model: take.model, files};
+      select(undefined, "transcription");
+    }
+    drawBox();
+  }
+}
+// One of the recordings that wait is taken away. The last one leaves the box as it was.
+export function unhold(i) {
+  held = {...held, files: held.files.filter((_, at) => at !== i)};
+  S.transcription.problem = null;
+  drawBox();
+}
+// The recordings of a comparison, or nothing when one could not be opened here.
+function split({compared}, sound) {
+  let at = 44;
+  return compared.every(({length}) => length) && compared.map(({name, length}) => {
+    const pcm = sound.slice(at, at += length * 2);
+    return new File([wav([pcm], length * 2)], name);
+  });
+}
 // Recordings dropped or chosen together are written down one after another.
 let more = []; // the ones that wait for their turn
 // The files go where the user sent them: a batch that had to wait carries that with it in `cloud`.
@@ -114,6 +202,8 @@ export async function useFiles(files) {
   if (at.opening) return note(t("Cancel microphone startup first."));
   if (at.job || more.length) return note(t("Stop the other recording first, or wait for it."));
   const there = files.cloud ?? inCloud(at.model);
+  // Of what could not be compared, two or more new ones take the place. One alone joins the others.
+  if (compares(at.model, there)) return compare([...files.length > 1 && waiting().length > 1 ? [] : waiting(), ...files]);
   more = [...files];
   while (more.length) {
     const file = more.shift();
@@ -131,7 +221,8 @@ async function useFile(file, mic, there) {
   if (!ready(at.model, there)) { S.files = Object.assign([file, ...more.splice(0)], {cloud: there}); at.problem = null; away = false; return drawBox(); } // they start by themselves after the download
   const labels = !there && speakerProblem(S.manifests[at.model]);
   if (labels) { more = []; S.files = []; at.problem = labels; select(undefined, "transcription"); drawBox(); return null; }
-  const take = Object.assign(begin(file.name, "Transcribing", there), {mic}), {signal} = at.job.stop;
+  const take = begin(file.name, "Transcribing", there), {signal} = at.job.stop;
+  if (mic) fromMicrophone(take, S.manifests[at.model]);
   try {
     if (!file.size) throw {message: t("This file is empty."), hint: t("Choose an audio or video file.")};
     take.seconds = await lengthOf(file);
@@ -176,11 +267,15 @@ export async function again(take) {
   at.retry = null;
   if (at.on !== take.id || at.model !== model || inCloud(model) !== there) return;
   if (!sound) return note(t("This sound is no longer in the browser."));
-  const made = await useFile(new File([sound], take.mic ? "Recording.wav" : take.voice), take.mic, there);
+  const files = take.compared ? split(take, sound) : [new File([sound], take.mic ? "Recording.wav" : take.voice)];
+  if (!files) return note(t("This sound is no longer in the browser."));
+  if (compares(model, there)) return compare(take.compared ? files : [...waiting(), ...files]);
+  if (take.compared) return useFiles(files);
+  const made = await useFile(files[0], take.mic, there);
   if (made?.lines.length && !take.lines.length) forget(take);
   else if (!made && at.problem) select(take); // the error is about this one, so it stays
 }
-const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); }).catch(() => {}); drawBox(); };
+const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); sounds.delete(-take.id); }).catch(() => {}); drawBox(); };
 
 // Words while the microphone is on. Where that does not work, the connection closes and the recording is sent after Stop.
 function listen(take, m) {
@@ -306,7 +401,7 @@ export async function record() {
   if (!close || !wanted()) { close?.(); return drawBox(); }
   const m = S.manifests[at.model], currentLabels = !there && speakerProblem(m);
   if (currentLabels) { close(); at.problem = currentLabels; return drawBox(); }
-  const take = begin("Recording", "Listening", there), {job} = at, parts = [], meter = meterOf(RATE), live = take.cloud || take.translate || !asTheyCome(m, take) ? null : listen(take, m);
+  const take = fromMicrophone(begin("Recording", "Listening", there), m), {job} = at, parts = [], meter = meterOf(RATE), live = take.cloud || take.translate || !asTheyCome(m, take) ? null : listen(take, m);
   job.stop = {abort: stop};
   heard = data => {
     parts.push(Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));
@@ -323,9 +418,14 @@ export async function record() {
   Object.assign(job, {stop: new AbortController(), doing: "Finishing", began: performance.now()});
   take.seconds = meter.count / RATE;
   take.bars = squeeze(meter.heights);
-  Object.assign(take, {format: "wav", mic: true});
+  take.format = "wav";
   drawBox();
   const sound = wav(parts, meter.count * 2);
+  if (!take.cloud && take.set.similarity) { // one of the recordings to compare
+    at.job = null;
+    drop(take);
+    return useFiles([new File([sound], `recording-${waiting().length + 1}.wav`)]);
+  }
   try {
     if (!(await live?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
     await end(take, sound);
@@ -338,8 +438,11 @@ export function drawRecorder(m, loading) {
   const {job, opening} = S.transcription, busy = job?.doing === "Listening";
   // The button is cached by its markup, so a device change must be part of that render.
   const switching = S.deviceChange?.id === m.id, enabled = !job && !loading && !reason && !switching && ready(m.id);
+  // The catalog says who writes while a person speaks, "now", or after each pause, "partial". The second needs the server
+  // to look for pauses.
+  const pauses = m.features.live_microphone === "partial";
   const live = !inCloud(m.id) && !S.values[m.id]?.translate && !params(m).diarizer &&
-    textInPieces(m, tagOf(m.id), S.transcription.stream) && ["now", "partial"].includes(m.features.live_microphone);
+    textInPieces(m, tagOf(m.id), S.transcription.stream) && (pauses ? S.values[m.id]?.vad !== false : m.features.live_microphone === "now");
   const button = $("#mic-action");
   const label = opening ? t("Cancel microphone startup") : busy ? t("Stop") : live ? t("Start live transcription") : t("Record");
   const action = opening ? "cancel-record" : busy ? "stop" : "record";
@@ -347,9 +450,9 @@ export function drawRecorder(m, loading) {
   if (button.drawn !== html || !button.firstChild) button.innerHTML = button.drawn = html;
   $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : live ? t("Live microphone") : t("Record audio");
   $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
-    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
+    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : live && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
     : switching ? t("Updating the device…") : !enabled ? t("Choose a ready model to record.") :
-    live ? t("Click the mic to see words as you speak.") : t("Click the mic to record. Transcription starts when you stop.");
+    live ? pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.") : t("Click the mic to record. Transcription starts when you stop.");
   if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }
 }
 export const drawDrop = () => {
@@ -360,12 +463,18 @@ export const drawDrop = () => {
     ? S.files.cloud ? t("{0} files start when Cloud is ready.", S.files.length) : t("{0} files start when the model is here.", S.files.length)
     : first ? S.files.cloud ? t("{0} starts when Cloud is ready.", first.name) : t("{0} starts when the model is here.", first.name)
     : more.length > 1 ? t("{0} more wait their turn.", more.length) : more.length ? t("1 more waits its turn.")
+    : waiting().length === 1 ? t("Choose a recording to compare with {0}", waiting()[0].name) : compares(S.transcription.model) ? t("Drop two or more recordings to compare")
     : t("Drop audio or video here");
   const el = $("#drop-file");
   el.hidden = busy;
   const html = `<span>${esc(says)}</span>${job ? "" : `<b>${t("Choose files")}</b>`}<input type="file" id="file" accept="audio/*,video/*" multiple ${job ? "disabled" : ""}>`;
   // An unchanged box is left alone, so a file chooser that is open stays tied to its input.
   if (el.drawn !== html) el.innerHTML = el.drawn = html;
+  const wait = busy || job || S.files.length ? [] : waiting(), chips = $("#held");
+  chips.hidden = !wait.length;
+  const list = wait.map(({name}, i) => `<button type="button" class="chip" data-unhold="${i}" aria-label="${esc(t("Remove {0}", name))}" title="${t("Remove")}"><span>${esc(name)}</span>${icon("close")}</button>`).join("")
+    + (wait.length > 1 ? `<button type="button" class="chip" data-act="compare">${t("Retry")}</button>` : "");
+  if (chips.drawn !== list) chips.innerHTML = chips.drawn = list;
   const choice = $("#transcribe-microphone");
   choice.hidden = busy;
   if (!choice.firstElementChild) choice.innerHTML = microphoneChoice();
@@ -553,7 +662,7 @@ let reading = false;
 function paperHeading(take, timed, edit) {
   const info = [], speakers = new Set(), accents = new Set();
   for (const line of take.lines) {
-    if (line.speaker) speakers.add(line.speaker);
+    if (line.speaker && !take.compared) speakers.add(line.speaker);
     if (line.accent) accents.add(line.accent);
   }
   const accent = accents.size ? `<span class="asr-accent" tabindex="0" data-tip="${esc(t("The accent heard in the recording."))}">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ").replace(/\b[a-z]/g, c => c.toUpperCase())))}</span>` : "";
@@ -565,7 +674,7 @@ function paperHeading(take, timed, edit) {
         <button type="button" aria-pressed="${!reading}" data-reading="false">${t("Timeline")}</button>
         <button type="button" aria-pressed="${reading}" data-reading="true">${t("Text")}</button></div>` : "";
   const clear = take.done && !edit ? `<button type="button" class="chip" id="clear-transcript" data-tool="clear-transcript" aria-label="${esc(t("Clear transcript from view"))}" title="${esc(t("Clear this view and keep the transcript in history"))}" ${S.transcription.job || S.transcription.opening ? "disabled" : ""}>${t("Clear")}</button>` : "";
-  return `<div class="paper-heading"><div><h2>${!take.done ? t("Draft transcript") : edit ? t("Editing transcript") : t("Transcript")}</h2>
+  return `<div class="paper-heading"><div><h2>${!take.done ? t("Draft transcript") : edit ? t("Editing transcript") : take.compared ? t("Speaker comparison") : take.numbers?.embedding ? t("Speaker embedding") : t("Transcript")}</h2>
     <small>${info.join(" · ")}</small>${accent}<p dir="auto">${esc(title(take))}</p></div>${tools}${clear}</div>`;
 }
 export function drawPaper() {
@@ -587,13 +696,14 @@ export function drawPaper() {
     return;
   }
   el.dataset.tone = take.tone;
-  const searchable = !edit && !take.failed && (!take.done || take.lines.some(line => line.text.trim()));
+  const searchable = !edit && !take.failed && !take.compared && (!take.done || take.lines.some(line => line.text.trim()));
   const find = searchable ? `<div id="transcript-find" role="search" aria-label="${esc(t("Transcript"))}" hidden><input type="search" id="find-transcript" aria-label="${esc(t("Find in transcript"))}" placeholder="${esc(t("Find in transcript"))}"><output aria-live="polite"></output><button type="button" class="chip" id="find-previous" aria-label="${esc(t("Previous match"))}">${t("Previous")}</button><button type="button" class="chip" id="find-next" aria-label="${esc(t("Next match"))}">${t("Next")}</button></div>` : "";
   const markers = take.done && !take.failed && !edit && hasMarkers(take);
   el.innerHTML = paperHeading(take, timed, edit) + (markers ? markerTools() : "") + find + (!take.done ? `<p id="draft" dir="auto">${esc(take.text)}</p><p id="status" role="status"></p>`
     : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}${t("Transcribe again")}</button>`
+    : take.numbers?.embedding ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>`
     : !take.lines.length ? `<p>${t("No speech was found in this recording.")}</p>`
-    : `<ol class="${timed ? "timed" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
+    : (take.compared ? `<p dir="auto">${esc(t("Each recording is compared with the first, {0}. The closer a score is to 1, the more alike the voices.", take.compared[0].name))}</p>` : take.numbers ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>` : "") + `<ol class="${timed ? "timed" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
   $("#copy-draft", el)?.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText($("#draft", el).textContent); note(t("Draft copied.")); }
     catch { note(t("The browser did not allow copying.")); }
@@ -663,13 +773,15 @@ export function saveMenu() {
   const files = [];
   if (take.lines.length) files.push(["txt", markers ? t("Clean text") : t("Text")]);
   if (markers) files.push(["markers", t("Text with emotion markers"), "txt"]);
-  if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")], ["json", markers ? t("Everything, with times and markers") : t("Everything, with times")]);
+  if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")]);
+  if (take.whole) files.push(["json", t("Everything the model returned")]);
+  else if (timed) files.push(["json", markers ? t("Everything, with times and markers") : t("Everything, with times")]);
   files.push(["sound", t("The sound"), take.format]);
   return files.map(([kind, name, format = kind]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${esc(format.toUpperCase())}</small></button>`).join("");
 }
 export async function save(take, kind) {
-  const sound = kind === "sound" ? await soundOf(take).catch(() => null) : new Blob([FILES[kind](take)], {type: "text/plain"});
-  if (!sound) return note(t("This sound is no longer in the browser."));
+  const sound = kind === "sound" ? await soundOf(take).catch(() => null) : kind === "json" && take.whole ? await replyOf(take).catch(() => null) : new Blob([FILES[kind](take)], {type: "text/plain"});
+  if (!sound) return note(kind === "sound" ? t("This sound is no longer in the browser.") : t("This result is no longer stored in the browser."));
   const name = take.voice.replace(/\.[^.]*$/, "");
   if (kind === "markers") return download(sound, name + "-markers", "txt");
   download(sound, name, kind === "sound" ? take.format : kind);
@@ -677,8 +789,9 @@ export async function save(take, kind) {
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
   const set = {...take.set, ...timed && take.set.timestamps === "word" && {timestamps: "segment"}, ...take.set.diarizer && {diarizer: speakersFrom(m, take)}}; // word times would put one word in each subtitle
-  if (view === "Command") return ["multimodal run", take.key, ...said(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")])].join(" ");
+  const files = take.compared?.map(({name}) => name) ?? [file];
+  if (view === "Command") return ["multimodal run", take.key, ...(take.compared ? (_, options) => [...files.map(name => `--in audio=${quote(name)}`), ...options] : said)(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", take.compared ? "scores.json" : take.numbers ? "speakers.verbose_json" : "transcript." + (timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
-  const upload = quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`);
-  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
+  const upload = file => `-F ${quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`)}`;
+  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], ...files.map(upload), ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed || take.numbers ? "verbose_json" : "json"}`].join(" ");
 }

@@ -718,7 +718,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     offload = offload_value(options.offload);
     if (params.contains("diarizer") && options.stream)
       throw CliError(1, "speaker labels need the whole recording", "leave out --stream");
-    if (auto error = validate_request(*model, params, inputs, task, &precision); !error.empty()) {
+    if (auto error = validate_request(*model, params, inputs, task, &precision, device.backend); !error.empty()) {
       const auto name = error.rfind(model->id);
       if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);
       if (error.starts_with("unknown voice '"))
@@ -876,7 +876,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   } else if (listening) {
     params = parse_params(*model, options.params);
     use_listed_voice(*model, params);
-    if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
+    if (const auto error = validate_request(*model, params, nullptr, {}, &precision, device.backend); !error.empty())
       throw CliError(1, error, params_hint(*model));
     if (params.contains("diarizer"))
       throw CliError(1, "speaker labels need a whole recording", "record first, then use multimodal run");

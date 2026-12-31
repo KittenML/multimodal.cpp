@@ -40,6 +40,8 @@ WEIGHTS = {
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
 WHISPER_FILE = "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-{}.gguf"
+REAL_CATALOG = Path(__file__).parents[2] / "models/catalog"
+SPEAKERS = ("wespeaker-resnet34-lm", "nemotron-3-diarization")  # they answer with speakers, not with words
 PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled")
 PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein", "z-image-turbo", "qwen-image-2.1", "qwen-image-2.1-turbo")
 FIXTURES = (
@@ -171,7 +173,7 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False,
                  short_card=False, whisper_weights=False, visible=None,
-                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, real=()):
         self.cli = cli
         self.release = release
         self.state = state
@@ -180,6 +182,17 @@ class Router:
         self.files = self.home / "models" / release["repository"] / release["revision"]
         self.files.mkdir(parents=True)
         write_manifests(self.catalog)
+        for name in real:  # a model of the real catalog, with everything it offers, on a stand-in engine
+            manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
+            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "video": "ltx"}[manifest["kind"]]
+            stand_in = json.loads((self.catalog / f"{like}.json").read_text())
+            precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
+            if gpus:
+                precision.update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"])
+            manifest.pop("convert_command", None)
+            manifest.update(aliases=[], runner=stand_in["runner"], precisions={"q8_0": precision}, text_encoders={}, source="hf",
+                            server_model=f"fake-speakers-{name}" if name in SPEAKERS else stand_in["server_model"])
+            (self.catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
         if whisper_weights:
             path = self.catalog / "whisper.json"
             manifest = json.loads(path.read_text())
@@ -4329,6 +4342,181 @@ def page_destination(router):
     assert not wrong, wrong
 
 
+def limits(router):
+    """The lowest and highest value of every setting of every model reaches its engine, and the next one is refused.
+    The speech route refuses only what the engine itself does not take."""
+    for name in sorted(path.stem for path in REAL_CATALOG.glob("*.json")):
+        _, manifest = router.request(f"/v1/models/{name}")
+        sound = base64.b64encode(short_sound()).decode()
+        main = {"prompt": "Hello."} if manifest["kind"] != "transcription" else {"inputs": {"audio": sound}}
+        if manifest["tasks"] == ["clone"]:
+            main["inputs"] = {"ref_audio": sound, **({"ref_text": "SGku"} if "ref_text" in manifest["inputs"] else {})}
+
+        def answer(field, value, more={}):
+            status, reply = router.request("/v1/generate", {"model": name, **main, "params": {**more, field: value}})
+            message = reply.get("error", {}).get("message", "") if isinstance(reply, dict) else ""
+            return status, message
+
+        for field, param in manifest["params"].items():
+            if param["type"] not in ("int", "float") or param.get("load") or param.get("status") == "planned":
+                continue
+            step = param.get("step", 1) if param["type"] == "int" else .5
+            parts = [param, param.get("engine", {}), param.get("$backend", {}).get("cpu", {})]
+            ends = [(max(part["min"] for part in parts if "min" in part), -step)] if any("min" in part for part in parts) else []
+            ends += [(min(part["max"] for part in parts if "max" in part), step)] if any("max" in part for part in parts) else []
+            for above in {part["above"] for part in parts if "above" in part}:  # the value itself is not taken, the next one is
+                ends = [(above + .001, -.001), *(end for end in ends if end[0] > above)]
+            more = {param["needs"]: True} if "needs" in param else {}
+            for end, beyond in ends:
+                if abs(end) > 2 ** 53:
+                    continue
+                status, message = answer(field, end, more)
+                assert status == 200, (name, field, end, status, message)
+                status, message = answer(field, end + beyond, more)
+                assert status == 400 and field in message, (name, field, end + beyond, status, message)
+
+    say = lambda name, field, value: router.request(SPEECH, {"model": name, "input": "Hello.", field: value})
+    for name, field, value in (("breeze", "temperature", 0), ("breeze", "top_p", 0), ("breeze", "top_k", 10 ** 9),
+                               ("breeze", "cfg_scale", -1), ("qwen3-tts-custom", "repetition_penalty", 0)):
+        error = expect_error(say(name, field, value), 400)
+        assert field in error["message"], error
+    for name, field, value in (("kokoro", "seed", 1767139200123), ("breeze", "top_k", -1), ("breeze", "temperature", 6),
+                               ("chatterbox-turbo", "temperature", 6), ("kitten-tts-nano-0.8", "speed", .32),
+                               ("mithi", "control", {"writer_temp": 0, "top_p": 0})):
+        assert expect_ok(say(name, field, value))["request"][field] == value, (name, field)
+    # Mithi's 0 is "always the likeliest", here as in its engine.
+    for field in ("writer_temp", "top_p"):
+        expect_ok(router.request("/v1/generate", {"model": "mithi", "prompt": "Hello.", "params": {field: 0}}))
+
+
+def limits_devices(router):
+    """A setting has the limits of the engine for the hardware that the request runs on, on each route."""
+    routes = (("/v1/generate", lambda name, set, on: {"model": name, "prompt": "Hello.", "params": set, "device": on}),
+              (SPEECH, lambda name, set, on: {"model": name, "input": "Hello.", "device": on,
+                                              **({"control": set} if name == "mithi" else set)}))
+    for route, body in routes:
+        for name, set, why in (("sano", {"speed": 1.5}, "speed=1.5 must be 1 on an NVIDIA GPU"),
+                               ("mithi", {"top_p": .5}, "top_p is unsupported for mithi on an NVIDIA GPU"),
+                               ("chatterbox-turbo", {"top_k": 0}, "top_k=0 is out of range (1-6563)")):
+            if name == "chatterbox-turbo" and os.name == "nt":
+                continue  # its engine for NVIDIA GPUs is another one there
+            error = expect_error(router.request(route, body(name, set, "cuda:0")), 400)
+            message = error["message"].replace(" for sano", "").replace(" for chatterbox-turbo", "")
+            assert why in message and "on an NVIDIA GPU" in message, error
+            expect_ok(router.request(route, body(name, set, "cpu")))
+        expect_ok(router.request(route, body("sano", {"speed": 1}, "cuda:0")))
+
+
+def page_speech(router):
+    """What the speech and speaker models can do besides words works on the page as it does in the command it shows."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#transcribe") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def pick(model):
+            click("#c-model")
+            click(f'#menu [data-pick="{model}"]')
+            until(f"!document.querySelector('#menu [data-pick]') || !document.querySelector('#menu').matches(':popover-open')")
+
+        def choose(*names):
+            until(f"""(input => input && !input.disabled && (files => ({json.dumps(names)}.forEach(n => files.items.add(new File([new Uint8Array({list(short_sound())})], n))),
+                      input.files = files.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#file"))""")
+
+        # The microphone leaves out silence from the start, and the tick shows it. One click turns it off, and that stays.
+        # A setting that another one brings in shows with it.
+        pick("kitten-asr-tiny")
+        until("document.querySelector('#f-vad')?.checked && !!document.querySelector('#f-vad_threshold')")
+        assert until("document.querySelector('#mic-only').textContent") == "On for the microphone, not for files."
+        click("#asr-options summary")
+        click("#f-vad")
+        until("!document.querySelector('#f-vad').checked && !document.querySelector('#f-vad_threshold, #mic-only')")
+        pick("wespeaker-resnet34-lm")  # here the setting is about the numbers of a voice, and the microphone leaves it alone
+        until("document.querySelector('#f-vad') && !document.querySelector('#f-vad').checked && !document.querySelector('#mic-only')")
+        pick("kitten-asr-tiny")
+        until("document.querySelector('#f-vad') && !document.querySelector('#f-vad').checked")
+        click("#f-vad")
+        until("""document.querySelector('#f-vad').checked && document.querySelector('#f-vad_threshold')?.closest('details').open
+                 && !document.querySelector('#mic-only')""")
+
+        # Text to align needs the whole recording, so the tick goes, and the field keeps what is typed in it.
+        pick("cohere-transcribe-2.0-nano")
+        until("document.querySelector('#f-vad')?.checked")
+        type_in = lambda text: until(f"""(field => (window.field = field, field.value = {json.dumps(text)},
+                                          field.dispatchEvent(new Event("input", {{bubbles: true}}))))(document.querySelector("#f-align_text"))""")
+        type_in("Hello.")
+        until("!document.querySelector('#f-vad').checked && !document.querySelector('#mic-only') && field.isConnected")
+        type_in("")
+        until("document.querySelector('#f-vad').checked && !!document.querySelector('#mic-only')")
+
+        # Two recordings are compared in one request. One alone waits for the other.
+        pick("wespeaker-resnet34-lm")
+        click('#fields [data-param="similarity"]')
+        until("document.querySelector('#drop-file').innerText.includes('Drop two or more recordings to compare')")
+        choose("wrong.wav")
+        click('#held [aria-label="Remove wrong.wav"]')
+        until("document.querySelector('#held').hidden && document.activeElement.id === 'file'")
+        choose("ann.wav")
+        until("document.querySelector('#drop-file').innerText.includes('Choose a recording to compare with ann.wav')")
+        assert until("String(document.querySelector('#alert').textContent)+'.'") == "."
+        choose("bob.wav", "cat.wav")
+        until("document.querySelector('#paper').innerText.includes('Speaker comparison')")
+        shown = until("document.querySelector('#paper ol').innerText")
+        assert shown.split() == ["ann.wav", "·", "bob.wav", "0.750", "ann.wav", "·", "cat.wav", "0.625"], shown
+        click('#player [data-tool="code"]')
+        command = until("document.querySelector('#menu pre').textContent")
+        assert "--in audio=ann.wav --in audio=bob.wav --in audio=cat.wav --set similarity=true -o scores.json" in command, command
+
+        # The numbers are not printed: the page says what they are, and Save has the whole reply, also after a reload.
+        until("(input => (input.click(), !input.checked))(document.querySelector('#f-similarity'))")
+        choose("ann.wav")
+        until("document.querySelector('#paper').innerText.includes('The voice as 2 numbers.')")
+        assert until("String(document.querySelector('#paper').innerText.includes('0.25'))") == "false"
+        until("(location.reload(), true)")
+        until("performance.navigation.type === 1 && document.querySelector('#paper')?.innerText.includes('The voice as 2 numbers.')")
+
+        def saved():
+            until("""(URL.createObjectURL = (make => blob => (blob.text().then(text => window.kept = text), make(blob)))(URL.createObjectURL.bind(URL)), window.kept = "", true)""")
+            until("(document.querySelector('#menu [data-save=json]') ?? document.querySelector('#player [data-tool=save]').click())?.click() ?? (window.kept && true)")
+            return json.loads(until("window.kept"))
+
+        assert saved()["segments"][0]["embedding"] == [0.5, -0.25]
+        pick("nemotron-3-diarization")
+        click('#fields [data-param="frame_probabilities"]')
+        choose("talk.wav")
+        until("""(text => text.includes('How likely each of 8 speakers is to be talking, every 10 ms.') && text.includes('speaker_0'))(document.querySelector('#paper').innerText)""")
+        assert len(saved()["frame_probabilities"]) == 20
+
+        # A blend of two voices is asked for, named in the result and its command, and used again.
+        until("""(ask => (window.asked = [], window.sound = new Uint8Array(%s), window.fetch = async (url, options) => {
+            if (!String(url).endsWith("/v1/generate")) return ask(url, options);
+            asked.push(JSON.parse(options.body).params.voice);
+            return new Response(sound, {headers: {"content-type": "audio/wav"}});
+          }, true))(window.fetch)""" % list(short_sound()))
+        until("(location.hash = 'create', !document.querySelector('#create').hidden)")
+        pick("kokoro")
+        click("#c-voice")
+        click('#blend-on')
+        until("document.querySelector('#blend').innerText === 'Pick two or more voices. The first one sets the language.'")
+        click('#voices [data-voice="af_bella"]')
+        until("document.querySelector('#blend').innerText === 'Heart + Bella. The first one sets the language.'")
+        assert until("document.querySelector('#voice-sheet').matches(':popover-open') && document.querySelectorAll('#voices [aria-pressed=true]').length") == 2
+        until("(box => (box.value = 'Hello.', box.dispatchEvent(new Event('input', {bubbles: true}))))(document.querySelector('#text'))")
+        until("(stream => (stream.checked && stream.click(), !stream.checked))(document.querySelector('#stream'))")
+        click("#go")
+        until("document.querySelector('#takes li')?.textContent.includes('Heart + Bella')")
+        until("document.querySelector('#voice-sheet').hidePopover() ?? true")
+        until("(document.querySelector('#menu pre') ?? document.querySelector('#player [data-tool=code]').click())?.textContent.includes('--voice af_heart+af_bella ')")
+        # One voice alone is chosen again; the result still has its two.
+        click('#blend-on')
+        until("document.querySelector('#c-voice span:not([class])').innerText.startsWith('Heart') && !document.querySelector('#c-voice').innerText.includes('+')")
+        click('#player [data-tool="again"]')
+        until("asked.length === 2 && document.querySelectorAll('#takes li').length === 2")
+        assert until("asked.join()") == "af_heart+af_bella,af_heart+af_bella"
+
+
 def silence(seconds):
     data = bytes(seconds * 32000)
     return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(data)) + data
@@ -4684,6 +4872,9 @@ def main():
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
+        "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
+        "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
+        "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
