@@ -40,7 +40,7 @@ constexpr size_t kMaxSamples = 4ull * 3600 * tinyasr::kRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * tinyasr::kRate;  // live audio that may wait to be transcribed
 constexpr size_t kFrame = 640;                               // a live stream is processed in whole 40 ms frames
 constexpr int kMaxBeam = 16;
-// Recognizers that requests at the same time needed are kept this long after the last recording.
+// A recognizer that no recording has used for this long gives its memory back; the last used one stays.
 constexpr auto kKeepRecognizers = std::chrono::seconds(10);
 
 Status invalid(const std::string& what, const char* param) { return Status::Error(MM_ERR_INVALID_REQUEST, what, param); }
@@ -357,7 +357,7 @@ class Instance final : public vc::ModelInstance {
     {
       std::lock_guard lock(mutex_);
       if (!idle_.empty()) {
-        std::unique_ptr<Runner> runner = std::move(idle_.back());
+        std::unique_ptr<Runner> runner = std::move(idle_.back().runner);
         idle_.pop_back();
         return runner;
       }
@@ -368,18 +368,19 @@ class Instance final : public vc::ModelInstance {
   // A new one is made only when none is idle, so there are never more than the workers that hold them.
   void give(std::unique_ptr<Runner> runner) {
     std::lock_guard lock(mutex_);
-    idle_.push_back(std::move(runner));
-    used_ = std::chrono::steady_clock::now();
+    idle_.push_back({std::move(runner), std::chrono::steady_clock::now()});
   }
 
-  // With no recording running or waiting for a while: all recognizers but the last used one give their memory back.
+  // Frees the recognizers idle for kKeepRecognizers. take() reuses the one given back last, so under light traffic the
+  // others grow old even while recordings keep coming; they are at the front, and one is always kept.
   bool release(std::unique_lock<std::mutex>& lock) {
-    if (idle_.size() < 2 || std::chrono::steady_clock::now() - used_ < kKeepRecognizers ||
-        std::any_of(jobs_.begin(), jobs_.end(), [](const std::shared_ptr<Job>& job) { return !job->stream; })) {
-      return false;
-    }
-    std::vector<std::unique_ptr<Runner>> extra(std::make_move_iterator(idle_.begin()), std::make_move_iterator(idle_.end() - 1));
-    idle_.erase(idle_.begin(), idle_.end() - 1);
+    const auto old = std::chrono::steady_clock::now() - kKeepRecognizers;
+    size_t n = 0;
+    while (n + 1 < idle_.size() && idle_[n].since <= old) ++n;
+    if (n == 0) return false;
+    const auto end = idle_.begin() + static_cast<std::ptrdiff_t>(n);
+    std::vector<Idle> extra(std::make_move_iterator(idle_.begin()), std::make_move_iterator(end));
+    idle_.erase(idle_.begin(), end);
     lock.unlock();
     extra.clear();  // freeing GPU memory can wait for the card
 #ifdef __GLIBC__
@@ -458,8 +459,11 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
-  std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
-  std::chrono::steady_clock::time_point used_;  // under mutex_, when a recognizer was last given back
+  struct Idle {
+    std::unique_ptr<Runner> runner;
+    std::chrono::steady_clock::time_point since;  // when it was given back
+  };
+  std::vector<Idle> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
