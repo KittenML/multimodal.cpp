@@ -100,7 +100,7 @@ inline std::string encode_png(const uint8_t* pixels, unsigned width, unsigned he
                                 size_t(channels), unsigned(uint64_t(height) * i / count), unsigned(uint64_t(height) * (i + 1) / count), height));
   std::string result("\x89PNG\r\n\x1a\n", 8);
   const auto chunk = [&](const std::string& data) { result += png_chunk(data); };
-  chunk("IHDR" + png_number(width) + png_number(height) + std::string{8, char(channels == 4 ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB), 0, 0, 0});
+  chunk("IHDR" + png_number(width) + png_number(height) + std::string{8, char(channels == 4 ? PNG_COLOR_TYPE_RGB_ALPHA : channels == 1 ? PNG_COLOR_TYPE_GRAY : PNG_COLOR_TYPE_RGB), 0, 0, 0});
   chunk(std::string("sRGB") + char(PNG_sRGB_INTENT_PERCEPTUAL));
   chunk("IDAT\x78\x01");
   uLong check = adler32(0, nullptr, 0);

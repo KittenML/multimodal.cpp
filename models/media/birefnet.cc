@@ -23,8 +23,14 @@ constexpr const char* kSampleId = "ggml_internal_birefnet_sample";
 #define BIREFNET_CLONES
 #endif
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#define BIREFNET_INLINE __forceinline
+#else
+#define BIREFNET_INLINE inline __attribute__((always_inline))
+#endif
+
 // out += weight * in, for the valid corner; restrict lets the compiler vectorise the channel loop.
-inline __attribute__((always_inline)) void axpy(float* __restrict out, const float* __restrict in, float weight, int n) {
+BIREFNET_INLINE void axpy(float* __restrict out, const float* __restrict in, float weight, int n) {
   for (int c = 0; c < n; ++c) out[c] += weight * in[c];
 }
 

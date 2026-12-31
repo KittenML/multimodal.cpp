@@ -708,7 +708,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
-    if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
+    if ((p.prompt.empty() && srv_.host->takes_prompt(p.model)) || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
       return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
     // The engines decode PNG.
     // shortcut: converts on the request thread (seconds for a 64 megapixel image); move it to the worker
@@ -872,7 +872,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     }
     if (task == "image" && body.contains("sigmas") && !body.at("sigmas").is_null()) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
     for (const char* field : {"cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision", "pack_weights",
-                              "mu", "std", "alpha", "snapback"})  // checked by the backend
+                              "mu", "std", "alpha", "snapback", "mask_only"})  // checked by the backend
       if (task == "image" && body.contains(field) && !body.at(field).is_null()) p.settings[field] = body.at(field);
     if (task == "image" && body.contains("prompt_upsampling")) {
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));

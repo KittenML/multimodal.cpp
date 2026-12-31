@@ -1458,7 +1458,7 @@ json image_form(const httplib::Request& request, bool masks) {
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
                                           "flow_shift", "sigmas", "stream", "output_compression",
                                           "max_sequence_length", "embed_settings", "strength",
-                                          "mu", "std", "alpha", "snapback"};
+                                          "mu", "std", "alpha", "snapback", "mask_only"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -1994,7 +1994,8 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         forward.load = load_options(model, fields);
         return forward;
     }
-    if (!fields.contains(text_field) || fields[text_field] == "")
+    const bool wordless = model.kind == "image" && !model.inputs.contains("prompt");
+    if (!wordless && (!fields.contains(text_field) || fields[text_field] == ""))
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input", "prompt");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
