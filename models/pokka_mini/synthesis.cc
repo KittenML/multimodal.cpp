@@ -124,7 +124,7 @@ struct SynthesisRunner::Data {
       : device(backend), weights(tensors), time_graph(backend),
         offset(latent_stats(tensors, "lm.emb_mean")), scale(latent_stats(tensors, "lm.emb_std")) {
     time = build_flow_time_embedding(time_graph.get(), weights);
-    time_graph.compute({time}, {});
+    time_graph.plan({time});
     auto* start = ggml_get_tensor(weights, "lm.bos_emb");
     if (!start || ggml_nelements(start) != kWidth) throw std::runtime_error("missing lm.bos_emb");
     bos.resize(kWidth);
@@ -135,6 +135,7 @@ struct SynthesisRunner::Data {
   ggml_context* weights;
   GraphRun time_graph;
   ggml_tensor* time = nullptr;
+  bool time_computed = false;
   std::vector<float> offset;
   std::vector<float> scale;
   std::vector<float> bos;
@@ -161,6 +162,12 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
   }
 
   const auto started = Clock::now();
+  // Computed here and not at load: OpenMP gives each calling thread its own pool of threads, and a second pool
+  // that leaves more threads than CPUs makes every pool sleep at each barrier.
+  if (!data_->time_computed) {
+    data_->time_graph.run({});
+    data_->time_computed = true;
+  }
   const auto capacity = (length + options.max_frames + kCacheRows - 1) / kCacheRows * kCacheRows;
   if (!data_->step || data_->step->storage.cache.capacity < capacity) {
     data_->step.reset();
