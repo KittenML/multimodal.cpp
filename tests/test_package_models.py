@@ -64,9 +64,6 @@ GAPS = {
 
     ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),  # NOT RUN on a Mac
 
-    ("macos-arm64-metal", "pokka-mini", "f32"),  # NOT RUN
-    ("macos-arm64-metal", "pokka-mini", "f16"),  # NOT RUN
-    ("macos-arm64-metal", "pokka-mini", "q8_0"),  # NOT RUN
 
 
 
@@ -95,16 +92,10 @@ GAPS = {
 
     ("macos-arm64-cpu", "z-image-turbo", "f32"),  # NOT RUN to the end: swap filled the disk of a 16 GB Mac
 
-    ("macos-arm64-cpu", "pokka-mini", "f32"),  # NOT RUN
-    ("macos-arm64-cpu", "pokka-mini", "f16"),  # NOT RUN
-    ("macos-arm64-cpu", "pokka-mini", "q8_0"),  # NOT RUN
 
 
     ("windows-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes on x86-64 CPUs (#451)
 
-    ("windows-x64-cpu", "pokka-mini", "f32"),  # NOT RUN
-    ("windows-x64-cpu", "pokka-mini", "f16"),  # NOT RUN
-    ("windows-x64-cpu", "pokka-mini", "q8_0"),  # NOT RUN
 
 
 
@@ -131,9 +122,6 @@ GAPS = {
     ("android-arm64", "z-image-turbo", "f16"),  # a 16 GB phone ran out of memory
     ("android-arm64", "z-image-turbo", "q8_0"),  # a 16 GB phone ran out of memory
 
-    ("android-arm64", "pokka-mini", "f32"),  # NOT RUN
-    ("android-arm64", "pokka-mini", "f16"),  # NOT RUN
-    ("android-arm64", "pokka-mini", "q8_0"),  # NOT RUN
 
 
     # ios-arm64 is the iPhone app. Measured on an iPhone 17 Pro (iOS 26.3.1) with a test app without Apple's
@@ -240,16 +228,10 @@ GAPS = {
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
-    ("ios-arm64", "pokka-mini", "f32"),  # converted on a computer; only release files reach the phone
-    ("ios-arm64", "pokka-mini", "f16"),  # converted on a computer; only release files reach the phone
-    ("ios-arm64", "pokka-mini", "q8_0"),  # converted on a computer; only release files reach the phone
 
 
 
 
-    ("windows-x64-cuda", "pokka-mini", "f32"),  # NOT RUN
-    ("windows-x64-cuda", "pokka-mini", "f16"),  # NOT RUN
-    ("windows-x64-cuda", "pokka-mini", "q8_0"),  # NOT RUN
 
 }
 

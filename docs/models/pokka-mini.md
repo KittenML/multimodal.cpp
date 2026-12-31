@@ -1,6 +1,6 @@
 # Pokka Mini
 
-[Pokka Mini 1.1](https://huggingface.co/bgub/pokka/tree/1d01f1defb43f71f35869675f0dd00be3a366ed1) turns English text into 24 kHz speech with preset voices. It runs on Linux, on an x86-64 or ARM64 CPU or on an NVIDIA GPU with an x86-64 CPU.
+[Pokka Mini 1.1](https://huggingface.co/bgub/pokka/tree/1d01f1defb43f71f35869675f0dd00be3a366ed1) turns English text into 24 kHz speech with preset voices. It runs on Linux (x86-64 or ARM64 CPU, NVIDIA GPU, or AMD GPU with ROCm), Windows (CPU or NVIDIA GPU), macOS on Apple silicon (CPU or Metal), Android and iPhone.
 
 ## Download the model
 
