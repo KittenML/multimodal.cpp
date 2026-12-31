@@ -276,6 +276,12 @@
       ],
       "memory_gb": 14.5,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 10.0,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -355,6 +361,12 @@
       ],
       "memory_gb": 22.1,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 10.4,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -413,8 +425,7 @@
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64",
-        "darwin-arm64"
+        "linux-x86_64"
       ],
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
@@ -434,6 +445,12 @@
       ],
       "memory_gb": 14.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 10.0,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",
@@ -515,6 +532,12 @@
       ],
       "memory_gb": 9.9,
       "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 5.7,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "ace-step-1.5",
         "backend": "ace-step",

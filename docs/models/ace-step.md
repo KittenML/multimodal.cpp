@@ -13,9 +13,9 @@ It is [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to music | NVIDIA GPUs with 24 GB and an x86-64 CPU, both on Linux |
+| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU |
 
-The release packages include it for x86-64 Linux (CPU or NVIDIA). The publisher's editing modes (cover, repaint,
+The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD) and Apple silicon Macs. The publisher's editing modes (cover, repaint,
 extend, track extraction), reference audio and LoRA are not supported yet.
 
 ## Run it
@@ -79,3 +79,6 @@ The same seed does not give the same music as the publisher's PyTorch code: the 
 `bf16` is the publisher's precision and the default. `f16` keeps the language model, text encoder and audio decoder in
 `bf16`: the language model's values are too large for FP16. `q8_0` changes the plan the language model writes, so its
 music differs from `bf16`'s with the same seed.
+
+On a Mac GPU the default is `q8_0`. A 16 GB Mac runs all four on its GPU, and `bf16`, `f16` and `q8_0` on its CPU;
+`f32` needs more memory on the CPU.

@@ -227,15 +227,8 @@ GAPS = {
     ("linux-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
     ("linux-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("macos-arm64-metal", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
-    ("macos-arm64-metal", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
-    ("macos-arm64-metal", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
-    ("macos-arm64-metal", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("macos-arm64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
-    ("macos-arm64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
-    ("macos-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
-    ("macos-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-cpu", "ace-step-1.5", "f32"),  # the runner stops on a 16 GB Mac; no larger one has run it (#1215)
 
     ("windows-x64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
     ("windows-x64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
