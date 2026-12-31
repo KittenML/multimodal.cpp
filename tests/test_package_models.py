@@ -232,9 +232,6 @@ GAPS = {
     ("ios-arm64", "pokka-mini", "q8_0"),  # converted on a computer; only release files reach the phone
 
 
-    ("linux-arm64-cpu", "pokka-mini", "f32"),  # NOT RUN
-    ("linux-arm64-cpu", "pokka-mini", "f16"),  # NOT RUN
-    ("linux-arm64-cpu", "pokka-mini", "q8_0"),  # NOT RUN
 
 
     ("windows-x64-cuda", "pokka-mini", "f32"),  # NOT RUN

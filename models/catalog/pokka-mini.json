@@ -95,7 +95,8 @@
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "linux-arm64"
       ],
       "default_on": [
         "cpu",
@@ -125,7 +126,8 @@
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "linux-arm64"
       ],
       "default_on": [],
       "files": ["Pokka-Mini-GGUF/pokka-mini-f16.gguf"],
@@ -152,7 +154,8 @@
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "linux-arm64"
       ],
       "default_on": [],
       "files": ["Pokka-Mini-GGUF/pokka-mini-q8_0.gguf"],
