@@ -322,7 +322,8 @@ class RunnerPool {
       slot.busy = true;
       slot.requests.insert(&lease);
       wake();  // the next waiter may fit too
-    } else {  // `retire` may have dropped it since it was admitted
+    } else {  // `retire` may have dropped it since it was admitted, and the engine may be ending
+      while (slot.unloading) wait_for_change(lock, connected);
       slot.busy = true;
       slot.requests.insert(&lease);
     }
