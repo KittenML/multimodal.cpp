@@ -19,6 +19,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <mutex>
 #include <new>
@@ -26,6 +27,9 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace {
 
@@ -36,6 +40,8 @@ constexpr size_t kMaxSamples = 4ull * 3600 * tinyasr::kRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * tinyasr::kRate;  // live audio that may wait to be transcribed
 constexpr size_t kFrame = 640;                               // a live stream is processed in whole 40 ms frames
 constexpr int kMaxBeam = 16;
+// Recognizers that requests at the same time needed are kept this long after the last recording.
+constexpr auto kKeepRecognizers = std::chrono::seconds(10);
 
 Status invalid(const std::string& what, const char* param) { return Status::Error(MM_ERR_INVALID_REQUEST, what, param); }
 
@@ -363,6 +369,24 @@ class Instance final : public vc::ModelInstance {
   void give(std::unique_ptr<Runner> runner) {
     std::lock_guard lock(mutex_);
     idle_.push_back(std::move(runner));
+    used_ = std::chrono::steady_clock::now();
+  }
+
+  // With no recording running or waiting for a while: all recognizers but the last used one give their memory back.
+  bool release(std::unique_lock<std::mutex>& lock) {
+    if (idle_.size() < 2 || std::chrono::steady_clock::now() - used_ < kKeepRecognizers ||
+        std::any_of(jobs_.begin(), jobs_.end(), [](const std::shared_ptr<Job>& job) { return !job->stream; })) {
+      return false;
+    }
+    std::vector<std::unique_ptr<Runner>> extra(std::make_move_iterator(idle_.begin()), std::make_move_iterator(idle_.end() - 1));
+    idle_.erase(idle_.begin(), idle_.end() - 1);
+    lock.unlock();
+    extra.clear();  // freeing GPU memory can wait for the card
+#ifdef __GLIBC__
+    malloc_trim(0);  // the driver's host memory for them would otherwise stay with the process
+#endif
+    lock.lock();
+    return true;
   }
 
   // The oldest request a worker can do something for; requests past their deadline count as cancelled.
@@ -381,6 +405,7 @@ class Instance final : public vc::ModelInstance {
       const auto it = next();
       if (it == jobs_.end()) {
         if (stopping_ && jobs_.empty()) return;
+        if (release(lock)) continue;
         ready_.wait_for(lock, std::chrono::milliseconds(200));  // wakes for deadlines of quiet streams
         continue;
       }
@@ -434,6 +459,7 @@ class Instance final : public vc::ModelInstance {
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
   std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
+  std::chrono::steady_clock::time_point used_;  // under mutex_, when a recognizer was last given back
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;

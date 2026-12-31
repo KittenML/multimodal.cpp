@@ -134,16 +134,16 @@
           "minimum_gb": 0.3
         },
         "cuda": {
-          "memory_gb": 0.6,
+          "memory_gb": 1.0,
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 0.4,
+          "memory_gb": 0.9,
           "memory_gb_source": "measured"
         }
       },
       "server_config": {
-        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
+        "$backend": {"cuda": {"max_inflight": 4}, "cuda-windows": {}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
@@ -193,16 +193,16 @@
           "minimum_gb": 0.5
         },
         "cuda": {
-          "memory_gb": 0.8,
+          "memory_gb": 1.2,
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 0.6,
+          "memory_gb": 1.1,
           "memory_gb_source": "measured"
         }
       },
       "server_config": {
-        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
+        "$backend": {"cuda": {"max_inflight": 4}, "cuda-windows": {}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
@@ -252,16 +252,16 @@
           "minimum_gb": 0.4
         },
         "cuda": {
-          "memory_gb": 0.7,
+          "memory_gb": 1.1,
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 0.5,
+          "memory_gb": 1.0,
           "memory_gb_source": "measured"
         }
       },
       "server_config": {
-        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
+        "$backend": {"cuda": {"max_inflight": 4}, "cuda-windows": {}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
@@ -311,16 +311,16 @@
           "minimum_gb": 0.4
         },
         "cuda": {
-          "memory_gb": 0.7,
+          "memory_gb": 1.1,
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 0.5,
+          "memory_gb": 1.0,
           "memory_gb_source": "measured"
         }
       },
       "server_config": {
-        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
+        "$backend": {"cuda": {"max_inflight": 4}, "cuda-windows": {}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
@@ -370,16 +370,16 @@
           "minimum_gb": 0.4
         },
         "cuda": {
-          "memory_gb": 0.7,
+          "memory_gb": 1.1,
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 0.5,
+          "memory_gb": 1.0,
           "memory_gb_source": "measured"
         }
       },
       "server_config": {
-        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
+        "$backend": {"cuda": {"max_inflight": 4}, "cuda-windows": {}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
@@ -429,16 +429,16 @@
           "minimum_gb": 0.4
         },
         "cuda": {
-          "memory_gb": 0.7,
+          "memory_gb": 1.1,
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 0.5,
+          "memory_gb": 1.0,
           "memory_gb_source": "measured"
         }
       },
       "server_config": {
-        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
+        "$backend": {"cuda": {"max_inflight": 4}, "cuda-windows": {}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",

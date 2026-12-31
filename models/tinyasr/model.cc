@@ -143,6 +143,11 @@ QMat int4_mat(const std::vector<float>& w, size_t rows, size_t cols) {
 }
 #endif
 
+bool cuda_or_rocm(ggml_backend_t backend) {
+  const std::string_view api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+  return api == "CUDA" || api == "ROCm";
+}
+
 // ggml records a graph as a HIP graph on its second run, and makes a backend's BLAS handle in its first matrix product.
 // hipBLASLt clears that handle's buffer on HIP's legacy stream, which fails, and spoils the recording, while any thread
 // records: ggml then stops the process. So on ROCm the process launches one graph at a time; they still run together.
@@ -609,6 +614,7 @@ struct Graph {
   std::vector<std::pair<ggml_tensor*, std::vector<float>*>> out;
   std::array<ConvOp, 3> conv_ops{};  // read while the graph runs, like norms
   std::deque<Norm> norms{};
+  bool card = false;  // CUDA or ROCm
 
   ggml_tensor* input(std::vector<float> v, int64_t a, int64_t b = 1, int64_t d = 1) {
     ggml_tensor* t = ggml_new_tensor_3d(c, GGML_TYPE_F32, a, b, d);
@@ -712,7 +718,8 @@ struct Graph {
     // query i, key j takes the relative position t - 1 - i + j: row i of m, shifted
     ggml_tensor* shifted = ggml_view_3d(c, m, tk, t, heads, static_cast<size_t>(np - 1) * sizeof(float),
                                         static_cast<size_t>(t * np) * sizeof(float), static_cast<size_t>(t - 1) * sizeof(float));
-    ggml_tensor* s = ggml_add(c, ggml_mul_mat(c, k, q), ggml_cont(c, shifted));
+    // CUDA's and ROCm's add reads the view as it is: a copy would be a third tensor of this size at the graph's peak
+    ggml_tensor* s = ggml_add(c, ggml_mul_mat(c, k, q), card ? shifted : ggml_cont(c, shifted));
     if (mask) s = ggml_add(c, s, mask);
     return ggml_soft_max(c, s);
   }
@@ -796,12 +803,14 @@ struct Graph {
     return conv3(as_image(x), 2, 1, 2, 0, act);
   }
 
-  // ConvNeXt over rows [128, 19, t + 6] (3 frames of context each side) -> [d_out, t]. On the CPU in pieces of
-  // kPiece frames, so that its 384-wide intermediates hold a piece, not the whole segment.
+  // ConvNeXt over rows [128, 19, t + 6] (3 frames of context each side) -> [d_out, t]. On the CPU, CUDA and ROCm in
+  // pieces of kPiece frames, so that its 384-wide intermediates hold a piece, not the whole segment.
   ggml_tensor* convnext(ggml_tensor* rows, const Swoosh& act) {
-    constexpr int64_t kPiece = 128;
+    // On a card every recognizer holds its own graph memory. 768 frames (15 s of audio) leave most recordings in one
+    // piece, and are long enough for the matrix kernels that the whole recording gets, so the values stay the same.
+    const int64_t kPiece = cpu ? 128 : 768;
     const int64_t t = rows->ne[2] - 6;
-    if (!cpu || t <= kPiece) return convnext_piece(rows, act);
+    if ((!cpu && !card) || t <= kPiece) return convnext_piece(rows, act);
     ggml_tensor* out_ = nullptr;
     for (int64_t at = 0; at < t; at += kPiece) {
       ggml_tensor* piece = ggml_view_3d(c, rows, rows->ne[0], rows->ne[1], std::min(kPiece, t - at) + 6, rows->nb[1], rows->nb[2],
@@ -1476,6 +1485,7 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   Graph g{ctx.get(), graph, w_, cpu, {}, {}};
   ggml_context* c = ctx.get();
 
+  g.card = cuda_or_rocm(backend_);
   ggml_tensor* x = g.input(std::vector<float>(feats, feats + static_cast<size_t>(t) * kBins), kBins, t);
   const int64_t d0 = cfg.dim[0];
   const std::vector<float>& langs = w_.host("lang.enc");
