@@ -469,14 +469,20 @@ class Instance final : public vc::ModelInstance {
       set_session_option("breeze_tts.round_bf16_fusion", "true");
     // CFG pair as one batch-2 backbone step: one weight read per frame instead of two (needs sdk-breeze-metal.patch).
     if (breeze_ && ctx.device_kind == MM_DEVICE_METAL) set_session_option("breeze_tts.batched_cfg", "true");
-    if (runtime == "omnivoice" && (ctx.device_kind == MM_DEVICE_CUDA || ctx.device_kind == MM_DEVICE_HIP)) {
+    // Flash attention: CUDA, ROCm and the Mac's Metal (iOS is not measured and keeps the SDK's default).
+    bool omni_flash = ctx.device_kind == MM_DEVICE_CUDA || ctx.device_kind == MM_DEVICE_HIP;
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    omni_flash = omni_flash || ctx.device_kind == MM_DEVICE_METAL;
+#endif
+    if (runtime == "omnivoice" && omni_flash) {
       // The SDK refuses flash attention together with its mem_saver, so a session_options request for that wins.
       // Such a session also speaks one request at a time: a batch takes memory.
       const auto* extra = options.get("session_options");
       if (!extra || !(extra->get("mem_saver") || extra->get("omnivoice.mem_saver"))) {
         set_session_option("omnivoice.perf_mode", "flash_attention");
 #if defined(AUDIOCPP_HAS_RUN_BATCH)
-        batch_ = 8;  // at most: how many are taken depends on how fast this card speaks them (kBatchSeconds)
+        // at most: how many are taken depends on how fast this card speaks them (kBatchSeconds)
+        if (ctx.device_kind != MM_DEVICE_METAL) batch_ = 8;
 #endif
       }
     }
