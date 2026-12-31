@@ -1172,8 +1172,62 @@ struct ForwardRequest {
 };
 
 
-[[noreturn]] void invalid_proxy_input(std::string message, std::string hint) {
-    throw ServeError{400, std::move(message), std::move(hint), "invalid_request"};
+[[noreturn]] void invalid_proxy_input(std::string message, std::string hint, std::string param = {}) {
+    throw ServeError{400, std::move(message), std::move(hint), "invalid_request", std::move(param)};
+}
+
+// validate_request speaks of the command line's flags. An API client set a param.
+std::string api_words(std::string error) {
+    for (const auto& [from, to] : {std::pair<std::string_view, std::string_view>{"unknown --set key", "unknown param"},
+                                   {"Valid keys:", "Valid params:"}, {"--set ", ""}, {"--", ""}})
+        if (const auto at = error.find(from); at != error.npos && (from != "--" || at == 0)) error.replace(at, from.size(), to);
+    return error;
+}
+
+// A speech request may call a setting what the catalog calls it ("instructions"), and the runner reads it where the
+// catalog's "server" says ("control.instruct"). A value of the wrong kind is refused here: some engines fail on it, and
+// others drop it without a word.
+void speech_params(const Model& model, std::string_view backend, json& body) {
+    const auto see = "see accepted params at GET /v1/models/" + model.id;
+    for (const auto& [name, param] : model.params) {
+        const std::string server = param.server.empty() ? name : param.server;
+        const bool inside = server.starts_with("control.");
+        const auto field = inside ? server.substr(8) : server;
+        // A name that the engine for this hardware does not take stays as it was sent: an OpenAI client's top_p for
+        // Mithi on a graphics card has never been a reason to refuse.
+        if (const auto own = body.find(name); server != name && own != body.end() && !own->is_null() && *own != "" &&
+                                             param_on(param, backend).status != "unsupported") {
+            auto value = *own;
+            body.erase(name);
+            auto& place = inside ? body["control"] : body;
+            if (place.is_null()) place = json::object();
+            if (!place.is_object()) continue;  // the server says what "control" must be
+            if (place.contains(field) && place[field] != value)
+                invalid_proxy_input(name + " and " + server + " are both set, to different values", "send one of the two", name);
+            place[field] = std::move(value);
+        }
+        if (name == "voice") continue;  // also {"id": ...}, a saved voice or one of OpenAI's names
+        const json* place = &body;
+        if (inside) {
+            const auto control = body.find("control");
+            if (control == body.end()) continue;
+            place = &*control;
+        }
+        if (!place->is_object() || !place->contains(field) || place->at(field).is_null()) continue;
+        const auto& value = place->at(field);
+        std::string wanted;
+        if (param.type == "float" && !value.is_number()) wanted = "a number";
+        else if (param.type == "int" && !value.is_number_integer()) wanted = "a whole number";
+        else if (param.type == "bool" && !value.is_boolean()) wanted = "true or false";
+        else if ((param.type == "string" || param.type == "enum") && !value.is_string()) wanted = "text";
+        else if (param.type == "enum" && std::none_of(param.values.begin(), param.values.end(), [&](const std::string& known) {
+                     return wire::case_ignore::equal(known, value.get_ref<const std::string&>());
+                 })) {
+            wanted = "one of ";
+            for (const auto& known : param.values) wanted += (wanted.ends_with(' ') ? "" : ", ") + known;
+        }
+        if (!wanted.empty()) invalid_proxy_input(name + " must be " + wanted, see, name);
+    }
 }
 
 // The iPhone runner app has no ffmpeg: ask it for PCM and encode mp3, opus, aac or flac on this computer.
@@ -1272,7 +1326,7 @@ std::string device_value(std::string value) { return value == "auto" ? std::stri
 std::string named_device(const json& fields) {
     const auto found = fields.find("device");
     if (found == fields.end() || found->is_null()) return {};
-    if (!found->is_string()) invalid_proxy_input("device must be a string", "see the devices at GET /v1/models");
+    if (!found->is_string()) invalid_proxy_input("device must be a string", "see the devices at GET /v1/models", "device");
     return device_value(found->get<std::string>());
 }
 
@@ -1709,7 +1763,8 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     auto inputs = body.value("inputs", json::object());
     const auto given = body.value("params", json::object());
     if (!inputs.is_object() || !given.is_object())
-        invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
+        invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name",
+                            inputs.is_object() ? "params" : "inputs");
     if (model.kind == "image" || model.kind == "video") {
         static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "offload", "preview"};
         for (const auto& [key, value] : body.items()) {
@@ -1718,21 +1773,21 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
                                    (key == "text_encoder" && model.kind == "image" && !model.text_encoders.empty());
             if (!no_effect && std::find(accepted.begin(), accepted.end(), key) == accepted.end())
                 invalid_proxy_input("'" + key + "' is not a field of this request",
-                                    "send settings in params and files in inputs; see GET /v1/models/" + model.id);
+                                    "send settings in params and files in inputs; see GET /v1/models/" + model.id, key);
         }
     }
     if (body.contains("preview") && !body["preview"].is_null() && !body["preview"].is_boolean())
-        invalid_proxy_input("preview must be a boolean", "use preview: true or leave preview out");
+        invalid_proxy_input("preview must be a boolean", "use preview: true or leave preview out", "preview");
     const bool preview = body.contains("preview") && !body["preview"].is_null() && body["preview"].get<bool>();
     auto params = json::object();
     for (const auto& [key, value] : given.items()) {
         if (!params.emplace(param_name(model, key), value).second)
-            invalid_proxy_input("'" + key + "' sets a param that is already set under its other name", "send one of the two");
+            invalid_proxy_input("'" + key + "' sets a param that is already set under its other name", "send one of the two", key);
     }
 
     for (auto field : {"task", "prompt"}) {
         if (body.contains(field) && !body.at(field).is_string())
-            invalid_proxy_input(std::string(field) + " must be a string", "see GET /v1/models/" + model.id);
+            invalid_proxy_input(std::string(field) + " must be a string", "see GET /v1/models/" + model.id, field);
     }
     std::string task = body.value("task", "");
     const auto prompt = body.value("prompt", "");
@@ -1752,23 +1807,27 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         }
     }
 
-    static constexpr std::array transport_keys{"stream", "response_format", "stream_format"};
-    for (const auto* key : transport_keys) {
+    // These go to the runner as they are. So do the names that OpenAI's speech clients send, where the model's catalog
+    // entry does not list them: the runner answers for them as on POST /v1/audio/speech.
+    for (const std::string_view key : {"stream", "response_format", "stream_format", "voice", "speed", "instructions", "language"}) {
+        const bool openai = key == "voice" || key == "speed" || key == "instructions" || key == "language";
+        if (openai && (!speech || model.params.contains(std::string(key)))) continue;
         if (auto found = params.find(key); found != params.end()) {
             fields[key] = std::move(*found);
             params.erase(found);
         }
     }
-    if ((fields.contains("stream") && !fields["stream"].is_boolean()) ||
-        (fields.contains("response_format") && !fields["response_format"].is_string()) ||
-        (fields.contains("stream_format") && !fields["stream_format"].is_string()))
-        invalid_proxy_input("invalid response or streaming options", "use a boolean stream and string format names");
+    if (fields.contains("stream") && !fields["stream"].is_boolean())
+        invalid_proxy_input("stream must be true or false", "use a boolean stream", "stream");
+    for (const auto* key : {"response_format", "stream_format"})
+        if (fields.contains(key) && !fields[key].is_string())
+            invalid_proxy_input(std::string(key) + " must be a string", "use a format's name", key);
     const bool streaming = fields.value("stream", false);
     // Every image and video model can stream its progress.
     if (streaming && !precision.stream && (speech || asr))
-        invalid_proxy_input("this model does not support streamed output", "omit stream for a buffered response");
+        invalid_proxy_input("this model does not support streamed output", "omit stream for a buffered response", "stream");
     if (fields.contains("stream_format") && (!speech || (fields["stream_format"] != "audio" && fields["stream_format"] != "sse")))
-        invalid_proxy_input("unsupported stream_format", "speech accepts audio or sse");
+        invalid_proxy_input("unsupported stream_format: use audio or sse", "speech accepts audio or sse", "stream_format");
 
     if (task.empty() && !model.tasks.empty()) {
         task = model.tasks.front();
@@ -1809,7 +1868,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B, FLUX.3 Image Klein, Z-Image Turbo, "
                                 "Qwen Image 2.1 or Qwen Image 2.1 Turbo, "
                                 "or text to video with Wan2.2 TI2V-5B or LTX-2.5",
-                                "set params.stream to true and leave out references and masks");
+                                "set params.stream to true and leave out references and masks", "preview");
         fields["preview"] = true;
     }
 
@@ -1824,10 +1883,12 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         if (!asr && !prompt.empty() && info.value("main", false)) present[role] = ".";
         const auto required_on = info.value("required_on", std::vector<std::string>{});
         if (!present.contains(role) && std::find(required_on.begin(), required_on.end(), task) != required_on.end())
-            invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL");
+            invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL",
+                                role);
     }
-    if (const auto error = validate_request(model, params, present, task, &precision, backend); !error.empty())
-        invalid_proxy_input(error, "see accepted tasks, inputs and params at GET /v1/models/" + model.id);
+    std::string refused_field;
+    if (const auto error = validate_request(model, params, present, task, &precision, backend, &refused_field); !error.empty())
+        invalid_proxy_input(api_words(error), "see accepted tasks, inputs and params at GET /v1/models/" + model.id, refused_field);
     for (const auto& [key, value] : params.items()) {
         const auto& param = model.params.at(key);
         const auto& field = param.server.empty() ? key : param.server;
@@ -1841,46 +1902,59 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             speech && streaming ? "pcm" : model.outputs.value("default", speech ? "wav" : "json"));
         if (asr && format == "txt") format = "text";
         if (!formats.empty() && std::find(formats.begin(), formats.end(), format) == formats.end() &&
-            !(asr && format == "text" && std::find(formats.begin(), formats.end(), "txt") != formats.end()))
-            invalid_proxy_input("unsupported response_format", "see supported formats at GET /v1/models/" + model.id);
+            !(asr && format == "text" && std::find(formats.begin(), formats.end(), "txt") != formats.end())) {
+            std::string known;
+            for (const auto& listed : formats) known += (known.empty() ? "" : ", ") + proxy_text(listed);
+            invalid_proxy_input("unsupported response_format: use one of " + known,
+                                "see supported formats at GET /v1/models/" + model.id, "response_format");
+        }
         fields["response_format"] = std::move(format);
     } else if (fields.contains("response_format") && fields["response_format"] != "b64_json") {
-        invalid_proxy_input("unsupported response_format", "image and video routes return b64_json");
+        invalid_proxy_input("unsupported response_format: use b64_json", "image and video routes return b64_json",
+                            "response_format");
     }
 
     std::string audio;
     const std::string text_field = speech ? "input" : "prompt";
     if (!prompt.empty()) fields[asr ? "prompt" : text_field] = prompt;
     size_t budget = 18u << 20;
-    for (const auto& [role, value] : inputs.items()) {
-        const auto field = proxy_input_field(model, role);
-        if (fields.contains(field) || (field == "file" && !audio.empty()))
-            invalid_proxy_input("multiple values for '" + field + "'", "send the value once in prompt, inputs, or params");
-        if (asr && field == "file") {
-            audio = reference_bytes(value, budget);
-        } else if (field == "input" || field == "prompt" || field == "reference_text") {
-            auto text = reference_bytes(value, budget);
-            if (text.find('\0') != std::string::npos)
-                invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL");
-            fields[field] = std::move(text);
-        } else if (model.kind == "image" && field == "image" && value.is_array()) {
-            if (value.empty()) invalid_proxy_input("at least one reference image is required", "send base64 reference images");
-            fields[field] = json::array();
-            for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget, budget)));
-        } else {
-            const bool picture = field == "image" || field == "end_image" || field == "mask" ||
-                                 field == "video_reference";  // the large ones
-            fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
+    std::string reading;  // the input that a refusal here is about
+    try {
+        for (const auto& [role, value] : inputs.items()) {
+            reading = role;
+            const auto field = proxy_input_field(model, role);
+            if (fields.contains(field) || (field == "file" && !audio.empty()))
+                invalid_proxy_input("multiple values for '" + field + "'", "send the value once in prompt, inputs, or params", field);
+            if (asr && field == "file") {
+                audio = reference_bytes(value, budget);
+            } else if (field == "input" || field == "prompt" || field == "reference_text") {
+                auto text = reference_bytes(value, budget);
+                if (text.find('\0') != std::string::npos)
+                    invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL", role);
+                fields[field] = std::move(text);
+            } else if (model.kind == "image" && field == "image" && value.is_array()) {
+                if (value.empty()) invalid_proxy_input("at least one reference image is required", "send base64 reference images", role);
+                fields[field] = json::array();
+                for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget, budget)));
+            } else {
+                const bool picture = field == "image" || field == "end_image" || field == "mask" ||
+                                     field == "video_reference";  // the large ones
+                fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
+            }
         }
+    } catch (ServeError& ex) {
+        if (ex.param.empty()) ex.param = reading;
+        throw;
     }
     if (speech || asr)
         apply_param_defaults(model, [&](const std::string& field) { return fields.contains(field); },
             [&](const std::string& field, const json& value) { fields[field] = value; });
     if (asr) {
         if (fields.contains("diarizer"))
-            invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions");
+            invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions",
+                                "diarizer");
         if (audio.empty())
-            invalid_proxy_input("an audio input is required", "send inputs.audio as base64 or a public URL");
+            invalid_proxy_input("an audio input is required", "send inputs.audio as base64 or a public URL", "audio");
         if (task == "translate" || task == "translation") target = "/v1/audio/translations";
         httplib::MultipartFormDataItems form{{"file", std::move(audio), "audio", "application/octet-stream"}};
         for (const auto& [key, value] : fields.items()) {
@@ -1896,7 +1970,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         return forward;
     }
     if (!fields.contains(text_field) || fields[text_field] == "")
-        invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
+        invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input", "prompt");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
     if (speech) check_recording(model, precision, fields);
@@ -1976,7 +2050,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
     if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
         (image && model.kind != "image") || (!speech && !asr && !image && model.kind != "video"))
-        invalid_proxy_input("model '" + model.id + "' cannot serve this route", "see the model's route at GET /v1/models/" + model.id);
+        invalid_proxy_input("model '" + model.id + "' cannot serve this route", "see the model's route at GET /v1/models/" + model.id,
+                            "model");
 
     if (request.method == "GET") {
         std::string upstream = std::string(path) + "?model=" + model.server_model;
@@ -2036,6 +2111,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     body.erase("device");
     body.erase("text_encoder");  // these two chose the runner
     body.erase("offload");
+    if (speech) speech_params(model, backend, body);
     if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
@@ -2064,7 +2140,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 (preset.is_string() && wire::case_ignore::equal(name, preset.get_ref<const std::string&>())));
             if (!name.empty() && !use_default && !vc::openai_voice(name)) {
                 if (const auto error = validate_request(model, json{{"voice", known}}, nullptr, {}, &precision); !error.empty())
-                    invalid_proxy_input(error, "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag);
+                    invalid_proxy_input(api_words(error), "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag, "voice");
             }
         }
     }
@@ -2706,6 +2782,7 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     error_response(response, status, message,
                    !attributes.empty() ? attributes
                        : lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                        : param == "voice" ? "GET /v1/audio/voices lists the voices."
                                         : param.empty() ? "Check the request and model parameters."
                                                         : "Check the value of '" + param + "'."),
                    lookup("code", "runner_error"), param);
@@ -2918,6 +2995,8 @@ struct SelectedRequest {
     std::shared_ptr<void> lease;
     std::string server_model;
     json language;  // that the catalog names for a request without one, or null
+    const Model* model = nullptr;
+    std::string backend;
 };
 
 using WebsocketSelector =
@@ -3138,6 +3217,14 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     auto selection = select((*options)["model"].get_ref<const std::string&>(), device, error);
     if (!selection) return websocket_error(client, error);
     (*options)["model"] = selection->server_model;
+    if (const auto type = message.find("type"); !realtime && type != message.end() && *type == "speech.create") {
+        try {  // the body of POST /v1/audio/speech
+            speech_params(*selection->model, selection->backend, *options);
+        } catch (const ServeError& ex) {
+            error_response(error, ex.status, ex.message, ex.hint, ex.code, ex.param);
+            return websocket_error(client, error);
+        }
+    }
     // As for a recording: some models need to be told their language.
     if (!realtime && !selection->language.is_null()) options->emplace("language", selection->language);
     request.headers.erase("Sec-WebSocket-Extensions");
@@ -3602,7 +3689,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       other.keep_default = offloading;
       return other;
     } catch (const CliError& error) {
-      throw ServeError{400, error.what(), error.hint, "invalid_request"};
+      throw ServeError{400, error.what(), error.hint, "invalid_request", "device"};
     }
   };
   const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
@@ -3808,7 +3895,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     const auto tag = colon == selector.npos ? catalog.alias_precision(id) : selector.substr(colon + 1);
     if (id.empty() || (colon != selector.npos && (tag.empty() || tag.find(':') != tag.npos))) {
       throw ServeError{400, "invalid model selector '" + std::string(selector) + "'",
-                       "use model[:precision]", "invalid_model"};
+                       "use model[:precision]", "invalid_model", "model"};
     }
     const auto* model = catalog.find(id);
     if (!model) {
@@ -3908,7 +3995,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     const auto language = pending.model->params.find("language");
     return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model,
-            language == pending.model->params.end() ? json() : language->second.def};
+            language == pending.model->params.end() ? json() : language->second.def, pending.model, pending.device.backend};
   };
 
   // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what
@@ -4073,7 +4160,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       const auto selector = request_model(req, &device);
       const auto [model, tag] = named(selector);
       if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
-        throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
+        throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model", "model"};
       }
       if (!device.empty()) device = device_for(device, model, tag).name;  // as a request that runs the model reads it
       json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag), device));

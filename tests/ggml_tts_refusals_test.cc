@@ -24,5 +24,9 @@ int main() {
   CHECK(field("top_k must be an integer", {"top"}).empty());
   CHECK(field("OmniVoice chunk token codebook mismatch", {"temperature"}).empty());
   CHECK(field("unexpected waveform size, channel count or sample rate").empty());
+  // A word where BreezeTTS reads a number never reaches it: it would answer "stoll".
+  CHECK(vc::ggml_tts::is_text_control("instruct") && !vc::ggml_tts::is_text_control("text_chunk_size"));
+  CHECK(vc::ggml_tts::control_error("text_chunk_size", true) == "text_chunk_size must be a number");
+  CHECK(vc::ggml_tts::control_error("duration_sec", false).starts_with("duration_sec must be a number of seconds"));
   return 0;
 }

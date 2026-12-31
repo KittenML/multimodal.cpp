@@ -176,7 +176,7 @@ class TurboInstance final : public vc::ModelInstance {
     if (p.speed != 0.0 && p.speed != 1.0)
       return Status::Error(MM_ERR_UNSUPPORTED, "speed is not supported by chatterbox-turbo", "speed");
     if (p.control_json && p.control_json[0] && std::strcmp(p.control_json, "{}") != 0)
-      return Status::Error(MM_ERR_UNSUPPORTED, "control_json is not supported", "control_json");
+      return Status::Error(MM_ERR_UNSUPPORTED, "this model takes no controls: leave control out", "control_json");
     bool watermark = eng_->marks();
     if (p.marking == MM_MARKING_NONE) {
       if (!(flags_ & MM_CFG_LAB)) return Status::Error(MM_ERR_UNSUPPORTED, "marking none needs a lab engine", "marking");

@@ -5590,6 +5590,57 @@ def limits(router):
         expect_ok(router.request("/v1/generate", {"model": "mithi", "prompt": "Hello.", "params": {field: 0}}))
 
 
+def speech_fields(router):
+    """A speech request names its settings as the catalog does, and every refusal says which field it is about."""
+    say = lambda name, **fields: router.request(SPEECH, {"model": name, "input": "Hello.", **fields})
+    generate = lambda name, params: router.request("/v1/generate", {"model": name, "prompt": "Hello.", "params": params})
+    for name, sent, field, value in (("omnivoice", "instructions", "instruct", "female"),
+                                     ("breeze", "instructions", "instruct", "Calm."),
+                                     ("mithi", "top_p", "top_p", .5), ("mithi", "writer_temp", "writer_temp", .5),
+                                     ("drama", "max_pause_frames", "max_pause_frames", 5),
+                                     ("drama", "text_chunk_mode", "text_chunk_mode", "sentence")):
+        request = expect_ok(say(name, **{sent: value}))["request"]
+        assert request["control"] == {field: value} and sent not in request, (name, request)
+    request = expect_ok(say("qwen3-tts-base", ref_text="Hi.", reference_audio_b64="UklGRg=="))["request"]
+    assert request["reference_text"] == "Hi." and "ref_text" not in request, request
+    for name, field, fields, words in (
+            ("omnivoice", "instructions", {"instructions": "female", "control": {"instruct": "male"}}, "both set"),
+            ("omnivoice", "instructions", {"instructions": 5}, "must be text"),
+            ("breeze", "instructions", {"control": {"instruct": 5}}, "must be text"),
+            ("drama", "max_pause_frames", {"max_pause_frames": "a"}, "must be a whole number"),
+            ("drama", "text_chunk_mode", {"control": {"text_chunk_mode": "nope"}}, "one of sentence, tag_aware"),
+            ("mithi", "writer_temp", {"writer_temp": "a"}, "must be a number")):
+        error = expect_error(say(name, **fields), 400)
+        assert error["param"] == field and words in error["message"], (name, fields, error)
+    for name, params, field in (("breeze", {"seed": "a"}, "seed"), ("breeze", {"nope": 1}, "nope"),
+                                ("breeze", {"response_format": "ogg"}, "response_format"),
+                                ("breeze", {"stream_format": "x"}, "stream_format"),
+                                ("breeze", {"stream": 1}, "stream")):
+        error = expect_error(generate(name, params), 400)
+        assert error["param"] == field and "--" not in error["message"], (name, params, error)
+    assert expect_error(router.request("/v1/generate", {"model": "breeze"}), 400)["param"] == "prompt"
+    error = expect_error(router.request("/v1/generate", {"model": "omnivoice", "prompt": "Hi.", "inputs": {"ref_audio": "!"}}), 400)
+    assert error["param"] == "ref_audio", error
+    for fields, field in (({"device": "gpu9"}, "device"), ({"device": 1}, "device"), ({"model": "breeze:"}, "model")):
+        error = expect_error(router.request(SPEECH, {"model": "breeze", "input": "Hi.", **fields}), 400)
+        assert error["param"] == field, (fields, error)
+    # OpenAI's names that the model's entry does not list reach the runner on both routes, which answers for them.
+    named = {"voice": "alloy", "speed": 1, "language": "en", "instructions": "Calm."}
+    for field, value in named.items():
+        request = expect_ok(generate("kitten-tts-nano-0.8", {field: value}))["request"]
+        assert request[field] == value, (field, request)
+    with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "speech.create", "model": "omnivoice", "input": "Hi.", "instructions": "female"}).encode())
+        message = json.loads(ws_frame(stream)[1])
+        assert message["control"] == {"instruct": "female"} and "instructions" not in message, message
+    with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "speech.create", "model": "omnivoice", "input": "Hi.", "instructions": 5}).encode())
+        error = json.loads(ws_frame(stream)[1])["error"]
+        assert error["param"] == "instructions", error
+
+
 def limits_devices(router):
     """A setting has the limits of the engine for the hardware that the request runs on, on each route."""
     routes = (("/v1/generate", lambda name, set, on: {"model": name, "prompt": "Hello.", "params": set, "device": on}),
@@ -6335,6 +6386,8 @@ def main():
         "page_files": (page_files, [], {"missing": {"whisper"}, "mirror": True, "sized": True}),
         "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
+        "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
+                                                       "kitten-tts-nano-0.8")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),

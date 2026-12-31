@@ -658,14 +658,15 @@ class Instance final : public vc::ModelInstance {
     // BreezeTTS maps the OpenAI-style sampler fields itself (cfg_scale is the publisher's name for guidance_scale).
     constexpr uint32_t breeze_sampler = MM_SAMPLER_HAS_TEMPERATURE | MM_SAMPLER_HAS_TOP_P | MM_SAMPLER_HAS_TOP_K |
                                         MM_SAMPLER_HAS_MAX_NEW_TOKENS | MM_SAMPLER_HAS_CFG_SCALE;
-    if (breeze_ && (params.sampler.present & ~breeze_sampler)) return unsupported("sampler field");
+    if (breeze_ && (params.sampler.present & ~breeze_sampler))
+      return refuse(vc::ggml_tts::sampler_name(params.sampler.present & ~breeze_sampler));
     // Sampler fields map to the model's request options of the same meaning; anything the model does not list fails closed.
     std::vector<std::pair<const char*, std::string>> sampling;
     if (!breeze_) {
       auto fields = vc::ggml_tts::sampling_options(params.sampler,
                                                    [this](const char* option) { return request_options_.contains(option); });
       if (fields.field) return Status::Error(MM_ERR_INVALID_REQUEST, fields.error, fields.field);
-      if (fields.unsupported) return unsupported("sampler field");
+      if (fields.unsupported) return refuse(fields.unsupported);
       sampling = std::move(fields.options);
     }
     if (clone_) {
@@ -729,7 +730,7 @@ class Instance final : public vc::ModelInstance {
         if (request_options_.contains("language")) {
           check(audiocpp_request_set_text(request.get(), text.c_str(), params.language));
         } else {
-          if (params.language && *params.language && !clone_) return unsupported("language override");
+          if (params.language && *params.language && !clone_) return refuse("language");
           check(audiocpp_request_set_text(request.get(), text.c_str(), nullptr));
         }
         if (family_.custom_voices)
@@ -751,7 +752,7 @@ class Instance final : public vc::ModelInstance {
         } else if ((params.flags & MM_REQ_SEED) && request_options_.contains("seed"))
           check(audiocpp_request_set_option(request.get(), "seed", std::to_string(params.seed).c_str()));
         else if (params.flags & MM_REQ_SEED)
-          return unsupported("seed");
+          return refuse("seed");
         if (job.streaming && breeze_)
           check(audiocpp_request_set_option(request.get(), "stream_frames_per_event", "5"));  // a client control below overrides it
         if (breeze_) {
@@ -779,15 +780,15 @@ class Instance final : public vc::ModelInstance {
         const auto* ref_text = controls.get("reference_text");
         const auto* embedding_only = controls.get("x_vector_only_mode");
         if (embedding_only && (!family_.needs_reference || !request_options_.contains("x_vector_only_mode")))
-          return unsupported("x_vector_only_mode");
+          return refuse("x_vector_only_mode");
         if (embedding_only && !embedding_only->is_bool())
           return Status::Error(MM_ERR_INVALID_REQUEST, "x_vector_only_mode must be a boolean", "x_vector_only_mode");
         const bool use_embedding = embedding_only && embedding_only->b;
         const auto* norm_loudness = controls.get("norm_loudness");
-        if (norm_loudness && !clone_) return unsupported("norm_loudness");
+        if (norm_loudness && !clone_) return refuse("norm_loudness");
         if (norm_loudness && !norm_loudness->is_bool())
           return Status::Error(MM_ERR_INVALID_REQUEST, "norm_loudness must be a boolean", "norm_loudness");
-        if (clone_ && ref_text) return unsupported("reference_text");
+        if (clone_ && ref_text) return refuse("reference_text");
         if (clone_ && ref_audio) {
           std::string wav, message;
           std::vector<float> pcm;
@@ -803,7 +804,7 @@ class Instance final : public vc::ModelInstance {
           check(audiocpp_request_set_voice_audio(request.get(), pcm.data(), pcm.size(), rate, 1));
           job.client_reference = true;
         } else if (ref_audio || ref_text) {
-          if (!family_.needs_reference && !family_.optional_reference) return unsupported("per-request reference audio");
+          if (!family_.needs_reference && !family_.optional_reference) return refuse("reference_audio_b64");
           if (!ref_audio || !ref_audio->is_string() ||
               (ref_text && (!ref_text->is_string() || ref_text->str.find('\0') != std::string::npos)) ||
               (!omni && !use_embedding && (!ref_text || ref_text->str.empty())))
@@ -848,7 +849,7 @@ class Instance final : public vc::ModelInstance {
         for (const auto& field : controls.obj) {
           if (field.first == "reference_audio_b64" || field.first == "reference_text" ||
               field.first == "x_vector_only_mode" || field.first == "norm_loudness") continue;
-          if (!request_options_.contains(field.first)) return unsupported(field.first.c_str());
+          if (!request_options_.contains(field.first)) return refuse(field.first);
           if (const char* why = vc::ggml_tts::stream_control_error(field.first, field.second.is_number(), field.second.num))
             return Status::Error(MM_ERR_INVALID_REQUEST, why, field.first);
           if (kokoro() && field.first == "phonemes") {
@@ -883,16 +884,16 @@ class Instance final : public vc::ModelInstance {
           } else if (field.first == "text_chunk_mode" && std::string_view(family_.runtime_id) == "fish_drama3" &&
                      field.second.is_string() && (field.second.str == "sentence" || field.second.str == "tag_aware")) {
             value = field.second.str;
-          } else if (breeze_ && field.second.is_string()) {  // instruct, text_chunk_mode, stream_chunk_policy
+          } else if (breeze_ && vc::ggml_tts::is_text_control(field.first)) {
+            if (!field.second.is_string())
+              return Status::Error(MM_ERR_INVALID_REQUEST, field.first + " must be text", field.first);
             value = field.second.str;
-          } else if (breeze_ && field.second.is_bool()) {
-            value = field.second.b ? "true" : "false";
           } else if (breeze_ && field.second.is_number() && std::isfinite(field.second.num)) {
             char number[40];  // guidance_scale, temperature, top_p, top_k, text_chunk_size, stream_*
             std::snprintf(number, sizeof(number), "%.9g", field.second.num);
             value = number;
           } else {
-            return Status::Error(MM_ERR_INVALID_REQUEST, "invalid synthesis control", field.first);
+            return Status::Error(MM_ERR_INVALID_REQUEST, vc::ggml_tts::control_error(field.first, breeze_), field.first);
           }
           check(audiocpp_request_set_option(request.get(), field.first.c_str(), value.c_str()));
           job.fields.push_back(field.first);
@@ -1030,6 +1031,9 @@ class Instance final : public vc::ModelInstance {
         check(audiocpp_request_set_option(job.request.get(), "reference_text", reference_text_.c_str()));
     }
     return Status::Ok();
+  }
+  static Status refuse(const std::string& field) {
+    return Status::Error(MM_ERR_UNSUPPORTED, field + " is not supported by this model: leave it out", field);
   }
   static Status failure(const Job& job, const std::exception& error) {
     const auto field = vc::ggml_tts::refused_field(error.what(), job.fields);
