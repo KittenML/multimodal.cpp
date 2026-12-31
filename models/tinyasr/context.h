@@ -43,6 +43,7 @@ class ContextGraph {
   };
   uint16_t child(size_t node, uint32_t id) const;
   std::vector<Node> nodes_{1};
+  std::vector<uint16_t> root_;  // token -> the node after the start, 0: none
 };
 
 // The words of `text` (title 2.0, caption 1.3, description 1.0) worth a bonus, best first, at most 32.
