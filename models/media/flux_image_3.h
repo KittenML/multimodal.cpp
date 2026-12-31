@@ -29,8 +29,11 @@ struct FluxImage3BlockWeights {
 // RoPE positions, one tensor per axis (adjacent pairs). With factors (flux_image_3_rope_factors), axes[0] holds the four
 // axes back to back and all of them rotate in one op; the query and key weights are then in half-split order.
 struct FluxImage3Positions {
+  static constexpr int kAxisWidth = 32;
   std::array<ggml_tensor*, 4> axes{};
   ggml_tensor* factors = nullptr;
+  // Metal keeps adjacent pairs and repeats the four positions for each head.
+  ggml_tensor* interleaved = nullptr;
 };
 
 // Consecutive tokens that share one timestep, with their modulation vectors (gain = 1 + scale).
@@ -54,9 +57,13 @@ using FluxImage3Product = ggml_tensor* (*)(ggml_context*, ggml_tensor*, ggml_ten
 
 // The same block over the fused weight layout: three matmuls instead of six, flash attention and one RoPE op per query and
 // key. segments cover the tokens in order, gate is per token or one vector. Needs flux_image_3_fused_supported.
+// slice_projection, for a card without room for the wide matmul and the MLP: they run over kFluxImage3ProjectionTokens
+// tokens at a time. Attention still sees every token.
+inline constexpr int64_t kFluxImage3ProjectionTokens = 12288;
 ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden, std::span<const FluxImage3Segment> segments,
                                     ggml_tensor* gate, const FluxImage3Positions& positions,
-                                    const FluxImage3BlockWeights& weights, FluxImage3Product product = nullptr);
+                                    const FluxImage3BlockWeights& weights, FluxImage3Product product = nullptr,
+                                    bool slice_projection = false);
 
 struct FluxImage3Stream {
   ggml_tensor* tokens;
@@ -123,7 +130,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
                                  bool fused = false, bool bfloat_conditioning = false,
-                                 std::vector<ggml_tensor*>* joint_states = nullptr);  // the hidden state before the first joint block and after each
+                                 std::vector<ggml_tensor*>* joint_states = nullptr,  // the hidden state before the first joint block and after each
+                                 bool slice_projection = false);
 
 // The fused denoiser for x86 CPUs, on the kernels of cpu_gemm.h (cpu_gemm_kernel() must not be none). Takes the unfused
 // weights; `rows` (I32) holds for every token of text, target and references, in this order, the number of its stream among

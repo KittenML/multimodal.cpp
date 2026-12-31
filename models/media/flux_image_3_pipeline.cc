@@ -2,6 +2,7 @@
 
 #include "cpu_core_binding.h"
 #include "cpu_gemm.h"
+#include "dit_ops.h"
 #include "fast_f16_sums.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
@@ -30,6 +31,10 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace vc::media {
 namespace {
@@ -92,6 +97,11 @@ struct GraphMemory {
   LentBlocks* lent = nullptr;  // denoiser blocks whose room on the card a graph may borrow when it finds too little
 };
 
+// Raised only before the first denoising step, after the normal reservations and block lending were exhausted.
+struct DenoiserWorkspaceError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class Graph {
  public:
   // blocks: the graph reads the weights of the denoiser's blocks.
@@ -111,8 +121,13 @@ class Graph {
       if (node->op == GGML_OP_MUL_MAT && sums != GGML_PREC_BF16 && sums != GGML_PREC_F16) ggml_prec_set_acc(node, GGML_PREC_F32);
     }
     if (memory.kept) {
-      if (const char* missing = prepare(data))
-        throw std::runtime_error("FLUX Image " + std::string(missing) + " allocation failed");
+      if (const char* missing = prepare(data)) {
+        const auto message = "FLUX Image " + std::string(missing) + " allocation failed";
+        const std::string_view kind(missing);
+        if (blocks_ && memory_.lent && (kind == "graph workspace" || kind == "graph scratch"))
+          throw DenoiserWorkspaceError(message);
+        throw std::runtime_error(message);
+      }
       return;
     }
     if (!inputs_) throw std::runtime_error("FLUX Image graph input allocation failed");
@@ -287,11 +302,24 @@ struct FluxImage3Pipeline::Model {
     return output;
   }
 
+  bool can_slice_projection(int64_t reference_tokens, int64_t total) const {
+    // Only the packed BF16 route that stores the reference and joint blocks as F16 on Ampere.
+    if (!reference_tokens || total <= kFluxImage3ProjectionTokens || !fused_attention || !memory.lent ||
+        !float16_sums || !bfloat16_matmuls || float32_compute || float16_activations || activation_planes > 1 ||
+        dit_compute_capability(backend) != 860) return false;
+    const auto halves = [](std::span<const FluxImage3BlockWeights> blocks) {
+      return !blocks.empty() && std::all_of(blocks.begin(), blocks.end(), [](const FluxImage3BlockWeights& block) {
+        return block.fused_in && block.fused_in->type == GGML_TYPE_F16 && block.mlp_out && block.mlp_out->type == GGML_TYPE_F16;
+      });
+    };
+    return halves(denoiser.streams()[1].early_blocks) && halves(denoiser.denoiser().joint_blocks);
+  }
+
   std::vector<float> sample(std::span<const float> text_tokens, std::span<const float> noise,
                             std::span<const float> reference_tokens, int width, int height, int steps, float flow_shift,
                             std::array<std::vector<int32_t>, 4>& position, const std::function<void()>& check_cancel,
                             const std::function<void(int)>& step_done,
-                            const std::function<void(std::span<const float>)>& preview) const {
+                            const std::function<void(std::span<const float>)>& preview, bool slice_projection) const {
     auto data = context(1 << 20);
     auto operations = context(24 << 20);
     auto* packed_cpu = denoiser.packed_cpu_matmuls() ? backend : nullptr;
@@ -326,6 +354,15 @@ struct FluxImage3Pipeline::Model {
     const std::array<std::span<const float>, 3> input_values{noise, reference_tokens, text_hidden};
     FluxImage3Positions positions;
     const int64_t total = counts[0] + counts[1] + counts[2];
+    const int64_t positions_per_token = model_width / FluxImage3Positions::kAxisWidth;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    // Only the base M6 has run the interleaved layout.
+    auto* gpu = ggml_backend_get_device(backend);
+    auto* registry = ggml_backend_dev_backend_reg(gpu);
+    if (!fused_attention && kSpatialRopeScale == 0.5f && registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL" &&
+        std::string_view(ggml_backend_dev_description(gpu)) == "Apple M6")
+      positions.interleaved = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total * positions_per_token);
+#endif
     // Fused: one table per stream and one for the joint blocks, each with its four axes back to back.
     const auto position_table = [&](int64_t tokens) {
       return FluxImage3Positions{{ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens)}, positions.factors};
@@ -333,7 +370,7 @@ struct FluxImage3Pipeline::Model {
     if (fused_attention) {
       positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 64);
       positions = position_table(total);
-    } else {
+    } else if (!positions.interleaved) {
       for (auto*& value : positions.axes) value = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total);
     }
     int64_t offset = 0;
@@ -343,6 +380,9 @@ struct FluxImage3Pipeline::Model {
       streams[i].timesteps = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
       if (fused_attention) {
         streams[i].positions = position_table(counts[i]);
+      } else if (positions.interleaved) {
+        streams[i].positions.interleaved = ggml_view_1d(data.get(), positions.interleaved, counts[i] * positions_per_token,
+                                                        offset * positions_per_token * sizeof(int32_t));
       } else {
         for (size_t axis = 0; axis < 4; ++axis)
           streams[i].positions.axes[axis] = ggml_view_1d(data.get(), positions.axes[axis], counts[i], offset * sizeof(int32_t));
@@ -357,7 +397,7 @@ struct FluxImage3Pipeline::Model {
                                                              denoiser.denoiser(), bfloat16_matmuls)
                                  : flux_image_3_denoiser(operations.get(), streams, positions, next_time, denoiser.denoiser(), false,
                                                          kSpatialRopeScale, fused_attention, bfloat16_conditioning,
-                                                         denoiser.shared() ? &joint_states : nullptr);
+                                                         denoiser.shared() ? &joint_states : nullptr, slice_projection);
     // The published scheduler takes its step in BF16: it rounds the step size, the update and the new latents.
     const bool bfloat16_steps = cpu_kernels && bfloat16_matmuls;
     const auto step_rounded = [&](ggml_tensor* value) {
@@ -373,7 +413,7 @@ struct FluxImage3Pipeline::Model {
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute && !cpu_kernels) flux_image_3_bfloat16_matmuls(operations.get(), next);
     if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
-    if (memory.lent && memory.lent->lent()) {  // bring back what a graph of this size did not need
+    if (!slice_projection && memory.lent && memory.lent->lent()) {  // bring back what a graph of this size did not need
       memory.kept->release();
       memory.lent->free_places();
       auto& before = lent_for[total];
@@ -422,6 +462,19 @@ struct FluxImage3Pipeline::Model {
       offset = 0;
       for (size_t i = 0; i < streams.size(); offset += counts[i++])
         if (streams[i].tokens) fill(streams[i].positions, offset, counts[i]);
+    } else if (positions.interleaved) {
+      // One RoPE call at scale 1/2. Double the two non-spatial coordinates to preserve their unit scale.
+      std::vector<int32_t> table;
+      table.reserve(size_t(total * positions_per_token));
+      for (int64_t token = 0; token < total; ++token) {
+        for (int64_t head = 0; head < positions_per_token / 4; ++head) {
+          table.push_back(2 * position[0][token]);
+          table.push_back(position[1][token]);
+          table.push_back(position[2][token]);
+          table.push_back(2 * position[3][token]);
+        }
+      }
+      set(positions.interleaved, table.data());
     } else {
       for (size_t axis = 0; axis < 4; ++axis) set(positions.axes[axis], position[axis].data());
     }
@@ -625,8 +678,20 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   const auto prompt_tokens = model_->encode(prompt, check_cancel);
   lap("text");
   for (size_t i = 0; i < prompt_tokens->token_ids.size(); ++i) push(0, 0, 0, int(i));
-  auto tokens = model_->sample(prompt_tokens->hidden_states, fixed_noise, conditioning, width, height, steps, flow_shift, positions,
-                               check_cancel, step_done, preview);
+  const auto sample = [&](bool slice_projection) {
+    return model_->sample(prompt_tokens->hidden_states, fixed_noise, conditioning, width, height, steps, flow_shift, positions,
+                          check_cancel, step_done, preview, slice_projection);
+  };
+  std::vector<float> tokens;
+  try {
+    tokens = sample(false);
+  } catch (const DenoiserWorkspaceError&) {
+    if (!model_->can_slice_projection(conditioning.size() / kPackedChannels, positions[0].size())) throw;
+    // Discard the failed graph's reservation. The references, text, initial noise and positions are still unchanged.
+    model_->memory.kept->release();
+    check_cancel();
+    tokens = sample(true);
+  }
   lap("denoise");
   check_cancel();
   auto rgb = model_->decode(tokens, width, height);

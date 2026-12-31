@@ -1,5 +1,6 @@
 // attention.cpp — ILayer implementations for attention and sequence ops
 
+#include "engine/weight_upload.hpp"
 #include "attention.hpp"
 #include "backend/cpu/ops_neon.hpp"
 #include "backend/backend.hpp"
@@ -163,9 +164,7 @@ void AttentionFp32::upload_weights(Allocator& alloc)
     if (alloc.mem_space() == MemSpace::Host) return;
     auto upload = [&](Buffer& tb) {
         if (!tb.valid()) return;
-        Buffer d = alloc.make_buffer(tb.bytes());
-        alloc.copy_h2d(d.ptr(), tb.ptr(), tb.bytes());
-        tb = std::move(d);
+        tb = upload_weight(alloc, tb.ptr(), tb.bytes(), &tb);
     };
     upload(w_qkv_packed);
     upload(w_proj_packed);
@@ -273,19 +272,15 @@ void SeqGemmFp32::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host) return;
     if (w_packed_f32.valid()) {
-        Buffer d = alloc.make_buffer(w_packed_f32.bytes());
-        alloc.copy_h2d(d.ptr(), w_packed_f32.ptr(), w_packed_f32.bytes());
-        w_packed_f32 = std::move(d);
+        w_packed_f32 = upload_weight(alloc, w_packed_f32.ptr(), w_packed_f32.bytes(), &w_packed_f32);
     }
     // Upload INT8 matvec weights for GPU decode path.
     if (!w_i8_matvec_.empty()) {
         size_t wi8_bytes = w_i8_matvec_.size();
-        w_i8_matvec_buf_ = alloc.make_buffer(wi8_bytes);
-        alloc.copy_h2d(w_i8_matvec_buf_.ptr(), w_i8_matvec_.data(), wi8_bytes);
+        w_i8_matvec_buf_ = upload_weight(alloc, w_i8_matvec_.data(), wi8_bytes);
 
         size_t wsc_bytes = w_scales_matvec_.size() * sizeof(float);
-        w_scales_matvec_buf_ = alloc.make_buffer(wsc_bytes);
-        alloc.copy_h2d(w_scales_matvec_buf_.ptr(), w_scales_matvec_.data(), wsc_bytes);
+        w_scales_matvec_buf_ = upload_weight(alloc, w_scales_matvec_.data(), wsc_bytes);
     }
 }
 
@@ -408,19 +403,15 @@ void SeqGemmInt8::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host) return;
     if (w_packed.valid()) {
-        Buffer d = alloc.make_buffer(w_packed.bytes());
-        alloc.copy_h2d(d.ptr(), w_packed.ptr(), w_packed.bytes());
-        w_packed = std::move(d);
+        w_packed = upload_weight(alloc, w_packed.ptr(), w_packed.bytes(), &w_packed);
     }
     // Upload raw row-major int8 weights and per-channel scales for GPU GEMV path.
     if (!weight_i8.empty()) {
-        weight_i8_buf_ = alloc.make_buffer(weight_i8.size());
-        alloc.copy_h2d(weight_i8_buf_.ptr(), weight_i8.data(), weight_i8.size());
+        weight_i8_buf_ = upload_weight(alloc, weight_i8.data(), weight_i8.size());
     }
     if (!w_scales.empty()) {
         size_t sb = w_scales.size() * sizeof(float);
-        w_scales_buf_ = alloc.make_buffer(sb);
-        alloc.copy_h2d(w_scales_buf_.ptr(), w_scales.data(), sb);
+        w_scales_buf_ = upload_weight(alloc, w_scales.data(), sb);
     }
 }
 
@@ -515,9 +506,7 @@ void AttentionInt8::upload_weights(Allocator& alloc)
     if (alloc.mem_space() == MemSpace::Host) return;
     auto upload = [&](Buffer& tb) {
         if (!tb.valid()) return;
-        Buffer d = alloc.make_buffer(tb.bytes());
-        alloc.copy_h2d(d.ptr(), tb.ptr(), tb.bytes());
-        tb = std::move(d);
+        tb = upload_weight(alloc, tb.ptr(), tb.bytes(), &tb);
     };
     upload(w_qkv_packed);
     upload(w_proj_packed);
