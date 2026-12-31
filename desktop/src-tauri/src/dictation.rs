@@ -2,16 +2,17 @@
 //! The sound is kept in memory, goes to the server on this computer and is dropped, and so is the text. Neither is
 //! written to a file, a log or the statistics.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use serde_json::{json, Value};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::keyboard::Front;
 use crate::{engine, Shared};
@@ -32,8 +33,28 @@ pub enum Order {
     Answer(u64, Result<String, String>),
 }
 
+thread_local! {
+    /// What takes keys from the system. On the app's main thread, as macOS and Windows want it, and there only while
+    /// dictation is on: on X11 it wakes up 20 times a second.
+    static KEYS: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) };
+}
+
+/// Does this with it. No answer comes when the app is about to quit.
+fn keys<T: Send + 'static>(app: &AppHandle, act: impl FnOnce(&mut Option<GlobalHotKeyManager>) -> T + Send + 'static) -> Option<T> {
+    let (done, answer) = mpsc::channel();
+    let act = move || {
+        let _ = done.send(KEYS.with_borrow_mut(act));
+    };
+    app.run_on_main_thread(act).ok()?;
+    answer.recv().ok()
+}
+
 pub struct Dictation {
     orders: mpsc::Sender<Order>,
+    /// The key that it has now.
+    key: Arc<Mutex<Option<HotKey>>>,
+    /// One change of the key at a time.
+    change: Mutex<()>,
     /// Why it cannot be used, for its window.
     problem: Mutex<Option<String>>,
     sign: Mutex<Sign>,
@@ -80,7 +101,16 @@ impl Dictation {
                 }
             }
         });
-        Dictation { orders, problem: Mutex::default(), sign: Mutex::default(), clipboard: Mutex::default() }
+        let key = Arc::new(Mutex::new(None::<HotKey>));
+        let (own, pressed) = (key.clone(), orders.clone());
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            let _ = pressed.send(match event.state {
+                _ if own.lock().unwrap().is_none_or(|key| key.id() != event.id) => Order::Cancel, // Escape
+                HotKeyState::Pressed => Order::Press,
+                HotKeyState::Released => Order::Release,
+            });
+        }));
+        Dictation { orders, key, change: Mutex::default(), problem: Mutex::default(), sign: Mutex::default(), clipboard: Mutex::default() }
     }
 
     pub fn toggle(&self) {
@@ -93,6 +123,15 @@ impl Dictation {
         self.problem.lock().unwrap().is_some()
     }
 
+    /// Its window was closed. If that was while the person chose a key, none is taken.
+    pub fn closed(&self, app: &AppHandle) {
+        let _one = self.change.lock().unwrap();
+        let on = app.state::<Arc<Shared>>().settings.lock().unwrap().dictation && !wayland();
+        if on && self.key.lock().unwrap().is_none() {
+            self.apply(app);
+        }
+    }
+
     /// Takes the key, or gives it back. A key that cannot be taken turns dictation off.
     fn apply(&self, app: &AppHandle) {
         let shared = app.state::<Arc<Shared>>();
@@ -101,57 +140,62 @@ impl Dictation {
             (settings.dictation, settings.dictation_key.clone())
         };
         self.free(app);
-        let taken = if on && !wayland() { take(app, &key, &self.orders) } else { Ok(()) };
+        let taken = if on && !wayland() { self.take(app, &key) } else { Ok(()) };
         let mut settings = shared.settings.lock().unwrap();
         settings.dictation &= taken.is_ok();
         settings.save();
         *self.problem.lock().unwrap() = taken.err();
     }
 
+    fn take(&self, app: &AppHandle, key: &str) -> Result<(), String> {
+        let key: HotKey = key.parse().map_err(|_| "This key cannot be used. Choose another.")?;
+        let taken = keys(app, move |keys| {
+            let new = GlobalHotKeyManager::new()?;
+            new.register(key)?;
+            *keys = Some(new);
+            Ok::<_, global_hotkey::Error>(())
+        });
+        if let Some(Err(_)) = taken {
+            return Err("Another program already uses this key. Choose another, then turn dictation on.".into());
+        }
+        *self.key.lock().unwrap() = Some(key);
+        Ok(())
+    }
+
     /// Without its key a recording would not end: it is dropped, and so is a text that is not typed yet.
     fn free(&self, app: &AppHandle) {
         let _ = self.orders.send(Order::Cancel);
-        let _ = app.global_shortcut().unregister_all();
+        let key = self.key.lock().unwrap().take();
+        keys(app, move |keys| {
+            // On X11 its end comes a moment later, and the key is wanted at once: by the window, or again.
+            if let (Some(old), Some(key)) = (keys.take(), key) {
+                let _ = old.unregister(key);
+            }
+        });
     }
-}
-
-fn take(app: &AppHandle, key: &str, orders: &mpsc::Sender<Order>) -> Result<(), String> {
-    let shortcut: Shortcut = key.parse().map_err(|_| "This key cannot be used. Choose another.")?;
-    let orders = orders.clone();
-    let pressed = move |_: &AppHandle, _: &Shortcut, event: tauri_plugin_global_shortcut::ShortcutEvent| {
-        let _ = orders.send(if event.state == ShortcutState::Pressed { Order::Press } else { Order::Release });
-    };
-    app.global_shortcut()
-        .on_shortcut(shortcut, pressed)
-        .map_err(|_| "Another program already uses this key. Choose another, then turn dictation on.".to_string())
 }
 
 /// Escape is this app's own only while it dictates. With the dictation key still held, it comes as Ctrl+Shift+Escape.
 struct Escape<'a> {
     app: &'a AppHandle,
-    keys: Vec<String>,
+    keys: Vec<HotKey>,
 }
 
 impl<'a> Escape<'a> {
-    fn take(app: &'a AppHandle, orders: &mpsc::Sender<Order>) -> Self {
+    fn take(app: &'a AppHandle) -> Self {
         let key = app.state::<Arc<Shared>>().settings.lock().unwrap().dictation_key.clone();
-        let mut keys = vec!["Escape".to_string()];
-        keys.extend(key.rsplit_once('+').map(|(held, _)| format!("{held}+Escape")));
-        for key in &keys {
-            let cancel = orders.clone();
-            let _ = app.global_shortcut().on_shortcut(key.as_str(), move |_, _, _| {
-                let _ = cancel.send(Order::Cancel);
-            });
-        }
-        Escape { app, keys }
+        let held = key.rsplit_once('+').map(|(held, _)| format!("{held}+Escape"));
+        let wanted: Vec<HotKey> = ["Escape".to_string()].into_iter().chain(held).filter_map(|key| key.parse().ok()).collect();
+        let these = wanted.clone();
+        keys(app, move |keys| keys.iter().for_each(|keys| these.iter().for_each(|key| drop(keys.register(*key)))));
+        Escape { app, keys: wanted }
     }
 }
 
 impl Drop for Escape<'_> {
     fn drop(&mut self) {
-        for key in &self.keys {
-            let _ = self.app.global_shortcut().unregister(key.as_str());
-        }
+        let these = std::mem::take(&mut self.keys);
+        keys(self.app, move |keys| keys.iter().for_each(|keys| these.iter().for_each(|key| drop(keys.unregister(*key)))));
     }
 }
 
@@ -192,8 +236,14 @@ fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Send
     if !bar(app, "starting", "One moment…") {
         return Err(no_sign(app));
     }
+    if app.state::<Dictation>().problem.lock().unwrap().take().is_some() {
+        // There was none before.
+        if let Some(window) = app.get_webview_window("dictation") {
+            let _ = window.eval("draw()");
+        }
+    }
     let microphone = Microphone::open()?;
-    let _escape = Escape::take(app, answers);
+    let _escape = Escape::take(app);
     let base = base(app)?;
     let Some(model) = on_disk(&get(&base, "/v1/models"), &model) else {
         open(app); // it offers the download
@@ -296,8 +346,7 @@ fn dictate(app: &AppHandle, orders: &mpsc::Receiver<Order>, answers: &mpsc::Send
     #[cfg(feature = "e2e")]
     eprintln!("dictation: typed {:.3} s after the release", released.elapsed().as_secs_f32());
     let Typed::UpTo(at) = typed else { return Ok("") };
-    let copied = arboard::Clipboard::new().and_then(|mut new| new.set_text(&text[at..]).map(|()| new));
-    let copied = copied.map_err(|_| "Another window came to the front, so the text was dropped.")?;
+    let copied = copy(&text[at..]).map_err(|_| "Another window came to the front, so the text was dropped.")?;
     *app.state::<Dictation>().clipboard.lock().unwrap() = Some(copied);
     Ok(match (at, cfg!(target_os = "macos")) {
         (0, false) => "Another window is in front. Press Ctrl+V to paste the text.",
@@ -393,14 +442,37 @@ fn may_type(_ask: bool) -> bool {
     true
 }
 
-/// wl-copy keeps the text for the other apps; a window without the keyboard may not.
+/// Programs that keep a history of the clipboard are asked to leave the text out, and Windows also its cloud.
+fn copy(text: &str) -> Result<arboard::Clipboard, arboard::Error> {
+    #[cfg(target_os = "macos")]
+    use arboard::SetExtApple;
+    #[cfg(target_os = "linux")]
+    use arboard::SetExtLinux;
+    #[cfg(windows)]
+    use arboard::SetExtWindows;
+    let mut clipboard = arboard::Clipboard::new()?;
+    let set = clipboard.set().exclude_from_history();
+    #[cfg(windows)]
+    let set = set.exclude_from_cloud();
+    set.text(text)?;
+    Ok(clipboard)
+}
+
+/// wl-copy keeps the text for the other apps; a window without the keyboard may not. Before 2.3 it cannot ask histories
+/// to leave the text out, and refuses to be told.
 fn copy_on_wayland(text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let missing = |_| "Install wl-clipboard, so that the text can be copied.".to_string();
-    let mut child = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).spawn().map_err(missing)?;
-    let written = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
-    let copied = child.wait().is_ok_and(|status| status.success());
-    (written && copied).then_some(()).ok_or("The text could not be copied.".into())
+    let copy = |args: &[&str]| {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("wl-copy").args(args).stdin(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let written = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
+        Ok::<_, std::io::Error>(child.wait()?.success() && written)
+    };
+    match copy(&["--sensitive"]).and_then(|copied| if copied { Ok(true) } else { copy(&[]) }) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("The text could not be copied.".into()),
+        Err(_) => Err("Install wl-clipboard, so that the text can be copied.".into()),
+    }
 }
 
 fn get(base: &str, path: &str) -> Value {
@@ -651,6 +723,7 @@ fn models(base: &str) -> Vec<Value> {
 #[tauri::command]
 pub async fn dictation_set(app: AppHandle, on: bool, key: String) {
     let dictation = app.state::<Dictation>();
+    let one = dictation.change.lock().unwrap();
     if key.is_empty() {
         return dictation.free(&app);
     }
@@ -660,6 +733,7 @@ pub async fn dictation_set(app: AppHandle, on: bool, key: String) {
         (settings.dictation, settings.dictation_key) = (on, key);
     }
     dictation.apply(&app);
+    drop(one);
     if on {
         may_type(true);
         let _ = Microphone::open(); // macOS asks for the microphone now, not during the first sentence

@@ -346,7 +346,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![view, consent, retry, update, report_draft, report_send,
             dictation::dictation, dictation::dictation_set, dictation::dictation_model, dictation::dictation_download,
             dictation::dictation_permit])
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let folder = app.path().app_data_dir()?;
             std::fs::create_dir_all(&folder)?;
@@ -490,6 +489,10 @@ fn main() {
             for (_, window) in app.webview_windows().into_iter().filter(|(label, _)| label != "main") {
                 let _ = window.destroy();
             }
+        }
+        tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "dictation" => {
+            let app = app.clone();
+            std::thread::spawn(move || app.state::<dictation::Dictation>().closed(&app));
         }
         tauri::RunEvent::Exit => app.state::<Arc<Shared>>().engine.stop(),
         _ => {}

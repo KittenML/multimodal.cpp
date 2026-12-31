@@ -97,6 +97,7 @@ impl Front {
                 Event::KeyPress(event) if self.guards.contains(&event.detail) => {
                     self.display.ungrab_keyboard(CURRENT_TIME)?;
                     self.display.flush()?;
+                    self.state |= u16::from(KeyButMask::CONTROL); // this can be newer than what `now` was told
                 }
                 Event::KeyPress(event) => caught |= event.detail == letter,
                 _ => {}
@@ -330,6 +331,16 @@ mod tests {
             assert_eq!((typed.unwrap(), desk.got()), (Typed::All, ["touch file".into(), String::new()]), "late: {late}");
             assert!(held >= 20);
         }
+
+        // Ctrl goes down after the question which keys are down, and before the messages are read.
+        let mut desk = Desk::new(usize::MAX, false, |_: &Front, _| {});
+        assert_eq!(desk.now().unwrap(), Now::Free);
+        desk.other.send(KEY_PRESS_EVENT, desk.other.key(CTRL).unwrap()).unwrap();
+        desk.other.display.sync().unwrap();
+        desk.front.events(0).unwrap();
+        assert_ne!(desk.front.state & u16::from(KeyButMask::CONTROL), 0);
+        desk.other.send(KEY_RELEASE_EVENT, desk.other.key(CTRL).unwrap()).unwrap();
+        desk.other.display.sync().unwrap();
 
         // Another window comes to the front.
         let mut desk = Desk::new(6, false, |other: &Front, windows: [u32; 2]| focus(other, windows[1]));

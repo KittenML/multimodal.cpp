@@ -78,10 +78,33 @@ impl Notice {
             let (name, path) = ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver");
             self.session.call_method(Some(name), path, Some(name), "GetActive", &()).ok()?.body().deserialize::<bool>().ok()
         };
-        let runs = || {
-            let running = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-            running.filter_map(|one| std::fs::read_to_string(one.path().join("comm")).ok()).any(|name| LOCKS.contains(&name.trim()))
-        };
-        hint == Some(true) || saver() == Some(true) || runs()
+        hint == Some(true) || saver() == Some(true) || lock_runs(unsafe { libc::getuid() })
+    }
+}
+
+/// Whether one of these runs for this user. Another one's locks another screen.
+fn lock_runs(user: u32) -> bool {
+    let mut running = std::fs::read_dir("/proc").into_iter().flatten().flatten().map(|one| one.path());
+    running.any(|one| {
+        let read = |file: &str| std::fs::read_to_string(one.join(file)).unwrap_or_default();
+        // The folder itself can be root's: swaylock may start with its rights.
+        LOCKS.contains(&read("comm").trim()) && read("status").lines().any(|line| line.starts_with(&format!("Uid:\t{user}\t")))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_lock_of_this_user_counts() {
+        let mut command = std::process::Command::new("sh");
+        let mut lock = command.args(["-c", "printf waylock > /proc/$$/comm; read _"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let user = unsafe { libc::getuid() };
+        assert!((0..200).any(|_| lock_runs(user) || { std::thread::sleep(Duration::from_millis(10)); false }));
+        assert!(!lock_runs(user + 1));
+        drop(lock.stdin.take());
+        lock.wait().unwrap();
+        assert!(!lock_runs(user));
     }
 }
