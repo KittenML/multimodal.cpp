@@ -18,7 +18,7 @@ multimodal --version
 
 `multimodal run` opens the [Playground](ui.md) at http://127.0.0.1:8000. Press Ctrl+C to stop it. `multimodal run --no-ui` serves only the API.
 
-If port 8000 is in use, the Playground takes the next free port and prints its address.
+If port 8000 is in use, the Playground takes the next free port and prints its address. A browser keeps the history for each address, so close the other server to get back to it.
 
 After a successful model run in a desktop terminal, the Playground also opens, unless another program has port 8000. Opened this way, it stops after five minutes without a connection or download. To run just the model, use `multimodal run kokoro "Hello" -o hello.wav --no-ui`. Pipes, redirected output, SSH, `--json`, `--quiet` and `--stream` leave the browser closed.
 

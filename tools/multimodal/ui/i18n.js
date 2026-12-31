@@ -698,6 +698,7 @@ const translations = {
   "Anger": ["Ira", "愤怒", "غضب"],
   "Angry": ["Enfado", "生气", "غاضب"],
   "Annoyed": ["Molestia", "恼怒", "منزعج"],
+  "Another multimodal server runs on port {0}. Your history is there.": ["Otro servidor de multimodal usa el puerto {0}. Tu historial está allí.", "另一个 multimodal 服务器正在使用端口 {0}。你的历史记录在那里。", "يعمل خادم multimodal آخر على المنفذ {0}. ستجد السجل هناك."],
   "Anxiety": ["Ansiedad", "焦虑", "قلق"],
   "Speaker embedding": ["Representación del hablante", "说话人嵌入向量", "التمثيل المتجهي للمتحدث"],
   "The voice as {0} numbers. The more alike two voices are, the closer their numbers.": ["La voz en {0} números. Cuanto más se parecen dos voces, más se acercan sus números.", "用 {0} 个数字表示的声音。两种声音越相似，数字越接近。", "الصوت ممثّلًا بـ {0} رقمًا. كلما تشابه صوتان، تقاربت أرقامهما."],
