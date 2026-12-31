@@ -1,12 +1,22 @@
 # iPhone
 
-The `multimodal` command on Linux, Windows or macOS runs models on an iPhone connected with a USB cable. The model runs in the Multimodal runner app on the phone. Prompts, input files and outputs stay on the computer, so every command works as it does on the computer.
+The `multimodal` command on Linux, Windows or macOS runs models on an iPhone connected with a USB cable.
 
-You need an iPhone with iOS 17.4 or later, a cable and an Apple ID. A free Apple ID works.
+- The model runs in the Multimodal runner app on the phone.
+- Prompts, input files and outputs stay on the computer, so every command works as it does on the computer.
 
-- Linux: install `usbmuxd`, for example `sudo apt install usbmuxd`. The downloaded signing tool needs glibc 2.38 or newer, such as Ubuntu 24.04, so this does not work from Debian 12.
-- Windows: install Apple Devices from the Microsoft Store, or iTunes.
-- macOS: nothing else. With Xcode installed, multimodal uses `xcrun devicectl` and also supports iOS 17.0 to 17.3.
+## What you need
+
+- An iPhone with iOS 17.4 or later and a cable.
+- An Apple ID. A free Apple ID works.
+
+| Computer | Setup |
+|---|---|
+| Linux | Install `usbmuxd`, for example `sudo apt install usbmuxd`. The downloaded signing tool needs glibc 2.38 or newer, such as Ubuntu 24.04, so this does not work from Debian 12 |
+| Windows | Install Apple Devices from the Microsoft Store, or iTunes |
+| macOS | Nothing else. With Xcode installed, multimodal uses `xcrun devicectl` and also supports iOS 17.0 to 17.3 |
+
+## Run
 
 Connect the iPhone, unlock it and tap **Trust**. Then run a model with `--device iphone`.
 
@@ -24,6 +34,8 @@ On the first run, multimodal does the following:
 
 An app signed with a free Apple ID runs for 7 days. multimodal signs it again when needed, so you may be asked for the code again.
 
+## Other commands
+
 The other commands also accept `--device iphone`.
 
 ```sh
@@ -33,9 +45,14 @@ multimodal rm qwen3-asr --device iphone        # delete from the iPhone
 multimodal serve --device iphone --port 8080   # the OpenAI-compatible server runs on the computer, models run on the iPhone
 ```
 
-`serve --device iphone` keeps one model loaded on the iPhone. A request for another model replaces it.
+- `serve --device iphone` keeps one model loaded on the iPhone. A request for another model replaces it.
+- Use `--device iphone:UDID` when several iPhones are connected.
 
-iOS limits how much memory one app may use, below the iPhone's total memory. A model that needs more stops with an out-of-memory error (exit code 4) that names the model's size, the app's limit and smaller precisions to try. Use `--device iphone:UDID` when several iPhones are connected.
+## Memory limit
+
+iOS limits how much memory one app may use, below the iPhone's total memory. A model that needs more stops with an out-of-memory error (exit code 4). The error names the model's size, the app's limit and smaller precisions to try.
+
+## Settings
 
 | Variable | Use |
 |---|---|
@@ -55,9 +72,9 @@ export MULTIMODAL_IPHONE_APP="$PWD/dist/multimodal-local-ios-arm64.ipa"
 
 ## Benchmark app without the CLI
 
-The benchmark route runs one model in a standalone app and writes JSONL results. It needs a Mac with Xcode and a development provisioning profile.
+The benchmark route runs one model in a standalone app and writes JSONL results.
 
-### What you need
+### Requirements
 
 - A Mac with full Xcode, CMake 3.28+, Ninja, Python 3.11+ and FFmpeg.
 - An arm64 iPhone running iOS 17 or later, paired with the Mac, with Developer Mode on. [Apple device setup](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
@@ -94,7 +111,13 @@ cp "$ios_run/fixtures/asr/measured.tsv" "$ios_run/fixtures/asr/warmup.tsv"
 
 ### Run
 
-Set `device` from `xcrun devicectl list devices` and `identity` from `security find-identity -v -p codesigning`. Set `profile` to the path to your development provisioning profile. Use a profile with an explicit App ID that includes your iPhone.
+Set three variables first:
+
+| Variable | Value |
+|---|---|
+| `device` | From `xcrun devicectl list devices` |
+| `identity` | From `security find-identity -v -p codesigning` |
+| `profile` | Path to your development provisioning profile. Use one with an explicit App ID that includes your iPhone |
 
 ```sh
 app="$ios_build/Payload/MMBench.app"
@@ -189,6 +212,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Nemotron 3 Diarization | iPhone 17 Pro | 60 s, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **191 ms**<br>364 ms |
 | Nemotron 3 Diarization | iPhone 17 Pro | 60 s, 8-bit | Multimodal.cpp<br>audio.cpp | **176 ms**<br>347 ms |
 | Wan2.2 TI2V-5B | iPhone 17 Pro | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **104 s**<br>549 s |
+
+## KittenTTS 2 streaming
 
 `kitten-tts-2-gguf:ternary` streams faster than real time on an iPhone 17 Pro. An iPhone 15 falls behind as it warms up, so playback pauses. Making 10 seconds of speech with a running `multimodal serve --device iphone`:
 

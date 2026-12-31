@@ -1,6 +1,11 @@
 # Build from source
 
-The release build compiles the CLI and the runners for the selected platform and backend, including CPU fallbacks where the package provides them. It builds the runner dependencies from the [release recipes](../packaging/runners.json). For prebuilt binaries, see [Install](install.md).
+The release build:
+
+- compiles the CLI and the runners for the selected platform and backend, including CPU fallbacks where the package provides them.
+- builds the runner dependencies from the [release recipes](../packaging/runners.json).
+
+For prebuilt binaries, see [Install](install.md). To build only one engine, see [Smaller builds](#smaller-builds).
 
 Install CMake 3.28+, Git, Python 3.11+ and a C++20 toolchain, then clone the repository. Run the build commands from its root.
 
@@ -18,9 +23,12 @@ bash tools/release_linux_deps.sh
 bash tools/package_release.sh local linux-x64 cpu dist
 ```
 
-On Linux ARM64, use `linux-arm64` in the package command. For an x86-64 CPU without AVX2, use the [development preset](#development-builds) with `-DMM_CPU_ISA=GENERIC`.
+| For | Do |
+|---|---|
+| Linux ARM64 | Use `linux-arm64` in the package command |
+| An x86-64 CPU without AVX2 | Use the [development preset](#development-builds) with `-DMM_CPU_ISA=GENERIC` |
 
-A package built this way needs the glibc of the system that built it, or newer. The release builds its Linux CPU packages in a Debian 12 image, so that they run on Debian 12 (glibc 2.36) and later. With Docker:
+A package built this way needs the glibc of the system that built it, or newer. The release builds its Linux CPU packages in a Debian 12 image, so that they run on Debian 12 (glibc 2.36) and later. To do the same with Docker:
 
 ```sh
 docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
@@ -32,7 +40,9 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 Build a package with just the engine you need.
 
-One line builds and installs just what you need, on Linux and Mac:
+### One line on Linux and Mac
+
+This builds and installs it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --only kokoro
@@ -40,7 +50,11 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-`kokoro` can be any runner from the table below or any model name. Separate multiple names with commas. The script builds from `main`; put a branch, tag or commit after the names to build that instead. It replaces what was installed before, and keeps its sources in `~/.cache/multimodal-build` so a rerun is quicker. Allow 10 GB of free disk, or 30 GB for a GPU.
+- `kokoro` can be any runner from the [runner table](#runners) or any model name. Separate multiple names with commas.
+- The script builds from `main`. Put a branch, tag or commit after the names to build that instead.
+- It replaces what was installed before.
+- It keeps its sources in `~/.cache/multimodal-build`, so a rerun is quicker.
+- Allow 10 GB of free disk, or 30 GB for a GPU.
 
 | Computer | Needs | Tried on |
 |---|---|---|
@@ -51,18 +65,34 @@ multimodal run kokoro "Hello" -o hello.wav
 | AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and Docker (glibc 2.38 too) or the ROCm 7.2 toolkit | the toolkit, on an Instinct MI350X; Docker not tried on a GPU |
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew | an M6 Mac |
 
-It lists the missing build tools, then installs them with `sudo apt-get` or `brew`. Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder. It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
+Missing tools:
 
-On Windows, one line in PowerShell builds and installs just what you need:
+- It lists the missing build tools, then installs them with `sudo apt-get` or `brew`.
+- Where the system's CMake is older than 3.28, or for `vieneu`'s Rust, it keeps its own copy in that folder.
+- It does not install Docker, a GPU toolkit, Homebrew or Xcode: it stops and says what to run.
+
+### One line on Windows
+
+In PowerShell, this builds and installs it.
 
 ```powershell
 $env:MULTIMODAL_ONLY='kokoro'; & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-`kokoro` can be any model name, or any runner from the table below, that has a Windows build. It builds from `main`; for another version set `$env:MULTIMODAL_VERSION` to a release tag, such as `v0.1.7`, or to a full commit hash. It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU: AMD GPUs on Windows get a CPU build. It replaces what was installed before, and keeps its sources in `%LOCALAPPDATA%\mm-src` so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English). It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU: it prints the command for each one that is missing and installs none of them. The first Kokoro CPU build takes about 30 minutes on 8 cores; allow 12 GB of free disk. Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`. Not yet run: NVIDIA inference on Windows, `--only video`, and the `winget` commands the script prints.
+- `kokoro` can be any model name, or any runner from the [runner table](#runners), that has a Windows build.
+- It builds from `main`. For another version set `$env:MULTIMODAL_VERSION` to a release tag, such as `v0.1.7`, or to a full commit hash.
+- It builds for an NVIDIA GPU (driver 580 or newer) or for the CPU. AMD GPUs on Windows get a CPU build.
+- It replaces what was installed before.
+- It keeps its sources in `%LOCALAPPDATA%\mm-src`, so a rerun is quicker (`C:\mm-src-<number>` if that path has spaces or letters outside English).
+- It needs Git, CMake, Python and the tools listed under [Windows](#windows), plus CUDA Toolkit 13.0 with an NVIDIA GPU. It prints the command for each one that is missing and installs none of them.
+- The first Kokoro CPU build takes about 30 minutes on 8 cores. Allow 12 GB of free disk.
+- Before you install a release again in the same window, run `Remove-Item Env:MULTIMODAL_ONLY`.
+- Not yet run: NVIDIA inference on Windows, `--only video`, and the `winget` commands the script prints.
 
-To run the steps yourself, install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
+### Build by hand
+
+Install `git` first if you don't have it (Raspberry Pi OS Lite doesn't). Start with:
 
 ```sh
 git clone https://github.com/KittenML/multimodal.cpp.git
@@ -100,13 +130,14 @@ bash tools/package_release.sh local android-arm64 cpu dist --only kokoro
 bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 ```
 
-On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it (the one-line install adds no source).
+- On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it. The one-line install adds no source.
+- Without Docker, run `tools/release_linux_deps.sh` first, as above.
+- Without Docker, the `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
+- Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, the Linux x86-64 `vieneu` package build stops and says that Rust is needed.
 
-Without Docker, run `tools/release_linux_deps.sh` first, as above. The `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
+### Unpack and run
 
-Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, the Linux x86-64 `vieneu` package build stops and says that Rust is needed.
-
-On Linux and Mac, unpack and run it:
+On Linux and Mac:
 
 ```sh
 mkdir -p multimodal-local
@@ -125,7 +156,11 @@ $env:PATH = "$PWD\multimodal-local\bin;$env:PATH"
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also writes a `-runtime` archive with the CUDA libraries: if your computer doesn't have them, unpack it into the same folder (on Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`). Android packages run on the phone ([Android guide](hardware/android.md)), and so does the iPhone app ([iPhone guide](hardware/iphone.md#build-the-runner-app)).
+- For NVIDIA on Windows, write `cuda` instead of `cpu`.
+- An NVIDIA build also writes a `-runtime` archive with the CUDA libraries. If your computer doesn't have them, unpack it into the same folder. On Windows, also add `multimodal-local\libexec\multimodal\runtime` to `PATH`.
+- Android packages run on the phone ([Android guide](hardware/android.md)), and so does the iPhone app ([iPhone guide](hardware/iphone.md#build-the-runner-app)).
+
+### Runners
 
 | Runner | Models |
 |---|---|
@@ -147,7 +182,15 @@ For NVIDIA on Windows, write `cuda` instead of `cpu`. An NVIDIA build also write
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
 
-Add `--only` to any desktop, Android or iPhone package command. Put several names in quotes, such as `--only "kokoro,whisper"`. A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`: the package then gets the runners that model or precision uses on that platform. Not every platform has every one: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless the package has the `kokoro` or `sano` runner. The archive name ends in the runner names, such as `-kokoro`.
+### Choose runners
+
+Add `--only` to any desktop, Android or iPhone package command.
+
+- Put several names in quotes, such as `--only "kokoro,whisper"`.
+- A name is a runner from the table, or a model, alias or `model:precision` that the CLI takes, such as `kitten-tts-nano-0.8` or `kitten-tts-2-gguf:ternary`. The package then gets the runners that model or precision uses on that platform.
+- Not every platform has every one: for a name it lacks, the command stops and lists the ones it has.
+- eSpeak NG is left out unless the package has the `kokoro` or `sano` runner.
+- The archive name ends in the runner names, such as `-kokoro`.
 
 `--kitten`, used in place of `--only`, picks the runners `kitten-tts`, `kitten-asr` and `kitten2`, or those of them that the platform has. Its archive name ends in `-kitten`.
 
@@ -190,14 +233,31 @@ Homebrew libraries are built for the macOS they are installed on, so the package
 
 ## Windows
 
-Install Visual Studio 2022 Build Tools with **Desktop development with C++**, Ninja, [Rust](https://rustup.rs/) and PowerShell 7. For CPU and CUDA packages that include Cohere, Whisper, the image or video models or IndicConformer, also install LLVM 22.1.8 and 7-Zip. The video runner is built with the bash of [Git for Windows](https://gitforwindows.org/). Start PowerShell 7 from an x64 Visual Studio developer prompt, put LLVM first on `PATH`, add the 7-Zip folder to it, and check that `clang --version` and `7z` run. The release recipe downloads LLVM's OpenMP library for these.
+Install these tools:
+
+| Tool | Needed for |
+|---|---|
+| Visual Studio 2022 Build Tools with **Desktop development with C++** | Every build |
+| Ninja, [Rust](https://rustup.rs/) and PowerShell 7 | Every build |
+| LLVM 22.1.8 and 7-Zip | CPU and CUDA packages with Cohere, Whisper, the image or video models or IndicConformer |
+| The bash of [Git for Windows](https://gitforwindows.org/) | The video runner |
+
+1. Start PowerShell 7 from an x64 Visual Studio developer prompt.
+2. Put LLVM first on `PATH` and add the 7-Zip folder to it.
+3. Check that `clang --version` and `7z` run.
+
+The release recipe downloads LLVM's OpenMP library for these.
 
 ```powershell
 ./tools/release_windows_deps.ps1 -RuntimeFiles
 python tools/package_release.py local windows-x64 cpu dist
 ```
 
-For Windows CUDA, install CUDA Toolkit 13.0 with Visual Studio integration and a compatible driver. Set `$env:CUDA_PATH` to the toolkit directory and use `cuda` in the package command. The CUDA package defaults to compute capability 8.9. For another GPU, set `$env:CUDAARCHS`, such as `86` for an RTX 3090.
+For Windows CUDA:
+
+- Install CUDA Toolkit 13.0 with Visual Studio integration and a compatible driver.
+- Set `$env:CUDA_PATH` to the toolkit directory and use `cuda` in the package command.
+- The CUDA package defaults to compute capability 8.9. For another GPU, set `$env:CUDAARCHS`, such as `86` for an RTX 3090.
 
 ## Android
 
@@ -220,7 +280,9 @@ brew install bash cmake ninja llvm@19 lld@19 boost nlohmann-json
 bash tools/package_release.sh local ios-arm64 metal dist
 ```
 
-This writes `dist/multimodal-local-ios-arm64.ipa` and, beside it, `multimodal-local-ios-arm64.json`. Add `--only` for a smaller app with just the runners you name, such as `--only whisper`; its file name ends in `-whisper`. See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
+- This writes `dist/multimodal-local-ios-arm64.ipa` and, beside it, `multimodal-local-ios-arm64.json`.
+- Add `--only` for a smaller app with just the runners you name, such as `--only whisper`. Its file name ends in `-whisper`.
+- See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.
 
 ## Run the build
 
@@ -268,6 +330,12 @@ The codec is the one the 0.6B models use.
 
 ## Development builds
 
-The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner. A program of your own in its place must print a line with `"event":"ready"` once it listens on the port that it was given.
+The [CMake presets](../CMakePresets.json) configure the base development and test targets.
+
+For a standalone server:
+
+- Use the runner's configure options in the [release recipes](../packaging/runners.json).
+- Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner.
+- A program of your own in its place must print a line with `"event":"ready"` once it listens on the port that it was given.
 
 The [C header](../core/include/multimodal.h) defines model loading, requests, streaming events and cancellation for native clients.

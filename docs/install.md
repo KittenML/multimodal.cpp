@@ -21,7 +21,9 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
 
-The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/bin`. Set `MULTIMODAL_PREFIX` to use a different absolute directory, then add its `bin` directory to your PATH. An update removes the earlier versions.
+- The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/bin`.
+- Set `MULTIMODAL_PREFIX` to use a different absolute directory, then add its `bin` directory to your PATH.
+- An update removes the earlier versions.
 
 | Platform | What the installer picks |
 |---|---|
@@ -29,9 +31,26 @@ The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/b
 | Linux ARM64 | CPU with NEON. |
 | Apple silicon | Metal and CPU in one download. |
 
-When an NVIDIA or AMD GPU is there without a working driver, the installer and `multimodal` say so and print the command that fixes it. `--backend cuda` then stops before downloading, and `multimodal run` refuses a GPU model; `multimodal pull` still downloads it. After installing a driver, run the installer again to get the GPU package. When the NVIDIA driver is loaded and only `nvidia-smi` fails or does not answer, they say that and go on.
+### System requirements
 
-Linux packages need a 64-bit system. The CPU downloads need glibc 2.36 or newer, such as Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04. The CUDA and ROCm downloads need glibc 2.38 or newer, such as Debian 13 or Ubuntu 24.04, so on Debian 12 with a GPU the installer says so and takes the CPU download. On older systems [build from source](build.md). macOS packages need macOS 15 or later.
+| Download | Needs |
+|---|---|
+| Linux packages | A 64-bit system |
+| Linux CPU | glibc 2.36 or newer, such as Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04 |
+| Linux CUDA and ROCm | glibc 2.38 or newer, such as Debian 13 or Ubuntu 24.04 |
+| macOS | macOS 15 or later |
+
+On Debian 12 with a GPU the installer says so and takes the CPU download. On older systems [build from source](build.md).
+
+### GPU without a working driver
+
+- The installer and `multimodal` say so and print the command that fixes it.
+- `--backend cuda` then stops before downloading.
+- `multimodal run` refuses a GPU model; `multimodal pull` still downloads it.
+- After installing a driver, run the installer again to get the GPU package.
+- When the NVIDIA driver is loaded and only `nvidia-smi` fails or does not answer, they say that and go on.
+
+### Choose the build
 
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 
@@ -47,21 +66,43 @@ Run in PowerShell on x64 Windows.
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 ```
 
-The installer picks CUDA when `nvidia-smi` lists a GPU of compute capability 8.9 or newer (RTX 40 series, L4) and CPU otherwise. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. See the [Windows guide](hardware/windows.md) for GPU requirements and models.
+The installer:
+
+- picks CUDA when `nvidia-smi` lists a GPU of compute capability 8.9 or newer (RTX 40 series, L4), and CPU otherwise,
+- checks SHA-256,
+- installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH.
+
+See the [Windows guide](hardware/windows.md) for GPU requirements and models.
 
 ## Android and iPhone
 
-On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md).
-
-For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. The desktop package includes the runner app. A Linux computer needs glibc 2.38 or newer for this. See the [iPhone guide](hardware/iphone.md).
+| Phone | How to install | Guide |
+|---|---|---|
+| Android | Run the Linux installer in Termux, or copy the Android archive over adb | [Android](hardware/android.md) |
+| iPhone | Install Multimodal.cpp on your computer and run with `--device iphone`. The desktop package includes the runner app. A Linux computer needs glibc 2.38 or newer for this. | [iPhone](hardware/iphone.md) |
 
 ## What's included
 
-Each download includes the CLI, model runtimes, eSpeak NG with its data and LGPL FFmpeg. OpenMP libraries are included where needed. CUDA and ROCm packages also include CPU support. The CUDA installer downloads a separate runtime when compatible CUDA libraries are missing. The ROCm archive includes its GPU libraries. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
+Each download includes:
 
-x86-64 downloads require AVX2. For an older CPU, see [Build from source](build.md#cpu). CPU and Metal need no separate driver. For GPU drivers, WSL2 setup and supported GPU generations, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
+- the CLI and model runtimes,
+- eSpeak NG with its data, and LGPL FFmpeg,
+- OpenMP libraries where needed.
 
-GPU support depends on the model and GPU architecture. Use `--device cpu` to select a CPU build of the model if available.
+| GPU package | Also has |
+|---|---|
+| CUDA and ROCm | CPU support |
+| CUDA | The installer downloads a separate runtime when compatible CUDA libraries are missing |
+| ROCm | The archive includes its GPU libraries |
+
+Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
+
+## CPU and GPU support
+
+- x86-64 downloads require AVX2. For an older CPU, see [Build from source](build.md#cpu).
+- CPU and Metal need no separate driver.
+- For GPU drivers, WSL2 setup and supported GPU generations, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
+- GPU support depends on the model and GPU architecture. Use `--device cpu` to select a CPU build of the model if available.
 
 ## After installing
 

@@ -5,7 +5,9 @@
 - A Mac with Apple silicon and macOS 15 or later.
 - `curl`.
 
-No driver is needed. One download contains Metal and CPU support. For a source build, see [Build from source](../build.md#metal).
+- No driver is needed.
+- One download contains Metal and CPU support.
+- For a source build, see [Build from source](../build.md#metal).
 
 ## Install
 
@@ -36,13 +38,21 @@ These models run on Metal.
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 
-These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, IndicConformer NeMo Hindi, Mithi V1 Flash, Sano, VieNeu V3 Turbo and MiniMax-H3-Image †.
+These models run on the CPU:
 
-Kyutai TTS 1.6B also runs on the CPU.
+- KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico
+- IndicConformer NeMo Hindi, Mithi V1 Flash, Sano, VieNeu V3 Turbo and MiniMax-H3-Image †
+- Kyutai TTS 1.6B
+- Chatterbox Turbo voice cloning
 
-† Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on Metal. FLUX.3 Klein and Qwen Image 2.1 use `q8_0` or `q4_k` on Metal, Z-Image Turbo any of its precisions, Wan2.2 defaults to `q4_k`, and LTX-2.5 runs only as `ltx-2.5:q4_k` on Metal.
+† Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on Metal.
 
-Chatterbox Turbo voice cloning also runs on the CPU.
+| Model | Precisions on Metal |
+|---|---|
+| FLUX.3 Klein, Qwen Image 2.1 | `q8_0` or `q4_k` |
+| Z-Image Turbo | Any of its precisions |
+| Wan2.2 | Defaults to `q4_k` |
+| LTX-2.5 | Runs only as `ltx-2.5:q4_k` |
 
 ## Benchmarks
 

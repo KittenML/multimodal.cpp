@@ -2,14 +2,18 @@
 
 ## What you need
 
-- A 64-bit ARM phone (`arm64-v8a`) with Android 10 or later and an ARMv8.2-A CPU with dot-product and FP16 instructions (Cortex-A55, Cortex-A75 or newer).
+- A 64-bit ARM phone (`arm64-v8a`) with Android 10 or later.
+- An ARMv8.2-A CPU with dot-product and FP16 instructions (Cortex-A55, Cortex-A75 or newer).
 - One of these shells:
   - [Termux](https://termux.dev) on the phone.
   - `adb` from Android Platform Tools on a computer, with USB debugging turned on.
 
-An Android emulator on an x86-64 computer can't run these packages: its ARM translation has no dot-product instructions.
+The Android package:
 
-The Android package runs every model on the phone's CPU, so no driver is needed. It includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
+- runs models on the phone's CPU, so no driver is needed, and
+- includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
+
+An Android emulator on an x86-64 computer can't run these packages: its ARM translation has no dot-product instructions.
 
 ## Install with Termux
 
@@ -19,7 +23,9 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
 
-The installer detects Termux and picks the `android-arm64` archive. Models are cached in `~/.cache/multimodal`. See [Install](../install.md) for the install location and how to uninstall.
+- The installer detects Termux and picks the `android-arm64` archive.
+- Models are cached in `~/.cache/multimodal`.
+- See [Install](../install.md) for the install location and how to uninstall.
 
 ## Install with adb
 
@@ -50,7 +56,10 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run whisper-turbo speech.wav
 ```
 
-The first run downloads the model. By default the CLI uses the phone's performance cores. To set the thread count, use `--threads N`. When you work over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`. See the [CLI reference](../cli.md).
+- The first run downloads the model.
+- By default the CLI uses the phone's performance cores. To set the thread count, use `--threads N`.
+- Over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`.
+- See the [CLI reference](../cli.md).
 
 To serve the [HTTP API](../server.md), run `multimodal serve` on the phone. Over adb, forward the port to your computer first.
 
@@ -72,7 +81,10 @@ error: minimax-h3-image:bf16 needs conversion
 hint: on a computer with a Multimodal.cpp checkout, run: python3 tools/get_model.py minimax-h3 --backend cpu; then copy the contents of the folder it prints (FOLDER) to /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16 (over adb: adb push FOLDER/. /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16)
 ```
 
-Run the command on the computer, then copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`. After that, `multimodal list` shows the model as pulled and `run` works as usual. To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
+1. Run the command from the hint on the computer.
+2. Copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`.
+
+After that, `multimodal list` shows the model as pulled and `run` works as usual. To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
 
 ## Models
 
@@ -88,9 +100,16 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Image | FLUX.2 Klein 4B §, FLUX.3 Klein, Ideogram 4.6 dev §, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
-§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`; `q4_k` made a 512x512 picture on the 12 GB Galaxy S25. With `--text-encoder q4_k`, Z-Image Turbo made a 512x512 picture on that phone too, and so did Qwen Image 2.1 Turbo with `q4_k`, and Ideogram 4.6 dev a 256x256 one with `q4_k`.
-
 ‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
+
+§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`. Smaller settings made a picture on the 12 GB Galaxy S25:
+
+| Model | With | Picture |
+|---|---|---|
+| FLUX.2 Klein 4B | `q4_k` | 512x512 |
+| Z-Image Turbo | `--text-encoder q4_k` | 512x512 |
+| Qwen Image 2.1 Turbo | `q4_k` | 512x512 |
+| Ideogram 4.6 dev | `q4_k` and `--text-encoder q4_k` | 256x256 |
 
 ## Results on phones
 
@@ -102,7 +121,16 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Galaxy A36 | Snapdragon 6 Gen 3 | 6 GB | 16 |
 | Galaxy A16 | MediaTek Helio G99 | 4 GB | 14 |
 
-Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription is an 11-second English clip, speech is one sentence, and image and video are 128×128 with 4 steps (video: 9 frames). × means the weights are more than 1.5 times the phone's RAM; — means not run on that phone.
+Seconds for one `multimodal run` on the phone's CPU, after `pull`.
+
+| Task | Input or output |
+|---|---|
+| Transcription | An 11-second English clip |
+| Speech | One sentence |
+| Image and video | 128×128 with 4 steps (video: 9 frames) |
+
+- × means the weights are more than 1.5 times the phone's RAM.
+- — means not run on that phone.
 
 | Model | Task | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
 |---|---|---|---|---|---|---|
@@ -147,6 +175,8 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | Qwen Image 2.1 | t2i (q4_k) | × | × | × | × | × |
 | LTX-2.5 | t2v (q4_k) | × | × | × | × | × |
 | Wan2.2 TI2V-5B | t2v (q4_k) | 683.4 s | — | — | — | — |
+
+### Streaming
 
 `kitten-tts-2-gguf:ternary` streams on a phone, but none of these phones keeps up reliably, so playback pauses. Making 11 seconds of speech with a running `multimodal serve`:
 
@@ -207,7 +237,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 
 ## Build into an Android app
 
-On a Linux x86-64 host with CMake 3.28+, Ninja, a JDK, `patchelf`, `zip` and NDK r27c or newer in `ANDROID_NDK`, build the AAR.
+On a Linux x86-64 host you need:
+
+- CMake 3.28+, Ninja, a JDK, `patchelf` and `zip`.
+- NDK r27c or newer in `ANDROID_NDK`.
+
+Build the AAR.
 
 ```sh
 cmake --preset android
@@ -215,4 +250,11 @@ cmake --build --preset android
 bash packaging/android/build_aar.sh
 ```
 
-Add the AAR in `dist` to your app as a file dependency. It targets `arm64-v8a` and API 24 or later. Include the native libraries required by the selected model plugins. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`. Call `Engine.load` with the model ID, pack path and optional JSON model options. The Java API also provides `Model.transcribe` with prompt, timestamps and model-specific controls when the matching transcription plugin is built. The default build includes Kokoro.
+The AAR targets `arm64-v8a` and API 24 or later. The default build includes Kokoro.
+
+1. Add the AAR in `dist` to your app as a file dependency.
+2. Include the native libraries required by the selected model plugins.
+3. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`.
+4. Call `Engine.load` with the model ID, pack path and optional JSON model options.
+
+The Java API also provides `Model.transcribe` with prompt, timestamps and model-specific controls when the matching transcription plugin is built.

@@ -15,7 +15,13 @@ Run in PowerShell.
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 ```
 
-The installer picks CUDA when `nvidia-smi` lists a GPU of compute capability 8.9 or newer (RTX 40 series, L4) and CPU otherwise. On an older NVIDIA GPU it says why; with an RTX 20 or 30 series card you can instead [build an engine from source](../build.md#smaller-builds) for it. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. To uninstall, see [Install](../install.md#uninstall).
+The installer:
+
+- picks CUDA when `nvidia-smi` lists a GPU of compute capability 8.9 or newer (RTX 40 series, L4), and CPU otherwise. On an older NVIDIA GPU it says why.
+- checks SHA-256.
+- installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH.
+
+With an RTX 20 or 30 series card you can instead [build an engine from source](../build.md#smaller-builds) for it. To uninstall, see [Install](../install.md#uninstall).
 
 ## Run
 
@@ -38,15 +44,20 @@ These models run on an NVIDIA GPU.
 | Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.2 TI2V-5B](../models/wan.md) |
 
-VieNeu V3 Turbo needs an NVIDIA GPU with compute capability 8.9 or newer. On older GPUs it runs on the CPU.
-
-Z-Image Turbo uses the CPU at `f32`.
-
-These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
-
-Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Nemotron 3 Diarization, WeSpeaker and AST also run on the CPU.
-
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
+
+- VieNeu V3 Turbo needs an NVIDIA GPU with compute capability 8.9 or newer. On older GPUs it runs on the CPU.
+- Z-Image Turbo uses the CPU at `f32`.
+
+These models run on the CPU:
+
+| Kind | Models |
+|---|---|
+| Speech | KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
+| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR |
+| Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
+| Audio classification | AST |
+| Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.2 TI2V-5B](../models/wan.md) |
 
 ## Benchmarks
 

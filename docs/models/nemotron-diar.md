@@ -1,6 +1,26 @@
 # Nemotron 3 speaker diarization
 
-Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words; to put speakers on a transcript, see [Who said what](../cli.md#who-said-what).
+Nemotron 3 Diarization says who spoke when, in recordings or in live audio.
+
+- It tells up to eight speakers apart. They are numbered in the order they are first heard.
+- It does not write down the words. To put speakers on a transcript, see [Who said what](../cli.md#who-said-what).
+
+## Models
+
+| Model | Precisions | Download |
+| --- | --- | --- |
+| `nemotron-3-diarization` | `f32` (default), `bf16`, `f16`, `q8_0` | 0.4 GB (`f32`) |
+
+The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+
+| Platform | Runs on |
+| --- | --- |
+| Linux x86-64 | CPU, CUDA or ROCm |
+| Linux ARM64 | CPU |
+| Android phones | CPU |
+| Apple silicon Macs | CPU or Metal |
+| Windows | CPU or CUDA |
+| iPhone | Metal: add `--device iphone` |
 
 ## Run it
 
@@ -17,9 +37,13 @@ multimodal serve
 
 Each speaker turn comes back as one segment, and turns can overlap. `multimodal run` prints subtitles with the speaker as the caption.
 
+CLI:
+
 ```sh
 multimodal run nemotron-3-diarization meeting.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -27,14 +51,23 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-Up to 16 recordings can go in one request, each as a `file` field, with `response_format` `json`, the default. Each entry of `transcripts` has the recording's `file` name and its own `segments`.
+Several recordings in one request:
+
+- Up to 16, each as a `file` field.
+- `response_format` must be `json`, the default.
+- Each entry of `transcripts` has the recording's `file` name and its own `segments`.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=nemotron-3-diarization -F file=@monday.wav -F file=@tuesday.wav
 ```
 
-In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. For the RTTM file that diarization tools read, with the recording's name in every line, use `-o meeting.rttm` or `response_format=rttm`. An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large, or 25 MiB when the server listens on a network address. Audio that is still being recorded goes over the [WebSocket route](#live-audio).
+Output and limits:
+
+- In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`. `text` repeats the speaker.
+- For the RTTM file that diarization tools read, use `-o meeting.rttm` or `response_format=rttm`. Every line has the recording's name.
+- An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large. The limit is 25 MiB when the server listens on a network address.
+- Audio that is still being recorded goes over the [WebSocket route](#live-audio).
 
 ### Turns as they are found
 
@@ -56,7 +89,10 @@ In your own program, use the [WebSocket route](../server.md#websocket-speech-and
 {"type":"session.config","session":{"model":"nemotron-3-diarization"}}
 ```
 
-A turn that has ended arrives as `transcript.text.segment`. While someone is talking, `transcript.text.segment.partial` gives their turn so far. A stream that falls more than 30 minutes behind is stopped, and a stream takes up to four hours of audio.
+- A turn that has ended arrives as `transcript.text.segment`.
+- While someone is talking, `transcript.text.segment.partial` gives their turn so far.
+- A stream that falls more than 30 minutes behind is stopped.
+- A stream takes up to four hours of audio.
 
 ## Latency
 
@@ -71,7 +107,11 @@ The model reads audio in chunks. `latency` sets how much audio each step waits f
 | `asr_la0` | 0.08 s | |
 | `asr_la3`, `asr_la6`, `asr_la13` | 0.32, 0.56, 1.12 s | |
 
-The first four are the publisher's recommended settings. `asr_la0` is the shortest wait the model supports; the publisher recommends 0.32 s or more. The `asr_la` settings, named as in audio.cpp, read one chunk of Nemotron ASR at a time with no look-ahead. A shorter wait means more steps, and so more computing for each second of audio: with `asr_la0`, 100 s of audio took 7 s on an RTX 4090 and 180 s on a 16-core server CPU, which is too slow there for a live stream.
+- The first four are the publisher's recommended settings.
+- `asr_la0` is the shortest wait the model supports. The publisher recommends 0.32 s or more.
+- The `asr_la` settings, named as in audio.cpp, read one chunk of Nemotron ASR at a time with no look-ahead.
+- A shorter wait means more steps, and so more computing for each second of audio.
+- With `asr_la0`, 100 s of audio took 7 s on an RTX 4090 and 180 s on a 16-core server CPU. That CPU is too slow for a live stream there.
 
 The five streaming settings can also be set one by one, counted in frames of 80 ms. They override what `latency` chose.
 
@@ -104,9 +144,13 @@ By default a speaker is talking wherever their probability, measured every 10 ms
 | `filter_speech_first` | Drop short turns, then join across short gaps. `false` joins first, as NeMo can | true |
 | `frame_embeddings` | Also returns the model's 512 values for each 80 ms frame, in `frame_embeddings` | false |
 
+CLI:
+
 ```sh
 multimodal run nemotron-3-diarization meeting.wav --set min_duration_off=0.3
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -115,7 +159,14 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-`frame_embeddings` is what the model makes of each 80 ms of audio before its transformer: internal features, not voice identities, so they do not say whether two recordings have the same speaker ([WeSpeaker](wespeaker.md) does that). audio.cpp calls them speaker embeddings. `data` holds them as base64 of little-endian 32-bit floats, `frames` rows of `dim` (512) values, one row for each `frame_ms` (80). They need a whole recording, not a live one, and an hour of audio makes about 120 MB.
+### Frame embeddings
+
+`frame_embeddings` is what the model makes of each 80 ms of audio before its transformer. These are internal features, not voice identities. They do not say whether two recordings have the same speaker ([WeSpeaker](wespeaker.md) does that). audio.cpp calls them speaker embeddings.
+
+- `data` holds base64 of little-endian 32-bit floats: `frames` rows of `dim` (512) values.
+- There is one row for each `frame_ms` (80).
+- They need a whole recording, not a live one.
+- An hour of audio makes about 120 MB.
 
 ```sh
 multimodal run nemotron-3-diarization meeting.wav --set frame_embeddings=true -o meeting.verbose_json
@@ -127,11 +178,16 @@ found = json.load(open("meeting.verbose_json"))["frame_embeddings"]
 vectors = numpy.frombuffer(base64.b64decode(found["data"]), "<f4").reshape(found["frames"], found["dim"])
 ```
 
-`attention` chooses how precise the model's attention is: `flash` keeps its keys and values in 16 bits on a GPU, `exact` in 32. The default is `exact` for `bf16` on CUDA and `flash` elsewhere. Pass `--set attention=exact`, or `"attention":"exact"` in `control`; the model option `attention` in the server's `options` changes the default.
+### Attention
+
+`attention` chooses how precise the model's attention is.
+
+- `flash` keeps its keys and values in 16 bits on a GPU, `exact` in 32.
+- The default is `exact` for `bf16` on CUDA and `flash` elsewhere.
+- Pass `--set attention=exact`, or `"attention":"exact"` in `control`.
+- The model option `attention` in the server's `options` changes the default.
 
 ## Precisions and memory
-
-`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU, with CUDA or with ROCm, on Linux ARM64 CPUs, on the CPU of Android phones, and on Apple silicon Macs, on the CPU or with Metal, and on Windows on a CPU or with CUDA. On an iPhone it runs with Metal: add `--device iphone`.
 
 | Precision | Download | CPU memory, low latency |
 |---|---|---|
@@ -139,7 +195,26 @@ vectors = numpy.frombuffer(base64.b64decode(found["data"]), "<f4").reshape(found
 | `bf16`, `f16` | 0.2 GB | 0.27 GB |
 | `q8_0` | 0.1 GB | 0.18 GB |
 
-The smaller precisions store only the matrix weights that way. On Linux x86-64, `f32` matrix weights are repacked for faster CPU matrix maths. This also applies to `bf16` on CPUs with AVX-512 BF16 and to `f16`, `bf16` and `q8_0` on x86-64 CPUs with AVX2, FMA and F16C without AVX-512. Repacking gives back the file's own pages, so the weights are held once. On a GPU, `flash` attention keeps keys and values in 16 bits, and CUDA also uses the card's TF32 mode for matrix maths, so a turn can start or end slightly differently than on a CPU. On ROCm under WSL2, `q8_0` with `exact` attention can hang on a new server's first request, and setting `AMD_SERIALIZE_COPY=3` avoids that. On a GPU, `multimodal serve` takes up to 512 requests at once, and requests running at the same time share each pass, up to four at once; on Windows a request with `exact` attention, which is the `bf16` default with CUDA, takes a pass of its own. A request that shares a pass can differ slightly from the same request run alone: on whole meetings, in up to 3% of 10 ms frames with `f32`, `bf16` and `f16` and up to 7% with `q8_0`, while the diarization error rate moves by less than 0.2 points. The model option `"batch": 1` gives identical results and handles fewer requests in a given time. On a CPU on Linux x86-64, or on a Mac with SME2 (M4 and later), `multimodal serve` takes up to 8 requests at once, and up to four short uploads of about the same length (20 s or less) share a pass, with the same results as alone; live streams take their passes one at a time. Other CPUs, M1 to M3 Macs among them, take one request at a time. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+The smaller precisions store only the matrix weights that way. On Linux x86-64, some matrix weights are repacked for faster CPU matrix maths. Repacking gives back the file's own pages, so the weights are held once.
+
+| Linux x86-64 CPU | Weights repacked |
+| --- | --- |
+| Any | `f32` |
+| With AVX-512 BF16 | `bf16` |
+| With AVX2, FMA and F16C, without AVX-512 | `f16`, `bf16`, `q8_0` |
+
+### Several requests at once
+
+| `multimodal serve` on | Requests at once | Shared passes |
+| --- | --- | --- |
+| GPU | Up to 512 | Requests running at the same time share each pass, up to four at once |
+| Linux x86-64 CPU, or a Mac with SME2 (M4 and later) | Up to 8 | Up to four short uploads of about the same length (20 s or less) share a pass. Live streams take their passes one at a time |
+| Other CPUs, M1 to M3 Macs among them | 1 | |
+
+- On a GPU under Windows, a request with `exact` attention takes a pass of its own. That is the `bf16` default with CUDA.
+- On a CPU, a shared pass gives the same results as alone.
+- On a GPU, a request that shares a pass can differ slightly from the same request run alone. On whole meetings, up to 3% of 10 ms frames differ with `f32`, `bf16` and `f16`, and up to 7% with `q8_0`. The diarization error rate moves by less than 0.2 points.
+- On a GPU, the model option `"batch": 1` gives identical results and handles fewer requests in a given time.
 
 ## Benchmarks
 
@@ -153,7 +228,15 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 - Time is the 95th percentile with one request at a time, on 60 s of a meeting (100 s on a CPU). Low latency adds `-F stream=true -F 'control={"latency":"low"}'`.
-- The CPU server has 8 cores; `0-7` stands for eight physical cores of the machine.
-- Real-time users is the most that two five-minute runs both keep up with. An upload user sends a 10 s clip every 10 s, and 99% are answered within 10 s with the same turns as alone. A live user sends meeting audio over the WebSocket route as it happens, and 99% of turns arrive within 2 s.
+- The CPU server has 8 cores. `0-7` stands for eight physical cores of the machine.
+- Real-time users is the most that two five-minute runs both keep up with.
+- An upload user sends a 10 s clip every 10 s. 99% are answered within 10 s with the same turns as alone.
+- A live user sends meeting audio over the WebSocket route as it happens. 99% of turns arrive within 2 s.
+
+## Nemotron diarization notes
+
+- On a GPU, `flash` attention keeps keys and values in 16 bits.
+- CUDA also uses the card's TF32 mode for matrix maths. So a turn can start or end slightly differently than on a CPU.
+- On ROCm under WSL2, `q8_0` with `exact` attention can hang on a new server's first request. Setting `AMD_SERIALIZE_COPY=3` avoids that.
 
 [Build from source](../build.md)

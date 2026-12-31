@@ -1,5 +1,18 @@
 # Qwen3-TTS text-to-speech
 
+Qwen3-TTS turns text into speech with a preset voice, a cloned voice or a voice made from a description.
+
+## Models
+
+| Model | Size | Voice |
+| --- | --- | --- |
+| `qwen3-tts-custom` | 0.6B | CustomVoice: [named voices](#preset-voices) |
+| `qwen3-tts-base` | 0.6B | Base: [cloned](#voice-cloning) from a recording |
+| `qwen3-tts-base-1.7b` | 1.7B | Base: [cloned](#17b-base) from a recording |
+| `qwen3-tts-design-1.7b` | 1.7B | VoiceDesign: [made from a description](#17b-voicedesign) |
+
+All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B models.
+
 ## Run it
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
@@ -14,9 +27,13 @@ multimodal serve
 
 CustomVoice uses named voices such as `vivian` and `ryan`.
 
+CLI:
+
 ```sh
 multimodal run qwen3-tts-custom 'Hello there.' --voice vivian -o speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -31,11 +48,13 @@ CustomVoice sometimes keeps speaking after a short sentence (2 of 63 at `q8_0` o
 
 Base clones a voice from a reference recording. Save a mono PCM WAV up to 60 seconds long as `reference.wav` and save its exact words as `reference.txt`.
 
+CLI:
+
 ```sh
 multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
 
-The HTTP examples use `jq`.
+HTTP (these examples use `jq`):
 
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
@@ -48,9 +67,13 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 Base can use the voice embedding alone. This mode produced unusable speech in a CPU Q4 test.
 
+CLI:
+
 ```sh
 multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --set x_vector_only=true -o clone-no-transcript.wav
 ```
+
+HTTP:
 
 ```sh
 printf '{"model":"qwen3-tts-base","input":"Hello there.","control":{"x_vector_only_mode":true},"response_format":"wav","reference_audio_b64":"%s"}' \
@@ -63,9 +86,15 @@ printf '{"model":"qwen3-tts-base","input":"Hello there.","control":{"x_vector_on
 
 Set a language code on either checkpoint, or use `auto`. CustomVoice French can skip words on Android.
 
+CustomVoice:
+
+CLI:
+
 ```sh
 multimodal run qwen3-tts-custom 'Hello there.' --voice ryan --language en -o speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -74,9 +103,15 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+Base:
+
+CLI:
+
 ```sh
 multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt --language en -o clone.wav
 ```
+
+HTTP:
 
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
@@ -87,11 +122,22 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Streaming
 
-The native Linux and Windows CPU packs and the Windows NVIDIA pack can return raw 24 kHz PCM as they generate speech. Use the reference WAV and its `reference.txt` transcript for Base.
+These packs can return raw 24 kHz PCM as they generate speech:
+
+- native Linux and Windows CPU packs
+- the Windows NVIDIA pack
+
+Use the reference WAV and its `reference.txt` transcript for Base.
+
+CustomVoice:
+
+CLI:
 
 ```sh
 multimodal run qwen3-tts-custom 'Hello there. How are you today?' --voice ryan --stream -o speech.pcm
 ```
+
+HTTP:
 
 ```sh
 curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
@@ -100,9 +146,15 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
   -o speech.pcm
 ```
 
+Base:
+
+CLI:
+
 ```sh
 multimodal run qwen3-tts-base 'Hello there. How are you today?' --in ref_audio=reference.wav --in ref_text=reference.txt --stream -o clone.pcm
 ```
+
+HTTP:
 
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
@@ -115,9 +167,15 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 Set a sampling temperature and a seed for either checkpoint.
 
+CustomVoice:
+
+CLI:
+
 ```sh
 multimodal run qwen3-tts-custom 'Hello there.' --voice vivian --seed 7 --set temperature=0.7 -o speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -126,9 +184,15 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+Base:
+
+CLI:
+
 ```sh
 multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt --seed 7 --set temperature=0.7 -o clone.wav
 ```
+
+HTTP:
 
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
@@ -139,11 +203,15 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Weight precision
 
-Select a precision with a model suffix on either checkpoint. Pull that precision before using it over HTTP.
+Select a precision with a model suffix such as `qwen3-tts-custom:q4_k`. Pull that precision before using it over HTTP.
+
+CLI:
 
 ```sh
 multimodal run qwen3-tts-custom:f32 'Hello there.' --voice ryan -o speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -152,9 +220,33 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
+- Choose `f32`, `bf16`, `f16` or `q4_k` instead of the default `q8_0`.
+- The suffix selects the talker weights. The codec has its own precision.
+- On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16`. It converts the code predictor to `q8_0` as it loads.
+- `f16` is not offered on NVIDIA and AMD GPUs: some 0.6B requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+
 ### Several requests at once
 
-On NVIDIA GPUs under Linux and on AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`q4_k`, and the 1.7B models on NVIDIA GPUs: one at a time). Send them in parallel; there is nothing to set (for the 0.6B models, `multimodal serve --set max_batch=4` takes fewer at once, down to 1). Each request beside the first takes about 0.3 GB more GPU memory, and more for a long text. Most of that memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. If another program fills the card while requests are being spoken, the newest ones wait until there is room. A text that no longer fits on the card even alone fails, and the server stays up. NVIDIA cards need about 6.5 GB free for all 8, AMD cards about 8 GB, and about 10 GB with 1.7B Base in `f32`. NVIDIA GPUs under Windows, CPUs and Macs speak one request at a time.
+| `multimodal serve` on | Requests at once |
+| --- | --- |
+| NVIDIA GPUs under Linux, and AMD GPUs | Up to 8, further ones wait |
+| The same GPUs with `q4_k` | 1 |
+| 1.7B models on NVIDIA GPUs | 1 |
+| NVIDIA GPUs under Windows, CPUs and Macs | 1 |
+
+- Send requests in parallel. There is nothing to set.
+- For the 0.6B models, `multimodal serve --set max_batch=4` takes fewer at once, down to 1.
+- Each request beside the first takes about 0.3 GB more GPU memory, and more for a long text.
+- Most of that memory is free again a few seconds after the last answer.
+- When the card has no room for another request, it waits for a running one to finish.
+- If another program fills the card while requests are being spoken, the newest ones wait until there is room.
+- A text that no longer fits on the card even alone fails, and the server stays up.
+
+| Card | GPU memory free for all 8 |
+| --- | --- |
+| NVIDIA | About 6.5 GB |
+| AMD | About 8 GB |
+| AMD with 1.7B Base in `f32` | About 10 GB |
 
 The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
 
@@ -176,6 +268,8 @@ multimodal pull qwen3-tts-design-1.7b
 multimodal run qwen3-tts-design-1.7b 'Hello there.' --instructions 'A calm, warm female voice.' -o design.wav
 ```
 
+HTTP:
+
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
@@ -183,10 +277,18 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o design.wav
 ```
 
-Windows is not verified for the 1.7B models.
-
 ## Precisions and memory
 
-All models default to `q8_0`, which uses about 3.3 GB of memory for the 0.6B models and 1.7B Base, and 3.9 GB for 1.7B VoiceDesign. With 8 requests at once on an NVIDIA GPU under Linux, allow about 4.7 GB for 0.6B Base and 4.3 GB for 0.6B CustomVoice. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. On x86-64 Linux and Windows CPUs, CustomVoice `bf16` keeps the talker at `bf16` and converts the code predictor to `q8_0` as it loads. `f16` is not offered on NVIDIA and AMD GPUs: some 0.6B requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
+| Model | Memory at `q8_0` (default) |
+| --- | --- |
+| 0.6B models and 1.7B Base | About 3.3 GB |
+| 1.7B VoiceDesign | 3.9 GB |
+
+With 8 requests at once on an NVIDIA GPU under Linux:
+
+| Model | Allow about |
+| --- | --- |
+| 0.6B Base | 4.7 GB |
+| 0.6B CustomVoice | 4.3 GB |
 
 [Build from source](../build.md#development-builds).

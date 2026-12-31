@@ -2,6 +2,8 @@
 
 Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GPL=ON`.
 
+## Model weights
+
 | Model | Weights | Access |
 |---|---|---|
 | Kokoro | [Apache-2.0](https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987) | Open download |
@@ -48,9 +50,17 @@ The text encoder is Qwen3-VL (Apache-2.0). The publisher's inference code, which
 
 ## Bundled runtimes
 
+### KittenML engines
+
 The KittenTTS and KittenASR engines are KittenML code (Apache-2.0) in `models/kitten_tts` and `models/kitten_asr`. Their third-party notices are in the [Lite](../models/kitten_tts/lite/NOTICE), [kt2n](../models/kitten_tts/kt2n/NOTICE) and [KittenASR](../models/kitten_asr/kasr/NOTICE) engine folders. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream commit with KittenML's patch.
 
-Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE). Licence notices and source references are in `share/licenses`. Kokoro and Mithi load eSpeak NG in separate helper programs, and the bundled Sano runner uses it too. Those helpers and Sano are distributed under GPL-3.0-or-later; their source is in this repository. The rest of Multimodal.cpp, including the CLI, the server and the other runners, is Apache-2.0.
+### Desktop archives
+
+- Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE). Licence notices and source references are in `share/licenses`.
+- Kokoro and Mithi load eSpeak NG in separate helper programs, and the bundled Sano runner uses it too. Those helpers and Sano are distributed under GPL-3.0-or-later; their source is in this repository.
+- The rest of Multimodal.cpp, including the CLI, the server and the other runners, is Apache-2.0.
+
+### Components
 
 | Component | Licence |
 |---|---|
