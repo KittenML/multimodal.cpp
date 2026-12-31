@@ -143,6 +143,7 @@
         }
       },
       "server_config": {
+        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
@@ -201,6 +202,7 @@
         }
       },
       "server_config": {
+        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
@@ -259,6 +261,7 @@
         }
       },
       "server_config": {
+        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
@@ -317,6 +320,7 @@
         }
       },
       "server_config": {
+        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
@@ -375,6 +379,7 @@
         }
       },
       "server_config": {
+        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
@@ -433,6 +438,7 @@
         }
       },
       "server_config": {
+        "$backend": {"cuda": {"max_inflight": 4}, "rocm": {"max_inflight": 4}},
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
