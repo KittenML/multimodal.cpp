@@ -1067,7 +1067,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     stop_runner(runner);
     return 0;
   }
-  const ServeTarget target{label, options.device.empty() ? "" : device.name};  // a server chooses its own
+  const ServeTarget target{label, options.device.empty() ? "" : device.name, options.text_encoder};  // a server chooses its own
   Clock::time_point generating;
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes

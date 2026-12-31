@@ -289,6 +289,14 @@ class Router:
             manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
                                                "default_on": [], "cuda_min_compute_capability": [9, 0]}
             path.write_text(json.dumps(manifest))
+            path = self.catalog / "ltx.json"  # and a video model that can change a part of a video on a card
+            manifest = json.loads(path.read_text())
+            manifest["tasks"].append("retake")
+            manifest["inputs"]["video"] = {"types": ["mp4"], "tasks": ["retake"], "required_on": ["retake"], "server": "video_reference"}
+            manifest["params"].update({name: {"type": "float", "min": 0, "max": 3600, "server": name} for name in ("retake_start_time", "retake_end_time")},
+                                      seed={"type": "int", "min": -1, "server": "seed"})
+            manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
+            path.write_text(json.dumps(manifest))
         if virtual_mac:  # the speech model runs on Metal and on the processor
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -718,6 +726,14 @@ def video_preview_routing(router):
 
 
 def generic_text_encoder(router):
+    # The page offers each text encoder with its size, and says of each whether it is here.
+    flux = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == "flux")
+    entry, = flux["precisions"]
+    sizes = router.release["sizes"]
+    for name, file in (("bf16", "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf"), ("q4_k", "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf")):
+        one = entry["text_encoders"][name]
+        assert (one["pulled"], one["file_bytes"], one["download_bytes"]) == (True, sizes[file], sizes[file] + sizes[WEIGHTS["flux"]]), one
+    assert entry["text_encoder"] == "bf16" and entry["download_bytes"] == entry["text_encoders"]["bf16"]["download_bytes"], entry
     request = {"model": "flux:q8_0", "prompt": "a kite", "text_encoder": "q4_k"}
     result = expect_ok(router.request("/v1/generate", request))
     assert result["route"] == IMAGES and "text_encoder" not in result["request"], result
@@ -725,10 +741,27 @@ def generic_text_encoder(router):
     # The same precision with its own text encoder takes that runner's place.
     other = expect_ok(router.request("/v1/generate", {**request, "text_encoder": "bf16"}))
     assert not router.healthy(result["port"]) and healthy_within(router, other["port"]), (result, other)
+    # So does a run that names it. The command's list of files has one that the mirror gives, to find it complete.
+    router.mirror.flow.set()
+    path = router.catalog / "flux.json"
+    manifest = path.read_text(encoding="utf-8")
+    mine = json.loads(manifest)
+    del mine["precisions"]["q8_0"]["files"][0]
+    mine["text_encoders"]["q4_k"]["file"] = Mirror.asset
+    path.write_text(json.dumps(mine), encoding="utf-8")
+    before = len(router.starts("flux"))
+    said = subprocess.run([str(router.cli), "run", "flux", "a kite", "--text-encoder", "q4_k", "-o", str(router.state / "kite.png")],
+                          capture_output=True, text=True, timeout=15, env=router.start["env"]).stderr
+    path.write_text(manifest, encoding="utf-8")
+    assert "using    multimodal serve" in said and len(router.starts("flux")) == before + 1 and not router.healthy(other["port"]), said
+    other = expect_ok(router.request("/v1/generate", {**request, "text_encoder": "bf16"}))
     # A request for an encoder that is not here is refused and leaves the runner that is.
     (router.files / "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf").unlink()
     assert expect_error(router.request("/v1/generate", request), 503)["code"] == "model_not_pulled"
     assert healthy_within(router, other["port"]), other
+    flux = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == "flux")
+    gone = flux["precisions"][0]["text_encoders"]["q4_k"]
+    assert flux["pulled_precisions"] == ["q8_0"] and not gone["pulled"] and gone["missing_bytes"] == gone["file_bytes"], flux
     err = expect_error(router.request("/v1/generate", {**request, "text_encoder": "unknown"}), 400)
     assert "text encoder" in err["message"], err
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "text_encoder": "q4_k"}), 400)
@@ -742,6 +775,7 @@ def server_text_encoder(router):
     size = sum(router.release["sizes"][name] for name in (WEIGHTS["flux"], "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf"))
     entry = next(p for p in flux["precisions"] if p["id"] == "q8_0")
     assert entry["download_bytes"] == size and entry["missing_bytes"] == 0, (size, entry)
+    assert entry["text_encoder"] == "q4_k" and not entry["text_encoders"]["bf16"]["pulled"], entry
     expect_ok(router.request("/v1/generate", {"model": "flux:q8_0", "prompt": "a kite"}))
     expect_ok(router.request("/v1/models/unload", {"model": "flux:q8_0"}))
 
@@ -3215,6 +3249,8 @@ def devices(router):
         assert not any(p["available"] for p in models(query)["flux"]["precisions"]), query
     assert models("?device=cpu")[VOICE]["device"] == "cpu"
     assert not any(p["available"] for p in models("?device=cuda:1")["whisper"]["precisions"])
+    changes = {p["id"]: p.get("changes_video", False) for p in models("?device=cuda:0")["ltx"]["precisions"]}
+    assert changes == {"q8_0": False, "card": sys.platform == "linux"}, changes
     system = expect_ok(router.request("/v1/system"))
     offered = system["devices"]
     assert [d["id"] for d in offered] == ["cuda:0", "cuda:1", "cpu"] and "memory_gb" not in offered[2], offered
@@ -3640,6 +3676,81 @@ def page_unavailable_pack(router):
             row = f"""document.querySelector('#rows [data-ask="{VOICE}:q8_0"]')?.closest("li")"""
             text = until(f"{row}?.textContent")
             assert "Not for this device" in text and "Use" not in text and "multimodal pull" not in text, text
+
+
+def page_text_encoder(router):
+    """A model's other text encoder is a choice of its own: the page downloads what it needs, and names it in the request."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    small = router.files / "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf"
+    small.unlink()
+    choose = lambda name: f"""(list => list && (list.value = "{name}", list.dispatchEvent(new Event("change", {{bubbles: true}})), true))(document.querySelector("#e-flux"))"""
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        until("document.querySelector('#e-flux')?.value === 'bf16' && !!document.querySelector('#go[data-act=create]')")
+        until(choose("q4_k"))
+        until("!!document.querySelector('#go[data-act=pull-go]')")
+        until("(location.hash = 'models', true)")  # what is here can still be deleted
+        until("!!document.querySelector('#rows [data-pull=\"flux:q8_0+q4_k\"]') && !!document.querySelector('#rows [data-ask=\"flux:q8_0\"]')")
+        until("(location.hash = 'images', true)")
+        until(choose("bf16"))
+        until("!!document.querySelector('#go[data-act=create]')")
+        small.write_bytes(b"fake GGUF")
+        until("(window.old = true, location.reload(), true)")
+        until("!window.old && document.querySelector('#e-flux')?.value === 'bf16'")
+        until(choose("q4_k"))
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("""(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))""")
+        sent = json.loads(until("window.sent"))
+        assert (sent["model"], sent["text_encoder"]) == ("flux:q8_0", "q4_k"), sent
+
+
+def page_video_change(router):
+    """A video to change goes out with the request or not at all: where only the processor can run the model, the page
+    says that it cannot be used, and on the card it is back with its times."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser or sys.platform != "linux":
+        return print("no browser here, or no video to change: the page was not opened")
+    box = lambda name, *parts: struct.pack(">I4s", 8 + sum(map(len, parts)), name) + b"".join(parts)
+    numbers = lambda *all: struct.pack(f">{len(all)}I", *all)
+    # 60 frames of H.265 at 30 a second, which this browser cannot decode: the page reads the length from the file.
+    tables = lambda frames: box(b"stbl", box(b"stsd", numbers(0, 1, 86), b"hvc1"), box(b"stsz", numbers(0, 0, frames)))
+    clip = lambda frames: box(b"ftyp", b"isom") + box(b"moov", box(b"mvhd", numbers(0, 0, 0, 30, frames)), box(
+        b"trak", box(b"tkhd", numbers(0, 0, 0, 1, 0, frames, *[0] * 13, 1920 << 16, 1080 << 16)),
+        box(b"mdia", box(b"mdhd", numbers(0, 0, 0, 30, frames)), box(b"minf", box(b"vmhd", numbers(0)), tables(frames)))))
+    drop = lambda frames: f"""(data => (data.items.add(new File([Uint8Array.from(atob("{base64.b64encode(clip(frames)).decode()}"), c => c.charCodeAt(0))],
+        "my clip.mp4", {{type: "video/mp4"}})), document.querySelector("#create").dispatchEvent(new DragEvent("drop", {{bubbles: true, cancelable: true, dataTransfer: data}})), true))(new DataTransfer())"""
+    change = lambda field, value: f"""(el => el && (el.value = "{value}", el.value === "{value}") && (["input", "change"].forEach(type =>
+        el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector('{field}'))"""
+    generate = """(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))"""
+    place, times = "!!document.querySelector('#refs [data-ref=video]')", "[...document.querySelectorAll('#voices [data-param^=retake]')].map(x => x.value).join()"
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#video") as until:
+        until(place)
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until(change("#fields [data-precision=ltx]", "q8_0"))
+        until("!" + place)  # only the processor runs this one
+        until(change("#fields [data-precision=ltx]", "card"))
+        until(place)
+        until(drop(90))
+        until("document.querySelector('#alert').textContent.includes('last 2.4 seconds')")
+        until(drop(60))
+        until(f"{times} === '0,2'")
+        until("document.querySelector('#text').placeholder.startsWith('For example: The red sailboat')")
+        until(change("#f-retake_start_time", "0.7"))
+        until(change("#f-retake_end_time", "1.6"))
+        until(change("#fields [data-run-on=ltx]", "cpu"))
+        until("document.querySelector('#refs .shot.off') && document.querySelector('#refs').textContent.includes('my clip.mp4 cannot be used')")
+        assert until(f"[{times}]") == [""], "the times of a video that is not used are still shown"
+        until("document.querySelector('#text').placeholder === 'Describe the scene and how it moves'")
+        until(generate)
+        until("document.querySelector('#alert').textContent.includes('my clip.mp4 cannot be used')")
+        assert until("[window.sent ?? null]") == [None], "a request went out without the video"
+        until(change("#fields [data-run-on=ltx]", ""))
+        until(f"{times} === '0.7,1.6' && !document.querySelector('#refs .shot.off')")
+        until(generate)
+        sent = json.loads(until("window.sent"))
+        assert base64.b64decode(sent["inputs"]["video"]) == clip(60), sent["inputs"].keys()
+        assert (sent["model"], sent["params"]["retake_start_time"], sent["params"]["retake_end_time"]) == ("ltx:card", .7, 1.6), sent
 
 
 def page_prepared(router):
@@ -4370,7 +4481,7 @@ def main():
         "image_form": (image_form, [], {}),
         "share_device": (share_device, [], {}),
         "share_device_budget": (share_device_budget, ["--max-memory", "5GB"], {}),
-        "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True}),
+        "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True, "mirror": True}),
         "server_text_encoder": (server_text_encoder, ["--text-encoder", "q4_k"], {"text_encoder": True, "mirror": True}),
         "load_option": (load_option, [], h3),
         "recording_load_option": (recording_load_option, [], {"whisper_weights": True}),
@@ -4424,6 +4535,8 @@ def main():
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
         "page_missing_runner": (page_missing_runner, ["--device", "cpu"],
                                 {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
+        "page_text_encoder": (page_text_encoder, [], {"text_encoder": True, "sized": True}),
+        "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],
                                   {"converted_voice": ["cuda"], "without_runners": {RUNNERS[VOICE]}}),
         "page_quiet_cloud": (page_quiet, [], {}),

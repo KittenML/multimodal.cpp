@@ -66,11 +66,13 @@ For a rough preview of a text-to-video clip while it is made, select **Show roug
 
 ## Redo part of a video
 
-NVIDIA on Linux only. Describe the whole clip as it should look after the change.
+NVIDIA on Linux only. Describe the scene and what happens in a few sentences. This works best when the range runs to the end of the clip.
 
 ```sh
-multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field, then dives toward the grass' \
-  --in video=kite.mp4 --set retake_start_time=1.0 --set retake_end_time=2.0 -o edited.mp4
+multimodal run ltx-2.5-distilled 'A small red sailboat drifts across a calm blue lake in front of green mountains, clear sky, steady camera' \
+  --set frames=121 -o boat.mp4
+multimodal run ltx-2.5-distilled 'The red sailboat tips over to the left and sinks into the lake, with big splashes of white water, until only empty blue water is left' \
+  --in video=boat.mp4 --set retake_start_time=2 --set retake_end_time=5 -o edited.mp4
 ```
 
 - HTTP fields: `video_reference` (base64), `retake_start_time`, `retake_end_time`.
