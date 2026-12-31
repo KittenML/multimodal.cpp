@@ -1091,6 +1091,10 @@ const translations = {
   "Speech stopped.": ["Se detuvo la generación de voz.", "已停止生成语音。", "توقف إنشاء الصوت."],
   "{0} of audio generated": ["{0} de audio generado", "已生成 {0} 音频", "مدة الصوت المُنشأ {0}"],
   "{0} queued": ["En cola ({0})", "排队中（{0}）", "في قائمة الانتظار ({0})"],
+  "Processor threads": ["Hilos del procesador", "处理器线程数", "خيوط المعالج"],
+  "{0}: {1}": ["{0}: {1}", "{0}：{1}", "{0}: {1}"],
+  "Automatic takes, by model: {0}.": ["En automático, por modelo: {0}.", "自动时各模型使用：{0}。", "في الوضع التلقائي، لكل نموذج: {0}."],
+  "The count applies to what you start in this browser. A model in memory with another count loads again.": ["El número se aplica a lo que inicies en este navegador. Un modelo en memoria con otro número se vuelve a cargar.", "该数量适用于你在此浏览器中启动的任务。内存中以其他数量加载的模型会重新加载。", "ينطبق العدد على ما تبدؤه في هذا المتصفح. ويُعاد تحميل النموذج الموجود في الذاكرة بعدد آخر."],
 };
 
 function getLanguage() {

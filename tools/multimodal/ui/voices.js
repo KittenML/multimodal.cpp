@@ -1,6 +1,6 @@
 import {t} from "./i18n.js";
 // Voices to copy: saved ones, and a new one from a file or the microphone.
-import {$, S, TONES, WORDLESS, amend, api, base64, clock, copyTags, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, needsWords, note, path, problem, ready, refRequired, refRole, renameVoice, select, voices, wavHeader} from "./app.js";
+import {$, S, TONES, WORDLESS, amend, api, base64, clock, copyTags, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, needsWords, note, path, problem, ready, refRequired, refRole, renameVoice, select, threadCount, voices, wavHeader} from "./app.js";
 import {builtIn} from "./cast.js";
 import {micOpen, openMic} from "./transcribe.js";
 import {microphoneChoice} from "./microphone.js";
@@ -114,6 +114,7 @@ function findWords(ref) {
   const body = new FormData();
   body.append("model", keyOf(id));
   if (S.runOn[id]) body.append("device", S.runOn[id]);
+  if (threadCount()) body.append("threads", threadCount()); // or the model would load again for this one
   body.append("file", ref.wav, "voice.wav");
   ref.listening = api("/v1/audio/transcriptions", {body}).then(response => response.json()).then(({text}) => { if (S.ref === ref) S.refText ||= text.trim(); }, () => {}).then(() => {
     ref.listening = null;

@@ -33,3 +33,24 @@ assert.equal(at(6000, 8e7), (8e7 - 3e7) / 3000 * 1000); // the last three second
 assert.equal(at(6100, 8e7, {retrying: true}), undefined);
 assert.equal(at(9000, 8e7), undefined); // it starts again
 console.log("PASS the speed of a download");
+
+// Processor threads under Settings: a count that the server has goes with what this browser starts.
+const counted = (stored, computer) => runInNewContext(cut("const threadCount = ", "\nfunction deviceName") + "[threadCount(), JSON.stringify(threadField())]", {
+  S: {computer}, store: {get: () => stored},
+});
+assert.deepEqual([...counted("8", {max_threads: 16})], [8, '{"threads":8}']);
+assert.equal(counted("", {max_threads: 16})[0], 0); // Automatic
+assert.equal(counted(null, {max_threads: 16})[0], 0);
+assert.equal(counted("20", {max_threads: 16})[0], 0); // more than this server has
+assert.equal(counted("8", {max_threads: 16, threads: 8})[0], 0); // the server's own --threads
+assert.equal(counted("8", {})[0], 0); // a server that others reach names no count
+assert.equal(counted("8", undefined)[0], 0);
+const sent = runInNewContext(cut("const sentDevice = ", "\n") + "JSON.stringify(sentDevice({model: 'a', threads: 4}))", {S: {models: new Map()}});
+assert.equal(sent, '{"threads":4}');
+const row = (max_threads, chosen) => runInNewContext(cut("function threadsRow()", "async function openSettings") + "threadsRow()", {
+  S: {computer: {max_threads}}, threadCount: () => chosen, automatic: ["Kokoro: 8"], esc: text => text, t: (text, value) => text.replace("{0}", value),
+});
+assert.equal(row(undefined, 0), "");
+assert.match(row(4, 2), /<select id="setup-threads"[^>]*><option value="">Automatic<\/option><option>1<\/option><option selected>2<\/option><option>3<\/option><option>4<\/option><\/select>/);
+assert.match(row(4, 0), /Automatic takes, by model: Kokoro: 8\./);
+console.log("PASS the processor threads that this browser asks for");
