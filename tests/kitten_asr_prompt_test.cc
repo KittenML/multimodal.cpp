@@ -36,5 +36,13 @@ int main() {
   const auto result = vc::kitten_asr::decode_result("Ask not.", "", "", true);
   const auto* given = result.get("reference_transcript_provided");
   check("no reference given", given && !given->b ? "false" : "true", "false");
+  // An answer that is only the prompt is an echo, in any case and punctuation. More words than that are a transcript.
+  using vc::kitten_asr::only_prompt;
+  const auto yes = [](bool value) { return std::string(value ? "yes" : "no"); };
+  check("echo", yes(only_prompt("Kennedy, Siobhan.", "kennedy siobhan")), "yes");
+  check("speech with the name", yes(only_prompt("Kennedy spoke.", "Kennedy")), "no");
+  check("part of the prompt", yes(only_prompt("Kennedy", "Kennedy, Siobhan")), "no");
+  check("start of an echo", yes(only_prompt("Kennedy", "Kennedy, Siobhan", true)), "yes");
+  check("no prompt", yes(only_prompt("", "")), "no");
   return failed;
 }

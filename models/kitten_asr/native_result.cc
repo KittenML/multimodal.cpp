@@ -374,6 +374,19 @@ std::optional<std::string> canonical_language(std::string_view hint) {
   return std::nullopt;
 }
 
+bool only_prompt(std::string_view text, std::string_view prompt, bool so_far) {
+  const auto letters = [](std::string_view in) {
+    std::string out;
+    for (const char c : in) {
+      const auto byte = static_cast<unsigned char>(c);
+      if (byte >= 0x80 || std::isalnum(byte)) out += static_cast<char>(byte < 0x80 ? std::tolower(byte) : byte);
+    }
+    return out;
+  };
+  const auto said = letters(text), asked = letters(prompt);
+  return !asked.empty() && (so_far ? asked.starts_with(said) : said == asked);
+}
+
 ChatText chat_text(const std::string& prompt, const std::string& reference, const std::string& language, bool enhanced) {
   // The Enhanced models read their system message as a transcript of the recording and answer with it. Only a
   // reference transcript goes there. Their prompt follows the audio, after a label,

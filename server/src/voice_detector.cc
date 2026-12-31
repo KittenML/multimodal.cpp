@@ -156,7 +156,7 @@ bool VoiceDetector::hears(std::span<const float> pcm) const {
     for (size_t at = 0; at < pcm.size(); at += kWindow) {
       window.fill(0);
       for (size_t i = at; i < std::min(at + kWindow, pcm.size()); ++i) window[i - at] = gain * pcm[i];
-      if (probability(state, window) >= 0.25f) return true;
+      if (probability(state, window) >= 0.2f) return true;
     }
   }
   return false;

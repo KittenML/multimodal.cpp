@@ -273,9 +273,9 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
   }
 
   const ChatText chat = chat_text(prompt, reference, *language, enriched_);
-  const std::string &head = chat.head, &tail = chat.tail;
   std::vector<float> padded;
-  const auto infer = [&](size_t start, size_t end) {
+  const auto ask = [&](size_t start, size_t end, const ChatText& chat, std::string_view asked, int64_t stream,
+                       std::vector<int32_t>* draft) {
     if (cancelled()) throw std::runtime_error("KittenASR request cancelled between chunks");
     const float* samples = input->data() + start;
     size_t count = end - start;
@@ -312,7 +312,8 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
           const size_t open = raw.rfind('[');
           if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
         }
-        partial(decode_result(raw, *language, reference, enriched_).string_or("text", ""));
+        const auto text = decode_result(raw, *language, reference, enriched_).string_or("text", "");
+        if (!only_prompt(text, asked, true)) partial(text);  // the start of an echo is not shown
       };
     }
     const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
@@ -331,17 +332,25 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       }
     };
     const auto decoded = kasr_transcribe_progress(engine_.get(), samples, static_cast<int32_t>(count),
-        head.c_str(), tail.c_str(), stream_draft ? stream_draft->data() : nullptr,
-        stream_draft ? static_cast<int32_t>(stream_draft->size()) : 0, kMaxNewTokens,
-        stream_id, callback, &progress, &result);
+        chat.head.c_str(), chat.tail.c_str(), draft ? draft->data() : nullptr,
+        draft ? static_cast<int32_t>(draft->size()) : 0, kMaxNewTokens,
+        stream, callback, &progress, &result);
     if (progress.error) std::rethrow_exception(progress.error);
     if (!decoded) throw kasr_error("Transcribe with native KittenASR");
     if (result.finish == 2) return decode_error("KittenASR decoder context exhausted");
-    if (stream_draft) {
-      if (result.n_tokens > 0) stream_draft->assign(result.tokens, result.tokens + result.n_tokens);
-      else stream_draft->clear();
+    if (draft) {
+      if (result.n_tokens > 0) draft->assign(result.tokens, result.tokens + result.n_tokens);
+      else draft->clear();
     }
     return decode_result(result.text ? result.text : "", *language, reference, enriched_);
+  };
+  // An answer that is only the prompt may be an echo. The audio is then asked about again without the prompt, which
+  // still writes down somebody who did say those words.
+  const auto echo = [&](const json::Value& part) { return only_prompt(part.string_or("text", ""), prompt); };
+  const auto infer = [&](size_t start, size_t end) {
+    auto part = ask(start, end, chat, prompt, stream_id, stream_draft);
+    if (!echo(part)) return part;
+    return ask(start, end, chat_text("", reference, *language, enriched_), "", 0, nullptr);
   };
 
   // Given noise or near silence, the model invents words or writes the prompt. It is not asked about audio that has
@@ -384,7 +393,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       return !(*static_cast<const std::function<bool()>*>(user))();
     };
     if (kasr_transcribe_batch_progress(engine_.get(), static_cast<int32_t>(spoken.size()), samples.data(),
-                                       counts.data(), head.c_str(), tail.c_str(), budgets.data(), parallel_chunks,
+                                       counts.data(), chat.head.c_str(), chat.tail.c_str(), budgets.data(), parallel_chunks,
                                        proceed, const_cast<std::function<bool()>*>(&cancelled), results.data())) {
       for (size_t i = 0; i < spoken.size(); ++i)
         parts[spoken[i]] = results[i].finish == 2
@@ -396,7 +405,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
     }
   }
   for (size_t i = 0;; ++i) {
-    auto part = parts[i] ? std::move(*parts[i]) : infer(chunks[i].first, chunks[i].second);
+    auto part = parts[i] && !echo(*parts[i]) ? std::move(*parts[i]) : infer(chunks[i].first, chunks[i].second);
     if (part.get("error") || i + 1 == chunks.size()) return part;
     chunk_done(part, static_cast<int64_t>(chunks[i].second) * 1000 / kSampleRate);
   }
