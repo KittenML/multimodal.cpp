@@ -135,6 +135,7 @@ GAPS = {
     ("ios-arm64", "ideogram-4.6-dev", "q4_k"),  # could not map the q4_k text encoder (5.16 GB) beside the transformer (5.65 GB)
 
     ("ios-arm64", "cohere-transcribe-2.0", "bf16"),  # cannot allocate Cohere weights
+    ("ios-arm64", "voxcpm2", "f32"),  # the 9.16 GB file is above the 7.3 GB an app can map
 
     ("ios-arm64", "flux-2-klein-4b", "f32"),  # CLI: is not available on iPhone CPU
     ("ios-arm64", "flux-2-klein-4b", "bf16"),  # CLI: runs on CPU only on linux-x86_64
