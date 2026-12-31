@@ -202,39 +202,39 @@ GAPS = {
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
-    ("linux-arm64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there
-    ("linux-arm64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("linux-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("linux-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("linux-arm64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
+    ("linux-arm64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("linux-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("linux-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("macos-arm64-metal", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there
-    ("macos-arm64-metal", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("macos-arm64-metal", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("macos-arm64-metal", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("macos-arm64-metal", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-metal", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-metal", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-metal", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("macos-arm64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there
-    ("macos-arm64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("macos-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("macos-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("macos-arm64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("macos-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("windows-x64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there
-    ("windows-x64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("windows-x64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("windows-x64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("windows-x64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
+    ("windows-x64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("windows-x64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("windows-x64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("windows-x64-cuda", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there
-    ("windows-x64-cuda", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("windows-x64-cuda", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("windows-x64-cuda", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("windows-x64-cuda", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
+    ("windows-x64-cuda", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("windows-x64-cuda", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("windows-x64-cuda", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("android-arm64", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there
-    ("android-arm64", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("android-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("android-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("android-arm64", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
+    ("android-arm64", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("android-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("android-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("ios-arm64", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there
-    ("ios-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there
-    ("ios-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there
+    ("ios-arm64", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
+    ("ios-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
+    ("ios-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 }
 
 
