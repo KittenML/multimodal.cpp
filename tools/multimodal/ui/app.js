@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
-import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
@@ -2970,9 +2970,13 @@ if (/^(Mac|iP)/.test(navigator.platform)) { // Cmd+K works everywhere the key is
 theme();
 side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
-// A reload keeps what was typed on each screen, in this tab. A box left empty stays empty.
+// A reload keeps what was typed on each screen, in this tab, below the texts whose results it ends. A box left empty stays empty.
 addEventListener("pagehide", () => {
-  const texts = Object.fromEntries(Object.keys(ASK).map(kind => [kind, S.typing === kind ? box.value : S[kind].text]));
+  const asked = [S.speech.job, ...speechQueue].flatMap(item => item?.take ?? []).concat(picturesAsked());
+  const texts = Object.fromEntries(Object.keys(ASK).map(kind => {
+    const draft = S.typing === kind ? box.value : S[kind].text, ended = new Set(asked.filter(take => take.kind === kind).map(take => take.text));
+    return [kind, ended.size ? [...ended, draft].filter(Boolean).join("\n\n") : draft];
+  }));
   try {
     sessionStorage.removeItem("drafts"); // a text too long to keep does not leave an older one
     sessionStorage.setItem("drafts", JSON.stringify(texts));

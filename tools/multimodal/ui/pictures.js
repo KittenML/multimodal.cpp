@@ -15,6 +15,7 @@ const queue = [];
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
 let now = null; // the one the model is working on
 export const picturesBusy = () => !!now || queue.length > 0;
+export const picturesAsked = () => [...now ? [now.take] : [], ...queue];
 const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
 const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}};
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
@@ -669,7 +670,7 @@ export function cancelCloud(kind) {
 export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
 // One press for the whole queue of the screen on show, once there is more than one.
 function drawQueue() {
-  const n = [...now ? [now.take] : [], ...queue].filter(take => take.kind === S.kind).length, button = $("#cancel-all");
+  const n = picturesAsked().filter(take => take.kind === S.kind).length, button = $("#cancel-all");
   button.hidden = n < 2;
   button.textContent = t("Cancel all {0}", n);
 }

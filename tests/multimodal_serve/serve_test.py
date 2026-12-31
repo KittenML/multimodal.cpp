@@ -4869,6 +4869,34 @@ def page_offline(router):
         until("document.querySelector('#mic-help').textContent.startsWith('Click the mic')")
 
 
+def page_reload(router):
+    """A reload during a job puts its text back in the box, with those that waited and what was typed since."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def write(text, act=""):
+            until(f"""(box => (box.value = {json.dumps(text)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), true))(document.querySelector("#text"))""")
+            if act:
+                until(f"(el => el && (el.click(), true))(document.querySelector('#go[data-act={act}], #queue-speech'))")
+                until("!document.querySelector('#text').value")
+
+        until("!!document.querySelector('#go[data-act=speak]')")
+        # The answers never come.
+        until("""(ask => (window.fetch = (url, options) => options?.method === "POST" && /generate|speech|generations/.test(url) ? new Promise(() => {}) : ask(url, options), true))(window.fetch)""")
+        write("One.\nTwo.", "speak")
+        write("Three.", "speak")
+        write("Not sent yet.")
+        until("location.hash = 'images'")
+        until("!!document.querySelector('#go[data-act=create]')")
+        write("A red kite", "create")
+        write("A blue tent", "create")
+        until("(location.reload(), true)")
+        until("performance.navigation.type === 1 && document.querySelector('#text')?.value === 'A red kite\\n\\nA blue tent'")
+        until("location.hash = 'create'")
+        until("document.querySelector('#text').value === 'One.\\nTwo.\\n\\nThree.\\n\\nNot sent yet.'")
+
+
 def page_quiet(router):
     """Loading the page asks nothing of anyone but its own server, with a Cloud address set or not. With one set the page
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
@@ -6008,6 +6036,7 @@ def main():
         "page_off": (page_off, ["--no-ui"], {}),
         "page_offline": (page_offline, [], {"missing": {"whisper"}, "mirror": True}),
         "page_errors": (page_errors, [], {"sized": True, "real": ("kokoro",)}),
+        "page_reload": (page_reload, [], {"sized": True, "real": ("kokoro",)}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
