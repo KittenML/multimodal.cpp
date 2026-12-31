@@ -57,7 +57,7 @@
       "step": 4,
       "$backend": {
         "cpu": {
-          "default": 33
+          "default": 17
         },
         "metal": {
           "default": 33
@@ -197,7 +197,7 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -273,7 +273,7 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -349,7 +349,7 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -425,7 +425,7 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -501,7 +501,7 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -577,7 +577,7 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",

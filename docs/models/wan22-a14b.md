@@ -22,7 +22,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > cat.mp4
 ```
 
-Without settings you get a 5 second clip (81 frames at 16 fps) with 40 steps; CPUs and Apple silicon default to 33 frames. This is a large model: expect long runs, and far longer ones on a CPU. It reads at most 512 tokens of a prompt and ignores the rest.
+Without settings you get a 5 second clip (81 frames at 16 fps) with 40 steps; a CPU defaults to 17 frames and Apple silicon to 33. This is a large model: expect long runs, and far longer ones on a CPU. It reads at most 512 tokens of a prompt and ignores the rest.
 
 ### Generation settings
 
@@ -31,7 +31,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | Setting | Values | Default |
 | --- | --- | --- |
 | `size`, or `width` and `height` | multiples of 16, at most 1280x720 pixels | 832x480 |
-| `num_frames` | 1 to 625, one plus a multiple of 4 | 81; 33 on CPUs and Apple silicon |
+| `num_frames` | 1 to 625, one plus a multiple of 4 | 81; 17 on a CPU, 33 on Apple silicon |
 | `fps` | 1 to 120 | 16 |
 | `steps` | 1 to 250 | 40 |
 | `seed` | 0 or more; -1 picks one and reports it | 84037 |
