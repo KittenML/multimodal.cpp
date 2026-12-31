@@ -5,8 +5,8 @@ import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 import {englishSource} from "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/transcribe.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
-const S = {transcription: {model: "asr", job: null, on: null, problem: null}, takes: [], values: {}, runOn: {}, files: [], manifests: {asr: {id: "asr", name: "ASR"}}};
-const element = {innerHTML: "", textContent: ""}, microphone = {innerHTML: "", firstElementChild: null, hidden: false}, clear = {};
+const S = {transcription: {model: "asr", job: null, on: null, problem: null}, takes: [], values: {}, runOn: {}, files: [], manifests: {asr: {id: "asr", name: "ASR", features: {}}}};
+const element = {innerHTML: "", textContent: ""}, waits = {innerHTML: ""}, help = {textContent: ""}, microphone = {innerHTML: "", firstElementChild: null, hidden: false}, clear = {};
 // Load the real chooser in this data-URL harness; only the browser environment stands in.
 globalThis.document = {addEventListener() {}};
 globalThis.localStorage = {getItem() { return null; }};
@@ -14,7 +14,7 @@ const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
 let saving = () => {}, downloaded = true, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, {
-  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
+  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   speakerProblem: () => labels,
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
@@ -25,7 +25,7 @@ Object.assign(globalThis, {
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText} =
+const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, unhold, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText, transcriptCommand} =
   await import("data:text/javascript," + encodeURIComponent(source + "\nexport {form, hear, markerTools, paperHeading, paperLine};"));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
@@ -152,6 +152,64 @@ settings = {};
 await useFiles(files.slice(0, 1));
 assert.equal(posted.has("diarizer"), false);
 assert.equal(FILES.txt(S.takes[0]), "Hello again.\nYes.\n");
+
+// Recordings to compare go in one request, in the order chosen. One alone is not sent: it waits for the next.
+{
+  reset();
+  settings = {similarity: true};
+  drawDrop();
+  assert.match(element.innerHTML, /Drop two or more recordings to compare/);
+  answer = () => ({transcripts: [{file: "a", text: "[1]"}, {file: "b", text: "[1]", similarity: .74371}, {file: "c", text: "[1]", similarity: .5}]});
+  await useFiles([files[0]]);
+  assert.equal(sent.length, 0);
+  assert.equal(S.transcription.problem, null);
+  assert.match(element.innerHTML, /Choose a recording to compare with one\.wav/);
+  Object.assign(globalThis, {meterOf: () => ({heights: [], count: 0}), measure() {}, squeeze: () => [], wavHeader: () => new Uint8Array(44), quote: text => text, said() {}, curl: () => "curl", location: {origin: ""}});
+  await useFiles([files[1], files[2]]);
+  assert.equal(S.transcription.problem, null);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(posted.getAll("file").map(file => file.name), ["one.wav", "two.wav", "three.wav"]);
+  assert.equal(posted.get("response_format"), "json");
+  const [take] = S.takes;
+  assert.equal(FILES.txt(take), "one.wav · two.wav: 0.744\none.wav · three.wav: 0.500\n");
+  assert.match(paperHeading(take, false, false), /Speaker comparison/);
+  assert.doesNotMatch(paperHeading(take, false, false), /1 speaker/);
+  const entry = {id: "wespeaker", params: {}};
+  assert.equal(transcriptCommand(take, entry, "Command"),
+    "multimodal run asr --in audio=one.wav --in audio=two.wav --in audio=three.wav --set similarity=true -o scores.json");
+  assert.match(transcriptCommand(take, entry, "API"), /-F file=@one\.wav -F file=@two\.wav -F file=@three\.wav .*-F response_format=json$/);
+  // After an error all of them wait. A wrong one is taken away, one more joins, and two or more are a new comparison.
+  const names = () => [...waits.innerHTML.matchAll(/<span>(.*?)<\/span>/g)].map(([, name]) => name);
+  assert.deepEqual([names(), waits.hidden], [[], true]);
+  answer = () => { throw {message: "no speech in two.wav", hint: "Check the value of 'file'.", param: "file"}; };
+  await useFiles(files);
+  assert.deepEqual(S.transcription.problem, {message: "no speech in two.wav", hint: ""});
+  assert.deepEqual([names(), waits.hidden], [["one.wav", "two.wav", "three.wav"], false]);
+  assert.match(waits.innerHTML, /data-act="compare">Retry/);
+  await useFiles([]);
+  assert.equal(names().length, 3);
+  unhold(1);
+  assert.deepEqual([names(), S.transcription.problem], [["one.wav", "three.wav"], null]);
+  answer = () => ({transcripts: [{file: "a", text: "[1]"}, {file: "b", text: "[1]", similarity: .5}]});
+  const compared = async chosen => { sent = []; await useFiles(chosen); assert.equal(sent.length, 1); return posted.getAll("file").map(file => file.name); };
+  assert.deepEqual(await compared([]), ["one.wav", "three.wav"]);
+  assert.deepEqual(names(), []);
+  const failed = async () => { const right = answer; answer = () => { throw {message: "no"}; }; await useFiles(files.slice(0, 2)); answer = right; };
+  await failed();
+  assert.deepEqual(await compared([files[2]]), ["one.wav", "two.wav", "three.wav"]);
+  await failed();
+  assert.deepEqual(await compared([files[2], files[0]]), ["three.wav", "one.wav"]);
+  await useFiles([files[1]]);
+  assert.deepEqual([names(), /data-act/.test(waits.innerHTML)], [["two.wav"], false]);
+  unhold(0);
+  assert.match(element.innerHTML, /Drop two or more recordings to compare/);
+  // The waiting one was used up, and a model or a setting that does not compare sends each file by itself.
+  settings = {};
+  answer = () => ({text: "words"});
+  reset();
+  await useFiles(files.slice(0, 2));
+  assert.equal(sent.length, 2);
+}
 
 // KittenASR Enhanced puts the markers on each segment, including in the last event of a stream.
 reset();
@@ -435,6 +493,60 @@ assert.equal(sent.length, 1);
 assert.equal(sent[0].size, 44 + 3200);
 assert.equal(S.takes[0].text, "recorded");
 assert.equal(S.transcription.job, null);
+
+// A live session leaves out silence, as `multimodal listen` does, and so does the command of its result. A person who
+// turned that off, or a model without the setting, keeps what was chosen, and so does one who set the threshold only.
+// Words to align need the whole recording: the server refuses them together with this.
+for (const [params, values, vad, limit] of [[{vad: {}}, {}, true], [{vad: {}}, {asr: {vad: false, vad_threshold: "0.3"}}, false],
+  [{vad: {}}, {asr: {vad_threshold: "0.3"}}, true, 0.3], [{vad: {}}, {asr: {vad_threshold: ""}}, true], [{vad: {}}, {asr: {align_text: ""}}, true],
+  [{vad: {}}, {asr: {align_text: "Hello."}}, undefined], [{}, {}, undefined]]) {
+  let opened;
+  S.manifests.asr.params = params;
+  S.values = values;
+  reset();
+  globalThis.WebSocket = class {
+    constructor() { opened = this; this.readyState = 1; this.sent = []; setImmediate(() => this.onopen()); }
+    send(piece) {
+      this.sent.push(piece);
+      if (String(piece).includes("input_audio.done")) this.onmessage({data: JSON.stringify({type: "transcript.text.done", text: ""})});
+    }
+    close() {}
+  };
+  navigator.mediaDevices.getUserMedia = async () => ({getTracks: () => [{stop() {}}]});
+  const live = record();
+  for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
+  const {session} = JSON.parse(opened.sent[0]);
+  assert.deepEqual([session.vad, session.vad_threshold], [vad, limit]);
+  S.transcription.job.stop.abort();
+  await live;
+  assert.equal(S.takes[0].set.vad, vad);
+  assert.deepEqual([S.takes[0].text, S.takes[0].mic, S.takes[0].format], ["", true, "wav"]);
+}
+delete S.manifests.asr.params;
+S.values = {};
+
+// The page promises what the catalog says of a model: words while a person speaks, or after each pause. Without pauses,
+// the second kind has nothing to show before the end.
+{
+  const tells = (live, vad) => {
+    S.manifests.asr.features = {live_microphone: live};
+    S.values = vad === undefined ? {} : {asr: {vad}};
+    drawRecorder(S.manifests.asr, false);
+    return help.textContent;
+  };
+  S.transcription.stream = true;
+  assert.match(tells("now"), /as you speak/);
+  assert.match(tells("now", false), /as you speak/);
+  assert.match(tells("partial"), /after each pause/);
+  assert.match(tells("partial", false), /starts when you stop/);
+  assert.match(tells(undefined), /starts when you stop/);
+  S.transcription.job = {doing: "Listening"};
+  assert.match(tells("partial"), /after each pause\. Click Stop/);
+  assert.equal(tells("now"), "Click Stop to finish.");
+  Object.assign(S.transcription, {job: null, stream: false});
+  S.manifests.asr.features = {};
+  S.values = {};
+}
 
 // A microphone that requires the browser's rate must still supply tenths of a second at the model rate.
 for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [44100, 24000]]) {

@@ -206,7 +206,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #mic-action svg{width:21px;height:21px}
 #mic-title{font-size:15px;font-weight:600}
 #mic-help{font-size:13px;color:var(--dim);margin-top:3px}
-#transcribe-time{margin-inline-start:auto;font-size:17px;font-variant-numeric:tabular-nums}
+#transcribe-time{margin-inline-start:auto;white-space:nowrap;font-size:17px;font-variant-numeric:tabular-nums}
 #recorder #meter{order:1;display:block;flex:1 1 116px;width:0;height:28px}
 #recorder #meter:not(:has(path[d])){background:repeating-linear-gradient(90deg,var(--wave) 0 3px,transparent 3px 7px) center/100% 9px no-repeat}
 #transcribe-microphone{max-width:100%}
@@ -216,6 +216,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #left #drop-file{flex-direction:row;flex-wrap:wrap;gap:6px 12px;min-height:56px;margin:0;padding:8px 12px;font-size:14px}
 #drop-file b{padding:7px 12px;border-radius:8px;background:var(--soft);color:var(--ink);font-size:13px;font-weight:600}
 #drop-file:hover b{background:var(--card);box-shadow:var(--lift)}
+#held{margin-top:8px}
 @media(max-width:480px){#recorder{padding:12px}.capture{gap:8px}#mic-help{font-size:12px}#transcribe-time{font-size:14px}}
 .mic-choice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0;color:var(--dim);font-size:13px}.mic-choice label{display:flex;align-items:center;gap:8px;min-width:0}.mic-choice select{max-width:100%;min-width:0}.mic-choice span{flex-basis:100%}
 .name{display:flex;gap:8px}.chips{display:flex;flex-wrap:wrap;gap:6px}.fields .chip{min-height:36px}.fields .chip[aria-pressed=true]{background:var(--act);color:var(--on)}.name>:first-child{flex:1;min-width:0}

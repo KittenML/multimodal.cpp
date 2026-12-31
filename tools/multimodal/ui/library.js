@@ -1,6 +1,6 @@
 import {t} from "./i18n.js";
 // Earlier results: search, favourites, and saving or deleting several at once.
-import {$, $$, S, amend, current, discard, download, drawPlayer, drawTake, drawTakes, drawVoices, esc, fileName, icon, note, soundOf, who} from "./app.js";
+import {$, $$, S, amend, current, discard, download, drawPlayer, drawTake, drawTakes, drawVoices, esc, fileName, icon, note, replyOf, soundOf, who} from "./app.js";
 import {drawTiles, retile} from "./pictures.js";
 import {FILES} from "./transcribe.js";
 
@@ -85,7 +85,11 @@ async function saveChosen() { // oldest first; transcripts as text, and as subti
   look.saving = true;
   showTools();
   for (const take of takes) {
-    if (kind === "transcription") for (const type of take.lines[0]?.start === undefined ? ["txt"] : ["txt", "srt"]) add(take, take.voice.replace(/\.[^.]*$/, ""), new Blob([FILES[type](take)]), type);
+    if (kind === "transcription") {
+      const name = take.voice.replace(/\.[^.]*$/, ""), reply = take.whole && await replyOf(take).catch(() => null);
+      if (!take.numbers?.embedding) for (const type of take.lines[0]?.start === undefined ? ["txt"] : ["txt", "srt"]) add(take, name, new Blob([FILES[type](take)]), type);
+      if (reply) add(take, name, reply, "json"); else if (take.numbers?.embedding) lost++;
+    }
     else if (take.lineEdit && !take.cast.length) empty++;
     else { const sound = await soundOf(take).catch(() => null); if (sound) add(take, take.text.slice(0, 40), sound, take.format); else lost++; }
   }

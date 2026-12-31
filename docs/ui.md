@@ -40,7 +40,11 @@ While a request is running, type the next text and choose **Queue speech**. Requ
 
 ![The Transcribe screen with a transcript that marks tone, pauses and emphasis](ui/transcribe.png)
 
-Drop sound or video files of up to 250 MB each, or press the microphone and speak. Several files are transcribed one after another, and **Stop** ends them all. With models that support live transcription, words appear as you speak. To hide live words, clear **Show words as they come** in Settings. The **Save** button on a transcript downloads it as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
+Drop sound or video files of up to 250 MB each, or speak into the microphone. Several files are transcribed one after another, and **Stop** ends them all. If a long video is refused, save its sound as MP3.
+
+With models that support live transcription, words appear as you speak, or after each pause. To hide them, clear **Show words as they come** in Settings. The microphone leaves out silence and noise.
+
+**Save** downloads a transcript as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON.
 
 The KittenASR Enhanced models also show how the words were said: the tone, such as Happy, pauses, sounds such as a chuckle, and emphasis from 1 (light) to 3 (strong). Switch between **Emotion-aware** and **Clean text**. You can download the text with these markers or without them.
 

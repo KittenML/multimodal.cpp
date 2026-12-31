@@ -19,11 +19,11 @@
     "reference_text": {"type": "string", "server": "reference_text"},
     "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct"},
     "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
-    "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
-    "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
-    "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
+    "temperature": {"type": "float", "min": 0, "max": 5, "engine": {"above": 0}, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "engine": {"above": 0}, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 2147483647, "engine": {"max": 999999999}, "server": "top_k"},
     "max_tokens": {"type": "int", "min": 1, "max": 16384, "server": "max_tokens"},
-    "cfg_scale": {"type": "float", "server": "cfg_scale"}
+    "cfg_scale": {"type": "float", "engine": {"min": 0}, "server": "cfg_scale"}
   },
   "outputs": {
     "sample_rate": 24000,

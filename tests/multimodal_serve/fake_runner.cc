@@ -65,6 +65,26 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
   net::write(socket, http::make_chunk_last());
 }
 
+// What a speaker model answers. Several recordings come in one request, and only then can they be compared.
+json speakers(const std::string& form) {
+  size_t files = 0;
+  for (size_t at = 0; (at = form.find("name=\"file\"", at)) != form.npos; ++at) ++files;
+  if (form.find("\"similarity\":true") != form.npos) {
+    json transcripts = json::array();
+    for (size_t i = 0; i < files; ++i) {
+      transcripts.push_back({{"file", std::to_string(i)}, {"text", "[0.5,-0.25]"}});
+      if (i) transcripts.back()["similarity"] = 0.75 - 0.125 * static_cast<double>(i - 1);
+    }
+    return {{"transcripts", transcripts}};
+  }
+  json reply = {{"text", "[0.5,-0.25]"}, {"duration", 0.2}, 
+                {"segments", json::array({{{"start", 0}, {"end", 0.2}, {"text", "[0.5,-0.25]"}, {"embedding", {0.5, -0.25}}}})}};
+  if (form.find("nemotron") != std::string::npos)
+    reply["text"] = "speaker_0", reply["segments"] = json::array({{{"start", 0}, {"end", 0.2}, {"text", "speaker_0"}, {"speaker", "speaker_0"}}});
+  if (form.find("\"frame_probabilities\":true") != std::string::npos) reply["frame_probabilities"] = json(20, json(8, 0.5));
+  return reply;
+}
+
 void serve(tcp::socket socket, const std::string& id, int port, const fs::path& state) {
   try {
     beast::flat_buffer buffer;
@@ -148,6 +168,16 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
       res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
+    } else if (req.body().find("fake-speakers") != std::string::npos) {
+      std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
+      const auto answer = speakers(req.body());
+      const auto compared = answer.find("transcripts");
+      if (compared != answer.end() && compared->size() < 2) {
+        res.result(http::status::bad_request);
+        res.body() = R"({"error":{"message":"similarity compares two or more files","code":"invalid_request_error"}})";
+      } else {
+        res.body() = answer.dump();
+      }
     } else {
       std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
       res.body() = json({

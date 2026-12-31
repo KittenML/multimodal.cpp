@@ -88,3 +88,28 @@ if (process.platform === "win32") {
   }
   for (const {line, check} of lines) check(received(spawnSync(typed(line), {...options, shell: true}).stdout), "cmd");
 }
+
+// A setting that the engine for this hardware has one value for is neither shown nor sent; elsewhere it is.
+{
+  const sano = JSON.parse(readFileSync(new URL("../../models/catalog/sano.json", import.meta.url), "utf8"));
+  const mithi = JSON.parse(readFileSync(new URL("../../models/catalog/mithi.json", import.meta.url), "utf8"));
+  const asr = {id: "asr", params: {vad: {type: "bool"}, vad_threshold: {type: "float", needs: "vad", min: 0, max: 1}}};
+  const turbo = {id: "turbo", params: {top_k: {type: "int", min: 0, max: 100, $backend: {cuda: {min: 1, max: 10}}}, speed: {type: "float", min: .25, max: 4, page: {min: .35}},
+    temperature: {type: "float", min: 0, max: 5, engine: {above: 0}}, scale: {type: "float", engine: {min: 0}}}};
+  const S = {models: new Map([sano, mithi, asr, turbo].map(m => [m.id, {device: "cuda:0"}])), values: {asr: {}, turbo: {top_k: "0", speed: .4}}};
+  const from = name => app.slice(app.indexOf(`const ${name} = `), app.indexOf("\n", app.indexOf(`const ${name} = `)));
+  const {usesSetting, onDevice, chosen} = new Function("S", "inCloud", "placeOf", "precisionOf", "value", from("fixed")
+    + app.slice(app.indexOf("const onDevice = "), app.indexOf("// The settings of a play's line")) + "return {usesSetting, onDevice, chosen};")(
+    S, () => false, m => m.device, () => undefined, (m, name) => S.values[m.id]?.[name]);
+  assert.deepEqual([usesSetting(sano, "speed"), usesSetting(mithi, "top_p")], [false, false]);
+  // The page offers what the engine takes, and a value that only the processor takes waits for the processor.
+  const range = name => { const {min, max} = onDevice(turbo, turbo.params[name]); return [min, max]; };
+  assert.deepEqual(["top_k", "speed", "temperature", "scale"].map(range), [[1, 10], [.35, 4], [.001, 5], [0, undefined]]);
+  assert.deepEqual([chosen(turbo, "top_k"), chosen(turbo, "speed")], [undefined, .4]);
+  for (const entry of S.models.values()) entry.device = "cpu";
+  assert.deepEqual([range("top_k"), chosen(turbo, "top_k")], [[0, 100], "0"]);
+  assert.deepEqual([usesSetting(sano, "speed"), usesSetting(mithi, "top_p")], [true, true]);
+  assert.equal(usesSetting(asr, "vad_threshold"), false);
+  S.values.asr.vad = true;
+  assert.equal(usesSetting(asr, "vad_threshold"), true);
+}

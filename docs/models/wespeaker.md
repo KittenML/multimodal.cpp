@@ -19,7 +19,7 @@ multimodal serve
 
 ### Embedding
 
-The transcript is the embedding as a JSON array. Request `verbose_json` to get it as `segments[0].embedding`.
+The transcript is the embedding as a JSON array. Request `verbose_json` to get it as `segments[0].embedding`. On the [local page](../ui.md), **Save** has the whole reply as JSON.
 
 ```sh
 multimodal run wespeaker-resnet34-lm speech.wav
@@ -50,7 +50,11 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Compare and recognise speakers
 
-Send 2 to 16 recordings with `similarity`. Every recording after the first gets a score against the first one, `(cosine + 1) / 2`, as the publisher computes it. To recognise a speaker among enrolled voices, send the unknown recording first and pick the highest score.
+Send 2 to 16 recordings with `similarity`. Every recording after the first gets a score against the first one, `(cosine + 1) / 2`, as the publisher computes it.
+
+To recognise a speaker among enrolled voices, send the unknown recording first and pick the highest score.
+
+On the [local page](../ui.md), tick **Similarity** in Settings and choose the recordings together.
 
 ```sh
 multimodal run wespeaker-resnet34-lm --in audio=speech.wav --in audio=speech.wav --set similarity=true -o scores.json

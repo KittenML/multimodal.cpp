@@ -1592,7 +1592,8 @@ std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Requ
     return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
 }
 
-ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
+ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision,
+                               std::string_view backend, bool phone) {
     const auto body = proxy_json(request);
     auto inputs = body.value("inputs", json::object());
     const auto given = body.value("params", json::object());
@@ -1714,7 +1715,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         if (!present.contains(role) && std::find(required_on.begin(), required_on.end(), task) != required_on.end())
             invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL");
     }
-    if (const auto error = validate_request(model, params, present, task, &precision); !error.empty())
+    if (const auto error = validate_request(model, params, present, task, &precision, backend); !error.empty())
         invalid_proxy_input(error, "see accepted tasks, inputs and params at GET /v1/models/" + model.id);
     for (const auto& [key, value] : params.items()) {
         const auto& param = model.params.at(key);
@@ -1842,8 +1843,9 @@ std::string encoder_field(const httplib::Request& request) {
     return found->get<std::string>();
 }
 
-ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
-    if (request.path == "/v1/generate") return generic_request(request, model, precision, phone);
+ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision,
+                           std::string_view backend, bool phone) {
+    if (request.path == "/v1/generate") return generic_request(request, model, precision, backend, phone);
     const std::string_view path = request.path;
     const auto query_at = request.target.find('?');
     const std::string_view parameters = query_at == request.target.npos
@@ -1950,9 +1952,22 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             }
         }
     }
-    if (speech)
+    if (speech) {
+        // Some engines answer a value that they refuse as if they had failed. Every other number goes to the engine,
+        // also one that /v1/generate does not take: programs that speak OpenAI's language send what they always sent.
+        for (const auto& [name, param] : model.params) {
+            const auto field = param.server.starts_with("control.") ? param.server.substr(8) : param.server;
+            const auto& given = field == param.server || !body.contains("control") ? body : body["control"];
+            const auto value = given.is_object() ? given.find(field) : given.end();
+            if (!given.is_object() || value == given.end() || !value->is_number()) continue;
+            if (param.type == "int" && !value->is_number_integer()) continue;  // the engine's to judge
+            auto error = engine_error(model, param, *value, backend);
+            if (error.starts_with("--set ")) error.erase(0, 6);
+            if (!error.empty()) invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
+        }
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
+    }
     // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
     if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
     std::string content;
@@ -3632,7 +3647,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
-    auto forward = map_request(req, *model, precision, !device.phone.empty());
+    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
     auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights);
