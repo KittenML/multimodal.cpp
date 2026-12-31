@@ -478,6 +478,12 @@ pre{margin:0;padding:0 8px 6px;white-space:pre-wrap;overflow-wrap:anywhere;max-h
 label{display:grid;gap:6px;font-weight:600}
 .fields label:has(>:disabled){opacity:.45}
 .places{display:grid;gap:10px;justify-items:start}.fields .places h2{margin:0;color:inherit;font-size:inherit}
+#draw{position:relative;isolation:isolate;justify-self:center;overflow:hidden;border-radius:8px;background:var(--press);cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#draw img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+#draw div{position:absolute;border:2px solid var(--act);border-radius:4px;box-shadow:0 0 0 1px var(--on);background:color-mix(in srgb,var(--act) 14%,transparent);cursor:move;touch-action:none}
+#draw span{position:absolute;inset:0 auto auto 0;max-width:100%;padding:0 5px;overflow:hidden;background:var(--act);color:var(--on);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+#draw i{position:absolute;inset:auto -2px -2px auto;width:16px;height:16px;background:linear-gradient(135deg,transparent 50%,var(--act) 50%);cursor:nwse-resize}
+@media(pointer:coarse){#draw i{width:30px;height:30px}}
 .place{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .place>input[type=text]{grid-area:1/1/auto/-1;padding-inline-end:40px}.place>.icon{position:relative;grid-area:1/2;justify-self:end;width:38px;height:38px;min-height:0}
 label output{float:right;color:var(--dim);font-weight:400;font-variant-numeric:tabular-nums}

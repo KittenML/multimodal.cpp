@@ -11,7 +11,7 @@ const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.i
 const choose = async id => { S.video.model = id; };
 Object.assign(globalThis, {S, choose, drawBox() {}, drawDock() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
-const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false, closest: () => null, parentNode: {insertAdjacentHTML() {}}};
+const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false, closest: () => null, parentNode: {insertAdjacentHTML() {}}, style: {}, firstChild: {}};
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
@@ -736,6 +736,8 @@ for (const [answer, said] of [
   const m = manifest("flux-3-image-klein"), kite = {bbox: [.1, .2, .4, .6], desc: "red kite"};
   assert.ok(!fixed(m.params.boxes));
   S.values = {};
+  Object.assign(S, {kind: "image", image: {model: m.id, refs: {}}});
+  assert.doesNotMatch(page.boxList(m), /id="draw"|class="dim"/); // nothing to draw on before the first thing
   page.addBox(m);
   const first = S.values[m.id].boxes, box = () => S.values[m.id].boxes[0];
   // Every change makes a new list, because an earlier picture keeps its own.
@@ -758,6 +760,22 @@ for (const [answer, said] of [
   assert.match(page.boxList(m), /id="box-add"/);
   page.addBox(m); // the last one that the engine takes
   assert.doesNotMatch(page.boxList(m), /id="box-add"/);
+  // Drawing another one does nothing either. A picture to change lies under the things.
+  const area = {...element, clientWidth: 100, clientHeight: 100, getBoundingClientRect: () => ({top: 0, left: 0, width: 100, height: 100}), insertAdjacentHTML() {}};
+  const usual = {$: globalThis.$, kind: S.kind, model: S.image.model, refs: S.image.refs}, at = (x, y) => ({button: 0, isPrimary: true, pointerId: 1, clientX: x, clientY: y, target: {closest: name => name === "#draw" ? area : null, matches: () => false}});
+  const draw = () => { page.startDrag(at(10, 20)); page.moveDrag(at(60, 80)); return page.endDrag(at(60, 80)); };
+  globalThis.$ = () => area;
+  Object.assign(S, {kind: "image"});
+  Object.defineProperty(S, "model", {get: () => m.id, configurable: true});
+  S.manifests[m.id] = m;
+  assert.deepEqual([draw(), S.values[m.id].boxes.length], [undefined, 64]);
+  page.removeBox(m, 0);
+  assert.deepEqual([draw(), S.values[m.id].boxes[63]], [63, {bbox: [.2, .1, .8, .6], desc: ""}]);
+  S.image.refs = {image: [{url: "blob:kite"}]};
+  assert.match(page.boxList(m), /<img src="blob:kite" alt="">/);
+  globalThis.$ = usual.$;
+  S.image.refs = usual.refs;
+  delete S.model;
 
   // Generate stops at a thing without words, width or height, and goes to that field.
   {

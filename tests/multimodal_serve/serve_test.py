@@ -4157,8 +4157,8 @@ def page_boxes(router):
         assert until("[...document.querySelectorAll('[id]')].every((el, i, all) => all.findIndex(other => other.id === el.id) === i)")
         def side(name, percent, shown=None):  # by the word that a person reads; the field then shows what is sent
             until(f"""(label => (label.lastElementChild.value = {json.dumps(percent)}, ["input", "change"].forEach(type => label.lastElementChild.dispatchEvent(new Event(type, {{bubbles: true}}))), true))
-                ([...document.querySelectorAll(".place:first-of-type label")].find(label => label.firstChild.textContent === "{name}"))""")
-            assert until(f"""[...document.querySelectorAll(".place:first-of-type label")].find(label => label.firstChild.textContent === "{name}").lastElementChild.value""") == (shown or percent)
+                ([...document.querySelectorAll(".place:has(#box-0) label")].find(label => label.firstChild.textContent === "{name}"))""")
+            assert until(f"""[...document.querySelectorAll(".place:has(#box-0) label")].find(label => label.firstChild.textContent === "{name}").lastElementChild.value""") == (shown or percent)
 
         def generate():
             until("""(box => (box.value = "a field", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
@@ -4182,6 +4182,117 @@ def page_boxes(router):
         until("""(button => (button.click(), true))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
         generate()
         assert json.loads(until("window.sent"))["params"]["boxes"] == [{"bbox": [.2, .1, .5, .4], "desc": "red kite"}]
+
+
+def page_draw(router):
+    """Things are drawn on the picture, moved and resized there, with a mouse, a finger and a pen; the fields and the request follow."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    made = base64.b64encode(saved_picture(model="flux-3-image-klein", prompt="follow", settings={"seed": 7})).decode()
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        def drag(*spots, by="mouse", between=None, end="touchEnd"):  # percent of the picture, from the left and the top
+            left, top, width, height = json.loads(until("""(el => el && (el.scrollIntoView({block: "center"}), (r => JSON.stringify([r.left, r.top, r.width, r.height]))(el.getBoundingClientRect())))(document.querySelector("#draw"))"""))
+            spots = [(left + x * width / 100, top + y * height / 100) for x, y in spots]
+            for n, (x, y) in enumerate([*spots, spots[-1]]):
+                kind = 0 if n == 0 else 2 if n == len(spots) else 1
+                if n == len(spots) and between:
+                    between()
+                if by == "finger":
+                    until.send("Input.dispatchTouchEvent", {"type": ("touchStart", "touchMove", end)[kind], "touchPoints": [] if kind == 2 else [{"x": x, "y": y}]})
+                else:
+                    until.send("Input.dispatchMouseEvent", {"type": ("mousePressed", "mouseMoved", "mouseReleased")[kind], "x": x, "y": y, "pointerType": by,
+                                                            "button": "left", "buttons": 0 if kind == 2 else 1, "clickCount": 1})
+
+        def sides(i, *percent):  # left, top, right and bottom, in the fields and on the picture
+            until(f"""(want => [1, 0, 3, 2].every((side, n) => Math.abs(document.querySelector("#box-{i}-" + side)?.value - want[n]) <= 1) &&
+                      ((mark, all) => [mark.left - all.left, mark.top - all.top, mark.right - all.left, mark.bottom - all.top].every((at, n) => Math.abs(100 * at / (n % 2 ? all.height : all.width) - want[n]) <= 1))
+                      (document.querySelector('#draw [data-mark="{i}"]').getBoundingClientRect(), document.querySelector("#draw").getBoundingClientRect()))({json.dumps(percent)})""")
+
+        def generate(words):
+            until(f"""(box => (box.value = {json.dumps(words)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+
+        until("!!document.querySelector('#f-seed') && (document.querySelector('#settings').open = true)")
+        until("(button => button && (button.click(), true))(document.querySelector('#c-model'))")
+        until("""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="flux-3-image-klein"]'))""")
+        until("(button => button && (button.click(), true))(document.querySelector('#s-Wide'))")
+        shaped = lambda: until("""(({width, height}) => Math.abs(width / height - document.querySelector("#f-width").value / document.querySelector("#f-height").value) < .02)(document.querySelector("#draw").getBoundingClientRect())""")
+        assert until("String(!!document.querySelector('#box-add') && !document.querySelector('#draw'))") == "true", "a picture to draw on without a thing"
+        until("(button => (button.click(), document.activeElement.id === 'box-0'))(document.querySelector('#box-add'))")
+        until.press("red kite")
+        shaped()
+        for width in ("256", "672"):
+            until(f"""(el => (el.value = "{width}", ["input", "change"].forEach(type => el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector("#f-width"))""")
+            shaped()
+        until("document.querySelector('#draw [data-mark=\"0\"] span').textContent === 'red kite'")
+        sides(0, 25, 25, 75, 75)
+        drag((5, 5), (10, 10), (20, 20))  # beside it, a new one
+        until("document.activeElement.id === 'box-1'")
+        sides(1, 5, 5, 20, 20)
+        until("""(button => (button.click(), true))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
+        drag((74.5, 74), (54.5, 64))
+        drag((40, 45), (25, 40))
+        sides(0, 10, 20, 40, 60)
+        drag((50, 50), (50.2, 50.2))  # no drag, so nothing new
+        until("document.querySelectorAll('.place').length === 1 && document.querySelectorAll('#draw [data-mark]').length === 1")
+        drag((25, 40), (45, 50))
+        sides(0, 30, 30, 60, 70)
+        drag((45, 50), (200, 50))  # as far as the edge
+        sides(0, 70, 30, 100, 70)
+        drag((99.5, 69), (89.5, 89))  # its corner
+        sides(0, 70, 30, 90, 90)
+
+        # A picture that is ready in the middle of a drag draws the settings anew, and the drag goes on.
+        generate("follow")
+        def ready():
+            (router.state / "events").write_text(json.dumps({"b64_json": made}) + "\n")
+            until("!!document.querySelector('#stage img')")
+            until("(window.old = document.querySelector('#draw'), true)")
+        until("!!document.querySelector('#stage [role=status]') && (window.before = document.querySelector('#draw'), true)")
+        drag((80, 60), (60, 60), (30, 50), between=ready)
+        assert until("String(window.before !== window.old)") == "true", "the settings were not drawn anew"
+        sides(0, 20, 20, 40, 80)
+
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+        until.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+        # A swipe up or down beside the things scrolls the page; one to the side draws.
+        top = "Math.round(document.querySelector('#draw').getBoundingClientRect().top)"
+        until(f"(document.activeElement.blur(), document.querySelector('#draw').scrollIntoView({{block: 'center'}}), window.from = {top}, true)")
+        drag((8, 95), (8, 60), (9, 20), (9, -40), (9, -80), by="finger")
+        until(f"window.from - {top} > 60")
+        until(f"window.last === (window.last = {top})")  # it glides on for a moment
+        assert until("String([document.querySelectorAll('#draw [data-mark]').length, document.querySelectorAll('.place').length, document.activeElement.tagName])") == "1,1,BODY"
+        drag((60, 10), (80, 30), (90, 50), by="finger")
+        until("document.activeElement.id === 'box-1'")
+        sides(1, 60, 10, 90, 50)
+        until.press("cow")
+        drag((75, 30), (75, 60), by="finger")
+        sides(1, 60, 40, 90, 80)
+        drag((75, 60), (20, 20), by="finger", end="touchCancel")  # the system took the finger away
+        sides(1, 60, 40, 90, 80)
+        drag((75, 60), (70, 60), by="pen")
+        sides(1, 55, 40, 85, 80)
+        drag((70, 60), (-10, -10), by="finger")
+        drag((29.5, 39), (110, 110), by="finger")
+        sides(1, 0, 0, 100, 100)
+        # The side menu and the note lie over the things.
+        over = """(name => { const all = document.querySelector("#draw").getBoundingClientRect(), one = document.querySelector(name).getBoundingClientRect();
+            const [x, y] = [(Math.max(all.left, one.left) + Math.min(all.right, one.right)) / 2, (Math.max(all.top, one.top) + Math.min(all.bottom, one.bottom)) / 2];
+            return x > one.left && x < one.right && y > one.top && y < one.bottom && !!document.elementFromPoint(x, y)?.closest(name); })"""
+        until("(document.querySelector('#draw').scrollIntoView({block: 'center'}), document.querySelector('#side').click(), true)")
+        until(over + "('#sidebar')")
+        until("(document.querySelector('#close-side').click(), true)")
+        until("""(note => (note.textContent = "Copied", note.style.top = document.querySelector("#draw").getBoundingClientRect().top + 40 + "px", note.style.bottom = "auto", true))(document.querySelector("#note"))""")
+        until(over + "('#note')")
+        until("""(note => (note.textContent = "", note.removeAttribute("style"), true))(document.querySelector("#note"))""")
+        drag((30, 40), by="pen")  # a tap goes to its words, also when it lies on a larger thing
+        until("document.activeElement.id === 'box-0'")
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        generate("a field")
+        boxes = json.loads(until("window.sent"))["params"]["boxes"]
+        assert [box["desc"] for box in boxes] == ["red kite", "cow"], boxes
+        assert all(abs(side - want) <= .011 for box, sides in zip(boxes, ([.2, .2, .8, .4], [0, 0, 1, 1])) for side, want in zip(box["bbox"], sides)), boxes
 
 
 def page_steps(router):
@@ -5496,6 +5607,7 @@ def main():
         "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
         "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
         "page_boxes": (page_boxes, [], {"shipped_media": True}),
+        "page_draw": (page_draw, [], {"shipped_media": True}),
         "page_steps": (page_steps, [], {"shipped_media": True}),
         "page_typing": (page_typing, [], {"shipped_media": True}),
         "page_same_request": (page_same_request, [], {"shipped_media": True}),

@@ -122,6 +122,7 @@ const translations = {
   "Download {0} from Models first.": ["Descarga primero {0} en Modelos.", "请先在“模型”中下载 {0}。", "نزّل {0} أولًا من النماذج."],
   "Downloaded in part: {0}": ["Descarga parcial: {0}", "已下载部分内容：{0}", "تم تنزيل جزء بحجم {0}"],
   "Downloading": ["Descargando", "下载中", "جارٍ التنزيل"],
+  "Drag across the picture to place a thing, then say what it is.": ["Arrastra sobre la imagen para situar un elemento y escribe qué es.", "在图片上拖动以放置物体，然后写明它是什么。", "اسحب على الصورة لتحديد موضع عنصر، ثم اكتب ما هو."],
   "Drop a recording and read it": ["Suelta una grabación y lee el texto", "拖入录音，查看转写文本", "أفلت تسجيلًا واقرأ نصّه"],
   "Drop a recording or an exported voice here, or choose a file. 5 to 30 seconds of one person works best.": ["Suelta aquí una grabación o una voz exportada, o elige un archivo. Para obtener mejores resultados, usa de 5 a 30 segundos de una sola persona hablando.", "将录音或已导出的声音拖到这里，也可以选择文件。使用 5 至 30 秒的单人讲话录音效果最佳。", "أفلِت تسجيلًا أو صوتًا مُصدّرًا هنا، أو اختر ملفًا. لأفضل نتيجة، استخدم تسجيلًا لشخص واحد يتحدث لمدة 5 إلى 30 ثانية."],
   "Drop sound or video files here, or choose them.": ["Arrastra aquí archivos de audio o vídeo, o selecciónalos.", "将音频或视频文件拖到这里，或点击选择文件。", "أفلت ملفات الصوت أو الفيديو هنا أو اخترها."],

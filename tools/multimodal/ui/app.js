@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
-import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, leaveBox, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
@@ -1842,7 +1842,7 @@ function drawSettings() {
   delivery?.remove(); // Speech and transcription share the same switch id.
   $("#settings").hidden = !shown;
   swap($("#fields"), shown ? settingsHTML(m) : "");
-  if (shown) showNeeds(m);
+  if (shown) { showNeeds(m); layBoxes(m); }
   if (shown && S.kind === "speech") {
     $("#script-count").after($("#stream-row"));
     if (focused) $("#stream")?.focus({preventScroll: true});
@@ -2707,6 +2707,7 @@ document.addEventListener("change", ({target: el}) => {
     const shapes = $("#voices").cloneNode();
     shapes.innerHTML = drawShapes(S.manifests[S.model]);
     renew($("#voices"), shapes);
+    layBoxes(S.manifests[S.model]);
   }
   else if (el.dataset.precision) {
     const id = el.dataset.precision;
@@ -2769,6 +2770,14 @@ document.addEventListener("focusin", event => {
 });
 document.addEventListener("pointerdown", event => {
   if (S.menu && !menu.contains(event.target) && !event.target.closest("[data-menu]")) closeMenu();
+  startDrag(event);
+});
+document.addEventListener("pointermove", moveDrag);
+for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, event => {
+  const i = endDrag(event);
+  if (i === undefined) return;
+  drawSettings();
+  $(`#box-${i}`).focus();
 });
 narrow.addEventListener("change", () => side(false));
 document.addEventListener("pointerup", event => {
