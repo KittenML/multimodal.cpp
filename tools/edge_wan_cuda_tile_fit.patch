@@ -1,0 +1,72 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index be4e10c..328a94c 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -28,6 +28,7 @@
+ #include "dit_models/components/scheduler/denoiser.hpp"
+ #include "dit_models/components/autoencoders/tae.hpp"
+ #include "dit_models/components/autoencoders/vae.hpp"
++#include "dit_models/components/autoencoders/wan_tiles.hpp"
+ #include "dit_models/components/text_encoders/conditioner.hpp"
+ #include "dit_models/pipelines/dit_pipeline_utils.hpp"
+ #include "parallel/cfg_parallel.hpp"
+@@ -1719,13 +1720,53 @@ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+         LOG_INFO("wan vae decode: %.2f GB without tiles, %.2f GB free, tiles %s", untiled / (1024.0 * 1024.0 * 1024.0),
+                  runtime_->phase_staging_budget_bytes() / (1024.0 * 1024.0 * 1024.0), tiling.enabled ? "on" : "off");
+     }
+-    const auto decode = [&](const ed_tiling_params_t& tiles) {
+-        return vae_->decode(runtime_->n_threads(), vae_latent, tiles, true, runtime_->circular_x(), runtime_->circular_y());
++    // Tiles: the ones asked for when they fit in the free memory, else the largest that do. First the scratch memory of the
++    // denoiser and of the last decode goes back to the card. After a decode that failed, only smaller tiles count: false when
++    // there are none.
++    const WanTile frame{static_cast<int>(vae_latent.shape()[0]), static_cast<int>(vae_latent.shape()[1])};
++    int64_t too_large   = frame.area() + 1;
++    const auto fit_tiles = [&] {
++        ggml_backend_cuda_release_scratch(runtime_->backend());
++        const size_t free_bytes = runtime_->live_free_bytes();
++        size_t bytes            = 0;
++        const auto fits         = [&](const WanTile& tile) {
++            if (tile.area() >= too_large) {
++                return false;
++            }
++            auto shape = vae_latent.shape();
++            shape[0]   = tile.width;
++            shape[1]   = tile.height;
++            bytes      = vae_->untiled_decode_bytes(sd::Tensor<float>::zeros(shape));
++            return bytes <= free_bytes;  // 0: unknown
++        };
++        WanTile requested;
++        float overlap = 0;
++        vae_->get_tile_sizes(requested.width, requested.height, overlap, requested_tiling, frame.width, frame.height);
++        const WanTile tile = largest_wan_tile(frame, requested, fits);
++        if (tile.area() >= too_large) {
++            return false;
++        }
++        too_large = tile.area();
++        tiling    = requested_tiling;
++        if (tile.area() < requested.area()) {
++            tiling.rel_size_x  = 0;
++            tiling.rel_size_y  = 0;
++            tiling.tile_size_x = tile.width;
++            tiling.tile_size_y = tile.height;
++        }
++        LOG_INFO("wan vae decode: tiles of %dx%d latents, %.2f GB, %.2f GB free", tile.width, tile.height,
++                 bytes / (1024.0 * 1024.0 * 1024.0), free_bytes / (1024.0 * 1024.0 * 1024.0));
++        return true;
++    };
++    if (tiling.enabled) {
++        fit_tiles();
++    }
++    const auto decode = [&] {
++        return vae_->decode(runtime_->n_threads(), vae_latent, tiling, true, runtime_->circular_x(), runtime_->circular_y());
+     };
+-    sd::Tensor<float> video = decode(tiling);
+-    if (video.empty() && requested_tiling.enabled && !tiling.enabled) {  // another program took the memory just now
+-        LOG_WARN("wan vae decode: whole frames did not fit, using tiles");
+-        video = decode(requested_tiling);
++    sd::Tensor<float> video = decode();
++    while (video.empty() && requested_tiling.enabled && fit_tiles()) {  // another program took the memory just now
++        video = decode();
+     }
+     emit_phase_marker("decode", "end");
+     const int64_t t1 = ggml_time_ms();

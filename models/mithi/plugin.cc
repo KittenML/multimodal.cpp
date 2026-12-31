@@ -211,7 +211,16 @@ class MithiInstance final : public vc::ModelInstance {
             }
             sink_->publish(pub, std::move(d));
         }, &eid, &http, &code, &msg);
-        if (!ok) return Status::Error(mm_status_of_http(http, code), msg, code == "voice_not_found" ? "voice" : "input");
+        if (!ok) {
+            if (code == "invalid_language" && info_["languages"].is_array()) {
+                std::string known;
+                for (const auto& name : info_["languages"])
+                    if (name.is_string()) known += (known.empty() ? "" : ", ") + name.get<std::string>();
+                msg += ": use one of " + known;
+            }
+            return Status::Error(mm_status_of_http(http, code), msg,
+                                 code == "voice_not_found" ? "voice" : code == "invalid_language" ? "language" : "input");
+        }
         ids_[pub] = eid;
         return Status::Ok();
     }
@@ -299,6 +308,7 @@ class MithiPlugin final : public vc::ModelPlugin {
         c.helpers = o.value("helpers", 2);
         c.cpus = parse_cpus(o.value("cpus", std::string()));
         c.helper_cpus = parse_cpus(o.value("helper_cpus", std::string()));
+        c.threads = o.value("threads", 0);   // --threads
         c.slots = o.value("slots", 0);
         c.rule = o.value("rule", std::string("v7"));
         c.timing_log = o.value("timing_log", false);

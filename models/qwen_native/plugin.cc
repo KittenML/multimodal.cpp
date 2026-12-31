@@ -30,12 +30,15 @@
 #include "vc/audio.h"
 #include "vc/model.h"
 #include "vc/platform.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 
 namespace {
 using vc::Status;
 constexpr int kSampleRate = 24000;
 constexpr size_t kMaxSamples = kSampleRate * 600;
+// One token is one codec frame of 80 ms. Speech of max_new_tokens frames did not end by itself: the limit cut it.
+constexpr size_t kSamplesPerToken = 1920;
 
 std::string lowercase(std::string_view value) {
   std::string result(value);
@@ -134,6 +137,19 @@ class Instance final : public vc::ModelInstance {
       *field = static_cast<int>(threads);
     }
 #endif
+    // The SDK takes half of the processors it sees; a CPU quota hides none of them.
+    if (ctx.device_kind == MM_DEVICE_CPU) {
+      const int own = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 2);
+      if (const int threads = vc::platform::within_cpu_limit(own); threads < own) {
+#if QT_ABI_VERSION >= 7
+        if (!init.cpu_threads) init.cpu_threads = threads;
+#elif defined(__linux__)
+        // This build has no option for it; --threads has none here either, so it goes the same way.
+        const int chosen = static_cast<int>(options.number_or("threads", threads));
+        setenv("MM_QWEN_TTS_CPU_THREADS", std::to_string(chosen).c_str(), 0);
+#endif
+      }
+    }
     model_.reset(qt_init(&init));
     if (!model_) throw std::runtime_error(qt_last_error());
     if (std::string_view(qt_model_type(model_.get())) != type_) throw std::invalid_argument("checkpoint is for a different Qwen TTS mode");
@@ -189,7 +205,12 @@ class Instance final : public vc::ModelInstance {
     const auto language = language_name(params.language);
     if (language != "auto" && std::none_of(languages_.begin(), languages_.end(),
                                            [&](const auto& value) { return lowercase(value) == language; }))
-      return invalid("unsupported Qwen TTS language", "language");
+    {
+      std::string known = "auto";
+      for (const auto& value : languages_)
+        if (lowercase(value) != "auto") known += ", " + value;
+      return invalid("unsupported language: use one of " + known, "language");
+    }
     try {
       auto job = std::make_shared<Job>();
       job->id = handle.id;
@@ -290,7 +311,7 @@ class Instance final : public vc::ModelInstance {
       return invalid("reference must be a valid PCM WAV of at most 60 seconds", "reference_audio_b64");
     job.reference = vc::resample(pcm, rate, kSampleRate);
     // 1920 samples are one codec frame (80 ms); on much shorter clips the speaker encoder's padding aborts the process.
-    if (job.reference.size() < 1920) return invalid("reference must be at least 80 ms of audio", "reference_audio_b64");
+    if (job.reference.size() < kSamplesPerToken) return invalid("reference must be at least 80 ms of audio", "reference_audio_b64");
     if (!embedding_only) job.transcript = text->str;
     return Status::Ok();
   }
@@ -418,6 +439,15 @@ class Instance final : public vc::ModelInstance {
     if (expired(job)) return Status::Error(MM_ERR_DEADLINE_EXCEEDED, "Qwen TTS deadline exceeded");
     if (const auto cancellation = job.cancelled.load()) return Status::Error(cancellation, "Qwen TTS synthesis cancelled");
     if (rc != QT_STATUS_OK) return Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, qt_last_error());
+    const size_t made = job.streaming ? stream.offset : !offline_decode_ ? stream.pcm.size() : static_cast<size_t>(audio.n_samples);
+    // Not a server error: the same request would stop at the same place again. VoiceDesign cannot read much
+    // longer texts with a higher limit: the model has no room for them.
+    if (made >= static_cast<size_t>(options.max_new_tokens) * kSamplesPerToken)
+      return Status::Error(MM_ERR_INVALID_INPUT,
+                           "the speech reached max_tokens (" + std::to_string(options.max_new_tokens) +
+                               ") before it ended, so it is not complete; use a shorter text" +
+                               (type_ == "voice_design" ? "" : " or raise max_tokens"),
+                           "max_tokens");
     if (job.streaming) {
       if (!stream.offset) return Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, "Qwen TTS produced no audio");
     } else if (!offline_decode_) {

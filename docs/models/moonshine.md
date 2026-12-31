@@ -121,7 +121,7 @@ For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live
 {"type":"session.config","session":{"model":"moonshine-streaming-tiny"}}
 ```
 
-Live text arrives each time the speaker pauses for over half a second, or after 20 seconds without a pause. If a word repeats across a cut, Moonshine may hold the next part while it checks the audio on both sides.
+Live text arrives each time the speaker pauses, and at the latest after 20 seconds. If a word repeats across a cut, Moonshine may hold the next part while it checks the audio on both sides.
 
 ## Precisions and memory
 

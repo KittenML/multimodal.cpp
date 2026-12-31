@@ -72,6 +72,8 @@ public:
                     model_.config().max_tokens),
           sched_(threads_from(o), o.max_active, o.pin) {}
 
+    // Every CPU of the affinity mask, a CPU quota or not: the threads of a request finish within one time slice, so the
+    // quota does not hold them back, and fewer of them were slower (51 to 82 ms with a quota of 4).
     static int threads_from(const Options & o) {
         if (o.threads > 0) return o.threads;
 #if defined(__linux__)

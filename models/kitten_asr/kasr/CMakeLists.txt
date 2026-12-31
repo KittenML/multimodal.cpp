@@ -94,11 +94,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND NOT KASR_SYSTEM_GGML)
     endif()
 endif()
 
-# Explicit math fixture target. Does not add a binary to ordinary SDK builds/install.
+# Explicit test targets. They do not add a binary to ordinary SDK builds/install.
 if(NOT KASR_SYSTEM_GGML)
     add_executable(kasr-packed-math-test EXCLUDE_FROM_ALL tests/packed_math.cpp)
     target_compile_features(kasr-packed-math-test PRIVATE cxx_std_17)
     target_link_libraries(kasr-packed-math-test PRIVATE ggml ggml-cpu)
+    add_executable(kasr-busy-cpu-test EXCLUDE_FROM_ALL tests/busy_cpu.cpp)
+    target_compile_features(kasr-busy-cpu-test PRIVATE cxx_std_17)
+    target_link_libraries(kasr-busy-cpu-test PRIVATE ggml ggml-cpu)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")

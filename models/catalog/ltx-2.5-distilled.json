@@ -96,7 +96,7 @@
           "distilled": true
         },
         "$backend": {
-          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "cpu": {"options": {"threads": "$cpu_limit:within:16", "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
           "rocm": {"options": {"max_vram_gb": 22.0}}
         },
         "$cpu_platform": {"linux-arm64": {"options": {"threads": "$cpu_limit:cores"}}}
@@ -157,7 +157,7 @@
           "distilled": true
         },
         "$backend": {
-          "cpu": {"options": {"threads": 16, "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
+          "cpu": {"options": {"threads": "$cpu_limit:within:16", "max_vram_gb": 0, "dit_offload": false, "text_encoder_offload": false, "vae_offload": false}},
           "rocm": {"options": {"max_vram_gb": 22.0}}
         },
         "$cpu_platform": {"linux-arm64": {"options": {"threads": "$cpu_limit:cores"}}}

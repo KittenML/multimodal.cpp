@@ -1,0 +1,38 @@
+name: KittenASR on Windows
+
+# The KittenASR engine with Visual Studio, by the steps of packaging/runners.json, and its thread test. No other job
+# outside a release compiles it on Windows.
+on:
+  push:
+    branches: [main]
+    paths: [models/kitten_asr/**, tools/build_kitten_asr_sdk.sh, .github/workflows/kitten-asr-windows.yml]
+  pull_request:
+    paths: [models/kitten_asr/**, tools/build_kitten_asr_sdk.sh, .github/workflows/kitten-asr-windows.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - shell: bash
+        run: |
+          git init -q build/llama.cpp
+          pin=$(sed -n 's/^llama_pin=//p' tools/build_kitten_asr_sdk.sh)
+          git -C build/llama.cpp fetch -q --depth 1 https://github.com/ggml-org/llama.cpp.git "$pin"
+          git -C build/llama.cpp -c core.autocrlf=false checkout -q --detach FETCH_HEAD
+          for patch in llama.cpp llama-audio-groups llama-arm-packed; do
+            git -C build/llama.cpp apply "$PWD/models/kitten_asr/kasr/$patch.patch"
+          done
+          cmake -S models/kitten_asr/kasr -B build/kasr -G 'Visual Studio 17 2022' -A x64 \
+            -DKASR_LLAMA_DIR="$PWD/build/llama.cpp" -DGGML_HIP=OFF -DGGML_METAL=OFF -DGGML_VULKAN=OFF
+          cmake --build build/kasr --config Release --parallel 4 --target kasr kasr-busy-cpu-test
+          build/kasr/Release/kasr-busy-cpu-test

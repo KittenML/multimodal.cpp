@@ -56,14 +56,8 @@ Error unavailable_error(const std::string& why) {
 }
 
 // ------------------------------------------------------------------------------------ TtsParams
-static size_t utf8_chars(const std::string& s) {
-  size_t n = 0;
-  for (unsigned char c : s) n += (c & 0xC0) != 0x80;
-  return n;
-}
-
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
-                  std::vector<std::string>* voices) {
+                  std::vector<std::string>* voices, bool feelings) {
   static const std::regex mark(R"(\[(?:pause: ?([0-9]{1,6}(?:\.[0-9]{1,6})?) ?(ms|s)? ?|voice: ?([^\[\]\n]{1,100}?) ?)\])",
                                std::regex::icase);
   const auto refuse = [](const char* message) {
@@ -71,8 +65,10 @@ Error split_marks(const std::string& text, std::string voice, std::vector<AudioP
   };
   size_t from = 0;
   double pause = 0, all = 0;
+  static const std::regex feeling(kFeelings, std::regex::icase);
   const auto part = [&](size_t to) {
     if (!has_words(std::string_view(text).substr(from, to - from))) return;
+    if (feelings && !has_words(std::regex_replace(text.substr(from, to - from), feeling, " "))) return;
     const auto space = [&](size_t at) { return text[at] == ' ' || text[at] == '\n' || text[at] == '\r' || text[at] == '\t'; };
     while (space(from)) ++from;
     while (space(to - 1)) --to;
@@ -100,6 +96,21 @@ Error split_marks(const std::string& text, std::string voice, std::vector<AudioP
   return {};
 }
 
+bool has_expression(const std::string& text) {
+  // The rule of both KittenTTS 2 engines: a feeling, a sound, or (((emphasis))) of 1 to 80 characters that are not all blank.
+  static const std::regex tag(std::string(kFeelings) + "|<(?:pause|sigh|gasp|laugh|giggle|sob|scoff|growl|um|gulp)>", std::regex::icase);
+  if (std::regex_search(text, tag)) return true;
+  for (size_t open = text.find("((("); open != std::string::npos; open = text.find("(((", open + 1)) {
+    const size_t end = text.find_first_of("()\n", open + 3);
+    if (end == std::string::npos) break;
+    const auto characters = std::count_if(text.begin() + open + 3, text.begin() + end, [](char c) { return (c & 0xC0) != 0x80; });
+    if (characters >= 1 && characters <= 80 && text.find_first_not_of(" \t\r\f\v", open + 3) < end &&
+        text.compare(end, 3, ")))") == 0)
+      return true;
+  }
+  return false;
+}
+
 void split_long(const std::string& text, size_t limit, const std::string& voice, std::vector<AudioPiece>* parts,
                 std::vector<double>* pauses, std::vector<std::string>* voices) {
   const auto space = [&](size_t at) { return std::isspace(static_cast<unsigned char>(text[at])) != 0; };
@@ -113,12 +124,29 @@ void split_long(const std::string& text, size_t limit, const std::string& voice,
     *voices = {voice};
   }
   const auto in = [](std::string_view signs, char c) { return signs.find(c) != std::string_view::npos; };
+  // Chinese and Japanese put no space after a mark: a sentence or clause ends at the mark, or at what closes it.
+  static constexpr std::string_view kStops[] = {"。", "！", "？", "…"}, kPauses[] = {"，", "、", "；", "："},
+                                    kClosers[] = {"」", "』", "）", "”", "’", "》", "】"};
+  const auto one_of = [](const auto& marks, std::string_view head) -> size_t {
+    for (const auto mark : marks)
+      if (head.ends_with(mark)) return mark.size();
+    return 0;
+  };
+  const auto starts = [](const auto& marks, std::string_view tail) {
+    return std::any_of(std::begin(marks), std::end(marks), [&](std::string_view mark) { return tail.starts_with(mark); });
+  };
   for (size_t i = 0; i < parts->size(); ++i) {
     const auto [begin, end] = (*parts)[i];
     if (end - begin <= limit) continue;
     size_t sentence = 0, comma = 0, word = 0;
     for (size_t at = begin + 1; at <= begin + limit; ++at) {
-      if (!space(at)) continue;
+      const auto tail = std::string_view(text).substr(at);
+      if (starts(kStops, tail) || starts(kPauses, tail) || starts(kClosers, tail)) continue;  // not before a mark
+      auto head = std::string_view(text).substr(0, at);
+      while (const size_t closer = one_of(kClosers, head)) head.remove_suffix(closer);
+      if (one_of(kStops, head)) sentence = at;
+      else if (one_of(kPauses, head)) comma = at;
+      if (!space(at) || one_of(kStops, head) || one_of(kPauses, head)) continue;
       const char last = in("\"')", text[at - 1]) && at > begin + 1 ? text[at - 2] : text[at - 1];
       (in(".!?", last) || text[at] == '\n' ? sentence : in(",;:", last) ? comma : word) = at;
     }
@@ -147,7 +175,7 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   if (const auto invalid = validate_speech_input(b))
     return Error::make(MM_ERR_INVALID_REQUEST, 400, invalid->code, invalid->message, "input");
   p->input = b.at("input").get<std::string>();
-  if (utf8_chars(p->input) > max_input_chars)
+  if (vc::utf8_chars(p->input) > max_input_chars)
     return Error::make(MM_ERR_INVALID_REQUEST, 413, "request_too_large",
                        "input is longer than " + std::to_string(max_input_chars) + " characters", "input");
   if ((it = b.find("voice")) != b.end() && !it->is_null()) {

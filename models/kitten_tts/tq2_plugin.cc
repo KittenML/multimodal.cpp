@@ -143,7 +143,9 @@ class Instance final : public vc::ModelInstance {
     if ((params.flags & MM_REQ_SEED) && params.seed > uint64_t{std::numeric_limits<int32_t>::max()})
       return Status::Error(MM_ERR_INVALID_REQUEST, "seed exceeds the KittenTTS 2 CPU range", "seed");
     try {
-      if (!object(params.control_json).obj.empty()) return unsupported("synthesis controls");
+      // "emotion" is what the server says about the whole text. This SDK decides from each part by itself.
+      for (const auto& field : object(params.control_json).obj)
+        if (field.first != "emotion") return unsupported("synthesis controls");
       const int32_t seed = (params.flags & MM_REQ_SEED) ? static_cast<int32_t>(params.seed) :
                           static_cast<int32_t>(std::random_device{}() & 0x7fffffff);
       auto job = std::make_shared<Job>();

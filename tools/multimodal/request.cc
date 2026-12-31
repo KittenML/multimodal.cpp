@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "download.h"
 #include "end_wait.h"
 #include "request_timeout.h"
 #include "runner.h"
@@ -505,13 +506,19 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 // A server may still be loading the model.
                 else if (!speech && !asr && !server) line << "    reading the prompt" << (inputs.empty() ? "" : " and your files");
                 auto text = line.str();
-                text.resize(width = std::max(width, text.size()), ' ');  // over what the last line leaves
+                // The line stays inside the window: the bar goes first. '\r' takes no column and the last one stays empty.
+                const auto columns = terminal_columns();
+                const auto room = columns ? columns : std::string::npos;
+                if (text.size() > room) text.erase(text.find("  ["), bar.size() + 4);
+                if (text.size() > room) text.resize(room);
+                text.resize(width = std::min(room, std::max(width, text.size())), ' ');  // over what the last line leaves
                 write_stderr(text);
                 showed_progress = true;
             }
             stop.sleep_for(std::chrono::milliseconds(50));
         }
-        if (showed_progress) write_stderr('\r' + std::string(79, ' ') + '\r');
+        const auto columns = terminal_columns();
+        if (showed_progress) write_stderr('\r' + std::string(columns ? std::min<size_t>(79, columns - 1) : 79, ' ') + '\r');
     });
 
     const bool raw_pcm = speech && format == "pcm";

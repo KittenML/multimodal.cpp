@@ -53,6 +53,7 @@ struct Job {
   bool cache_snapshot = false;
   size_t last_completed = 0;
   vc::EventRecord last_transcript;
+  std::string reference;  // the publisher's reference transcript of this recording
 };
 
 class Instance final : public vc::ModelInstance {
@@ -77,6 +78,7 @@ class Instance final : public vc::ModelInstance {
     const size_t samples = req.audio_len / sizeof(float);
     double max_chunk_sec = samples > size_t(kMaxDuration) * req.sample_rate ? kDefaultChunk : 0;
     int32_t parallel_chunks = 0;
+    std::string reference;
     if (req.control_json) {
       vc::json::Value control;
       std::string error;
@@ -91,17 +93,28 @@ class Instance final : public vc::ModelInstance {
           if (!value.is_number() || std::floor(value.num) != value.num || value.num < 1 || value.num > 16)
             return Status::Error(MM_ERR_INVALID_REQUEST, "parallel_chunks must be an integer from 1 to 16", "parallel_chunks");
           parallel_chunks = static_cast<int32_t>(value.num);
+        } else if (name == "reference_transcript" && runtime_->enriched()) {
+          if (!value.is_string())
+            return Status::Error(MM_ERR_INVALID_REQUEST, "reference_transcript must be text", "reference_transcript");
+          reference = value.str;
         } else {
-          return unsupported("KittenASR controls other than max_chunk_sec and parallel_chunks");
+          return unsupported("KittenASR controls other than max_chunk_sec, parallel_chunks and, "
+                             "for Small Enhanced and Medium Enhanced, reference_transcript");
         }
       }
     }
     if (samples > size_t(kMaxChunkedDuration) * req.sample_rate)
       return Status::Error(MM_ERR_AUDIO_TOO_LONG,
                            "maximum duration is " + std::to_string(kMaxChunkedDuration) + " seconds", "audio");
+    // Every chunk of a cut recording would be given the whole reference, and would answer with all of it.
+    if (!reference.empty() && max_chunk_sec > 0 && samples > max_chunk_sec * req.sample_rate)
+      return Status::Error(MM_ERR_INVALID_REQUEST,
+                           "reference_transcript needs a recording that is not cut: up to 60 seconds, "
+                           "or raise max_chunk_sec", "reference_transcript");
     auto job = std::make_shared<Job>(Job{handle.id, req.deadline_ns, req.sample_rate,
         req.language ? req.language : "", req.prompt ? req.prompt : "", max_chunk_sec, parallel_chunks,
         std::vector<float>(samples)});
+    job->reference = std::move(reference);
     job->partial = (req.flags & MM_REQ_PARTIAL_TEXT) != 0;
     std::memcpy(job->pcm.data(), req.audio, req.audio_len);
     for (float sample : job->pcm) {
@@ -325,7 +338,8 @@ class Instance final : public vc::ModelInstance {
     };
     std::function<void(const std::string&)> partial;
     if (job.partial) partial = append;
-    auto result = runtime_->transcribe(pcm, job.rate, job.language, job.prompt, job.max_chunk_sec, job.parallel_chunks, [&] {
+    auto result = runtime_->transcribe(pcm, job.rate, job.language, job.prompt, job.reference, job.max_chunk_sec,
+                                       job.parallel_chunks, [&] {
       std::lock_guard lock(mutex_);
       if (job.cancellation != MM_OK || (job.deadline > 0 && vc::monotonic_ns() >= job.deadline)) return true;
       // Finishing a stale speculative decode is unnecessary once the complete, strictly larger window is queued.

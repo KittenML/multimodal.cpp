@@ -9,6 +9,11 @@
 
 namespace vc {
 
+// How many characters UTF-8 text has: the unit of every limit on a text's length.
+inline size_t utf8_chars(std::string_view text) {
+  return size_t(std::count_if(text.begin(), text.end(), [](char c) { return (c & 0xC0) != 0x80; }));
+}
+
 // Models refuse a text without words. Every character counts as a word except ASCII signs and the spaces, punctuation,
 // symbols and emoji of these ranges. text is UTF-8.
 inline bool has_words(std::string_view text) {

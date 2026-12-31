@@ -42,7 +42,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-CustomVoice sometimes keeps speaking after a short sentence (2 of 63 at `q8_0` on a Windows CPU). To end an answer after 20 seconds, add `--set max_tokens=250`, or `"control":{"max_tokens":250}` over HTTP.
+CustomVoice and Base split a long text, where possible at the end of a sentence, and speak the parts in the same voice. VoiceDesign speaks a text in one piece, about two and a half minutes of speech at most, and gives an error for a longer one.
+
+CustomVoice sometimes keeps speaking after a short sentence (2 of 63 at `q8_0` on a Windows CPU). To stop it with an error, add `--set max_tokens=750`, or `"control":{"max_tokens":750}` over HTTP. The limit is for each part of a long text; 750 is one minute of speech.
 
 ### Voice cloning
 

@@ -108,6 +108,6 @@ The pack uses `f32`. Peak memory depends on the backend and text length.
 
 ## Mithi notes
 
-- The [benchmarks](../benchmarks.md) use `multimodal serve --device cpu --threads 8` on a CPU.
-- Mithi picks its own cores among those the process may use, so `--threads` does not change its speed there.
+- The [benchmarks](../benchmarks.md) use `multimodal serve --device cpu` on a CPU.
+- Mithi takes the cores that the process may use, within a container's CPU limit; `--threads` makes it take fewer.
 - On an x86-64 CPU, one seed gives the same audio with `--threads 2` and `--threads 8`.

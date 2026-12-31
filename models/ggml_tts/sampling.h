@@ -15,8 +15,20 @@ struct Sampling {
   std::vector<std::pair<const char*, std::string>> options;
   std::string error;           // why the value of `field` is refused
   const char* field = nullptr;
-  bool unsupported = false;    // a field that the model does not have
+  const char* unsupported = nullptr;  // a field that the model does not have
 };
+
+// The request field of the first sampler setting in `bits`.
+inline const char* sampler_name(uint32_t bits) {
+  for (const auto& [bit, name] : {std::pair<uint32_t, const char*>{MM_SAMPLER_HAS_PRESET, "preset"},
+                                  {MM_SAMPLER_HAS_TEMPERATURE, "temperature"}, {MM_SAMPLER_HAS_TOP_P, "top_p"},
+                                  {MM_SAMPLER_HAS_TOP_K, "top_k"}, {MM_SAMPLER_HAS_MIN_P, "min_p"},
+                                  {MM_SAMPLER_HAS_MAX_NEW_TOKENS, "max_tokens"},
+                                  {MM_SAMPLER_HAS_REPETITION_PENALTY, "repetition_penalty"},
+                                  {MM_SAMPLER_HAS_CFG_SCALE, "cfg_scale"}})
+    if (bits & bit) return name;
+  return "sampler";
+}
 
 // `has` tells which options the model lists. A field that it does not list is refused, not dropped.
 template <class Has>
@@ -30,7 +42,7 @@ Sampling sampling_options(const mm_sampler& sp, Has has) {
       out.field = option;
       out.error = std::string("invalid ") + option + (why ? why : "");
     } else if (!has(option)) {
-      out.unsupported = true;
+      out.unsupported = option;
     } else {
       out.options.emplace_back(option, std::move(value));
     }
@@ -45,7 +57,7 @@ Sampling sampling_options(const mm_sampler& sp, Has has) {
   add(MM_SAMPLER_HAS_REPETITION_PENALTY, "repetition_penalty", sp.repetition_penalty > 0 && sp.repetition_penalty <= 5,
       real(sp.repetition_penalty));
   add(MM_SAMPLER_HAS_MAX_NEW_TOKENS, "max_tokens", true, std::to_string(sp.max_new_tokens));  // its caller has a limit
-  if (sp.present & ~known) out.unsupported = true;
+  if (sp.present & ~known) out.unsupported = sampler_name(sp.present & ~known);
   return out;
 }
 

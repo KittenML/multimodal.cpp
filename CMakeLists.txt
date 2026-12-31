@@ -60,7 +60,8 @@ find_package(Threads REQUIRED)
 set(MM_EDGE_WAN_SDK "" CACHE PATH "Prefix with the independent Edge-dit Wan C API")
 # Usage requirements every Multimodal.cpp target shares: the public and internal headers (core/include).
 add_library(mm_core_iface INTERFACE)
-target_include_directories(mm_core_iface INTERFACE "${PROJECT_SOURCE_DIR}/core/include")
+target_include_directories(mm_core_iface INTERFACE "${PROJECT_SOURCE_DIR}/core/include"
+  "${PROJECT_SOURCE_DIR}/core/platform/include")
 target_compile_features(mm_core_iface INTERFACE cxx_std_20)
 target_link_libraries(mm_core_iface INTERFACE Threads::Threads)
 if(MM_SANITIZE_FLAGS)  # every Multimodal.cpp link (shared library, tests, tools) needs the sanitizer runtimes
@@ -77,6 +78,12 @@ if(ANDROID AND "mithi" IN_LIST MM_MODELS)
     OVERRIDE_FIND_PACKAGE)
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
+# The voice detector (Silero VAD): the server cuts recordings with it, and KittenASR asks it whether anybody speaks.
+add_library(mm_voice STATIC server/src/voice_detector.cc)
+target_include_directories(mm_voice PUBLIC server/src)
+target_link_libraries(mm_voice PUBLIC mm_core_iface)
+set_target_properties(mm_voice PROPERTIES POSITION_INDEPENDENT_CODE ON)
+mm_target(mm_voice)
 add_subdirectory(models)      # plugins; must precede core (core links the enabled plugins)
 add_subdirectory(core)
 add_subdirectory(tools)

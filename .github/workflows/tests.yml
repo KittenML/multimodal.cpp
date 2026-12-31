@@ -32,7 +32,8 @@ jobs:
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: python3 verify/models.py --selftest
       - run: ctest --preset cpu -j 4 -E "$SKIP_TESTS"
-      # A speech seed gives the same audio at any thread count: the patched ggml attention and OmniVoice's noise order.
+      # A speech seed gives the same audio at any thread count and after any request: the patched ggml attention, the
+      # shared decoder and OmniVoice's noise order.
       # And a tag anywhere in a text for KittenTTS 2 counts.
       - run: tools/build_ggml_tts_sdk.sh "$RUNNER_TEMP/tts-determinism" cpu "" test "omnivoice;fish_drama3;kitten_tts2"
       - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf tests.test_vieneu_rust_build

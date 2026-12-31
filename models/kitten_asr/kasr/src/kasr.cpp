@@ -3,6 +3,7 @@
 // One transcription = log-mel features (mtmd), the audio encoder and projector (mtmd), the decoder over the prompt
 // (text + audio embeddings), an optional batched check of a draft, then greedy one-token steps until a stop token.
 #include "kasr.h"
+#include "../../../../core/platform/include/vc/platform/usable_cpus.h"
 
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
@@ -359,59 +360,11 @@ static ggml_backend_dev_t kasr_resident_accelerator_decoder(const llama_model * 
     return device;
 }
 
-// `preferred` bounded by `cap`, the CPU affinity mask and the cgroup CPU quota (a container may see 48 logical CPUs
-// and be allowed 5; one thread per visible core then spends its time waiting for a time slice).
+// `preferred` bounded by `cap` and the CPUs this process may use (a container may see 48 logical CPUs and be allowed
+// 5; one thread per visible core then spends its time waiting for a time slice).
 static int32_t kasr_usable_threads(int32_t preferred, int32_t cap) {
-    int32_t available = std::min(std::max(1, preferred), cap);
-#ifdef __linux__
-    cpu_set_t affinity;
-    CPU_ZERO(&affinity);
-    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
-        available = std::min(available, std::max(1, CPU_COUNT(&affinity)));
-    }
-    const std::filesystem::path root = "/sys/fs/cgroup";
-    std::filesystem::path cgroup = root;
-    std::ifstream membership("/proc/self/cgroup");
-    std::string line;
-    while (std::getline(membership, line)) {
-        if (line.compare(0, 3, "0::") != 0) continue;
-        const auto relative = std::filesystem::path(line.substr(3)).relative_path().lexically_normal();
-        if (!relative.empty() && *relative.begin() != "..") {
-            auto candidate = (root / relative).lexically_normal();
-            if (candidate.filename().empty()) candidate = candidate.parent_path();
-            std::error_code error;
-            if (std::filesystem::is_regular_file(candidate / "cpu.max", error)) cgroup = candidate;
-        }
-        break;
-    }
-    // cgroup v1: a container's own cpu controller is mounted here.
-    for (const char * v1 : {"/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"}) {
-        std::ifstream quota_file(std::string(v1) + "/cpu.cfs_quota_us");
-        std::ifstream period_file(std::string(v1) + "/cpu.cfs_period_us");
-        int64_t quota = 0, period = 0;
-        if (quota_file >> quota && period_file >> period && quota > 0 && period > 0) {
-            available = static_cast<int32_t>(std::min<int64_t>(available, std::max<int64_t>(1, quota / period)));
-        }
-    }
-    for (;;) {
-        std::ifstream limit(cgroup / "cpu.max");
-        std::string quota;
-        uint64_t period = 0;
-        if (limit >> quota >> period && quota != "max" && period > 0) {
-            uint64_t time = 0;
-            const auto parsed = std::from_chars(quota.data(), quota.data() + quota.size(), time);
-            if (parsed.ec == std::errc{} && parsed.ptr == quota.data() + quota.size() && time > 0) {
-                const auto cpus = std::max<uint64_t>(1, time / period);
-                available = static_cast<int32_t>(std::min<uint64_t>(available, cpus));
-            }
-        }
-        if (cgroup == root) break;
-        const auto parent = cgroup.parent_path();
-        if (parent.empty() || parent == cgroup) break;
-        cgroup = parent;
-    }
-#endif
-    return available;
+    const int32_t available = std::min(std::max(1, preferred), cap);
+    return std::max(1, std::min(available, int32_t(vc::platform::usable_cpus())));
 }
 
 static bool kasr_gpu_thread_cap(const char * value, int32_t & cap) {

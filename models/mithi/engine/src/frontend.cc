@@ -234,7 +234,8 @@ bool FrontEndPool::run(const std::string& text, const std::string& lang, int max
             if (n <= 0) { ok = false; break; }
             off += (size_t)n;
         }
-        ok = ok && read_line(*h, &line, 120000);
+        // the limit grows with the text: a long text takes longer on a busy computer (1 ms for each byte)
+        ok = ok && read_line(*h, &line, 120000 + int(text.size()));
     }
     if (!ok) {   // dead or hung helper: replace it
         kill_helper(*h);

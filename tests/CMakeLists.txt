@@ -31,15 +31,25 @@ mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_t
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_file_range_test SOURCES core/file_range_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_read_ahead_test SOURCES core/read_ahead_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_multimodal_timeout_test SOURCES multimodal_timeout_test.cc LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
+mm_add_test(mm_zonos3_irfft_test SOURCES zonos3_irfft_test.cc LABELS cpu)
+# the HIP pool is Linux code: it starts its helpers with pipes and poll
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
+  target_include_directories(mm_mithi_fe_pool_timeout_test PRIVATE ../models/mithi/hip ../models/mithi/engine/include)
+endif()
 mm_add_test(mm_indic_in_parts_test SOURCES indic_in_parts_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
+mm_add_test(mm_voice_detector_test SOURCES voice_detector_test.cc LIBS mm_voice LABELS cpu)
+mm_add_test(mm_kitten_asr_prompt_test SOURCES kitten_asr_prompt_test.cc ../models/kitten_asr/native_result.cc
+  LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
 set(_kitten_frontend ../models/kitten_tts/lite/src/frontend)
 mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_kitten_frontend}/spoken_numbers.cpp
@@ -51,12 +61,15 @@ set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_fronten
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_stream_limits_test SOURCES ggml_tts_stream_limits_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_refusals_test SOURCES ggml_tts_refusals_test.cc LABELS cpu)
+mm_add_test(mm_speech_refused_field_test SOURCES speech_refused_field_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
 mm_add_test(mm_ggml_tts_sampling_test SOURCES ggml_tts_sampling_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_qwen_reference_cache_test SOURCES qwen_reference_cache_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_mic_list_test SOURCES mic_list_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
+target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
@@ -183,9 +196,10 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   # Needs ggml with tools/ggml_cuda_flash_f32_sums.patch and an NVIDIA card (skips without one).
   mm_add_test(mm_ggml_cuda_flash_sums_test SOURCES ggml_cuda_flash_sums_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
   set_tests_properties(mm_ggml_cuda_flash_sums_test PROPERTIES SKIP_RETURN_CODE 77)
-  # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
+  # Needs ggml with tools/ggml_cuda_report_failure.patch and its companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  set_target_properties(mm_ggml_cuda_failure_test PROPERTIES ENABLE_EXPORTS ON)  # its cuMemSetAccess stands before the driver's
 endif()
 if(TARGET mm_turbo_engine)
   # Needs an NVIDIA card and MM_TURBO_GGUF, a Chatterbox Turbo GGUF file (skips without them).
@@ -337,7 +351,8 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   find_package(nlohmann_json 3.10 REQUIRED)
   set(catalog_source "${PROJECT_SOURCE_DIR}/tools/multimodal")
   add_executable(mm_catalog_test catalog_test.cc "${catalog_source}/catalog.cc")
-  target_include_directories(mm_catalog_test PRIVATE "${catalog_source}" "${PROJECT_SOURCE_DIR}/core/include")
+  target_include_directories(mm_catalog_test PRIVATE "${catalog_source}" "${PROJECT_SOURCE_DIR}/core/include"
+    "${PROJECT_SOURCE_DIR}/core/platform/include")
   target_link_libraries(mm_catalog_test PRIVATE nlohmann_json::nlohmann_json)
   mm_target(mm_catalog_test)
   add_test(NAME mm_catalog_test COMMAND mm_catalog_test "${PROJECT_SOURCE_DIR}/models/catalog")
@@ -367,6 +382,9 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
       "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}"
       --config "$<TARGET_FILE:mm_catalog_test>")
     set_tests_properties(mm_catalog_config_test PROPERTIES LABELS cpu)
+    add_test(NAME mm_cpu_limit_asked_test COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_cpu_limit_asked.py" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(mm_cpu_limit_asked_test PROPERTIES LABELS cpu)
   endif()
 endif()
 mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LABELS cpu)

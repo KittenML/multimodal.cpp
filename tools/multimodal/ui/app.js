@@ -113,6 +113,8 @@ const encoderField = id => {
 const has = (id, tag, encoder) => (encoder = encoderOf(id, tag, encoder)) ? precisionAt(id, tag).text_encoders[encoder].pulled : S.models.get(id).pulled_precisions?.includes(tag) ?? false;
 const needsSetup = (id, p) => !p.available || (p.needs_conversion && !has(id, p.id));
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
+// The Precision list has those that must be converted in a terminal too: the page says how.
+const offerable = m => m.precisions.filter(p => p.available);
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 const copyTags = m => m.inputs?.[refRole(m)]?.precisions; // the precisions that copy a voice, where not every one does
@@ -156,6 +158,8 @@ const precisionOf = id => withEncoder(id, precisionAt(id, tagOf(id)));
 // The name that the server gives a download
 const jobOf = (id, p = precisionOf(id)) => `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`;
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
+// One figure for a memory size in GB, the same wherever it is shown: one decimal below 10 GB, else whole.
+const gbFigure = n => n.toFixed(n < 10 ? 1 : 0);
 const listedSize = p => p.download_bytes ? size(p.download_bytes) : ""; // the server leaves it out when it cannot tell
 // Where the server runs this precision by itself: a precision that only the processor can run has its own device.
 const placeOf = (m, p) => p.device ?? m.device;
@@ -165,11 +169,11 @@ const onCard = id => /^(cuda|rocm)/.test(placeOf(S.models.get(id), precisionOf(i
 function short(m, p, memoryOnly = false) {
   const c = S.computer, key = jobOf(m.id, p);
   if (!c) return "";
-  const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
+  const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => gbFigure(n) + " GB";
   const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, all = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9, need = card && saves(m.id, p) ? Math.min(all, parseFloat(p.offload)) : all;
   if (have && need > have * 1.05 && !(card && at !== "metal" && c.offload)) return at === "metal" ? t("Needs about {0} of memory, and the GPU of this Mac can use {1}.", gb(need), gb(have)) : card
     ? t("Needs about {0} of memory, and this graphics card has {1}.", gb(need), gb(have))
-    : t("Needs about {0} of memory, and this computer has {1}.", gb(need), gb(have));
+    : t("Needs about {0} of memory, and Multimodal.cpp can use {1} here.", gb(need), gb(have));
   return !memoryOnly && bytes > c.disk_free_gb * 1e9 ? t("The download needs {0} of disk space, and {1} are free.", gb(bytes / 1e9), gb(c.disk_free_gb)) : "";
 }
 // Offer a known-fit alternative only before the person has chosen a model in this category.
@@ -338,6 +342,7 @@ function follow() {
       return drawMemory();
     }
     if (event.type !== "pull") return;
+    event.speed = speed(event);
     const before = S.pulls[event.model];
     S.pulls[event.model] = event;
     if (before?.state === event.state) return progress(event);
@@ -362,15 +367,25 @@ function follow() {
     }
   };
 }
+const seen = {}; // by download: where it stood in the last few seconds
+function speed(pull, now = performance.now()) { // bytes in a second, once a second of it has been seen
+  if (pull.state !== "downloading" || pull.retrying) return void delete seen[pull.model];
+  const past = seen[pull.model] ??= [];
+  past.push([now, pull.done]);
+  while (past.length > 2 && past[1][0] <= now - 3000) past.shift();
+  const [at, done] = past[0];
+  return now - at >= 1000 && pull.done > done ? (pull.done - done) / (now - at) * 1000 : undefined;
+}
 const active = pull => pull && ["queued", "downloading", "cancelling"].includes(pull.state);
 const share = pull => pull.total ? pull.done / pull.total : 0;
-const got = pull => pull.state === "queued" ? t("Waiting") : pull.state === "cancelling" ? t("Stopping") : pull.retrying ? t("No connection, trying again") : !pull.total ? size(pull.done) : pull.done >= pull.total ? t("Checking") : t("{0} of {1}", size(pull.done), size(pull.total));
+const percent = pull => Math.floor(share(pull) * 100) + "%";
+const got = pull => pull.state === "queued" ? t("Waiting") : pull.state === "cancelling" ? t("Stopping") : pull.retrying ? t("No connection, trying again") : !pull.total ? size(pull.done) : pull.done >= pull.total ? t("Checking") : t("{0} of {1}", size(pull.done), size(pull.total)) + (pull.speed >= 1e5 ? ` · ${(pull.speed / 1e6).toFixed(pull.speed < 1e7 ? 1 : 0)} MB/s` : "");
 const pullProblem = ({error}) => error.code === "no_connection" ? {message: t("No connection to the download server."), hint: t("Check the connection to the internet, and try again.")} : error;
 const pulling = (key, job) => `<progress data-pull-of="${esc(key)}" value="${share(job)}" aria-label="${t("Download")}"></progress><span data-pull-of="${esc(key)}">${got(job)}</span>`;
 function progress(pull) {
   for (const el of $$("[data-pull-of]")) {
     if (el.dataset.pullOf !== pull.model) continue;
-    if (el.tagName === "PROGRESS") el.value = share(pull); else el.textContent = got(pull);
+    if (el.tagName === "PROGRESS") el.value = share(pull); else el.textContent = el.dataset.percent === undefined ? got(pull) : percent(pull);
   }
 }
 async function pull(key, cancel) {
@@ -1705,6 +1720,7 @@ function drawDock() {
   }
   showRecording();
   drawTarget();
+  drawChosen();
   const m = S.manifests[S.model], bar = $("#bar"), key = m && jobOf(m.id), job = S.pulls[key];
   drawLineMode(m);
   const invite = !S.computer || S.computer.cloud || cloud.url || S.speech.job || S.transcription.job || picturesBusy() || active(job) ? "" :
@@ -1750,6 +1766,7 @@ function drawDock() {
   }
   const failed = S.problem ?? (remote ? null : job?.state === "failed" ? pullProblem(job)
     : p.missing_runner ? {message: setupLabel(p), hint: elsewhere ? hint : t("Install a package that includes the engine for this model.")}
+    : p.available && p.needs_conversion && !has(m.id, p.id) ? {message: t("Model conversion required."), hint: t("For instructions, run {0}", prepareCommand(model, p))}
     : needsSetup(m.id, p) ? {message: t("This model cannot be downloaded here."), hint}
     : p.prepared === false ? {message: t("Set up {0} for {1}.", model.name, placeOf(model, p) === "cpu" ? t("the processor") : deviceName(placeOf(model, p))),
       hint: t("For instructions, run {0}", prepareCommand(model, p))} : null);
@@ -2024,7 +2041,8 @@ function hardwareMenu() {
         : t("No compatible engine or precision for this model on this device.")
         : m && !remote && chosen === d.id ? precision : "";
       return choice(d.id, label, detail, unavailable);
-    }).join("");
+    }).join("")
+    + `<button type="button" data-setup="open"><b>${t("Setup and this computer")}</b></button>`;
 }
 async function selectHardware(button) {
   const {m, devices, reason, chosen} = targetInfo(), id = button.dataset.hardware;
@@ -2130,7 +2148,7 @@ function markPlace(step) {
   next?.scrollIntoView({block: "nearest"});
   $("#go-to").setAttribute("aria-activedescendant", next?.id ?? "");
 }
-function goTo(i) { const place = places[i]; if (place) { closeMenu("go"); place[2](); } }
+function goTo(i) { const place = places[i]; if (place) { closeMenu("go"); closeSetup(); place[2](); } }
 const ram = models => models.reduce((sum, m) => sum + (m.ram_gb ?? 0), 0) * 1e9;
 const opener = kind => $(`[data-menu="${kind}"]`);
 function openMenu(kind, again) { // `again`: a redraw, which leaves the keyboard to its caller
@@ -2234,7 +2252,7 @@ async function showHow(id, remote) {
     : !p.available ? setupLabel(p)
     : installed ? t("Ready") : prepare ? t("Follow the setup instructions from pull before running.")
     : t("{0} before running.", load(p));
-  const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", p.memory_gb)].filter(Boolean);
+  const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
   const license = /^https:\/\//.test(m.license_url) ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
   const canUse = (remote ? cloud.opened && cloud.models.has(id) : installed)
     && !(m.kind === "transcription" && S.files.length);
@@ -2264,7 +2282,12 @@ const loadedOn = () => (S.loaded?.models ?? []).map(x => `${x.id} ${x.device}`).
 const placesOf = m => (S.loaded?.models ?? []).filter(x => x.id.split(":")[0] === m.id).map(x => t("{0} on {1}", x.id.split(":")[1], deviceName(x.device))).join(", ");
 // Whether a precision fits here, by the same figures as the warning. Nothing where they are not known.
 const fitMark = (m, p) => short(m, p) ? t("too large") : S.computer?.ram_gb && (p.memory_gb || p.download_bytes) ? t("fits") : "";
-const precisions = (m, at = "p-" + m.id) => usable(m).length ? `<select id="${esc(at)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${usable(m).map(p => withEncoder(m.id, p)).map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : copying(m.id)?.includes(p.id) === false ? "disabled" : ""}>${esc([p.id, p.download_bytes && size(p.download_bytes), fitMark(m, p)].filter(Boolean).join(", "))}</option>`).join("")}</select>` : "<span></span>";
+const precisions = (m, at = "p-" + m.id) => {
+  const options = offerable(m).map(p => withEncoder(m.id, p)), text = p => esc([p.id, p.download_bytes && size(p.download_bytes), fitMark(m, p), p.needs_conversion && !has(m.id, p.id) && t("needs conversion")].filter(Boolean).join(", "));
+  // The only precision is shown as text: a drop-down with one choice looks as if choices are missing.
+  if (options.length === 1) return `<span id="${esc(at)}">${text(options[0])}</span>`;
+  return options.length ? `<select id="${esc(at)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${options.map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : copying(m.id)?.includes(p.id) === false ? "disabled" : ""}>${text(p)}</option>`).join("")}</select>` : "";
+};
 function encoders(m) {
   const tag = tagOf(m.id), {text_encoder: own, text_encoders: all} = precisionAt(m.id, tag), now = encoderOf(m.id, tag) || own;
   return all ? `<label>${t("Text encoder")}<select id="e-${esc(m.id)}" data-encoder="${esc(m.id)}" aria-describedby="encoder-help">${Object.entries(all).map(([name, {file_bytes}]) => `<option value="${esc(name)}" ${name === now ? "selected" : ""}>${esc(name)}${file_bytes ? ", " + size(file_bytes) : ""}</option>`).join("")}</select></label><p class="dim" id="encoder-help">${t("It reads your prompt. A smaller one needs less memory.")}</p>` : "";
@@ -2282,9 +2305,9 @@ function modelRow(m) {
     : S.asking === key ? `${esc(t("Delete {0}?", part ? size(part) : p.download_bytes ? size(p.download_bytes) : tag))} <button type="button" id="b-${k}" class="danger" data-delete="${k}">${t("Delete")}</button><button type="button" data-act="keep">${t("Keep")}</button>`
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">${t("Delete")}</button>${blocked(p) ? !p.available ? `<span>${deviceHint}</span>` : `<span>${t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>` : m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">${t("Use")}</button>` : ""}`
     : (held ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">${t("Delete")}</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${esc(get)}"${changingDevice(m.id) ? " disabled" : ""}>${part ? t("Resume") : t("Download")}</button>`
-    : `<span>${!p.available ? deviceHint : usable(m).length || !p.needs_conversion ? t("Not for this device") : `${t("In a terminal:")} <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
+    : `<span>${!p.available ? deviceHint : t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>`);
   const sound = videoSoundKey(m);
-  const about = [sound !== "Video only" && KIND[m.kind], t(sound), m.license, p.memory_gb && (p.minimum_memory_gb ? t("about {0} to {1} GB of memory", p.minimum_memory_gb.toFixed(1), p.memory_gb.toFixed(1)) : t("about {0} GB of memory", p.memory_gb.toFixed(1))), m.gated && t("needs approval on Hugging Face")].filter(Boolean).join(", ");
+  const about = [sound !== "Video only" && KIND[m.kind], t(sound), m.license, p.memory_gb && (p.minimum_memory_gb ? t("about {0} to {1} GB of memory", gbFigure(p.minimum_memory_gb), gbFigure(p.memory_gb)) : t("about {0} GB of memory", gbFigure(p.memory_gb))), m.gated && t("needs approval on Hugging Face")].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = !blocked(p) && placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu";
   const loaded = placesOf(m), there = cloud.models.has(m.id), tags = !cloud.opened ? "" : (ready(m.id, false) ? ` <em class="tag">${t("Runs here")}</em>` : "") + (there ? ` <em class="tag">${t("Cloud")}</em>` : "");
   const remote = there && m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}" data-cloud="on">${t("Use in cloud")}</button>` : "";
@@ -2402,7 +2425,134 @@ function theme(flip) {
   $("#theme").title = $("#theme").getAttribute("aria-label");
   $("meta[name=theme-color]").content = getComputedStyle($("nav")).backgroundColor;
 }
-function drawPulls() { drawTabs(); drawRows(); drawDock(); }
+function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); }
+
+// The first run: a new install gets one screen that says what this computer has and offers one speech model for it.
+// Nothing is downloaded without a click, and after Skip the screen does not come back.
+// One fixed rule, from what the server already says: KittenTTS 2 where its usual precision runs on a graphics card
+// and fits there, a small KittenTTS 0.8 otherwise.
+function setupModel() {
+  for (const [id, onlyCard] of [["kitten-tts-2-gguf", true], ["kitten-tts-mini-0.8", false]]) {
+    const m = S.models.get(id), p = m && precisionAt(id, m.default_precision);
+    if (p?.available && !p.needs_conversion && !(onlyCard && (placeOf(m, p) === "cpu" || short(m, p)))) return m;
+  }
+}
+const LICENSES = {
+  "Apache-2.0": t("Free to use, also for business."),
+  "Stellon Labs Community License": t("Free for personal use and research. Business use is free below US$1 million in yearly revenue and total funding, and you must register with the publisher."),
+};
+let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
+let wanted = ""; // the model whose download was started there
+const anyHere = () => [...S.models.values()].some(m => m.pulled);
+// Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
+async function openSetup(asked) {
+  const m = setupModel();
+  if (!S.computer || !asked && (!m || anyHere() || store.get("setup") || S.page !== "create")) return;
+  if (m) await manifest(m.id).catch(() => {});
+  setup = asked ? "asked" : "first";
+  drawSetup();
+  if (asked) $("#setup-title").focus();
+}
+function closeSetup() { // for this visit: someone went elsewhere
+  if (!setup) return;
+  setup = "";
+  drawSetup();
+  drawBox();
+}
+function endSetup() { // for good
+  store.set("setup", "done");
+  closeSetup();
+}
+// What this computer has, as rows of a name and a fact.
+function setupFacts() {
+  const c = S.computer, gb = n => n !== undefined && esc(size(n * 1e9)), devices = c.devices ?? [c.device];
+  const cards = devices.filter(d => d.id !== "cpu").map(d => esc(d.name) + (d.memory_gb ? `, ${gb(d.memory_gb)}` : ""));
+  const unused = c.virtual_gpu ? t("This virtual machine’s GPU cannot run the models, so they run on the CPU.") : t("None is used. Models run on the processor.");
+  const card = [...cards, ...c.device.id !== "cpu" ? [] : [cards.length ? t("Models run on the processor.") : unused]].join("<br>");
+  const note = c.gpu_note?.replace(/^the /, "The "); // the server's own words: why, and what to do
+  return [[t("Processor"), esc(devices.find(d => d.id === "cpu")?.name ?? "")], [t("Memory"), c.ram_gb && t("Multimodal.cpp can use {0}", gb(c.ram_gb))],
+    [t("Models on disk"), gb(c.models_gb)], [t("Free disk space"), gb(c.disk_free_gb)],
+    [t("Graphics card"), card + (note ? `<span lang="en" dir="ltr">${esc(note)}</span>` : "")]];
+}
+function setupChoice(m) {
+  const p = precisionOf(m.id), key = jobOf(m.id, p), job = S.pulls[key], link = S.manifests[m.id]?.license_url, warn = short(m, p);
+  const license = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
+  const action = active(job) ? `<p><b>${esc(t("Downloading {0}…", m.name))}</b></p><progress data-pull-of="${esc(key)}" value="${share(job)}" aria-label="${t("Download")}"></progress><p><span data-pull-of="${esc(key)}" data-percent>${percent(job)}</span> · <span data-pull-of="${esc(key)}">${got(job)}</span></p>
+      <p class="dim">${t("You can continue while it downloads.")}</p><div class="chips">${setupButton("skip", t("Continue"), "get")}<button type="button" class="chip" id="setup-cancel" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
+    : has(m.id, p.id) ? `<p>${t("Downloaded")}</p><div class="chips">${setupButton("use", t("Use it"), "get")}</div>`
+    : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}${warn ? `<p class="warn">${esc(warn)}</p>` : ""}<div class="chips">${setupButton("download", esc(load(p)), "get")}</div>`;
+  return `<div class="card"><p class="eyebrow">${t("Speech model for this computer")}</p><h2>${esc(m.name)}</h2>
+    <p>${t("License")}: ${license}</p>${LICENSES[m.license] ? `<p class="dim">${LICENSES[m.license]}</p>` : ""}${action}</div>`;
+}
+const setupButton = (act, text, look = "chip") => `<button type="button" class="${look}" id="setup-${act}" data-setup="${act}">${text}</button>`;
+function drawSetup() {
+  if (S.models.get(wanted)?.pulled) { // it came: on to Speech, where it is chosen
+    wanted = "";
+    if (setup) { endSetup(); location.hash = "create"; return drawChosen(); }
+  }
+  const el = $("#setup");
+  el.hidden = !setup;
+  document.body.classList.toggle("setting-up", !!setup);
+  if (!setup) return;
+  const m = setupModel(), busy = m && active(S.pulls[jobOf(m.id)]);
+  swap(el, `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t(setup === "first" ? "Set up this computer" : "This computer")}</h1><p class="about">${t("Nothing downloads until you press Download.")}</p></div></div>
+    <dl class="card">${setupFacts().filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("")}</dl>
+    ${m ? setupChoice(m) : ""}
+    <div class="chips">${setupButton("other", t("Choose another"))}${busy ? "" : setup === "first" ? setupButton("skip", t("Skip")) : setupButton("close", t("Close"))}</div></div>`);
+}
+async function useModel(id) {
+  if (await choose(id) === false) return;
+  store.set("setup-model", id); // the note on Speech is about this one
+  endSetup();
+  location.hash = "create";
+  drawBox();
+  drawChosen();
+}
+async function downloadSetup() {
+  const id = setupModel().id;
+  if (await choose(id) === false) return;
+  store.set("setup-model", id);
+  wanted = id;
+  pull(jobOf(id));
+}
+// Once it is here, a small note on Speech says who chose it, until it is closed.
+function drawChosen() {
+  const el = $("#chosen"), m = S.models.get(store.get("setup-model"));
+  el.hidden = !(m?.pulled && S.page === "create" && S.speech.model === m.id);
+  if (el.hidden) return;
+  const invite = S.computer?.waitlist && !S.computer.cloud;
+  const html = `<p><b>${esc(t("We chose {0} for this computer.", m.name))}</b></p>${invite ? `<p>${t("For better quality there is Multimodal.cpp Cloud.")}</p>` : ""}<div class="chips">${invite ? `<button type="button" class="chip" id="chosen-invite" data-invite aria-haspopup="dialog">${t("Ask for an invite")}</button>` : ""}<button type="button" class="chip" id="chosen-close" data-setup="dismiss">${t("Dismiss")}</button></div>`;
+  if (el.innerHTML !== html) swap(el, html);
+}
+// What stays here and what goes online. Every sentence is a fact of the code: change it with the code.
+function openPrivacy() {
+  const c = S.computer, desktop = !!window.__TAURI__; // this is the desktop app's window
+  const counted = !!window.multimodalMade; // and it is a build of the app that sends statistics
+  const online = [
+    t("Downloading a model: it comes from Hugging Face, or from the address in HF_ENDPOINT. Your Hugging Face token goes with it if you have set one."),
+    c?.waitlist && t("Asking for a Cloud invite: your email and your note go to KittenML when you send the form."),
+    t("Running a model in KittenML Cloud (with an API key, “Use in cloud”): your text, recordings, pictures and settings go to KittenML, with the key."),
+    t("Installing or updating Multimodal.cpp: the files come from GitHub."),
+    t("An app that uses this server can give a web address as an input. The server then fetches it."),
+    t("Installing on an iPhone from the command line: your Apple ID and password go to Apple. Signing in can also use the server mac-ani.jkcoxson.com, which gets a device identifier and setup data, not the password. The tools come from GitHub, and the iPhone’s developer disk image can come from deviceboxhq.com."),
+    desktop && t("This desktop app checks GitHub for a newer version of the engine."),
+  ].filter(Boolean);
+  $("#privacy-body").innerHTML = `<p>${t("Unless you run a model in KittenML Cloud, models run on this computer: your text, recordings and pictures are processed here. Results are kept in this browser.")}</p>
+    <h3>${t("When something goes online")}</h3><ul>${online.map(line => `<li>${line}</li>`).join("")}</ul>
+    <p>${counted ? t("This desktop app sends anonymous usage statistics to PostHog, under a random installation number: versions, downloads, which model and feature each request uses, its status, how long it takes and its size, your hardware and country code. Never your text, sound or pictures. You can turn this off under Help. “Report a problem” sends what it shows you, when you press Send.")
+      : t("The page and the command line send no usage statistics.")}</p>`;
+  $("#privacy-view").showModal();
+}
+function useSetup(act) {
+  if (act === "open") { closeMenu(); return openSetup(true); }
+  if (act === "download") return downloadSetup();
+  if (act === "use") return useModel(setupModel().id);
+  if (act === "dismiss") { store.set("setup-model", ""); drawChosen(); return box.focus(); }
+  if (act === "close") return closeSetup();
+  endSetup();
+  if (act === "other") browseModels("speech");
+  else location.hash = "create"; // skipped, or on while it downloads: the Playground
+}
 const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to read your script."), t("Script")],
   transcription: [t("Speech to text"), t("Record with your microphone or choose a file."), t("Audio")],
   image: [t("Images"), t("Describe a picture, or add one to change it."), t("Prompt")],
@@ -2488,6 +2638,7 @@ function route() {
   if (narrow.matches) side(false);
   if (S.page === "models") { drawTarget(); sheet.togglePopover(false); document.body.append($("#player")); drawSettings(); drawModels(); drawPlayer(); } else show(PAGES[S.page][1]);
   drawTabs();
+  drawChosen();
 }
 const hush = () => { audio.pause(); endLive(); quiet(); };
 const note = text => { const el = $("#note"); el.textContent = text; clearTimeout(note.timer); note.timer = setTimeout(() => el.textContent = "", 3000); };
@@ -2596,6 +2747,9 @@ document.addEventListener("click", async event => {
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;
   const d = button.dataset, el = button.closest("[id^='t-']"), take = el ? S.takes.find(t => "t-" + t.id === el.id) : d.tool && current();
+  if (d.setup) return useSetup(d.setup);
+  if (d.act === "privacy") return openPrivacy();
+  if (d.privacyClose !== undefined) return $("#privacy-view").close();
   if (button.id === "media-jump" || button.id === "media-return") {
     const back = button.id === "media-return", target = back ? $("#media-jump") : $("#media-options");
     target?.focus({preventScroll: true});
@@ -2894,7 +3048,7 @@ document.addEventListener("pointerup", event => {
 });
 document.addEventListener("keydown", event => {
   if (event.target.closest?.("#access-dialog")) return;
-  if (howDialog.open) return;
+  if (howDialog.open || $("#privacy-view")?.open) return;
   if (event.key === "Enter" && event.target.id === "preset") return keepPreset(false);
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
     event.preventDefault();
@@ -2904,7 +3058,7 @@ document.addEventListener("keydown", event => {
   }
   if (S.menu === "hardware" && menu.contains(event.target) && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
     event.preventDefault();
-    const items = $$("#menu [data-hardware]:enabled"), step = event.key === "ArrowDown" ? 1 : -1;
+    const items = $$("#menu [data-hardware]:enabled, #menu [data-setup]"), step = event.key === "ArrowDown" ? 1 : -1;
     if (!items.length) return;
     const index = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (items.indexOf(event.target) + step + items.length) % items.length;
     return items[index]?.focus();
@@ -2951,7 +3105,7 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
     return;
   }
   $("#left").classList.toggle("over", type === "dragover" && file);
-  if (type !== "drop" || !sound || !m || S.page === "models") return;
+  if (type !== "drop" || !sound || !m || S.page === "models" || setup) return;
   if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (refRole(m)) useRecording(sound);
 });
 document.addEventListener("paste", event => {
@@ -2992,7 +3146,8 @@ sheet.addEventListener("keydown", event => {
   const step = {ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -rtl, ArrowRight: rtl}[event.key];
   (cards[at + step] ?? (event.key === "ArrowUp" && !search.hidden ? search : null))?.focus();
 });
-addEventListener("hashchange", route);
+addEventListener("hashchange", () => { closeSetup(); route(); });
+$("#sidebar").addEventListener("click", event => { if (event.target.closest("a")) closeSetup(); });
 addEventListener("pagehide", () => { if (S.transcription.opening) { cancelOpening(); drawBox(); } });
 // Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (S.speech.job || speechQueue.length || S.transcription.job) event.preventDefault(); });
@@ -3041,6 +3196,7 @@ const restored = records("readonly", takes => takes.getAll()).catch(() => []).th
 await Promise.all([refresh(), restored]);
 drawTakes();
 route();
+await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
@@ -3076,7 +3232,7 @@ export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, 
     sending(false);
   }
   document.addEventListener("click", event => {
-    if (!event.target.closest("#cloud-invite") || dialog.open) return;
+    if (!event.target.closest("#cloud-invite, [data-invite]") || dialog.open) return;
     resetInvite(); // A previous close event can still be queued.
     refreshInvite();
     dialog.showModal();

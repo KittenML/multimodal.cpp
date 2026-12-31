@@ -343,6 +343,12 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # after the clip, because the next one needs the memory on a 24 GB card.
     patches+=(edge_ltx_cuda_release_scratch.patch)
     ggml_patches+=(edge_ltx_cuda_release_scratch_ggml.patch)
+    # Wan's tiles look at the free memory too: first the denoiser's working memory goes back to the card, and when the usual
+    # tiles still do not fit, the largest that do are used (edge_wan_tiles.hpp). Memory that the driver hands out and then
+    # cannot give (Windows, full card) fails the request, not the process.
+    cp "$tools/edge_wan_tiles.hpp" "$source_dir/src/dit_models/components/autoencoders/wan_tiles.hpp"
+    patches+=(edge_wan_cuda_tile_fit.patch)
+    ggml_patches+=(edge_wan_cuda_tile_fit_ggml.patch)
     # Less host work per clip: noise without an allocation per number, the plan of the last clip size, threads for the frames.
     patches+=(edge_ltx_host_work.patch)
     # When every part fits, the text encoder and the VAEs come from the mapped files with the first clip, through the

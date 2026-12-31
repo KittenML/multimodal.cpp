@@ -19,6 +19,12 @@
     {"model": "nemotron-3-diarization", "lane": "android-arm64", "mode": "default", "backend": "nemotron-diar-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "nemotron-3-diarization", "lane": "nvidia", "mode": "default", "backend": "nemotron-diar-ggml-cuda", "tier": "P", "precision": "fp32 (TF32 matmul), fp16 attention K/V", "evidence": "", "status": "active"},
     {"model": "nemotron-3-diarization", "lane": "amd", "mode": "default", "backend": "nemotron-diar-ggml-rocm", "tier": "X", "precision": "fp32, fp16 attention K/V", "evidence": "", "status": "active"},
+    {"model": "zonos3", "lane": "cpu-x86_64", "mode": "default", "backend": "zonos3-ggml-cpu", "tier": "P", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "zonos3", "lane": "cpu-arm64", "mode": "default", "backend": "zonos3-ggml-cpu", "tier": "P", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "zonos3", "lane": "android-arm64", "mode": "default", "backend": "zonos3-ggml-cpu", "tier": "P", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "zonos3", "lane": "metal", "mode": "default", "backend": "zonos3-ggml-metal", "tier": "P", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "zonos3", "lane": "nvidia", "mode": "default", "backend": "zonos3-ggml-cuda", "tier": "P", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "zonos3", "lane": "amd", "mode": "default", "backend": "zonos3-ggml-rocm", "tier": "P", "precision": "checkpoint", "evidence": "", "status": "active"},
     {"model": "moonshine-streaming-tiny", "lane": "cpu-x86_64", "mode": "default", "backend": "moonshine-asr-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "moonshine-streaming-tiny", "lane": "nvidia", "mode": "default", "backend": "moonshine-asr-ggml-cuda", "tier": "P", "precision": "fp32 (TF32 matmul)", "evidence": "", "status": "active"},
     {"model": "moonshine-streaming-tiny", "lane": "amd", "mode": "default", "backend": "moonshine-asr-ggml-rocm", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
@@ -180,6 +186,12 @@
     {"model": "whisper-turbo", "lane": "nvidia-rtx3060", "mode": "default", "backend": "whisper-cpp-cuda", "tier": "X", "precision": "fp16w+fp32acc", "evidence": "", "status": "active", "notes": "GGML route reading the Whisper GGUF pack"},
     {"model": "whisper-turbo", "lane": "nvidia-rtx3060", "mode": "custom", "backend": "vck-cuda", "tier": "X", "precision": "fp16+fp32acc+fp32ln", "evidence": "", "status": "active", "notes": "hand-written fast path for plain transcription; reads the same Whisper GGUF pack (old .vcw/.bin packs still load)"},
     {"model": "kyutai", "lane": "amd-rx7900xtx", "mode": "default", "backend": "vck-hip", "tier": "X", "precision": "bf16+fp32", "evidence": "", "status": "active"},
-    {"model": "kyutai", "lane": "amd", "mode": "default", "backend": "vck-hip", "tier": "X", "precision": "bf16+fp32", "evidence": "", "status": "active"}
+    {"model": "kyutai", "lane": "amd", "mode": "default", "backend": "vck-hip", "tier": "X", "precision": "bf16+fp32", "evidence": "", "status": "active"},
+    {"model": "tinyasr", "lane": "cpu-x86_64", "mode": "default", "backend": "tinyasr-ggml-cpu", "tier": "X", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "cpu-arm64", "mode": "default", "backend": "tinyasr-ggml-cpu", "tier": "X", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "android-arm64", "mode": "default", "backend": "tinyasr-ggml-cpu", "tier": "X", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "metal", "mode": "default", "backend": "tinyasr-ggml-metal", "tier": "P", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "nvidia", "mode": "default", "backend": "tinyasr-ggml-cuda", "tier": "P", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"},
+    {"model": "tinyasr", "lane": "amd", "mode": "default", "backend": "tinyasr-ggml-rocm", "tier": "P", "precision": "int4", "evidence": "", "status": "active", "notes": "models/tinyasr"}
   ]
 }
