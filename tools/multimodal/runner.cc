@@ -318,6 +318,19 @@ std::string runner_log_error(const fs::path& path) {
     return best;
 }
 
+// What the log says of a port that could not be opened. Empty if it says nothing of that.
+std::string listen_failure(const fs::path& path) {
+    std::ifstream log(path);
+    for (std::string line; std::getline(log, line);) {
+        line.erase(0, line.find('{'));  // text without a line end can stand before it
+        const auto entry = nlohmann::json::parse(line, nullptr, false);
+        if (!entry.is_object() || !entry.contains("event") || entry["event"] != "listen_failed") continue;
+        if (const auto error = entry.find("error"); error != entry.end() && error->is_string())
+            return error->get<std::string>();
+    }
+    return {};
+}
+
 RunnerError describe_failure(const fs::path& log, std::string_view model, bool loading,
                              std::string_view exit_detail, std::string message, bool local_weights = false) {
     if (message.empty()) {
@@ -325,8 +338,10 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
         message += exit_detail;
     }
     const auto text = lower(message);
+    const bool port_taken = loading && text.starts_with("listen on ");
     // The error that names a failed load often leaves out why: only an earlier line of the log says that memory ran out.
-    const bool oom = message != scratch_full && (memory_failure(text) || (loading && runner_out_of_memory(log)));
+    const bool oom = !port_taken && message != scratch_full &&
+                     (memory_failure(text) || (loading && runner_out_of_memory(log)));
     if (oom && !mentions(text, "memory")) message += ": out of memory";
     std::string hint;
     if (message == scratch_full) {
@@ -363,10 +378,10 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
         hint = loading ? "see the runner log for the final startup error" : "see the runner log for why it stopped";
     }
     using LoadFailure = RunnerError::LoadFailure;
-    const auto load_failure = !loading                        ? LoadFailure::none
-                              : oom                           ? LoadFailure::out_of_memory
-                              : text.starts_with("listen on ") ? LoadFailure::port_taken
-                                                              : LoadFailure::exited;
+    const auto load_failure = !loading     ? LoadFailure::none
+                              : port_taken ? LoadFailure::port_taken
+                              : oom        ? LoadFailure::out_of_memory
+                                           : LoadFailure::exited;
     return RunnerError(std::string(model) + (loading ? " could not load: " : " generation failed: ") + message,
                        log, std::move(hint), load_failure);
 }
@@ -913,8 +928,11 @@ RunnerHandle start_once(const std::string& runner, const fs::path& config, const
     const auto started = Clock::now(), deadline = started + options.load_timeout;
     while (!cancelled() && Clock::now() < deadline) {
         if (!runner_alive(handle)) {
+            // A port that could not be opened is why it ended, whatever else the log says.
+            auto error = listens ? std::string() : listen_failure(handle.log_path);
+            if (error.empty()) error = runner_log_error(handle.log_path);
             throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
-                                   handle.process_->exit_detail, runner_log_error(handle.log_path), options.local_weights);
+                                   handle.process_->exit_detail, std::move(error), options.local_weights);
         }
         listens = listens || handle.process_->said_ready() || says_ready(log, line);
         if (listens) {

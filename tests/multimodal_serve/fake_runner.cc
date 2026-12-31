@@ -304,6 +304,8 @@ int main(int argc, char** argv) {
       const tcp::endpoint endpoint(net::ip::make_address(host), static_cast<unsigned short>(port));
       acceptor = tcp::acceptor(context, endpoint, reuse);
     } catch (const boost::system::system_error& e) {  // as the runners say it
+      // Lines that alone would name another cause must not hide this one.
+      std::cerr << "failed to allocate a scratch buffer, trying a smaller one\nunsupported type combination" << std::endl;
       const auto error = "listen on " + host + ":" + std::to_string(port) + ": " + e.code().message();
       std::cerr << json({{"event", "listen_failed"}, {"error", error}}) << std::endl;
       return 1;
