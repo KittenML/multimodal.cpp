@@ -272,9 +272,10 @@
           "minimum_gb": 8.2
         },
         "metal": {
-          "memory_gb": 2.4648,
-          "memory_gb_source": "measured",
-          "memory_gb_scope": "process footprint (lifetime peak); mapped transformer pages are file-backed and not counted"
+          "memory_gb": 11.4,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "the whole model; with less memory the transformer is read from the file too (minimum: process footprint of a 1024x1024 edit on a 16 GB Mac)",
+          "minimum_gb": 5.62
         }
       },
       "server_config": {
@@ -367,9 +368,10 @@
           "minimum_gb": 8.2
         },
         "metal": {
-          "memory_gb": 2.3184,
-          "memory_gb_source": "measured",
-          "memory_gb_scope": "process footprint (lifetime peak); mapped transformer pages are file-backed and not counted"
+          "memory_gb": 7.8,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "the whole model; with less memory the transformer is read from the file too (minimum: process footprint of a 1024x1024 edit on a 16 GB Mac)",
+          "minimum_gb": 5.47
         }
       },
       "server_config": {

@@ -33,6 +33,11 @@ const model = (id, kind, memory, extra = {}) => ({id, name: id, kind, device: "c
   assert.equal(await first([other, {...flux, pulled: true, pulled_precisions: ["q8"]}]), "flux");
   assert.equal(await first([other, flux], {saved: "flux"}), "flux");
   assert.equal(await first([other, flux], {system: false}), "flux");
+  // A Mac is not offered a model that it can only run by reading most of it from the file again and again.
+  const streamed = {...other, precisions: other.precisions.map(p => ({...p, memory_gb: 12.2, minimum_memory_gb: 2.6}))};
+  assert.equal(await first([streamed, flux]), "flux");
+  assert.equal(await first([streamed, picture("smaller", 11), flux]), "smaller");
+  assert.equal(await first([streamed, {...flux, precisions: streamed.precisions}]), "flux"); // but such a default stays
 }
 
 const large = model("large", "image", 20), small = model("small", "image", 3), smaller = model("smaller", "image", 2), other = model("other", "speech", 1);

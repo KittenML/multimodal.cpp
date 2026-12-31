@@ -39,7 +39,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 8.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 7.8, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 7.8, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 7.8, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 10.6, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "qwen3-tts-design-1.7b",
@@ -65,7 +66,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 4.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 5.4, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 5.4, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 5.4, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 7.1, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "$cpu_platform": {
@@ -92,7 +94,8 @@
       "files": ["Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-f16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cpu": {"memory_gb": 5.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
+        "cpu": {"memory_gb": 5.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
+        "metal": {"memory_gb": 7.1, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "$cpu_platform": {
@@ -143,7 +146,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 2.15, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 2.3, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 2.3, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 2.3, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 3.9, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "$cpu_platform": {
