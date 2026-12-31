@@ -49,11 +49,17 @@ jobs:
       - uses: ./.github/actions/ccache
         with:
           name: ${{ matrix.preset }}
+          max-size: 500M
       # ThreadSanitizer cannot place its shadow memory with the runner kernel's default address randomisation.
       - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build build/${{ matrix.preset }} --parallel 4
-      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300 -j 4 -E "$SKIP_TESTS"
+      - run: ccache --show-stats --verbose
+      # Most of these tests wait for a server or a timer, so eight run at a time on the four CPUs. The kernel tests
+      # compute all the time: with them, four.
+      - run: >-
+          ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300
+          -j ${{ env.SKIP_TESTS == '^$' && 4 || 8 }} -E "$SKIP_TESTS"
         env:
           ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
           TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report

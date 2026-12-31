@@ -62,6 +62,7 @@ class Weights {
   bool has(const std::string& name) const { return shapes_.count(name) != 0; }
 
  private:
+  void release();  // the backend buffers and their contexts
   ggml_context *ctx_ = nullptr, *repack_ctx_ = nullptr;
   ggml_backend_buffer_t buffer_ = nullptr, repack_buffer_ = nullptr;
   std::map<std::string, ggml_tensor*> tensors_;
