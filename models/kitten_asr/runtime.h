@@ -11,6 +11,7 @@
 
 #include "../../core/src/registry/json_lite.h"
 #include "multimodal.h"
+#include "voice_detector.h"
 
 namespace vc::kitten_asr {
 
@@ -20,7 +21,8 @@ class Runtime {
           const json::Value& options);
 
   // parallel_chunks 0 takes the device's default. chunk_done gets the transcript of every chunk but the last, in order,
-  // and where the chunk ends in milliseconds; the last one is returned. All-zero PCM returns null (no segments).
+  // and where the chunk ends in milliseconds; the last one is returned. A recording with
+  // nobody speaking returns null (no segments).
   json::Value transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& language,
                          const std::string& prompt, const std::string& reference, double max_chunk_sec,
                          int32_t parallel_chunks,
@@ -38,6 +40,7 @@ class Runtime {
 
  private:
   std::unique_ptr<kasr_ctx, decltype(&kasr_free)> engine_{nullptr, kasr_free};
+  std::shared_ptr<const VoiceDetector> detector_;  // absent when the caller names no weights
   bool enriched_;
   bool prioritize_final_ = false;
   bool preempt_snapshot_ = false;

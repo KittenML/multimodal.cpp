@@ -13,7 +13,7 @@ find_library(MM_KITTEN_ASR_LIB kasr PATHS "${MM_KITTEN_ASR_ROOT}/lib"
 
 add_library(mm_model_kitten_asr OBJECT plugin.cc native.cc native_result.cc)
 target_include_directories(mm_model_kitten_asr SYSTEM PRIVATE "${MM_KITTEN_ASR_INCLUDE}")
-target_link_libraries(mm_model_kitten_asr PUBLIC mm_core_iface "${MM_KITTEN_ASR_LIB}")
+target_link_libraries(mm_model_kitten_asr PUBLIC mm_core_iface mm_voice "${MM_KITTEN_ASR_LIB}")
 mm_target(mm_model_kitten_asr)
 
 if(WIN32)

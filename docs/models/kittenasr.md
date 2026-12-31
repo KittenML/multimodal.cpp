@@ -48,6 +48,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 Provide context such as a name mentioned in the recording. Small Enhanced and Medium Enhanced use the prompt to help spell names and terms.
 A prompt helps with names and terms, not with instructions. Write it in the language of the recording.
+A recording with nobody speaking gives an empty transcript.
 
 ```sh
 multimodal run kitten-asr-tiny speech.wav --set prompt=Kennedy

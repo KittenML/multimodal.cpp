@@ -2773,6 +2773,10 @@ int main(int argc, char** argv) {
   else if (o.lanes_json == "none") o.lanes_json.clear();
   vc::set_default_lanes_json(o.lanes_json);
   o.voice_detector = packaged("silero_vad_16k.safetensors");
+  if (!o.voice_detector.empty() && cfg.contains("models"))
+    for (auto& model : cfg["models"])
+      if (model.value("plugin", model.value("name", std::string())).starts_with("kitten-asr-"))
+        model["options"]["voice_detector"] = o.voice_detector;
   vc::log_json({{"event", "starting"}, {"models", cfg.value("models", json::array()).size()}, {"host", o.host},
                 {"lanes_json", o.lanes_json.empty() ? std::string("builtin") : o.lanes_json},
                 {"port", o.port}, {"auth", !o.api_keys.empty()}});
