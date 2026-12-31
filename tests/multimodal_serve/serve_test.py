@@ -1317,6 +1317,26 @@ def port_for_later():
             return port
 
 
+@contextmanager
+def moved_playground(router, port):
+    """The page of a bare `run` that finds its port in use."""
+    log = router.home / "browser.log"
+    process = subprocess.Popen([router.cli, "run"], env=playground_env(router, port), stderr=subprocess.PIPE,
+                               creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    try:
+        deadline = time.monotonic() + 10
+        while not (log.exists() and log.read_text().endswith("\n")):
+            assert time.monotonic() < deadline and process.poll() is None, "no page on a free port"
+            time.sleep(0.05)
+        moved = int(log.read_text().splitlines()[-1].rsplit(":", 1)[1].strip("/"))
+        assert port < moved <= port + 10 or port > 65525, moved  # near by, so that the browser finds its results again
+        yield SimpleNamespace(port=moved)
+    finally:
+        process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        process.communicate(timeout=10)
+        log.unlink(missing_ok=True)
+
+
 def playground(router):
     """Only open a page after binding it. The API alone and an explicit serve never open a browser."""
     log = router.home / "browser.log"
@@ -1341,19 +1361,8 @@ def playground(router):
             raise AssertionError("a different program received a connection")
 
         # Bare `run` moves to a free port and opens that one.
-        process = subprocess.Popen([router.cli, "run"], env=env, stderr=subprocess.PIPE,
-                                   creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        try:
-            deadline = time.monotonic() + 10
-            while not (log.exists() and log.read_text().endswith("\n")):
-                assert time.monotonic() < deadline and process.poll() is None, "no page on a free port"
-                time.sleep(0.05)
-            moved = int(log.read_text().splitlines()[-1].rsplit(":", 1)[1].strip("/"))
-            assert port < moved <= port + 10 or port > 65525, moved  # near by, so that the browser finds its results again
-        finally:
-            process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
-            process.communicate(timeout=10)
-            log.unlink(missing_ok=True)
+        with moved_playground(router, port) as page:
+            assert "other_server" not in expect_ok(Router.request(page, "/v1/system"))
 
     stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
 
@@ -1382,6 +1391,15 @@ def playground(router):
                     except (OSError, subprocess.TimeoutExpired):
                         process.kill()
                         raise
+
+    # The page says that another multimodal server has the port, while that one runs and has a page.
+    for flags in ((), ("--no-ui",)):
+        with start("serve", *flags) as (process, other), moved_playground(router, other.port) as page:
+            said = lambda: expect_ok(Router.request(page, "/v1/system")).get("other_server")
+            assert said() == (None if flags else other.port), said()
+            process.send_signal(stop)
+            process.wait(timeout=6)
+            assert said() is None, "the page names a server that has ended"
 
     with start("run") as (process, page):
         url = f"http://127.0.0.1:{page.port}/"

@@ -3249,6 +3249,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
   auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  std::atomic<int> other_server{0};  // the port that `multimodal run` wanted, when another multimodal server has it
   bool local_only = true;
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
@@ -3929,6 +3930,16 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         std::erase_if(info["devices"].get_ref<json::array_t&>(),
                       [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      if (const int port = other_server) {  // the history is there only if it has a page
+        httplib::Client other("127.0.0.1", port);
+        other.set_connection_timeout(200ms);
+        other.set_read_timeout(200ms);
+        const auto page = other.Get("/");
+        if (page && page->status == 200 && page->body.find("<title>Multimodal.cpp</title>") != std::string::npos)
+          info["other_server"] = port;
+        else if (page || page.error() == httplib::Error::Connection)
+          other_server = 0;  // another program can take the port of one that has ended
+      }
       if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
@@ -4110,6 +4121,17 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     if (bound) {
       std::cerr << "note: port " << args.port << " is in use\n";
+      for (const char* held : {".lock", ".page.lock"}) {  // servers before 0.1.7 hold only the first
+        try {
+          DownloadOptions at_once;
+          at_once.interrupted = [] { return true; };
+          lock_file(home / "serve" / (std::to_string(args.port) + held), at_once, true);
+        } catch (const DownloadError&) {
+          other_server = args.port;
+        } catch (const std::exception&) {
+          // The page then does not say so.
+        }
+      }
       args.port = port;
       bound_authority = bound_host + ':' + std::to_string(port);
     }
