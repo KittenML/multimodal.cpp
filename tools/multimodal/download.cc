@@ -1399,10 +1399,17 @@ fs::path release_files_dir(const fs::path& home) {
   return home / "models" / pinned.at("repository").get<std::string>() / pinned.at("revision").get<std::string>();
 }
 
+// A download was whole when it was checked. One with another size now was cut off, by a copy that stopped or a power cut.
+bool cut_off(const fs::path& files_dir, const std::string& file) {
+  if (!regular_file(files_dir / file) || !regular_file(files_dir / ".verified" / file)) return false;
+  const auto size = fs::file_size(files_dir / file);
+  return size != release().at("sizes").value(file, size);
+}
+
 bool files_cached(const fs::path& files_dir, const std::vector<std::string>& files) {
   if (files.empty()) return false;
   return std::all_of(files.begin(), files.end(), [&](const auto& file) {
-    return release().at("sha256").contains(file) && regular_file(files_dir / file);
+    return release().at("sha256").contains(file) && regular_file(files_dir / file) && !cut_off(files_dir, file);
   });
 }
 
@@ -1622,7 +1629,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
         }
       }
       if (options.offline) throw DownloadError(options.label + " is incomplete", "run: multimodal pull " + options.label);
-      fs::remove(stamp);
+      if (!cut_off(files_dir, file)) fs::remove(stamp);  // else the file stays known as cut off if this download stops
       if (const auto pack = packed_in(file); pack.empty()) download_file(file, dest, hash, file_options, files.size() > 1);
       else unpack_file(files_dir, pack, file, hash, file_options, files.size() > 1, packs);
       write_cache_file(stamp, verification_stamp(dest, hash));
