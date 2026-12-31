@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
 from contextlib import ExitStack, closing, contextmanager, suppress
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import itertools
 import json
@@ -2373,12 +2373,13 @@ def ps_other_server(router):
             def log_message(self, *_):
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), Other)
-        thread = threading.Thread(target=server.handle_request)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Other)  # another connection must not use up its only answer
+        thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
             error = router_cli(router, "ps", code=1, port=server.server_address[1])
         finally:
+            server.shutdown()
             thread.join(timeout=20)
             server.server_close()
         needle = "older than this command" if expected.startswith("older") else "unexpected reply"
@@ -2388,19 +2389,21 @@ def ps_other_server(router):
 
 @contextmanager
 def other_host(reply):
-    """The port of a program that answers one request with these pieces."""
+    """The port of a program that answers one `multimodal ps` with these pieces."""
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(8)
 
         def answer():
-            conn, _ = listener.accept()
-            with conn:
-                conn.recv(65536)
-                try:
-                    for piece in reply:
-                        conn.sendall(piece)
-                except OSError:
-                    pass  # the client left
+            asked = False
+            while not asked:  # another test's late health probe can reach this port first
+                conn, _ = listener.accept()
+                with conn, suppress(OSError):  # the client left, or another one sent nothing
+                    conn.settimeout(1)
+                    asked = conn.recv(65536).startswith(b"GET /v1/models/loaded ")
+                    if asked:
+                        conn.settimeout(None)
+                        for piece in reply:
+                            conn.sendall(piece)
 
         thread = threading.Thread(target=answer)
         thread.start()
