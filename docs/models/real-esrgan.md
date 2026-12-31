@@ -26,6 +26,8 @@ The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Lin
 
 ## Run it
 
+On [the local page](../ui.md), open **Upscale**, add pictures or videos and press **Upscale**. Or in a terminal:
+
 ```sh
 multimodal pull real-esrgan
 multimodal run real-esrgan photo.jpg                 # writes photo_out.jpg
