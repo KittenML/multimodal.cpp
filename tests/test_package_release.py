@@ -428,7 +428,7 @@ if os.name != "nt":
             common.mkdir()
             copied = package_runtime.gpu_runtime(Path(directory) / "stage", common, "cuda", lambda *_: None,
                                                  {"CUDA_PATH": str(toolkit.parent)}, None, extras)
-            names = {path.name for path in copied if "cudnn" not in path.name}
+            names = {path.name for path in copied}
             assert {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"} <= names and len(names) == count, names
 
 # hipBLAS as AMD ships it links rocSOLVER, so the package needs both. Built without it, rocSOLVER stays out.

@@ -7,6 +7,7 @@ const boot = source.slice(source.indexOf('const restored = records('), source.in
 assert.ok(refresh.indexOf('api("/v1/models")') < refresh.indexOf('await restored;') && refresh.indexOf('await restored;') < refresh.indexOf('S.models ='));
 assert.ok(boot.includes('await Promise.all([refresh(), restored])'));
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
+globalThis.screenOf = take => take.kind;
 const run = new AsyncFunction('records', 'api', 'S', 'FIRST_MODEL', '$', 'list', 'manifest', 'findVoices', 'drawComputer', 'drawRows', 'drawDock', `${refresh}\n${boot}`);
 for (const failed of [false, true]) {
   let release, fetches = 0, controls = 0;
