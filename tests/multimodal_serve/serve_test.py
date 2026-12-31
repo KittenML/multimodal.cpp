@@ -349,7 +349,8 @@ class Router:
             manifest["tasks"].append("retake")
             manifest["inputs"]["video"] = {"types": ["mp4"], "tasks": ["retake"], "required_on": ["retake"], "server": "video_reference"}
             manifest["params"].update({name: {"type": "float", "min": 0, "max": 3600, "server": name} for name in ("retake_start_time", "retake_end_time")},
-                                      seed={"type": "int", "min": -1, "server": "seed"})
+                                      seed={"type": "int", "min": -1, "server": "seed"},
+                                      **{name: {"type": "bool", "server": name} for name in ("retake_video", "retake_audio", "retake_keep_source")})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
             path.write_text(json.dumps(manifest))
         for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
@@ -4390,7 +4391,7 @@ def page_video_change(router):
     change = lambda field, value: f"""(el => el && (el.value = "{value}", el.value === "{value}") && (["input", "change"].forEach(type =>
         el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector('{field}'))"""
     generate = """(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))"""
-    place, times = "!!document.querySelector('#refs [data-ref=video]')", "[...document.querySelectorAll('#voices [data-param^=retake]')].map(x => x.value).join()"
+    place, times = "!!document.querySelector('#refs [data-ref=video]')", "[...document.querySelectorAll('#voices input[type=number][data-param^=retake]')].map(x => x.value).join()"
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#video") as until:
         until(place)
         until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
@@ -4414,10 +4415,13 @@ def page_video_change(router):
         assert until("[window.sent ?? null]") == [None], "a request went out without the video"
         until(change("#fields [data-run-on=ltx]", ""))
         until(f"{times} === '0.7,1.6' && !document.querySelector('#refs .shot.off')")
+        until("(document.querySelector('#f-retake_audio').click(), true)")
+        until("(document.querySelector('#f-retake_keep_source').click(), true)")
         until(generate)
         sent = json.loads(until("window.sent"))
         assert base64.b64decode(sent["inputs"]["video"]) == clip(60), sent["inputs"].keys()
         assert (sent["model"], sent["params"]["retake_start_time"], sent["params"]["retake_end_time"]) == ("ltx:card", .7, 1.6), sent
+        assert (sent["params"].get("retake_video"), sent["params"]["retake_audio"], sent["params"]["retake_keep_source"]) == (None, False, False), sent
 
 
 def page_precision(router):
@@ -4952,6 +4956,16 @@ def page_prepared(router):
                 assert ("Use" in text) is prepared, text
                 assert (f"multimodal pull {VOICE}:q8_0 --device cpu" in text) is not prepared, text
 
+    pack = router.home / "converted" / VOICE / "q8_0" / "gpu.bin"
+    pack.rename(pack.with_suffix(".away"))  # not converted anywhere: the list still has it, and the page says what to run
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+            until(f"document.querySelector('#alert')?.textContent.includes('multimodal pull {VOICE}:q8_0 --device cpu')")
+            until("location.hash = 'models'")
+            until(f"""(row => row?.querySelector('.picks').textContent.includes('needs conversion') &&
+                     row.querySelector('.acts').textContent.includes('multimodal pull {VOICE}:q8_0 --device cpu'))(document.querySelector('#model-row-{VOICE}'))""")
+    pack.with_suffix(".away").rename(pack)
     check(False)
     (router.home / "converted" / VOICE / "q8_0" / "cpu.bin").write_bytes(b"weights")
     check(True)

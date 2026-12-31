@@ -210,3 +210,13 @@ assert.doesNotMatch(advise(breeze), /should fit/);  // one of the two figures is
 breeze.precisions[0].memory_measured = true;
 assert.match(advise(breeze), /f16 should fit/);
 console.log("PASS larger downloads in the fit advice");
+// The Precision list has what must be converted in a terminal too, and says so until it is.
+{
+  const listed = source.slice(source.indexOf("const usable = "), source.indexOf("// The device that runs a model which"));
+  const list = source.slice(source.indexOf("const precisions = "), source.indexOf("function encoders(m)"));
+  const precisions = runInNewContext(listed + list + "precisions", {t, esc: String, size: String, fitMark: () => "", withEncoder: (_, p) => p, has: (_, tag) => tag === "f16", tagOf: () => "bf16", copying: () => null});
+  const html = precisions({id: "h3", name: "H3", precisions: [{id: "bf16", available: true}, {id: "f16", available: true, needs_conversion: true},
+    {id: "q4_k", available: false, needs_conversion: true}, {id: "q8_0", available: true, needs_conversion: true}]});
+  assert.deepEqual([...html.matchAll(/>([^<]+)<\/option>/g)].map(([, text]) => text), ["bf16", "f16", "q8_0, needs conversion"]);
+}
+console.log("PASS precisions that need conversion");

@@ -182,7 +182,22 @@ const mp4 = ({width = 512, height = 320, frames = 49, fps = 24, shown = frames /
   await new Promise(done => setTimeout(done, 20));
   assert.deepEqual([sent.params.retake_start_time, sent.params.retake_end_time], [0, 3600]);
   S.video.refs = refs;
-  // Its times go with it, and the other places are back.
+  // Only the picture or only the sound, and the whole clip: what is unticked goes out as false. Not nothing at all.
+  assert.match(drawShapes(distilled), /id="f-retake_video" data-param="retake_video" checked>[^]*id="f-retake_audio" data-param="retake_audio" checked>[^]*id="f-retake_keep_source" data-param="retake_keep_source" checked>/);
+  Object.assign(S.values[distilled.id] ??= {}, {retake_audio: false, retake_keep_source: false, retake_video: true});
+  assert.match(drawShapes(distilled), /data-param="retake_video" checked>[^]*data-param="retake_audio" >[^]*data-param="retake_keep_source" >/);
+  element.value = "a kite";
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual([sent.params.retake_video, sent.params.retake_audio, sent.params.retake_keep_source], [undefined, false, false]);
+  assert.match(pictureCommand(S.takes.at(-1) ?? made, distilled, "Command"), /--set retake_audio='false' --set retake_keep_source='false'/);
+  S.values[distilled.id].retake_video = false;
+  const before = S.takes.length;
+  element.value = "a kite";
+  await create();
+  assert.match(S.video.problem.message, /Nothing is chosen/);
+  assert.equal(S.takes.length, before);
+  // Its times and these go with it, and the other places are back.
   unref("video", "video", 0);
   assert.deepEqual(places(), ["image", "end_image", "audio", "video"]);
   assert.deepEqual(S.values[distilled.id], {});
