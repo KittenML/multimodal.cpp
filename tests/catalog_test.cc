@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx, {{"size", "512x320"}, {"frames", 25}}, no_inputs, task).empty(),
             "LTX rejected valid dimensions and frame count");
     for (const auto* model : catalog.all()) {  // H.264 holds 36,864 blocks of 16x16 pixels, in any shape
-      if (model->kind != "video") continue;
+      if (model->kind != "video" || model->id == "wan2.1-t2v-1.3b") continue;  // Wan2.1 takes at most 1280 on a side
       const auto of_size = [&](const json& size) { return mm::validate_request(*model, size, no_inputs, "t2v"); };
       for (const char* size : {"4096x2304", "2304x4096", "3072x3072"})
         require(of_size({{"size", size}}).empty(), model->id + " refused " + size + ": " + of_size({{"size", size}}));
