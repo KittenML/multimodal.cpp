@@ -224,7 +224,7 @@ Your own program sends sound over the [live transcription](../server.md#websocke
 
 ### Translation
 
-Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation; `whisper-large-v3` translates reliably.
+Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation with it. `whisper-base`, `whisper-small` and `whisper-large-v3` translate to English.
 
 CLI:
 
@@ -313,6 +313,6 @@ On a Ryzen 9 7950X, a 5-second recording takes 3.9 seconds instead of 6.2. Other
 
 ### Larger beam size
 
-A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (70 MiB at the default beam size of 5). This is because whisper.cpp cannot recover if growing it fails.
+A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (at the default beam size of 5: 70 MiB for Turbo, 560 MiB for large-v3). This is because whisper.cpp cannot recover if growing it fails.
 
 [Build from source](../build.md) · [Licences](../licences.md) · [iPhone setup](../hardware/iphone.md)
