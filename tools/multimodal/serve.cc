@@ -4625,7 +4625,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   server.Get(R"(/v1/models/([^/]+)/threads)", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       allow_management(req, "threads cannot be set", "start the server with --threads");
-      const auto [model, tag] = named(req.matches[1].str());
+      const std::string selector = req.matches[1].str();  // tag points into it
+      const auto [model, tag] = named(selector);
       const auto device = device_for(device_value(req.get_param_value("device")), model, tag, args.text_encoder);
       const auto& precision = precision_to_run(*model, tag, device, args.text_encoder);
       const auto config = runner_config(*model, precision, device.backend, files_dir, gpu_kind(device));
