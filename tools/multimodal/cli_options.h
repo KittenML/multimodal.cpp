@@ -59,6 +59,11 @@ struct Choice {
   double memory_gb = 0;  // GiB of a graphics card's own memory
 };
 
+// Whether the runner streams this precision's weights by the catalog's own settings, so that it can need less memory
+// than a precision with smaller files.
+bool streams_by_default(const Precision&, const std::string& backend);
+// Whether the catalog's memory figure of this precision for the backend is a measurement.
+bool measured_on(const Precision&, std::string_view backend);
 CliOptions parse_cli(int argc, char** argv);
 void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
@@ -69,6 +74,8 @@ std::string utf8(const std::filesystem::path& path);
 // running: false for a download or a removal, which may name a GPU that is hidden.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {},
                      std::string_view text_encoder = {}, bool served = false, bool running = true);
+// The Metal package in a macOS virtual machine whose virtual GPU ggml's kernels do not run on. The CPU is used there.
+bool unusable_virtual_gpu();
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
 std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().
@@ -120,15 +127,23 @@ void set_offload(json& entry, const json& offload, const Device& device);
 // Whether a load would stream beside what the card already holds instead of failing: a runner that streams by itself
 // (FLUX.2, Z-Image, Qwen Image) on an NVIDIA card with less free memory than it needs.
 bool streams_on_a_full_card(const Model&, const Precision&, const Device&);
-// Whether --offload auto would add offload to this configuration: its runner reads the option on this device and does
-// not offload already.
-bool offload_auto_applies(json config, const Device& device);
+// Whether this model takes --offload. Refuses a size that it cannot keep to on this device.
+bool check_offload(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
+                   std::string_view display_id);
+// Whether an out-of-memory hint names --offload 8GB: this runner reads the option on this device, and does not move all
+// it can by itself.
+bool offload_size_helps(json config, const Device& device);
 // Says on standard error when a model is unlikely to fit in memory; never stops. `loading`: it loads now, not only pulls.
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id, bool loading);
 // After a GPU ran out of memory: names the largest smaller precision whose measured memory fits beside what other programs
 // hold, or "". `loaded`: the runner that failed still holds the weights of `precision`.
 std::string smaller_precision_hint(const Model& model, const Precision& precision, const Device& device, bool loaded);
+// The model to begin with for a kind of work: the usual one, or one that a --kitten or --only package has instead.
+// "" when the package has none.
+std::string first_model(const Catalog& catalog, std::string_view kind);
+// How to get every model, for the owner of a --kitten or --only package. "" in a full package.
+std::string full_package_hint(const Catalog& catalog);
 std::string model_hint(const Catalog& catalog, std::string_view query);
 std::string params_hint(const Model& model);
 std::string inputs_hint(const Model& model);

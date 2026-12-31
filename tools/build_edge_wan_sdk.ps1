@@ -39,6 +39,7 @@ foreach ($patch in $patches) {
 }
 Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot 'edge_wan_preview.patch'))
 Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot 'edge_ltx_preview.patch'))
+Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot 'edge_first_step.patch'))
 if ($Backend -eq 'cpu') {
     Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
         (Join-Path $PSScriptRoot 'edge_ltx_cpu_im2col.patch'))

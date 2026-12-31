@@ -18,7 +18,7 @@
     "max_chunk_sec": {"type": "float", "min": 10, "max": 300, "server": "control.max_chunk_sec"},
     "parallel_chunks": {"type": "int", "min": 1, "max": 16, "server": "control.parallel_chunks"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",
@@ -33,7 +33,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "estimate"},
+        "cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.08, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"},
         "cpu": {
           "memory_gb": 1.4257049560546875,
           "memory_gb_source": "measured"
@@ -65,7 +65,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 1.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.5, "memory_gb_source": "estimate"},
+        "cuda": {"memory_gb": 1.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.62, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"},
         "cpu": {
           "memory_gb": 0.917,
           "memory_gb_source": "measured"
@@ -96,7 +96,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 1.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.6, "memory_gb_source": "estimate"},
+        "cuda": {"memory_gb": 1.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.71, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"},
         "cpu": {
           "memory_gb": 1.161,
           "memory_gb_source": "measured"

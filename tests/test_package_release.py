@@ -39,6 +39,8 @@ for platform in ("linux-arm64-cpu", "linux-x64-cpu", "linux-x64-cuda"):
     assert set(kept) == kitten, (platform, sorted(kept))
     # q8_0 needs the runner that serves other models; only ternary is packaged
     assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]
+    # and takes its place as the default
+    assert sorted(kept["kitten-tts-2-gguf"]["precisions"]["ternary"]["default_on"]) == ["cpu", "cuda", "metal", "rocm"]
 
 # A CUDA package's CLI is told the architectures of its runners' code: a GPU older than them gets the CPU.
 commands = []
@@ -411,6 +413,22 @@ for key, profile in platforms.items():
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
 
+# Of the CUDA libraries, a Kitten package takes only the runtime and cuBLAS. So the shared ggml must not link NCCL.
+assert "-DGGML_CUDA_NCCL=OFF" in manifest["ggml_sdk"]["linux-x64-cuda"]
+if os.name != "nt":
+    with TemporaryDirectory() as directory:
+        toolkit = Path(directory) / "cuda/lib64"
+        toolkit.mkdir(parents=True)
+        for name in ("cudart", "cublas", "cublasLt", "cufft", "curand", "nvrtc", "nvrtc-builtins", "nvJitLink"):
+            (toolkit / f"lib{name}.so.12").touch()
+        for extras, count in ((True, 8), (False, 3)):
+            common = Path(directory) / f"runtime-{count}"
+            common.mkdir()
+            copied = package_runtime.gpu_runtime(Path(directory) / "stage", common, "cuda", lambda *_: None,
+                                                 {"CUDA_PATH": str(toolkit.parent)}, None, extras)
+            names = {path.name for path in copied if "cudnn" not in path.name}
+            assert {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"} <= names and len(names) == count, names
+
 # A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
 for name, recipe in platforms["linux-arm64-cpu"].items():
     assert bool(recipe.get("needs_armv8_2")) == ("armv8.2-a+dotprod" in json.dumps(recipe)), name
@@ -443,7 +461,7 @@ for option in ("assemble", "export_runners"):
         raise AssertionError(f"--only with {option} was accepted")
 
 
-def windows_archives(root, backend, only):
+def windows_archives(root, backend, only, build=package):
     """Exercise real runtime selection, manifests and packaging with stand-in binaries and ZIP writing."""
     root.mkdir()
 
@@ -488,6 +506,15 @@ def windows_archives(root, backend, only):
                     zipped.write(path, path.relative_to(stage))
         return [archive]
 
+    # Each leaves a mark, so a test sees which packages it went into.
+    def iphone_tool(stage, *_):
+        file(stage / "iphone-tool")
+
+    def bundle(stage, *rest, cuda_extras=True):
+        if cuda_extras:
+            file(stage / "all-gpu-libraries")
+        return package_runtime.bundle_release(stage, *rest, cuda_extras=cuda_extras)
+
     def cuda_notice(command, _env, _log):
         assert command[0] == "curl" and command[-2] == "-o", command
         file(command[-1])
@@ -506,11 +533,12 @@ def windows_archives(root, backend, only):
           mock.patch.multiple(package_release, ROOT=root, os=win_os, subprocess=fake_program,
                               run=cuda_notice, build_cli=cli, build_runner=runner, archive_release=zip_archive,
                               check_cli=mock.Mock(), check_installed=mock.Mock(),
-                              check_windows_dlls=mock.Mock(return_value=0), stage_iphone=mock.Mock())):
-        package(Namespace(version="v1", platform="windows-x64", backend=backend, output=output,
-                          only=only, kitten=False, runners=None, assemble=None, export_runners=None,
-                          check_only=False, vck_only=False, vck_sdk=None, preview=False,
-                          quick_archive=False, glibc_floor=None))
+                              check_windows_dlls=mock.Mock(return_value=0), stage_iphone=iphone_tool,
+                              bundle_release=bundle)):
+        build(Namespace(version="v1", platform="windows-x64", backend=backend, output=output,
+                        only=only, kitten=False, runners=None, assemble=None, export_runners=None,
+                        check_only=False, vck_only=False, vck_sdk=None, preview=False,
+                        quick_archive=False, glibc_floor=None))
     archives = {}
     for path in sorted(output.glob("*.zip")):
         with ZipFile(path) as zipped:
@@ -546,6 +574,27 @@ with TemporaryDirectory(prefix="mm-windows-archives-") as tmp:
         assert not any("cufft" in name for name in (*app, *runtime))
         if not only:
             assert app[f"{prefix}indic/multimodal-server.exe"] == b"cpu"
+
+    # --with-kitten writes the full package's archives and then the Kitten ones, from the runners of the first.
+    archives, _ = windows_archives(fixtures / "with-kitten", "cuda", None, package_release.package_with_kitten)
+    name = "multimodal-v1-windows-x64-cuda"
+    assert set(archives) == {name, f"{name}-runtime", f"{name}-kitten", f"{name}-kitten-runtime"}
+    served = {path.split("/")[2] for path in archives[f"{name}-kitten"] if path.endswith("/multimodal-server.exe")}
+    assert served == {"kitten2", "kitten2-cpu", "kitten-asr", "kitten-asr-cpu", "kitten-tts"}, served
+    assert "libexec/multimodal/image/multimodal-server.exe" in archives[name]
+    left_out = {"iphone-tool", "all-gpu-libraries"}
+    assert left_out <= set(archives[name]) and not left_out & set(archives[f"{name}-kitten"])
+    sums = (fixtures / "with-kitten/output/SHA256SUMS").read_text(encoding="ascii").splitlines()
+    assert sorted(line.split()[1] for line in sums) == sorted(f"{archive}.zip" for archive in archives)
+    for wrong in (dict(only="kokoro"), dict(kitten=True), dict(runners="kokoro")):
+        try:
+            package_release.package_with_kitten(Namespace(**dict(
+                platform="linux-x64", backend="cpu", only=None, kitten=False, runners=None, vck_only=False,
+                check_only=False) | wrong))
+        except ValueError as error:
+            assert str(error).startswith("--with-kitten adds"), error
+        else:
+            raise AssertionError(f"--with-kitten accepted {wrong}")
 
 
 # A CUDA or ROCm ggml built without tools/ggml_cuda_report_failure.patch ends the server when the card is full.

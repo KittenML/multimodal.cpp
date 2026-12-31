@@ -270,6 +270,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     auto fields = server_params(model, params);
     fields["model"] = server ? server->model : model.server_model;
     if (server && !server->device.empty()) fields["device"] = server->device;
+    if (server && !server->text_encoder.empty()) fields["text_encoder"] = server->text_encoder;
     const auto main = main_input(model, inputs);
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";
@@ -371,7 +372,10 @@ std::string numbered_output(const std::string& output, int index) {
 
 json live_session(const Model& model, const json& params) {
     // Turn by turn: the text comes after each pause, and silence gets none. --set vad=false changes that.
-    json session = {{"model", model.server_model}, {"vad", true}};
+    json session = {{"model", model.server_model}};
+    if (model.params.contains("vad")) session["vad"] = true;  // a diarizer has none: it must hear every pause
+    if (const auto language = model.params.find("language"); language != model.params.end() && !language->second.def.is_null())
+        session["language"] = language->second.def;
     const auto fields = server_params(model, params);
     for (const auto& [key, value] : fields.items()) {
         if (!load_options(model, {{key, value}}).empty()) continue;  // a session cannot change how the model is loaded
@@ -402,13 +406,8 @@ void probe_output(const std::string& output) {
     const Output probe(output);
 }
 
-bool wants_turns(const json& params) {
-    const auto found = params.find("diarization");
-    return found != params.end() && *found == true;
-}
-
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
-                          bool turns) {
+                          const json& params) {
     if (stream && !precision.stream)
         throw std::runtime_error(model.id + ":" + precision.tag + " does not support streaming output");
 
@@ -416,7 +415,8 @@ std::string output_format(const Model& model, const Precision& precision, const 
     if (output.empty() || output == "-") {
         if (stream && model.kind == "speech") format = "pcm";
         else if (stream && model.kind == "transcription") format = "text";
-        else if (turns) format = "srt";  // who spoke when says little without the times
+        else if (const auto turns = params.find("diarization"); turns != params.end() && *turns == true)
+            format = "srt";  // who spoke when says little without the times
         else format = model.outputs.at("default").get<std::string>();
     } else {
         format = file_path(output).extension().string();
@@ -426,6 +426,13 @@ std::string output_format(const Model& model, const Precision& precision, const 
     }
     if (format == "txt") format = "text";
     if (format == "raw" && model.kind == "speech") format = "pcm";
+    // A transcript says who spoke when only with speaker labels.
+    const auto labels = model.params.find("diarizer");
+    if (format == "rttm" && labels != model.params.end()) {
+        if (params.contains("diarizer")) return format;
+        const auto& models = labels->second.values;
+        throw std::runtime_error("rttm needs speaker labels; add --set diarizer=" + (models.empty() ? "MODEL" : models.front()));
+    }
     const auto& supported = model.outputs.at("formats");
     if (std::find(supported.begin(), supported.end(), format) == supported.end() &&
         !(format == "text" && std::find(supported.begin(), supported.end(), "txt") != supported.end())) {
@@ -448,7 +455,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           const std::function<bool()>& interrupted,
                           const std::function<bool(std::string_view, int)>& audio_tap, int count,
                           const ServeTarget* server, std::set<std::string>* warned_wavs) {
-    const auto format = output_format(model, precision, output, stream, wants_turns(params));
+    const auto format = output_format(model, precision, output, stream, params);
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
     if (output.empty() && !asr) output = model.id + "." + format;
@@ -474,6 +481,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     bool showed_progress = false;
     StopThread watcher([&](StopToken stop) {
         unsigned tick = 0;
+        size_t width = 0;
         while (!stop.stop_requested()) {
             if (interrupted && interrupted()) end_wait(client);
             if (progress && ++tick >= 10 && tick % 4 == 2) {
@@ -485,17 +493,19 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 line << '\r' << (speech ? "speaking " : asr ? "listening" : "generating") << "  [" << bar << "]  "
                      << std::fixed << std::setprecision(1) << seconds_since(start) << " s";
                 const auto count = chunks.load();
-                if (done) {
-                    line << "    step " << done << " of " << all;
+                if (all) {
+                    line << "    step " << std::min(done + 1, all) << " of " << all;  // the one being computed
                     // The first step also loads and warms up, so the time left is counted from the next.
                     const double left = done > first_step ? (step_s - first_step_s) / (done - first_step) * (all - done) : 0;
                     if (left >= 90) line << ", " << std::lround(left / 60) << " min left";
                     else if (left >= 1) line << ", " << std::lround(left) << " s left";
                     if (done == all) line << ", finishing";
-                    line << "      ";
                 } else if (count) line << "    " << count << (count == 1 ? " chunk" : " chunks");
-                else line << "          ";
-                write_stderr(line.str());
+                // A server may still be loading the model.
+                else if (!speech && !asr && !server) line << "    reading the prompt" << (inputs.empty() ? "" : " and your files");
+                auto text = line.str();
+                text.resize(width = std::max(width, text.size()), ' ');  // over what the last line leaves
+                write_stderr(text);
                 showed_progress = true;
             }
             stop.sleep_for(std::chrono::milliseconds(50));

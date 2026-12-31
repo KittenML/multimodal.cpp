@@ -86,6 +86,7 @@ header b{font-weight:600}
 #search{display:flex;align-items:center;gap:8px;margin-inline-start:auto;padding:0 12px;border:1px solid var(--edge);border-radius:9px;background:var(--card);box-shadow:var(--lift);color:var(--dim)}
 #search:hover,#search[aria-expanded=true]{color:var(--ink)}
 #offline{padding:10px 22px;background:var(--bad);color:var(--on);font-weight:550}
+#other-server{padding:10px 22px;border-bottom:1px solid var(--line);background:var(--card)}
 main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .page{display:flex;flex-direction:column;gap:16px;width:100%;max-width:1136px;margin:0 auto;padding:22px 28px 40px}
 .page>*{flex:none}
@@ -157,6 +158,8 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .load{display:flex;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
 .load progress{width:90px}
 .problem{padding:10px 14px;border-radius:10px;background:var(--warn)}
+.fields .beside p{display:block}
+@media(min-width:861px){.beside{display:none}}
 .problem b{display:block;color:var(--bad);font-weight:600}
 .problem b::first-letter{text-transform:uppercase}
 #alert:empty,#voices:empty{display:none}
@@ -178,6 +181,7 @@ label.ref:hover{background:var(--soft);color:var(--ink)}
 .words{color:var(--dim);font-size:13px}
 #refs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 #refs:empty{display:none}
+#refs p{flex-basis:100%;margin:0}
 .shot{position:relative;display:grid;place-content:center;justify-items:center;gap:2px;width:92px;height:72px;padding:4px;border-radius:9px;background:var(--soft);color:var(--dim);font-size:12.5px;font-weight:600;line-height:1.2;text-align:center;overflow:hidden}
 .shot span{max-width:84px;overflow:hidden;text-overflow:ellipsis}
 .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
@@ -186,8 +190,11 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .shot:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
 .shot button{position:absolute;top:0;inset-inline-end:0;display:grid;place-items:center;width:32px;height:32px;min-height:0;border-start-end-radius:9px;border-end-start-radius:9px;background:#000a;color:#fff}
 .shot button .i{width:16px;height:16px}
+.shot.off>:not(button){opacity:.35}
 #left.over .shot{background:var(--press)}
+.made{display:flex;gap:8px;align-items:start}
 .pair label{color:var(--ink)}
+.pair label:has([type=range]){grid-column:1/-1}
 .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
 .cards.shapes{grid-template-columns:repeat(5,1fr);gap:3px;padding:3px;border:1px solid var(--edge);border-radius:10px}
 .cards.shapes button{flex-direction:column;justify-content:center;gap:2px;min-height:54px;padding:5px 0 4px;border:0;border-radius:7px;box-shadow:none;color:var(--dim);font-size:12px;text-align:center}
@@ -195,6 +202,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .shape{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8}
 #recorder{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
 .capture{display:flex;align-items:center;gap:12px;flex-basis:100%}
+#mic-action{flex-shrink:0}
 #mic-action button{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--act);color:var(--on)}
 #mic-action button:disabled{background:var(--edge);color:var(--dim)}
 #mic-action [data-act=stop]{background:var(--bad);color:var(--card)}
@@ -202,7 +210,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #mic-action svg{width:21px;height:21px}
 #mic-title{font-size:15px;font-weight:600}
 #mic-help{font-size:13px;color:var(--dim);margin-top:3px}
-#transcribe-time{margin-inline-start:auto;font-size:17px;font-variant-numeric:tabular-nums}
+#transcribe-time{margin-inline-start:auto;white-space:nowrap;font-size:17px;font-variant-numeric:tabular-nums}
 #recorder #meter{order:1;display:block;flex:1 1 116px;width:0;height:28px}
 #recorder #meter:not(:has(path[d])){background:repeating-linear-gradient(90deg,var(--wave) 0 3px,transparent 3px 7px) center/100% 9px no-repeat}
 #transcribe-microphone{max-width:100%}
@@ -212,6 +220,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #left #drop-file{flex-direction:row;flex-wrap:wrap;gap:6px 12px;min-height:56px;margin:0;padding:8px 12px;font-size:14px}
 #drop-file b{padding:7px 12px;border-radius:8px;background:var(--soft);color:var(--ink);font-size:13px;font-weight:600}
 #drop-file:hover b{background:var(--card);box-shadow:var(--lift)}
+#held{margin-top:8px}
 @media(max-width:480px){#recorder{padding:12px}.capture{gap:8px}#mic-help{font-size:12px}#transcribe-time{font-size:14px}}
 .mic-choice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0;color:var(--dim);font-size:13px}.mic-choice label{display:flex;align-items:center;gap:8px;min-width:0}.mic-choice select{max-width:100%;min-width:0}.mic-choice span{flex-basis:100%}
 .name{display:flex;gap:8px}.chips{display:flex;flex-wrap:wrap;gap:6px}.fields .chip{min-height:36px}.fields .chip[aria-pressed=true]{background:var(--act);color:var(--on)}.name>:first-child{flex:1;min-width:0}
@@ -270,6 +279,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 
 /* speech lines and the queue */
 #line-mode{align-self:flex-start}
+#tags summary{width:fit-content;cursor:pointer;font-weight:600}#tags .chips{margin-top:8px}#tags .chip{min-height:32px;font-size:13px}#tags small{font-weight:400;color:var(--dim)}
+@media(max-width:860px),(pointer:coarse){#tags summary{padding-block:12px}#tags .chip{min-height:44px}}
 #speech-lines,#speech-queue{margin-bottom:14px;padding:12px;border:1px solid var(--line);border-radius:10px}
 #speech-lines ol,#speech-queue ol{display:grid;gap:12px;margin:10px 0 0}
 #speech-lines ol:empty{display:none}
@@ -465,6 +476,10 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .cmd button:last-child{margin-inline-start:auto;color:var(--ink)}
 pre{margin:0;padding:0 8px 6px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow-y:auto}
 label{display:grid;gap:6px;font-weight:600}
+.fields label:has(>:disabled){opacity:.45}
+.places{display:grid;gap:10px;justify-items:start}.fields .places h2{margin:0;color:inherit;font-size:inherit}
+.place{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.place>input[type=text]{grid-area:1/1/auto/-1;padding-inline-end:40px}.place>.icon{position:relative;grid-area:1/2;justify-self:end;width:38px;height:38px;min-height:0}
 label output{float:right;color:var(--dim);font-weight:400;font-variant-numeric:tabular-nums}
 label.check{display:flex;align-items:center;gap:9px;min-height:36px}
 label.check input{width:17px;height:17px;margin:0;accent-color:var(--act)}

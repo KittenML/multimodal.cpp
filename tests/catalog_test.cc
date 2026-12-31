@@ -46,6 +46,11 @@ int main(int argc, char** argv) {
         require(types.find("png") == std::string::npos || types.find("jpeg") != std::string::npos,
                 model->id + " refuses a photo as '" + role + "'");
       }
+      // No engine takes 0 for these two, but Mithi's on the processor does: it is "always the likeliest word" there.
+      for (const std::string above_zero : {"top_p", "repetition_penalty"})
+        if (model->params.contains(above_zero))
+          require(mm::validate_request(*model, {{above_zero, 0}}, nullptr, {}, nullptr, "cpu").empty() == (model->id == "mithi"),
+                  model->id + " and a " + above_zero + " of 0");
     }
     require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
     require(!find(catalog, "kokoro").precisions.contains("q8_0"),
@@ -174,6 +179,7 @@ int main(int argc, char** argv) {
     require(mm::validate_request(whisper, {}, {{"mic", "default"}}, "transcribe").find("planned") !=
                 std::string::npos,
             "Whisper should report that live microphone input is planned");
+    require(mm::unknown_tags(whisper, "[happy]").empty(), "a model without a tag list named an unknown tag");
     const auto path = std::filesystem::absolute("release with spaces");
     const auto& ltx_fast = find(catalog, "ltx-2.5-distilled");
     for (const auto& [tag, precision] : ltx_fast.precisions) {
@@ -696,6 +702,11 @@ int main(int argc, char** argv) {
     require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
             "KittenTTS 2 precisions should name their runners");
     require(mm::default_precision(kitten2, "cpu") == "q8_0", "KittenTTS 2 should default to q8_0 on CPU");
+    require(mm::unknown_tags(kitten2, "[Joyful] Well <laugh> [pause:1s] (((so))) x < 5 [3]").empty(),
+            "a tag that KittenTTS 2 knows, a mark or plain text was called unknown");
+    require(mm::unknown_tags(kitten2, "[happy] Hi [speaking softly] <cry> [happy]").starts_with(
+                "KittenTTS 2 GGUF has no tag [happy], [speaking softly], <cry> and may read it aloud. Its tags: [angry] "),
+            "an unknown KittenTTS 2 tag got no clear answer");
 #if defined(__linux__) && defined(__x86_64__)
     require(mm::default_precision(kitten2, "cuda") == "ternary" && mm::default_precision(kitten2, "rocm") == "ternary",
             "KittenTTS 2 should default to kt2n on Linux GPUs");
@@ -779,6 +790,27 @@ int main(int argc, char** argv) {
                   (std::string(platform) == "linux-x86_64" ? "f32" : ""),
               std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
     }
+    // Qwen Image makes large pictures only on an NVIDIA GPU under Linux x86-64 (qwen_image_21_limits).
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto* id : {"qwen-image-2.1", "qwen-image-2.1-turbo"})
+        for (const std::string backend : {"cpu", "cuda", "rocm", "metal"})
+          for (const std::string side : {"width", "height", "output_resolution", "size"}) {
+            const auto takes = [&](int size) {
+              const auto asked = side == "size" ? json(std::to_string(size) + "x512") : json(size);
+              return mm::validate_request(find(there, id), {{side, asked}}, nullptr, {}, nullptr, backend).empty();
+            };
+            require(takes(1024) && takes(2048) == (platform == "linux-x86_64" && backend == "cuda"),
+                    std::string("Wrong largest ") + side + " for " + id + " on " + backend + ", " + platform);
+          }
+    }
+    const auto& minimax = find(catalog, "minimax-h3-image");
+    for (const auto& [backend, takes] : {std::pair{"cuda", true}, std::pair{"cpu", false}, std::pair{"rocm", false}})
+      require(mm::validate_request(minimax, {{"pack_weights", "on"}}, nullptr, {}, nullptr, backend).empty() == takes &&
+                  mm::validate_request(minimax, {{"pack_weights", "off"}}, nullptr, {}, nullptr, backend).empty(),
+              std::string("pack_weights is for NVIDIA GPUs, not ") + backend);
     // Turbo on an NVIDIA card under Windows: the ggml plugin where Linux has a runner of its own, and the CPU when the
     // card has too little free memory.
     for (const std::string platform : {"linux-x86_64", "windows"}) {
@@ -1085,37 +1117,49 @@ int main(int argc, char** argv) {
     for (const auto* id : {"kitten-tts-nano-0.8", "kitten-tts-micro-0.8", "kitten-tts-mini-0.8"})
       require(find(catalog, id).precisions.contains("int8") && mm::default_precision(find(catalog, id), "cpu") == "f32",
               std::string(id) + " should offer int8 and default to f32");
-    // Each backend's Mithi runner reads its own pack, so the printed command must build that one.
+    // Mithi runs from published files. The folder is written with the host's separator.
     {
-      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
-#ifdef _WIN32
-      require(mithi.convert_command.starts_with("python tools/"), "Windows has python, not python3");
-#endif
+      const auto& mithi = find(catalog, "mithi");
+      const auto& precision = mithi.precisions.at("f32");
+      require(!mm::needs_conversion(mithi, precision) && precision.files.size() == 2, "Mithi should need no conversion");
       for (const std::string backend : {"cpu", "cuda", "rocm"}) {
-        const auto hint = mm::conversion_hint(mithi, backend, "converted");
-        require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&
-                    hint.find(".setup") == std::string::npos,  // nothing but the pack: it runs without Python
-                "Mithi's setup command does not match " + backend);
+        const auto entry = mm::runner_config(mithi, precision, backend, "files").at("models").at(0);
+        require(entry.at("pack").get<std::string>().ends_with("mithi-v1-flash-f32.gguf") && !entry.at("options").contains("assets") &&
+                    entry.at("options").at("text").get<std::string>().ends_with("mithi-v1-flash-text.tar"),
+                "Mithi's config on " + backend + " does not name its two files");
       }
-      require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
-              "Mithi show printed a placeholder");
     }
-    // Android's Mithi reads its own pack: the printed command builds that one.
+    // A Mithi pack converted for one device before the files were published still runs there, without a download.
     {
-      mm::override_cpu_platform("android-arm64");
-      const auto there = mm::Catalog::load(argv[1]);
-      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
-      mm::override_cpu_platform("");
-      require(hint.find("get_model.py mithi --backend android;") != std::string::npos,
-              "Mithi's setup command does not match Android");
+      const auto home = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_home";
+      std::filesystem::remove_all(home);
+      const auto& mithi = find(catalog, "mithi");
+      const auto& precision = mithi.precisions.at("f32");
+      const auto form = [&](const char* backend) -> const mm::Precision& {
+        return mm::installed_form(home, mithi, precision, backend);
+      };
+      require(&form("cuda") == &precision, "no pack is here yet");
+      const auto dir = mm::converted_dir(home, mithi, precision);
+      std::filesystem::create_directories(dir / "fe_assets");
+      std::ofstream(dir / "mithi.vcmp").put('\n');
+      const auto& earlier = form("cuda");
+      require(&earlier != &precision && mm::needs_conversion(mithi, earlier) && earlier.files.empty(),
+              "the converted CUDA pack should be used");
+      const auto entry = mm::runner_config(mithi, earlier, "cuda", dir).at("models").at(0);
+      require(std::filesystem::path(entry.at("pack").get<std::string>()).lexically_normal() == dir.lexically_normal() / "" ||
+                  std::filesystem::path(entry.at("pack").get<std::string>()).lexically_normal() == dir.lexically_normal(),
+              "the converted pack runs from its folder, not " + entry.at("pack").dump());
+      require(entry.at("options").contains("assets") && !entry.at("options").contains("text"), "and with its own text data");
+      require(&form("cpu") == &precision && &form("rocm") == &precision, "a CUDA pack is for CUDA alone");
+      std::filesystem::remove_all(home);
     }
-    // A pack from before the native text front end (a Python helper under frontend/) is not converted: pull prints the
-    // preparation command and the folder the CLI reads.
+    // A pack from before the native text front end (a Python helper under frontend/) does not count as converted: pull
+    // gets the published files.
     {
       const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_pack";
       std::filesystem::remove_all(root);
       std::filesystem::create_directories(root / "frontend" / "assets");
-      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
+      const auto& mithi = *find(catalog, "mithi").precisions.at("f32").earlier;
       require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
       std::filesystem::create_directories(root / "fe_assets");
       const auto ready = [&](const char* backend) { return mm::converted(mithi, backend, root); };

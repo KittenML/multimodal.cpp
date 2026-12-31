@@ -150,6 +150,16 @@ void add_text_encoders(Model& model, const json& encoders) {
   }
 }
 
+// A setting's backends, without the platform names: "cuda-windows" stands in for "cuda" on Windows, as in server_config.
+json backends_here(const json& patches) {
+  const auto platform = std::string("-") + cpu_platform();
+  auto here = json::object();
+  for (const auto& [name, patch] : patches.items())
+    if (name.ends_with(platform)) here[name.substr(0, name.size() - platform.size())] = patch;
+    else if (name.find('-') == name.npos && !patches.contains(name + platform)) here[name] = patch;
+  return here;
+}
+
 Model load_model(const std::filesystem::path& path) {
   std::ifstream stream(path, std::ios::binary);
   if (!stream) throw std::runtime_error("cannot open manifest");
@@ -179,11 +189,13 @@ Model load_model(const std::filesystem::path& path) {
   model.inputs = doc.at("inputs");
   model.outputs = doc.at("outputs");
   model.features = doc.at("features");
+  model.text_tags = doc.value("text_tags", std::vector<std::string>{});
   if (!model.inputs.is_object() || !model.outputs.is_object() || !model.features.is_object() ||
       !doc.at("params").is_object() || !doc.at("precisions").is_object())
     throw std::runtime_error("inputs, outputs, features, params and precisions must be objects");
 
-  for (const auto& [name, entry] : doc.at("params").items()) {
+  for (auto& [name, entry] : doc.at("params").items()) {
+    if (entry.contains("$backend")) entry["$backend"] = backends_here(entry.at("$backend"));
     Param param;
     param.name = name;
     param.type = entry.at("type");
@@ -191,8 +203,12 @@ Model load_model(const std::filesystem::path& path) {
     param.server = entry.value("server", name);
     param.def = entry.value("default", json{});
     const auto by_backend = entry.value("$backend", json::object());
-    for (const auto& [backend, patch] : by_backend.items())
-      param.backend_def[backend] = patch.at("default");
+    for (const auto& [backend, patch] : by_backend.items()) {
+      if (patch.contains("default")) param.backend_def[backend] = patch.at("default");
+      if (patch.contains("min") || patch.contains("max") || patch.contains("above") || patch.contains("status") || patch.contains("values"))
+        param.backend_limits[backend] = patch;
+    }
+    param.engine_limits = entry.value("engine", json::object());
     if (entry.contains("min")) param.min = entry.at("min").get<double>();
     if (entry.contains("max")) param.max = entry.at("max").get<double>();
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
@@ -333,6 +349,13 @@ Model load_model(const std::filesystem::path& path) {
         }
         precision.backend_platforms.emplace(backend, std::move(names));
       }
+    }
+    if (const auto patch = entry.find("converted_config"); patch != entry.end()) {
+      auto earlier = std::make_shared<Precision>(precision);
+      earlier->source = "convert";
+      earlier->files.clear();
+      earlier->server_config.merge_patch(*patch);
+      precision.earlier = std::move(earlier);
     }
     model.precisions.emplace(tag, std::move(precision));
   }
@@ -548,6 +571,8 @@ std::optional<int> dimension(std::string_view text) {
 
 std::string numeric_error(const Param& param, double value) {
   if (!std::isfinite(value)) return "must be finite";
+  if (param.above && value <= *param.above) return "must be above " + number(*param.above);
+  if (param.min && param.max && *param.min == *param.max && value != *param.min) return "must be " + number(*param.min);
   if (param.min && param.max && (value < *param.min || value > *param.max))
     return "is out of range (" + number(*param.min) + "-" + number(*param.max) + ")";
   if (param.min && value < *param.min) return "must be at least " + number(*param.min);
@@ -590,6 +615,7 @@ std::vector<std::string> closest_names(const std::vector<std::string>& names, co
 std::string validate_param(const Model& model, const Param& param, const json& value, const Precision* precision) {
   if (param.status == "planned" || param.status == "future")
     return "--set " + param.name + " is " + param.status + " for " + model.id;
+  if (param.status == "unsupported") return "--set " + param.name + " is unsupported for " + model.id;
   const auto used = "--set " + param.name + "=" +
       (value.is_string() ? value.get<std::string>() : value.dump());
   const auto model_name = " for " + model.id;
@@ -861,6 +887,27 @@ std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& syste
   return bytes;
 }
 
+std::string unknown_tags(const Model& model, std::string_view text) {
+  std::vector<std::string> unknown;
+  if (model.text_tags.empty()) return {};
+  const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+  const auto lower = [](std::string value) {
+    for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return value;
+  };
+  for (std::size_t at = text.find_first_of("[<"); at != text.npos; at = text.find_first_of("[<", at + 1)) {
+    const bool square = text[at] == '[';
+    auto end = at + 1;
+    // A tag starts with a letter: not "[3]", "[pause:2s]" or "a < b".
+    while (end < text.size() && (letter(text[end]) || (square && end > at + 1 && (text[end] == ' ' || text[end] == '-')))) ++end;
+    if (end == at + 1 || end == text.size() || text[end] != (square ? ']' : '>')) continue;
+    const std::string tag(text.substr(at, end + 1 - at));
+    if (!contains(model.text_tags, lower(tag)) && !contains(unknown, tag)) unknown.push_back(tag);
+  }
+  if (unknown.empty()) return {};
+  return model.name + " has no tag " + join(unknown) + " and may read it aloud. Its tags: " + join(model.text_tags, " ");
+}
+
 std::string default_precision(const Model& model, std::string_view backend) {
   std::string general;
   for (const auto& [tag, precision] : model.precisions) {
@@ -912,15 +959,6 @@ bool needs_conversion(const Model& model, const Precision& precision) {
 
 std::filesystem::path converted_dir(const std::filesystem::path& home, const Model& model, const Precision& precision) {
   return std::filesystem::absolute(home / "converted" / model.id / precision.tag);
-}
-
-std::string convert_command(const Precision& precision, std::string_view backend) {
-  auto command = precision.convert_command;
-  constexpr std::string_view token = "$backend";
-  // Android's CPU engine reads a pack of its own (Mithi), which the converter calls "android".
-  if (backend == "cpu" && std::string_view(cpu_platform()) == "android-arm64") backend = "android";
-  if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
-  return command;
 }
 
 namespace {
@@ -989,6 +1027,12 @@ bool converted(const Precision& precision, std::string_view backend, const std::
   return true;
 }
 
+const Precision& installed_form(const std::filesystem::path& home, const Model& model, const Precision& precision,
+                                std::string_view backend) {
+  return precision.earlier && converted(*precision.earlier, backend, converted_dir(home, model, precision)) ? *precision.earlier
+                                                                                                           : precision;
+}
+
 bool converted_any(const Precision& precision, const std::filesystem::path& dir) {
   if (precision.backends.empty()) return converted(precision, "", dir);
   return std::any_of(precision.backends.begin(), precision.backends.end(),
@@ -996,7 +1040,7 @@ bool converted_any(const Precision& precision, const std::filesystem::path& dir)
 }
 
 std::string conversion_hint(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
-  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + convert_command(precision, backend) +
+  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + precision.convert_command +
                      "; then copy the contents of the folder it prints (FOLDER) to " + dir.string();
 #if defined(__ANDROID__)
   hint += " (over adb: adb push FOLDER/. " + dir.string() + ")";
@@ -1048,6 +1092,45 @@ void select_gpu(json& config, std::string_view backend, int index) {
     if (device != options->end() && device->is_string() && device->get<std::string>().starts_with(prefix))
       *device = prefix + std::to_string(index);
   }
+}
+
+Param param_on(const Param& param, std::string_view backend) {
+  auto result = param;
+  const auto narrow = [&](const json& own) {
+    if (own.contains("min")) result.min = std::max(own.at("min").get<double>(), result.min.value_or(-INFINITY));
+    if (own.contains("max")) result.max = std::min(own.at("max").get<double>(), result.max.value_or(INFINITY));
+    if (own.contains("above")) result.above = own.at("above").get<double>();
+    result.status = own.value("status", result.status);
+    result.values = own.value("values", result.values);
+  };
+  narrow(param.engine_limits);
+  if (const auto own = param.backend_limits.find(backend); own != param.backend_limits.end()) narrow(own->second);
+  return result;
+}
+
+namespace {
+
+std::string refused(const Model& model, const Param& param, const json& value, const Precision* precision,
+                    std::string_view backend) {
+  auto error = validate_param(model, param_on(param, backend), value, precision);
+  // The engine for this hardware may be the only one that refuses it.
+  if (!error.empty() && param.backend_limits.contains(backend) &&
+      validate_param(model, param_on(param, {}), value, precision).empty())
+    error += backend == "cuda" ? " on an NVIDIA GPU" : backend == "rocm" ? " on an AMD GPU" :
+             backend == "cpu" ? " on a CPU" : " with " + std::string(backend);
+  return error;
+}
+
+}  // namespace
+
+std::string engine_error(const Model& model, const Param& param, const json& value, std::string_view backend) {
+  if (param.engine_limits.empty() && !param.backend_limits.contains(backend)) return {};
+  auto own = param;
+  own.min.reset();
+  own.max.reset();
+  own.step.reset();
+  own.status.clear();
+  return refused(model, own, value, nullptr, backend);
 }
 
 json param_default(const Param& param, std::string_view backend) {
@@ -1106,7 +1189,7 @@ void use_listed_voice(const Model& model, json& params, const Precision* precisi
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,
-                             std::string_view task, const Precision* precision) {
+                             std::string_view task, const Precision* precision, std::string_view backend) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
   if (!task.empty() && !contains(model.tasks, task))
     return "task '" + std::string(task) + "' is unsupported for " + model.id +
@@ -1121,8 +1204,7 @@ std::string validate_request(const Model& model, const json& params, const json&
       return "unknown --set key '" + key + "' for " + model.id +
           ". Valid keys: " + (names.empty() ? "none" : join(names));
     }
-    const auto error = validate_param(model, found->second, value, precision);
-    if (!error.empty()) return error;
+    if (auto error = refused(model, found->second, value, precision, backend); !error.empty()) return error;
   }
   for (const auto& [role, value] : inputs.items()) {
     const auto accepted = model.inputs.find(role);
@@ -1288,14 +1370,10 @@ std::string render_show(const Model& model) {
     out << "\nMEMORY\n";
     table(out, memory);
   }
-  const auto by_backend = [](std::string_view command) { return command.find("$backend") != std::string_view::npos; };
-  if (!model.convert_command.empty() && !by_backend(model.convert_command))
+  if (!model.convert_command.empty())
     out << "Prepare with " << model.convert_command << '\n';
   for (const auto& [tag, precision] : model.precisions) {
-    if (by_backend(precision.convert_command)) {
-      for (const auto& backend : precision.backends)
-        out << "Prepare " << tag << " on " << backend << " with " << convert_command(precision, backend) << '\n';
-    } else if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
+    if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
       out << "Prepare " << tag << " with " << precision.convert_command << '\n';
     }
   }
@@ -1326,6 +1404,7 @@ std::string render_show(const Model& model) {
   if (model.features.value("annotations", "") == "now")
     out << "Details  emotion, pauses, emphasis and accent: multimodal run " << model.id
         << " speech.wav -o speech.verbose_json\n";
+  if (!model.text_tags.empty()) out << "Tags     " << join(model.text_tags, " ") << '\n';
   const auto sample_rate = model.outputs.find("sample_rate");
   if (sample_rate != model.outputs.end() && sample_rate->is_number_integer() && *sample_rate > 0)
     out << "PCM      " << sample_rate->get<double>() / 1000 << " kHz, mono s16le\n";
@@ -1334,9 +1413,18 @@ std::string render_show(const Model& model) {
     std::vector<std::vector<std::string>> params{{"KEY", "TYPE", "DEFAULT", "VALUES", "FLAG"}};
     for (const auto& [key, param] : model.params) {
       auto values = join(param.values);
-      if (param.min || param.max)
-        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-") +
-                 (values.empty() ? "" : " or " + values);
+      const auto range = [](const Param& here) {
+        if (here.status == "unsupported") return here.status;
+        if (!here.min && !here.max && !here.above) return join(here.values);
+        if (here.min && here.max && *here.min == *here.max) return number(*here.min);
+        const bool above = here.above && *here.above >= here.min.value_or(*here.above);
+        return (above ? "above " + number(*here.above) : here.min ? number(*here.min) : "-") + " to " +
+               (here.max ? number(*here.max) : "-");
+      };
+      if (const auto any = param_on(param, {}); any.min || any.max || any.above)
+        values = range(any) + (values.empty() ? "" : " or " + values);
+      for (const auto& [backend, limits] : param.backend_limits)
+        values += (values.empty() ? "" : ", ") + backend + ": " + range(param_on(param, backend));
       auto default_value = param.def.is_string() ? param.def.get<std::string>() : param.def.dump();
       if (param.def.is_number_integer() && (param.type == "float" || param.type == "number"))
         default_value += ".0";

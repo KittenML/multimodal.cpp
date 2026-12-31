@@ -33,7 +33,7 @@ struct RunOptions {
 };
 
 struct RunnerError : std::runtime_error {
-    enum class LoadFailure { none, exited, out_of_memory };
+    enum class LoadFailure { none, exited, out_of_memory, port_taken };
 
     explicit RunnerError(const std::string& message, std::filesystem::path log = {}, std::string hint = {},
                          LoadFailure load_failure = LoadFailure::none);
@@ -42,11 +42,11 @@ struct RunnerError : std::runtime_error {
     LoadFailure load_failure;
 };
 
-// The hint for a runner that ran out of device memory. The CLI adds "--offload auto" when the model takes that option.
+// The hint for a runner that ran out of device memory. The CLI adds "--offload 8GB" when the model takes that option.
 inline constexpr const char* device_memory_hint =
     "free device memory, for example by unloading idle models, or choose a smaller precision";
 inline constexpr const char* device_memory_offload_hint =
-    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto";
+    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload 8GB";
 
 // A runner in another process space (the iPhone runner app), reached through a local port.
 struct RemoteRunner {
@@ -72,7 +72,7 @@ private:
     std::unique_ptr<Process> process_;
     std::unique_ptr<RemoteRunner> remote_;
 
-    friend RunnerHandle start_runner(const std::string&, const std::filesystem::path&, const RunOptions&);
+    friend RunnerHandle start_once(const std::string&, const std::filesystem::path&, const RunOptions&);
     friend bool runner_alive(const RunnerHandle&);
     friend std::uint64_t runner_ram(const RunnerHandle&);
     friend bool runner_stuck(const RunnerHandle&);

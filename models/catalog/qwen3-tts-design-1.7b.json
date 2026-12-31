@@ -15,13 +15,13 @@
   },
   "params": {
     "language": {"type": "string", "default": "auto", "flag": "--language", "server": "language"},
-    "instructions": {"type": "string", "flag": "--instructions", "server": "instructions", "placeholder": "A calm, warm female voice."},
+    "instructions": {"type": "string", "default": "A calm, warm female voice.", "flag": "--instructions", "server": "instructions", "placeholder": "A calm, warm female voice."},
     "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
     "temperature": {"type": "float", "min": 0, "server": "temperature"},
     "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
-    "top_p": {"type": "float", "max": 1, "server": "top_p"},
+    "top_p": {"type": "float", "max": 1, "engine": {"above": 0}, "server": "top_p"},
     "max_tokens": {"type": "int", "min": 1, "max": 2147483647, "server": "max_tokens"},
-    "repetition_penalty": {"type": "float", "server": "repetition_penalty"}
+    "repetition_penalty": {"type": "float", "engine": {"above": 0}, "server": "repetition_penalty"}
   },
   "outputs": {
     "sample_rate": 24000,

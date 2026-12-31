@@ -15,14 +15,14 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
 
 #include "backend/cpu/ops_neon.hpp"  // tts08 fp32 SGEMM: pack_weights_f32 / sgemm_f32 / free_packed_f32
 #include "engine/model.hpp"          // tts08 InferenceModel (decoder graph)
-#include "engine/weights_loader.hpp"  // tts08 set_weight_source
-#include "../../../turbo/gguf_table.h"
+#include "../../decoder_source.h"
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -40,87 +40,6 @@ float TorchCPURng::exponential() {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-
-// ------------------------------------------------------------------ weights (MSW1)
-struct Ten { std::vector<int> dims; std::vector<float> f; std::vector<uint16_t> h; size_t n = 0; };
-using Store = std::unordered_map<std::string, Ten>;
-
-void load_msw(const std::string& path, Store& st) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) throw std::runtime_error("cannot open " + path);
-    char magic[4];
-    uint32_t cnt;
-    if (std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "MSW1", 4) || std::fread(&cnt, 4, 1, f) != 1) {
-        std::fclose(f);
-        throw std::runtime_error("bad msw " + path);
-    }
-    auto need = [&](bool ok) { if (!ok) { std::fclose(f); throw std::runtime_error("msw truncated"); } };
-    for (uint32_t i = 0; i < cnt; ++i) {
-        uint16_t nl;
-        uint8_t dt, nd;
-        need(std::fread(&nl, 2, 1, f) == 1);
-        std::string name(nl, '\0');
-        need(std::fread(name.data(), 1, nl, f) == nl && std::fread(&dt, 1, 1, f) == 1 && std::fread(&nd, 1, 1, f) == 1);
-        Ten t;
-        t.dims.resize(nd);
-        if (nd) need(std::fread(t.dims.data(), 4, nd, f) == nd);
-        t.n = 1;
-        for (int d : t.dims) t.n *= (size_t)d;
-        if (dt == 1) {
-            t.h.resize(t.n);
-            need(std::fread(t.h.data(), 2, t.n, f) == t.n);
-        } else {
-            t.f.resize(t.n);
-            need(std::fread(t.f.data(), 4, t.n, f) == t.n);
-        }
-        st[name] = std::move(t);
-    }
-    std::fclose(f);
-}
-
-// ------------------------------------------------------------------ weights (GGUF, tools/mithi_pack_to_gguf.py)
-// One file: "small/<name>" holds the MSW1 tensors, "decoder/<name>" the decoder's W1X1 tensors, bytes unchanged.
-struct GgufPack {
-    std::unique_ptr<FILE, int (*)(FILE*)> f{nullptr, std::fclose};
-    turbo_gguf::Table table;
-
-    explicit GgufPack(const std::string& path) {
-        f.reset(std::fopen(path.c_str(), "rb"));
-        if (!f || std::fseek(f.get(), 0, SEEK_END)) throw std::runtime_error("cannot open " + path);
-        const long size = std::ftell(f.get());  // the pack is 312 MB: fits the 32-bit long of Windows
-        // shortcut: the header (tensor table) must fit in 8 MiB; this pack uses under 64 KiB.
-        std::vector<uint8_t> head(size > 0 ? (size_t)std::min(size, 8L << 20) : 0);
-        std::rewind(f.get());
-        if (std::fread(head.data(), 1, head.size(), f.get()) != head.size())
-            throw std::runtime_error("cannot read " + path);
-        table = turbo_gguf::table(head.data(), head.size(), (uint64_t)std::max(size, 0L));
-    }
-
-    void read(const turbo_gguf::Slot& s, void* dst) {
-        if (std::fseek(f.get(), (long)s.offset, SEEK_SET) || std::fread(dst, 1, s.nbytes, f.get()) != s.nbytes)
-            throw std::runtime_error("gguf truncated");
-    }
-};
-
-void load_gguf_small(GgufPack& pack, Store& st) {
-    for (const auto& [name, s] : pack.table.tensors) {
-        if (name.rfind("small/", 0) != 0) continue;
-        Ten t;
-        t.dims.assign(s.shape.begin(), s.shape.end());
-        t.n = 1;
-        for (int d : t.dims) t.n *= (size_t)d;
-        if (s.type == 30) {
-            t.h.resize(t.n);
-            pack.read(s, t.h.data());
-        } else if (s.type == 0) {
-            t.f.resize(t.n);
-            pack.read(s, t.f.data());
-        } else {
-            throw std::runtime_error("gguf: " + name + " is neither f32 nor bf16");
-        }
-        st[name.substr(6)] = std::move(t);
-    }
-}
 
 inline float bf2f(uint16_t v) {
     uint32_t u = (uint32_t)v << 16;
@@ -932,7 +851,7 @@ struct Model::Impl {
 
 Model::~Model() = default;
 
-std::unique_ptr<Model> Model::load(const std::string& dir, std::string* err) {
+std::unique_ptr<Model> Model::load(const std::string& dir, const std::string& weights, std::string* err) {
     try {
         std::unique_ptr<Model> m(new Model());
         m->pack_dir_ = dir;
@@ -956,8 +875,8 @@ std::unique_ptr<Model> Model::load(const std::string& dir, std::string* err) {
         impl->breath_id = man.value("breath_id", 7);
         impl->arch_path = dir + "/mithi_decoder_fp32_arch.json";
         Store st;
-        const std::string gguf = dir + "/mithi-v1-flash-cpu.gguf";
-        if (std::ifstream(gguf, std::ios::binary).good()) {  // the published pack; local conversions write .bin/.msw
+        const std::string gguf = weights.empty() ? dir + "/mithi-v1-flash-cpu.gguf" : weights;
+        if (!weights.empty() || std::ifstream(gguf, std::ios::binary).good()) {  // local conversions write .bin/.msw
             impl->gguf = std::make_unique<GgufPack>(gguf);
             impl->weights_path = gguf;
             load_gguf_small(*impl->gguf, st);
@@ -988,25 +907,8 @@ std::unique_ptr<Model> Model::load(const std::string& dir, std::string* err) {
 }
 
 std::unique_ptr<InferenceModel> Model::new_decoder() const {
-    // A GGUF pack hands tts08 each "decoder/" tensor as it loads; the file path is only the source's key.
-    struct Source {
-        std::string key;
-        ~Source() {
-            if (!key.empty()) set_weight_source(key, {});
-        }
-    } source;
-    if (GgufPack* pack = impl_->gguf.get()) {
-        source.key = impl_->weights_path;
-        set_weight_source(source.key, [pack](const std::string& name, std::vector<int32_t>& shape,
-                                             std::vector<uint8_t>& bytes) {
-            const auto it = pack->table.tensors.find("decoder/" + name);
-            if (it == pack->table.tensors.end()) return false;
-            shape.assign(it->second.shape.begin(), it->second.shape.end());
-            bytes.resize(it->second.nbytes);
-            pack->read(it->second, bytes.data());
-            return true;
-        });
-    }
+    std::optional<DecoderSource> source;
+    if (impl_->gguf) source.emplace(impl_->weights_path, impl_->gguf.get());
     return std::make_unique<InferenceModel>(impl_->arch_path, impl_->weights_path, InferenceMemoryMode::Latency);
 }
 

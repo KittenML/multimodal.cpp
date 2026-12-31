@@ -1188,6 +1188,7 @@ struct ZImage::Impl {
                 visit(size_t((y * pw + x) * kPatch + (dy * 2 + dx) * kLatent + ch),
                       size_t(ch * lw * lh + (y * 2 + dy) * lw + x * 2 + dx));
     };
+    if (progress) progress(0);
     for (int step = first; step < steps; ++step) {
       if (cancel) cancel();
       start = now();

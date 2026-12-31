@@ -19,11 +19,11 @@
     "reference_text": {"type": "string", "server": "reference_text"},
     "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct"},
     "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
-    "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
-    "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
-    "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
+    "temperature": {"type": "float", "min": 0, "max": 5, "engine": {"above": 0}, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "engine": {"above": 0}, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 2147483647, "engine": {"max": 999999999}, "server": "top_k"},
     "max_tokens": {"type": "int", "min": 1, "max": 16384, "server": "max_tokens"},
-    "cfg_scale": {"type": "float", "server": "cfg_scale"}
+    "cfg_scale": {"type": "float", "engine": {"min": 0}, "server": "cfg_scale"}
   },
   "outputs": {
     "sample_rate": 24000,
@@ -37,10 +37,12 @@
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-f32.gguf"],
-      "memory_gb": 12.1,
+      "memory_gb": 12.4,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 13.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 13.6}
+        "cpu": {"memory_gb": 13.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 13.6},
+        "cuda": {"memory_gb": 12.361328125, "memory_gb_source": "measured", "memory_gb_scope": "speech or cloning, RTX A6000"},
+        "rocm": {"memory_gb": 15.3, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}
       },
       "server_config": {
         "name": "breeze",
@@ -68,10 +70,7 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {"memory_gb": 8.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 8.1},
-        "cuda": {
-          "memory_gb": 6.412109375,
-          "memory_gb_source": "measured"
-        },
+        "cuda": {"memory_gb": 6.6640625, "memory_gb_source": "measured", "memory_gb_scope": "speech or cloning, RTX A6000"},
         "rocm": {
           "memory_gb": 6.75,
           "memory_gb_source": "estimate"
@@ -99,10 +98,11 @@
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-f16.gguf"],
-      "memory_gb": 6.8,
+      "memory_gb": 7.7,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 8.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 8.8}
+        "cpu": {"memory_gb": 8.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 8.8},
+        "cuda": {"memory_gb": 7.724609375, "memory_gb_source": "measured", "memory_gb_scope": "speech or cloning, RTX A6000"}
       },
       "server_config": {
         "name": "breeze",
@@ -126,10 +126,11 @@
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf"],
-      "memory_gb": 7.3,
+      "memory_gb": 4.9,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {"memory_gb": 5.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.7},
+        "cuda": {"memory_gb": 4.919921875, "memory_gb_source": "measured", "memory_gb_scope": "speech or cloning, RTX A6000"},
         "metal": {
           "memory_gb": 4.1298828125,
           "memory_gb_source": "measured"
@@ -157,10 +158,11 @@
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-q4_k.gguf"],
-      "memory_gb": 3.9,
+      "memory_gb": 4.3,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 5.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.3}
+        "cpu": {"memory_gb": 5.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.3},
+        "cuda": {"memory_gb": 4.2734375, "memory_gb_source": "measured", "memory_gb_scope": "speech or cloning, RTX A6000"}
       },
       "server_config": {
         "name": "breeze",

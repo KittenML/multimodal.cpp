@@ -6,16 +6,24 @@
   "kind": "speech",
   "runner": "ggml-tts",
   "server_model": "kitten-tts-2-gguf",
-  "license": "Apache-2.0",
-  "license_url": "https://github.com/KittenML/KittenTTS#available-models",
+  "license": "Stellon Labs Community License",
+  "license_url": "https://huggingface.co/KittenML/kitten-tts-2/blob/c93cb7c271baa51d9ae8204d5277988906f235a2/LICENSE.md",
   "gated": false,
   "tasks": ["tts"],
   "inputs": {
     "text": {"types": ["txt"], "main": true}
   },
   "params": {
-    "voice": {"type": "enum", "values": ["Bruno"], "default": "Bruno", "flag": "--voice", "server": "voice"}
+    "voice": {"type": "enum", "values": ["Bruno"], "default": "Bruno", "flag": "--voice", "server": "voice"},
+    "preset": {"type": "enum", "values": ["stable", "expressive"], "server": "preset"},
+    "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
+    "temperature": {"type": "float", "min": 0.3, "max": 2, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0.5, "max": 1, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 200, "server": "top_k"},
+    "min_p": {"type": "float", "min": 0, "max": 0.5, "server": "min_p"}
   },
+  "text_tags": ["[angry]", "[contemplative]", "[excited]", "[joyful]", "[mundane]", "[nervous]", "[sad]", "[stern]", "[surprised]", "[tender]",
+    "<gasp>", "<giggle>", "<growl>", "<gulp>", "<laugh>", "<pause>", "<scoff>", "<sigh>", "<sob>", "<um>", "(((word)))"],
   "outputs": {
     "sample_rate": 24000,
     "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
@@ -51,7 +59,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["KittenTTS-2-GGUF/kitten-tts-2-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 6.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.1}, "cuda": {"memory_gb": 6.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 6.9, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 6.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.1}, "cuda": {"memory_gb": 6.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 6.78, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "kitten-tts-2-gguf",
         "backend": "multimodal",
@@ -110,7 +118,7 @@
         "KittenTTS-2-GGUF/ternary/native/voices.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 3.3, "memory_gb_source": "measured"}, "metal": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}, "cuda": {"memory_gb": 6.2, "minimum_gb": 4.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 13.2, "minimum_gb": 4.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 3.3, "memory_gb_source": "measured"}, "metal": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}, "cuda": {"memory_gb": 6.2, "minimum_gb": 4.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 12.6, "minimum_gb": 4.0, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "kitten-tts-2-gguf",
         "backend": "multimodal",
@@ -129,6 +137,7 @@
   "features": {
     "tts": "now",
     "preset_voices": "partial",
+    "expression_tags": "now",
     "clone": "future",
     "stream": "partial",
     "languages": "partial",

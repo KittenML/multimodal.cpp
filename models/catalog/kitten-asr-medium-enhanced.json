@@ -18,7 +18,7 @@
     "max_chunk_sec": {"type": "float", "min": 10, "max": 300, "server": "control.max_chunk_sec"},
     "parallel_chunks": {"type": "int", "min": 1, "max": 16, "server": "control.parallel_chunks"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",
@@ -33,7 +33,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 5.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 5.2, "memory_gb_source": "estimate"},
+        "cuda": {"memory_gb": 5.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 5.47, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"},
         "cpu": {
           "memory_gb": 4.4312744140625,
           "memory_gb_source": "measured"
@@ -65,7 +65,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 2.8, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.8, "memory_gb_source": "estimate"},
+        "cuda": {"memory_gb": 2.8, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.04, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"},
         "cpu": {
           "memory_gb": 2.917,
           "memory_gb_source": "measured"
@@ -96,7 +96,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 3.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.4, "memory_gb_source": "estimate"},
+        "cuda": {"memory_gb": 3.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.66, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"},
         "cpu": {
           "memory_gb": 4.266,
           "memory_gb_source": "measured"

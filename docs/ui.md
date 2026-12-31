@@ -40,11 +40,15 @@ While a request is running, type the next text and choose **Queue speech**. Requ
 
 ![The Transcribe screen with a transcript that marks tone, pauses and emphasis](ui/transcribe.png)
 
-Drop sound or video files of up to 250 MB each, or press the microphone and speak. Several files are transcribed one after another, and **Stop** ends them all. With models that support live transcription, words appear as you speak. To hide live words, clear **Show words as they come** in Settings. The **Save** button on a transcript downloads it as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
+Drop sound or video files of up to 250 MB each, or speak into the microphone. Several files are transcribed one after another, and **Stop** ends them all. If a long video is refused, save its sound as MP3.
+
+With models that support live transcription, words appear as you speak, or after each pause, and Nemotron 3 Diarization shows who is speaking. With **Speaker labels**, the speakers are added when you stop. To hide live words, clear **Show words as they come** in Settings. The microphone leaves out silence and noise.
+
+**Save** downloads a transcript as text or JSON, and with models that give times also as subtitles (SRT or WebVTT). A transcript with speakers can also be saved as RTTM, which says who spoke when.
 
 The KittenASR Enhanced models also show how the words were said: the tone, such as Happy, pauses, sounds such as a chuckle, and emphasis from 1 (light) to 3 (strong). Switch between **Emotion-aware** and **Clean text**. You can download the text with these markers or without them.
 
-For models that offer **Speaker labels** in Settings, choose a diarization model and download it from **Models** if needed. With labels on, words appear when the recording is finished. The labels are included when you copy or export the transcript.
+For models that offer **Speaker labels** in Settings, choose a diarization model and download it from **Models** if needed. The labels are included when you copy or export the transcript.
 
 The player, here and on the Speech screen, has a **Playback speed** from 0.75× to 2×, to read along faster or to check a word slowly. It changes only what you hear, not the saved file.
 
@@ -56,11 +60,15 @@ Describe what you want and press **Generate**. The page shows each step while it
 
 - **How many**, on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
 - Add a picture to edit it or to use it as a reference, with models that support this.
+- **Things and their places**, in the settings of FLUX.3 Klein, puts each thing you name in a box of the picture.
 - A finished picture can start a video with **Make a video from it**.
-- A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.
+- If a model needs too much memory, choose a smaller **Precision** in the settings. Some image models also have a smaller **Text encoder**.
+- A saved picture keeps its model, prompt, seed and settings. To bring them back, add it on the Images screen and press **Use its settings**. Words that are already in the box stay. The pictures an edit started from are not kept: add them again.
 - To share a picture without its prompt, clear **Keep these settings in the picture** in the settings before you make it. Videos and recordings do not keep their settings.
+- **Length** on the Video screen goes up to what the model can make in the chosen **Size**. A larger picture allows a shorter video.
 - The model button says whether a video model makes sound or **Video only**.
 - A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** sets the first frame of the next clip. Describe it and press **Generate**.
+- On an NVIDIA card under Linux, LTX-2.5 can change a part of a video. Drop the video, set **From second** and **To second**, and describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
 

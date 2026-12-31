@@ -45,6 +45,7 @@
 <button type="button" id="search" data-menu="go" aria-haspopup="dialog" aria-expanded="false" title="Go to a screen, model or voice (Ctrl+K)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16l4.5 4.5M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg><span data-i18n>Go to</span><kbd>Ctrl K</kbd></button>
 </header>
 <p id="offline" role="alert" hidden><span data-i18n>The server is not answering. Start it again with</span> <code dir="ltr">multimodal serve</code>.</p>
+<p id="other-server" role="status" hidden></p>
 <section id="create" aria-label="Create">
 <div class="page">
 <div class="head"><div><h1></h1><p class="about"></p></div><div class="switch" id="switch"></div></div>
@@ -62,8 +63,10 @@
 <svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
 <div id="transcribe-microphone"></div>
 </section>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div id="refs" data-for="image video" hidden></div><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video" hidden></div><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea></div>
 <p class="words" id="cast" hidden></p>
+<details class="words" id="tags" hidden><summary data-i18n>Emotions and sounds</summary><div class="chips"></div></details>
+<p class="words" id="unknown-tags" role="status" hidden></p>
 <button type="button" class="chip" id="line-mode" data-act="speak-lines" hidden data-i18n>Make editable lines</button>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>

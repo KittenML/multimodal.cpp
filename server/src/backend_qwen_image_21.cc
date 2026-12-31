@@ -1,4 +1,5 @@
 #include "offload_option.h"
+#include "ggml_cpu_backend.h"
 #include "latent_preview.h"
 #include <utility>
 #include "png_encode.h"
@@ -49,13 +50,15 @@ class Placement {
       : offload_(parse_offload(options)), fixed_(options.value("stream_denoise_blocks", false)),
         partial_(options.value("flash_attention", false)) {
     if (device == "CPU") offload_.mode = Offload::Mode::none;
+    // Turbo in FP32 streams every block by its own settings: "auto" does not keep more on the device.
+    if (fixed_ && offload_.mode == Offload::Mode::automatic) offload_.mode = Offload::Mode::unset;
     // An NVIDIA GPU without the option keeps every block on the card, as before, while that works. When the transformer
     // alone does not fit, or a load or request runs out of memory, the blocks are placed as with "auto".
     // shortcut: Windows pages instead of failing, so a card that holds the transformer but not the request still pages there.
     when_short_ = offload_.mode == Offload::Mode::unset && !fixed_ && partial_ && device.starts_with("CUDA");
     if (when_short_) offload_.mode = Offload::Mode::automatic;
     if (!offload_.streams()) return;
-    ggml_backend_load_all();
+    media::load_backends();
     device_ = ggml_backend_dev_by_name(device.c_str());
     if (!device_) throw std::invalid_argument("Qwen Image device not found: " + device);
     available_ = free_at_start_ = free_memory();

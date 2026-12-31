@@ -233,7 +233,6 @@ Models that prepare weights locally print setup instructions from `multimodal pu
 
 | Model | Extra step | Command |
 |---|---|---|
-| [Mithi](models/mithi.md) | Prepare the model pack, with the data of its native text front end | `python3 tools/get_model.py mithi --backend cpu` (`cuda` on NVIDIA, `rocm` on AMD) |
 | [MiniMax-H3-Image](models/minimax-h3.md) | Convert the publisher weights | `python3 tools/get_model.py minimax-h3 --backend cpu` |
 
 ### Qwen3-TTS 1.7B
@@ -270,6 +269,6 @@ The codec is the one the 0.6B models use.
 
 ## Development builds
 
-The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner.
+The [CMake presets](../CMakePresets.json) configure the base development and test targets. For a standalone server, use the runner's configure options in the [release recipes](../packaging/runners.json). Set `MULTIMODAL_RUNNER_DIR` to the directory containing your server, or to a directory with one subdirectory per runner. A program of your own in its place must print a line with `"event":"ready"` once it listens on the port that it was given.
 
 The [C header](../core/include/multimodal.h) defines model loading, requests, streaming events and cancellation for native clients.

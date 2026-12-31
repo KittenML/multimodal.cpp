@@ -16,7 +16,7 @@
   "params": {
     "voice": {"type": "enum", "values": ["amy", "default"], "default": "amy", "flag": "--voice", "server": "voice"},
     "language": {"type": "enum", "values": ["en", "en-us"], "default": "en-us", "flag": "--language", "server": "language"},
-    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"}
+    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "$backend": {"cuda": {"min": 1, "max": 1}}, "server": "speed"}
   },
   "outputs": {
     "sample_rate": 22050,
@@ -38,7 +38,7 @@
       ],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 0.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}, "cuda": {"memory_gb": 2.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}, "cuda": {"memory_gb": 2.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 0.7373, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "sano",
         "backend": "multimodal",

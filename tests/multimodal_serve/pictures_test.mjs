@@ -1,7 +1,7 @@
 // The Images and Video screens (tools/multimodal/ui/pictures.js): sizes and the queue. What the file imports stands in as globals.
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
-import {readFileSync} from "node:fs";
+import {readFileSync, readdirSync} from "node:fs";
 import "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/pictures.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const manifest = id => JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
@@ -11,14 +11,14 @@ const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.i
 const choose = async id => { S.video.model = id; };
 Object.assign(globalThis, {S, choose, drawBox() {}, drawDock() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
-const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
+const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false, closest: () => null, parentNode: {insertAdjacentHTML() {}}};
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
+  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, sameDraftAfterDownload, setPreview, takeFiles, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -37,13 +37,138 @@ for (const [refs, tall] of [[{image: [{url: "blob:frame"}]}, true], [{}, false]]
   assert.equal(S.values[wan.id].height > S.values[wan.id].width, tall);
 }
 
-// Video editing takes a video, which the page cannot attach: it shows none of those settings, and sends none.
+// The times of a video to change stand beside that video, not among the settings.
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 const fixed = new Function(app.slice(app.indexOf("const fixed = "), app.indexOf("const isRefText")) + "return fixed")();
 const retake = Object.entries(distilled.params).filter(([name]) => name.startsWith("retake_"));
 assert.equal(retake.length, 5);
 for (const [name, param] of retake) assert.ok(fixed(param), `${name} is on the page`);
 assert.ok(!fixed(distilled.params.seed) && !fixed(distilled.params.fps));
+
+// The tables of an MP4, as far as the page reads them. `shown` is how much a trimmed one plays, in seconds.
+const numbers = (...all) => { const bytes = Buffer.alloc(4 * all.length); all.forEach((n, i) => bytes.writeUInt32BE(n, 4 * i)); return bytes; };
+const boxed = (name, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([numbers(body.length + 8), Buffer.from(name), body]); };
+const mp4 = ({width = 512, height = 320, frames = 49, fps = 24, shown = frames / fps, codec = "avc1", curve = 1} = {}) => Buffer.concat([boxed("ftyp", Buffer.from("isom")),
+  boxed("moov", boxed("mvhd", numbers(0, 0, 0, 1000, 1000 * shown)),
+    boxed("trak", boxed("tkhd", numbers(0, 0, 0, 1, 0, 1000 * shown, ...Array(13).fill(0), width << 16 >>> 0, height << 16 >>> 0)), boxed("mdia", boxed("mdhd", numbers(0, 0, 0, 512 * fps, 512 * frames)),
+      boxed("minf", boxed("vmhd", numbers(0)), boxed("stbl", boxed("stsd", numbers(0, 1, 105), Buffer.from(codec), Buffer.alloc(78), boxed("colr", Buffer.from("nclx"), Buffer.from([0, 1, 0, curve, 0, 1, 0]))), boxed("stsz", numbers(0, 0, frames)))))),
+    boxed("trak", boxed("mdia", boxed("mdhd", numbers(0, 0, 0, 48000, 480000)), boxed("minf", boxed("smhd", numbers(0)))))),
+  boxed("mdat", Buffer.alloc(64))]);
+
+// A dropped video is the one to change: used alone, sent as it is, with the part to change. Never for its sound alone.
+{
+  const places = () => { drawRefs(distilled); return [...element.innerHTML.matchAll(/data-ref="(\w+)"/g)].map(([, role]) => role); };
+  const film = (bytes, name = "my clip.mp4") => new File([bytes], name, {type: "video/mp4"}), clip = film(mp4()), refs = {};
+  Object.assign(S, {kind: "video", takes: [], runOn: {}, values: {}, video: {model: distilled.id, refs}});
+  assert.deepEqual(places(), ["image", "end_image", "audio"]);
+  await addRefs([clip]);
+  assert.match(S.video.problem.message, /NVIDIA/);
+  assert.deepEqual(Object.values(refs).flat(), []);
+  globalThis.precisionOf = () => ({changes_video: true});
+  assert.deepEqual(places(), ["image", "end_image", "audio", "video"]);
+  await addRefs([Object.defineProperty(new File([], "long.mp4", {type: "video/mp4"}), "size", {value: 18 * 2 ** 20 + 1})]);
+  assert.match(S.video.problem.message, /too large/);
+  assert.equal(S.video.refs.video, undefined);
+  globalThis.createImageBitmap = async () => ({width: 768, height: 448});
+  // The browser opens the video, or says why not. Its length here is also that of the sound.
+  let opens = 0;
+  const {OffscreenCanvas, document: page} = globalThis;
+  globalThis.OffscreenCanvas = class { getContext() { return {drawImage() {}}; } async convertToBlob() { return new Blob(["x"], {type: "image/webp"}); } };
+  globalThis.document = {...page, createElement: () => ({videoWidth: 512, videoHeight: 320, duration: 10, error: {code: opens}, set onloadeddata(done) { opens || setImmediate(done); }, set onerror(fail) { opens && setImmediate(fail); }})};
+  // What the engine would refuse once the model is loaded is refused here: other files, damaged ones, and more pixels in
+  // all frames than it takes. The frames that a trimmed video does not show do not count.
+  const add = async file => { S.video.refs = {}; await addRefs([file]); return S.video.problem?.message; };
+  for (const bytes of ["RIFF....AVI LIST", mp4().subarray(0, -1), boxed("ftyp", Buffer.from("isom")), ""]) assert.match(await add(film(bytes)), /could not be read as a video/);
+  assert.match(await add(film(mp4({width: 1920, height: 1080, frames: 90, fps: 30}))), /too long for its size/);
+  assert.match(S.video.problem.hint, /last 2.4 seconds/);
+  assert.match(await add(film(mp4({frames: 700, fps: 60}))), /too long/);
+  assert.equal(await add(film(mp4({width: 1080, height: 1920, frames: 73, fps: 30}))), undefined);
+  assert.equal(await add(film(mp4({width: 1920, height: 1080, frames: 100, fps: 30, shown: 2.4}))), undefined);
+  for (const kind of [{codec: "av01"}, {codec: "apch"}, {codec: "hvc1", curve: 16}, {codec: "hvc1", curve: 18}]) assert.match(await add(film(mp4(kind))), /cannot read this kind of video/);
+  // 3: it could not decode it, 4: it does not know the format. H.265 may be good all the same.
+  opens = 3;
+  assert.match(await add(clip), /could not be read as a video/);
+  assert.equal(await add(film(mp4({codec: "hvc1"}))), undefined);
+  assert.match(drawShapes(distilled), /id="f-retake_end_time"[^>]* max="2.04" value="2.04"/);
+  opens = 4;
+  assert.equal(await add(clip), undefined);
+  // Of a video that nobody here can read, the part goes up to the end.
+  const unknown = film(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), "day.mkv");
+  assert.equal(await add(unknown), undefined);
+  assert.match(drawShapes(distilled), /id="f-retake_end_time"[^>]* max="3600" value="" placeholder="End"/);
+  opens = 0;
+  S.video.refs = refs;
+  await addRefs([clip]);
+  assert.equal(S.video.problem, null);
+  assert.deepEqual(places(), []);
+  assert.match(element.innerHTML, /<img src="blob:[^"]*" alt="my clip.mp4">/);
+  assert.match(drawShapes(distilled), /id="f-retake_start_time"[^>]* max="2.04" value="0">[^]*id="f-retake_end_time"[^>]* max="2.04" value="2.04" placeholder="End">/);
+  assert.ok(fromVideo(distilled, "fps") && !fromVideo(distilled, "seed"));
+  await addRefs([new File(["x"], "day.png", {type: "image/png"})]);
+  assert.match(S.video.problem.message, /without other files/);
+  // A part that ends before it starts is not sent.
+  Object.assign(S.values[distilled.id] = {}, {retake_start_time: "1.5", retake_end_time: "0.7"});
+  element.value = "a kite";
+  await create();
+  assert.match(S.video.problem.message, /must end after/);
+  assert.equal(S.takes.length, 0);
+  Object.assign(S.values[distilled.id], {retake_start_time: "0.7", retake_end_time: "9"});
+  globalThis.params = () => ({seed: 5, width: 768, height: 448, frames: 49, fps: 24, strength: .75, audio: true});
+  // Where only the processor runs the model, the video stays in sight and nothing goes out without it. Back again, or
+  // on the other LTX-2.5, it is the one to change as before.
+  globalThis.precisionOf = () => ({});
+  assert.deepEqual(places(), ["image", "end_image", "audio"]);
+  assert.match(element.innerHTML, /class="shot off">[^]*data-unref="video 0"[^]*With these settings, my clip.mp4 cannot be used/);
+  await create();
+  assert.match(S.video.problem.message, /my clip.mp4 cannot be used/);
+  assert.deepEqual([S.takes.length, element.value], [0, "a kite"]);
+  globalThis.precisionOf = () => ({changes_video: true});
+  assert.deepEqual(places(), []);
+  const dev = S.manifests["ltx-2.5-dev"] = manifest("ltx-2.5-dev"), times = m => ["retake_start_time", "retake_end_time"].map(name => S.values[m.id][name]);
+  drawRefs(dev);
+  assert.deepEqual(times(dev), ["0.7", "9"]);
+  delete S.values[dev.id].retake_end_time;
+  drawRefs(wan); // attached there too, but unused
+  drawRefs(distilled);
+  assert.deepEqual(times(distilled), ["0.7", undefined]);
+  S.values[distilled.id].retake_end_time = "9";
+  let sent;
+  const {manifest: load} = globalThis;
+  Object.assign(globalThis, {manifest: async () => distilled, base64: bytes => Buffer.from(bytes).toString(), api: async (_, {body}) => { sent = body; return {}; }, quote: text => `'${text}'`, jsonText: JSON.stringify, said: (text, options) => [text, ...options],
+    eventsOf: async function* () { yield {b64_json: "AA==", effective: {retake: {}, fps: 30, audio: false}}; }, keep: async () => {}, drop() {}, giveBack() {}, drawPlayer() {}, amend() {}});
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual(sent.params, {seed: 5, retake_start_time: .7, retake_end_time: 2.04, stream: true});
+  assert.deepEqual(sent.inputs, {video: mp4().toString()});
+  const [made] = S.takes;
+  assert.deepEqual([made.width, made.height, made.fps, made.silent], [512, 320, 30, true]);
+  assert.match(pictureCommand(made, distilled, "Command"), /--seed '5' --set retake_start_time='0.7' --set retake_end_time='2.04' --in video='my clip.mp4' -o/);
+  // The engine's own words for a video that only it can measure name settings that the page does not show.
+  globalThis.eventsOf = async function* () { yield {error: {message: "the clip is too large: choose a smaller size or fewer frames"}}; };
+  element.value = "a kite";
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual(S.video.problem, {message: "This video is too long for its size.", hint: "Make it shorter or smaller, then add it again."});
+  opens = 4;
+  await add(unknown);
+  element.value = "a kite";
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual([sent.params.retake_start_time, sent.params.retake_end_time], [0, 3600]);
+  S.video.refs = refs;
+  // Its times go with it, and the other places are back.
+  unref("video", "video", 0);
+  assert.deepEqual(places(), ["image", "end_image", "audio", "video"]);
+  assert.deepEqual(S.values[distilled.id], {});
+  await addRefs([new File(["x"], "day.png", {type: "image/png"})]);
+  assert.deepEqual(places(), ["end_image", "audio"]);
+  // So is a second picture of a model that took more of them.
+  S.video.refs.image.push({name: "night.png", blob: new Blob(["y"])});
+  element.value = "a kite";
+  await create();
+  assert.match(S.video.problem.message, /night.png cannot be used/);
+  Object.assign(globalThis, {OffscreenCanvas, document: page, manifest: load, precisionOf: () => ({}), params: () => ({})});
+}
 
 // A very wide picture leaves no trace: the size from before is back when it goes, also when a reload takes it.
 const klein = manifest("flux-3-image-klein"); // sides up to 1024, 512 x 512 by itself
@@ -257,42 +382,62 @@ assert.deepEqual(S.values[edits.id] ?? {}, {});
 unref("image", "image", 0);
 
 // A picture made here, added to be worked from while its own seed is still set: that seed would give the picture back.
-const madeWith = seed => {
-  const data = Buffer.concat([Buffer.from("multimodal\0\0\0\0\0"), Buffer.from(JSON.stringify({model: klein.id, prompt: "a kite", settings: {seed}}))]), head = Buffer.alloc(8);
+const madeWith = (seed, model = klein.id, more) => {
+  const data = Buffer.concat([Buffer.from("multimodal\0\0\0\0\0"), Buffer.from(JSON.stringify({model, prompt: "a kite", settings: {seed, ...more}}))]), head = Buffer.alloc(8);
   head.writeUInt32BE(data.length);
   head.write("iTXt", 4);
   return new File([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), head, data, Buffer.alloc(4)], "made.png", {type: "image/png"});
 };
-// A saved picture can finish reading its settings after a newer picture restored its own.
-S.models.set(klein.id, klein);
-Object.assign(S, {kind: "image", image: {model: klein.id, refs: {}}, values: {}});
-element.value = "";
-let finishRead;
-const older = takeFiles([{arrayBuffer: () => new Promise(resolve => { finishRead = resolve; })}]);
-await takeFiles([madeWith(37)]);
-assert.equal(S.values[klein.id].seed, 37);
-finishRead(await madeWith(28).arrayBuffer());
-await older;
-assert.equal(S.values[klein.id].seed, 37);
-
-// The first picture may also be an ordinary input to a single-file slot.
-for (const decodeFirst of [true, false]) {
+// Such a picture is one to work from, also while the box is empty. Its button brings its settings back, and then it leaves.
+// Words that are already there stay, and so do the other pictures.
+for (const m of [klein, zimage]) S.models.set(m.id, m);
+{
+  const {choose} = globalThis, offers = () => { drawRefs(S.manifests[S.image.model]); return [...element.innerHTML.matchAll(/data-act="use-settings" data-i="(\d)"/g)].map(([, i]) => Number(i)); };
+  const plain = () => new File(["x"], "day.png", {type: "image/png"});
+  globalThis.choose = async id => { S.image.model = id; };
+  for (const [from, made, typed] of [[zimage.id, madeWith(37), " "], [klein.id, madeWith(37, klein.id, {width: 1024, height: 64}), "make it snow"]]) {
+    Object.assign(S, {kind: "image", image: {model: from, refs: {}}, values: {}, before: {}});
+    element.value = typed;
+    await addRefs([plain()]);
+    assert.deepEqual(offers(), []);
+    if (from === zimage.id) unref("image", "image", 0);
+    await addRefs([made]);
+    const at = S.image.refs.image.length - 1;
+    assert.deepEqual([S.image.model, offers(), element.value], [from, [at], typed]);
+    await useSettings(at);
+    assert.deepEqual([S.image.model, S.image.refs.image.map(ref => ref.name), S.values[klein.id].seed], [klein.id, from === zimage.id ? [] : ["day.png"], 37]);
+    assert.equal(element.value, typed.trim() || "a kite");
+    if (from === klein.id) assert.deepEqual([S.values[klein.id].width, S.values[klein.id].height], [1024, 64]); // not the size from before the picture
+  }
   S.image = {model: zimage.id, refs: {}};
-  S.values = {};
+  await addRefs([madeWith(37)], "mask");
+  assert.deepEqual([S.image.refs.mask.length, offers()], [1, []]); // it is no picture to work from
   element.value = "";
-  const decode = globalThis.createImageBitmap;
-  let finish;
-  globalThis.createImageBitmap = () => new Promise(resolve => { finish = resolve; });
-  const files = [new File(["x"], "first.png", {type: "image/png"})];
-  if (!decodeFirst) files.push(new File(["y"], "other.png", {type: "image/png"}));
-  const first = addRefs(files, "image");
-  globalThis.createImageBitmap = decode;
-  const second = takeFiles([madeWith(43)], "image");
-  if (!decodeFirst) await second;
-  finish({width: 200, height: 100});
-  await Promise.all([first, second]);
-  assert.equal(S.values[klein.id]?.seed, 43);
-  assert.equal(S.image.refs.image?.length ?? 0, 0);
+  globalThis.choose = choose;
+}
+// What a model has no place for is said, also when it has one place. A new picture alone replaces the one that is there.
+{
+  const ltx = manifest("ltx-2.5-dev"), files = count => Array.from({length: count}, (_, i) => new File([], `${i}.png`, {type: "image/png"}));
+  for (const [m, count, stay, says] of [[klein, 12, 10, "This model takes up to 10 pictures."], [zimage, 3, 1, "This model takes one file of this kind."], [ltx, 4, 2, "This model takes up to 2 pictures."], [ltx, 2, 2]]) {
+    const {kind} = m;
+    S.manifests[m.id] = m;
+    Object.assign(S, {kind, model: m.id, [kind]: {model: m.id, refs: {}}, values: {}, before: {}});
+    await addRefs(files(count));
+    assert.deepEqual([Object.values(S[kind].refs).flat().map(ref => ref.name), S[kind].problem?.message], [files(stay).map(file => file.name), says]);
+  }
+  const {decode} = globalThis, sounds = ["a.wav", "b.wav"].map(name => new File([], name, {type: "audio/wav"}));
+  globalThis.decode = async () => {};
+  Object.assign(S, {video: {model: ltx.id, refs: {}}}); // two sounds do not keep the picture out
+  await addRefs([...sounds, ...files(1)]);
+  assert.deepEqual([S.video.refs.audio.map(ref => ref.name), S.video.refs.image.map(ref => ref.name), S.video.problem.message], [["a.wav"], ["0.png"], "This model takes one file of this kind."]);
+  globalThis.decode = decode;
+  Object.assign(S, {values: {[ltx.id]: {frames: 1}}, video: {model: ltx.id, refs: {}}}); // the page before the slider could keep this
+  assert.match(drawShapes(ltx), /id="frames"[^>]* min="9"[^>]* value="9"/);
+  assert.equal(S.values[ltx.id].frames, 9);
+  Object.assign(S, {kind: "image", model: zimage.id, image: {model: zimage.id, refs: {}}});
+  await addRefs(files(1));
+  await addRefs([new File([], "new.png", {type: "image/png"})]);
+  assert.deepEqual([S.image.refs.image.map(ref => ref.name), S.image.problem], [["new.png"], null]);
 }
 
 // A typed seed is text, a restored one a number; the page says when it clears one.
@@ -462,6 +607,29 @@ assert.equal(S.takes.length, 0, "a lost connection never offers a retry");
 S.kind = "image";
 Object.assign(globalThis, imageMocks);
 
+// From the load to the end the words name what is being done, and a step counts from its start.
+{
+  const usual = {querySelectorAll: document.querySelectorAll, setInterval, isCold, isLoading: globalThis.isLoading, take: S.image.refs}, said = [];
+  let tell, loading;
+  document.querySelectorAll = () => [{set textContent(text) { said.push(text); }}];
+  Object.assign(globalThis, {setInterval: draw => { tell = draw; }, isCold: job => { job.cold = loading; }, isLoading: ({cold}) => cold && loading});
+  for (const [cold, refs, words] of [
+    [true, {}, ["Loading the model", "Reading the prompt"]],
+    [false, {}, ["Reading the prompt"]],
+    [false, {image: [{name: "a.png", blob: new Blob(["x"])}]}, ["Reading the prompt and your files"]],
+    [undefined, {}, ["Starting"]], // it is busy with somebody else's request
+  ]) {
+    said.length = 0;
+    loading = cold;
+    S.image.refs = refs;
+    await make(() => { tell(); if (cold) { loading = false; tell(); } return [{step: 0, steps: 2}, {step: 1, steps: 2}, {step: 2, steps: 2}, {b64_json: "eA=="}]; });
+    assert.deepEqual(said.filter((text, i) => text !== said[i - 1]), [...words, "Step 1 of 2", "Step 2 of 2", "Finishing"].map(text => text + ", 0 s"));
+  }
+  document.querySelectorAll = usual.querySelectorAll;
+  Object.assign(globalThis, {setInterval: usual.setInterval, isCold: usual.isCold, isLoading: usual.isLoading});
+  S.image.refs = usual.take;
+}
+
 // "Unknown" is only for an answer that had started.
 for (const [answer, said] of [
   [() => { throw {message: "The server is not answering."}; }, "The server is not answering."],
@@ -469,6 +637,155 @@ for (const [answer, said] of [
 ]) {
   await make(answer);
   assert.equal(S.image.problem.message, said);
+}
+
+// A smaller text encoder is named in the request and in both commands of the result, also when it is made again.
+{
+  const usual = {placed: globalThis.placed, quote: globalThis.quote, said: globalThis.said, has: globalThis.has, curlJson: globalThis.curlJson};
+  Object.assign(S, {takes: [], image: {model: zimage.id, refs: {}}});
+  Object.assign(globalThis, {placed: (m, set) => ({name: m.name, set, text_encoder: "q8_0"}), quote: String, said: (text, options) => [text, ...options], curlJson: (_, body) => body});
+  const small = await make(() => [{b64_json: "eA=="}]);
+  assert.equal(JSON.parse(bodies.at(-1)).text_encoder, "q8_0");
+  assert.match(page.pictureCommand(small, zimage, "Command"), /^multimodal run z-image-turbo a cliff --text-encoder q8_0 /);
+  assert.equal(page.pictureCommand(small, zimage, "API").text_encoder, "q8_0");
+  let asked;
+  S.models.set(zimage.id, zimage);
+  globalThis.has = (...of) => { asked = of; return false; };
+  page.usePicture({...small, key: "z-image-turbo:bf16"}, "again");
+  assert.deepEqual(asked, ["z-image-turbo", "bf16", "q8_0"]);
+  Object.assign(globalThis, usual);
+}
+
+// Every setting of every picture and video model, stored with another value: without a file only those listed here are sent.
+// A new one either works without a file and belongs in this list, or waits for its file in needs(). With their file all are sent.
+{
+  const alone = new Set(["width", "height", "frames", "fps", "steps", "seed", "embed_settings", "guidance", "guidance_scale", "negative", "negative_prompt", "cfg_normalization", "cfg_truncation",
+    "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio"]);
+  const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
+  const other = p => p.type === "bool" ? !p.default : p.type === "string" ? "text" : p.type === "enum" ? p.values.find(v => v !== p.default) : p.max;
+  const usual = {inCloud: globalThis.inCloud, value: globalThis.value, values: S.values, refs: {image: S.image.refs, video: S.video.refs}};
+  globalThis.inCloud = () => false;
+  globalThis.value = (m, name) => S.values[m.id]?.[name] ?? "";
+  const media = readdirSync(new URL("../../models/catalog/", import.meta.url)).filter(name => name.endsWith(".json")).map(name => manifest(name.slice(0, -5))).filter(m => ["image", "video"].includes(m.kind));
+  assert.ok(media.length >= 9);
+  for (const m of media) {
+    const all = Object.entries(m.params).filter(([, p]) => !fixed(p) && p.type !== "array").map(([name]) => name);
+    S.values = {[m.id]: Object.fromEntries(all.map(name => [name, other(m.params[name])]))};
+    const sent = refs => { S[m.kind].refs = refs; return Object.keys(read({image: "", video: ""}, needs, (m, name) => !fixed(m.params[name]), m, S, value, () => false, () => false, () => null, () => null)); };
+    assert.deepEqual(sent({}).filter(name => !alone.has(name)), [], `${m.id} without a file`);
+    const files = Object.fromEntries(Object.keys(m.inputs).filter(role => !["prompt", "video"].includes(role)).map(role => [role, [{name: role}]]));
+    assert.deepEqual(new Set(sent(files)), new Set(all), `${m.id} with its files`);
+  }
+  Object.assign(globalThis, {inCloud: usual.inCloud, value: usual.value});
+  Object.assign(S, {values: usual.values});
+  [S.image.refs, S.video.refs] = [usual.refs.image, usual.refs.video];
+}
+
+// Noise levels: typed with commas, sent as numbers in place of Steps, and back with a saved picture.
+{
+  assert.ok(!fixed(zimage.params.sigmas));
+  const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
+  const typed = sigmas => { const set = read({image: ""}, () => "", (m, name) => !fixed(m.params[name]), zimage, S, (m, name) => name === "sigmas" ? sigmas : m.params[name].default ?? "", () => false, () => false, () => null, () => null); return [set.sigmas, set.steps]; };
+  const {steps} = zimage.params;
+  for (const text of ["1, 0.6, 0.2", "[1,0.6,0.2]", "1، 0.6، 0.2", "1 0.6 0.2,"]) assert.deepEqual(typed(text), [[1, .6, .2], undefined], text);
+  for (const text of ["", " , "]) assert.deepEqual(typed(text), [undefined, steps.default], text);
+  assert.deepEqual(typed("1, half")[0], [1, NaN]);
+  Object.assign(globalThis, {inCloud: () => true, cloudTakes: () => false}); // it shows Steps and has no noise levels
+  assert.deepEqual(typed("1, 0.6, 0.2"), [undefined, steps.default]);
+  const things = () => read({image: ""}, () => "", () => true, {id: "flux-3-image-klein", kind: "image", params: {boxes: {type: "array"}}}, S, () => [{bbox: [0, 0, 1, 1], desc: "x"}], () => false, () => false, () => null, () => null).boxes;
+  globalThis.sentBoxes = page.sentBoxes;
+  assert.equal(things(), undefined);
+  globalThis.inCloud = () => false;
+  assert.equal(things().length, 1);
+
+  const usual = {params: globalThis.params, quote: globalThis.quote, said: globalThis.said};
+  Object.assign(S, {takes: [], values: {}, image: {model: zimage.id, refs: {}}});
+  Object.assign(globalThis, {quote: text => /^[\w.=-]+$/.test(text) ? text : `'${text}'`, said: (text, options) => [text, ...options]});
+  for (const wrong of [[1, NaN], [1, 0], [1.5, 1]]) {
+    globalThis.params = () => ({sigmas: wrong, seed: 5});
+    const before = bodies.length;
+    page.setPreview(true);
+    prompt.value = "a kite";
+    await page.create();
+    assert.match(S.image.problem.message, /Noise levels are numbers/);
+    assert.deepEqual([bodies.length, prompt.value], [before, "a kite"]);
+    assert.match(page.drawShapes(zimage), /id="image-preview" checked/, "nothing was made, so the choice stands");
+  }
+  page.setPreview(false);
+  globalThis.params = () => ({sigmas: [1, .6, .2], seed: 5});
+  const take = await make(() => [{b64_json: "eA=="}]);
+  assert.deepEqual(JSON.parse(bodies.at(-1)).params, {sigmas: [1, .6, .2], seed: 5, stream: true});
+  assert.match(page.pictureCommand(take, zimage, "Command"), / --set sigmas='\[1,0\.6,0\.2\]'/);
+  globalThis.jsonText = () => "[as-the-shell-needs-it]"; // on Windows other quotes are spelled out
+  assert.match(page.pictureCommand(take, zimage, "Command"), / --set sigmas='\[as-the-shell-needs-it\]'/);
+  globalThis.jsonText = JSON.stringify;
+  Object.assign(globalThis, usual);
+
+  for (const [saved, back] of [[[1, .6, .2], "1, 0.6, 0.2"], [["<b>"], undefined], ["1", undefined]]) {
+    Object.assign(S, {kind: "image", values: {}, image: {model: zimage.id, refs: {}}});
+    prompt.value = "";
+    await page.addRefs([madeWith(5, zimage.id, {sigmas: saved})]);
+    await page.useSettings(0);
+    assert.deepEqual([S.values[zimage.id].seed, S.values[zimage.id].sigmas], [5, back]);
+  }
+}
+
+// Things and their places: shown in percent from the left, kept as the engine's [top, left, bottom, right].
+{
+  const percentOf = side => String(+(side * 100).toFixed(1));
+  const m = manifest("flux-3-image-klein"), kite = {bbox: [.1, .2, .4, .6], desc: "red kite"};
+  assert.ok(!fixed(m.params.boxes));
+  S.values = {};
+  page.addBox(m);
+  const first = S.values[m.id].boxes, box = () => S.values[m.id].boxes[0];
+  // Every change makes a new list, because an earlier picture keeps its own.
+  const change = (...args) => { for (const {bbox} of S.values[m.id].boxes) Object.freeze(bbox); S.values[m.id].boxes.forEach(Object.freeze); Object.freeze(S.values[m.id].boxes); page.setBox(m, 0, ...args); };
+  for (const [side, v] of [[undefined, " red kite "], [1, "20"], [0, "10"], [3, "60"], [2, "40"]]) change(side, v);
+  for (const [v, kept] of [["140", 1], ["-5", 0], ["33.333", .333], ["", .333], ["abc", .333], ["60", .6]]) { change(3, v); assert.equal(box().bbox[3], kept, v); }
+  // On leaving, the field shows the side that is sent.
+  for (const [v, shown] of [["140", "100"], ["", "100"], ["12.34", "12.3"], ["60", "60"]]) {
+    const field = {value: v, defaultValue: percentOf(box().bbox[3])};
+    page.leaveBox(m, 0, 3, field);
+    assert.deepEqual([field.value, field.defaultValue, percentOf(box().bbox[3])], [shown, shown, shown], v);
+  }
+  page.addBox(m);
+  assert.deepEqual(first, [{bbox: [.25, .25, .75, .75], desc: ""}]);
+  assert.deepEqual(page.sentBoxes(S.values[m.id].boxes), [kite, ...first]);
+  assert.match(page.boxList(m), /id="box-0-1"[^>]*value="20"/);
+  page.removeBox(m, 0);
+  assert.deepEqual(S.values[m.id].boxes, first);
+  S.values[m.id].boxes = Array(63).fill(first[0]);
+  assert.match(page.boxList(m), /id="box-add"/);
+  page.addBox(m); // the last one that the engine takes
+  assert.doesNotMatch(page.boxList(m), /id="box-add"/);
+
+  // Generate stops at a thing without words, width or height, and goes to that field.
+  {
+    const usual = {params: globalThis.params, $: globalThis.$}, focused = [], add = S.takes.length;
+    globalThis.$ = query => query === "#text" ? {value: "a field", focus() {}} : {...element, focus() { focused.push(query); }};
+    Object.assign(S, {kind: "image", image: {model: m.id, refs: {}}});
+    S.manifests[m.id] = m;
+    for (const [wrong, field, message] of [
+      [{bbox: [0, 0, 1, 1], desc: ""}, "#box-1", "One thing in the list has no words."],
+      [{bbox: [0, .3, 1, .3], desc: "a tree"}, "#box-1-3", "a tree needs a width and a height."],
+      [{bbox: [0, .7, 1, .3], desc: "a tree"}, "#box-1-3", "a tree needs a width and a height."],
+      [{bbox: [.5, 0, .5, 1], desc: "a tree"}, "#box-1-2", "a tree needs a width and a height."],
+    ]) {
+      globalThis.params = () => ({boxes: [kite, wrong], seed: 5});
+      await page.create();
+      assert.deepEqual([focused.pop(), S.image.problem.message, S.takes.length], [field, message, add]);
+    }
+    Object.assign(globalThis, usual);
+  }
+
+  S.manifests[m.id] = m;
+  S.models.set(m.id, m);
+  for (const [saved, back] of [[[kite], [kite]], [[{...kite, bbox: [0, 0, 2, 1]}], undefined], [[{desc: "<b>"}], undefined], [[{desc: "", bbox: "1111"}], undefined], ["1", undefined]]) {
+    Object.assign(S, {kind: "image", values: {}, image: {model: m.id, refs: {}}});
+    await page.addRefs([madeWith(5, m.id, {boxes: saved})]);
+    await page.useSettings(0);
+    assert.deepEqual([S.values[m.id].seed, S.values[m.id].boxes], [5, back]);
+  }
 }
 
 // Qwen previews are opt-in for one local text-to-image request.

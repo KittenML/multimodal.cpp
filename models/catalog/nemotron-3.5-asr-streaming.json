@@ -18,7 +18,7 @@
     "strip_lang_tags": {"type": "bool", "default": true, "server": "control.strip_lang_tags"},
     "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": true},
   "route": "/v1/audio/transcriptions",
@@ -30,7 +30,7 @@
       "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f32.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 2.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}, "cuda": {"memory_gb": 4.90625, "minimum_gb": 2.9, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 2.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}, "cuda": {"memory_gb": 4.90625, "minimum_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.76, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "nemotron-3.5-asr-streaming",
         "backend": "multimodal",
@@ -48,7 +48,7 @@
       "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f16.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 1.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}},
+      "memory_by_backend": {"cpu": {"memory_gb": 1.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}, "rocm": {"memory_gb": 1.63, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "nemotron-3.5-asr-streaming",
         "backend": "multimodal",
@@ -69,7 +69,7 @@
       "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-bf16.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 1.37890625, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 1.37890625, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}, "rocm": {"memory_gb": 1.64, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "nemotron-3.5-asr-streaming",
         "backend": "multimodal",
@@ -90,7 +90,7 @@
       "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}, "rocm": {"memory_gb": 1.17, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "nemotron-3.5-asr-streaming",
         "backend": "multimodal",

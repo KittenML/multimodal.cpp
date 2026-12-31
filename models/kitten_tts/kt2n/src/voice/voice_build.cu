@@ -3,11 +3,11 @@
 // Reference behaviour throughout.
 #include "voice_build.h"
 
+#include "../../../../../core/include/vc/file_range.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -87,12 +87,12 @@ class DeviceTensors {
     std::vector<float> host;  // kept only for small tensors we read on the host
   };
   void load(const std::string& path, const std::string& prefix_filter, bool keep_host_small = true) {
-    std::ifstream f(path, std::ios::binary);
+    vc::FileRange f(path);
     if (!f) throw std::runtime_error("cannot open " + path);
     uint64_t hlen = 0;
-    f.read(reinterpret_cast<char*>(&hlen), 8);
+    if (f.read(0, &hlen, 8) != 8 || hlen > f.size()) throw std::runtime_error("truncated " + path);
     std::string header(hlen, '\0');
-    f.read(header.data(), (std::streamsize)hlen);
+    f.read(8, header.data(), hlen);
     auto meta = json::parse(header);
     const uint64_t base = 8 + hlen;
     for (const auto& [name, v] : meta.members()) {
@@ -113,9 +113,7 @@ class DeviceTensors {
       uint64_t b0 = (uint64_t)off[0].as_int(), b1 = (uint64_t)off[1].as_int();
       if (b1 - b0 != (uint64_t)numel * 4) throw std::runtime_error("bad tensor size " + name);
       std::vector<float> host((size_t)numel);
-      f.seekg((std::streamoff)(base + b0));
-      f.read(reinterpret_cast<char*>(host.data()), (std::streamsize)(b1 - b0));
-      if (!f) throw std::runtime_error("truncated tensor " + name);
+      if (f.read(base + b0, host.data(), b1 - b0) != b1 - b0) throw std::runtime_error("truncated tensor " + name);
       check(cudaMalloc(&t.d, (size_t)numel * 4), "cudaMalloc weights");
       // Own the allocation before the upload, so initialization failures free it.
       map_[name] = std::move(t);

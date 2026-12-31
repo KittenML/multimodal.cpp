@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -16,6 +17,8 @@ struct ggml_backend;
 // FLUX.2 [klein] 4B (distilled): text to image, editing with any number of reference images and inpainting, following
 // the publisher's diffusers Flux2KleinPipeline and Flux2KleinInpaintPipeline.
 namespace vc::media {
+
+class QwenImageTokenizer;
 
 struct Flux2KleinOptions {
   bool stream_text = false;  // text weights stay on text_backend (the host) and stream to backend layer by layer
@@ -31,6 +34,8 @@ struct Flux2KleinOptions {
   bool lend_blocks = true;
   size_t budget_bytes = 0;  // --offload SIZE: what the model may take on the card; 0: what it finds free
   bool told = false;        // the note that this run is slower has been printed
+  // FluxImage3Text::read_tokenizer() of the text encoder, already begun on another thread. Without it, it is read here.
+  std::shared_future<std::shared_ptr<const QwenImageTokenizer>> tokenizer;
 };
 
 struct Flux2KleinRequest {
@@ -46,7 +51,7 @@ struct Flux2KleinRequest {
   // (255: repaint), the size of the first reference (repaint_marks).
   const QwenImage21Reference* mask = nullptr;
   double strength = 0.8;  // of the schedule, with a mask
-  std::function<void(int, int)> step_done;  // completed steps and total, excluding steps skipped for inpainting
+  std::function<void(int, int)> step_done;  // completed steps (0: the first one starts) and total, excluding steps skipped for inpainting
   // Text to image only. The unpacked latent and its dimensions, before step_done.
   std::function<void(std::span<const float>, QwenImage21Extent)> preview;
 };

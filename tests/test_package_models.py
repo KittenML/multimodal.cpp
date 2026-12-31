@@ -21,10 +21,11 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
            "windows-x64": "windows", "android-arm64": "android-arm64"}
 
 
-# Known gaps (issue #392): (package, model, precision), one per line. Delete your own lines when they run there; the
-# test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a conflict.
+# Known gaps (issue #392): (package, model, precision), one per line with its reason. Delete your own lines when they run
+# there; the test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a
+# conflict. NOT RUN means that nobody has seen it finish or fail there.
 GAPS = {
-    ("linux-x64-cpu", "ast-audioset", "q8_0"),
+    ("linux-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes there (#451)
 
 
 
@@ -37,58 +38,18 @@ GAPS = {
 
 
 
-    ("macos-arm64-metal", "flux-2-klein-4b", "f32"),
+    ("macos-arm64-metal", "flux-2-klein-4b", "f32"),  # Metal ran out of memory on a 16 GB Mac
 
 
 
-    ("macos-arm64-metal", "ltx-2.5-distilled", "bf16"),
-    ("macos-arm64-metal", "ltx-2.5-distilled", "q8_0"),
-
-
-
-
-
-    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),
+    ("macos-arm64-metal", "ltx-2.5-distilled", "bf16"),  # the Metal engine is built without the distilled sampler
+    ("macos-arm64-metal", "ltx-2.5-distilled", "q8_0"),  # the Metal engine is built without the distilled sampler
 
 
 
 
 
-
-
-    ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),
-
-
-
-    ("macos-arm64-cpu", "ltx-2.5-distilled", "bf16"),
-    ("macos-arm64-cpu", "ltx-2.5-distilled", "q8_0"),
-
-
-
-
-
-
-    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f32"),
-    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),
-    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f16"),
-
-
-
-    ("macos-arm64-cpu", "z-image-turbo", "f32"),
-
-    ("windows-x64-cpu", "ast-audioset", "q8_0"),
-
-
-
-
-    ("android-arm64", "flux-2-klein-4b", "f32"),
-    ("android-arm64", "flux-2-klein-4b", "bf16"),
-    ("android-arm64", "flux-2-klein-4b", "fp8"),
-    ("android-arm64", "flux-2-klein-4b", "nvfp4"),
-
-
-    ("android-arm64", "ltx-2.5-distilled", "bf16"),
-    ("android-arm64", "ltx-2.5-distilled", "q8_0"),
+    ("macos-arm64-metal", "qwen-image-2.1-turbo", "f32"),  # NOT RUN on a Mac
 
 
 
@@ -96,11 +57,51 @@ GAPS = {
 
 
 
+    ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),  # NOT RUN to the end: swap filled the disk of a 16 GB Mac
 
-    ("android-arm64", "z-image-turbo", "bf16"),
-    ("android-arm64", "z-image-turbo", "f32"),
-    ("android-arm64", "z-image-turbo", "f16"),
-    ("android-arm64", "z-image-turbo", "q8_0"),
+
+
+    ("macos-arm64-cpu", "ltx-2.5-distilled", "bf16"),  # NOT RUN: the test Mac had no room for its files
+    ("macos-arm64-cpu", "ltx-2.5-distilled", "q8_0"),  # NOT RUN: the test Mac had no room for its files
+
+
+
+
+
+
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f32"),  # NOT RUN on a Mac
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "bf16"),  # a 16 GB Mac ran out of memory while loading
+    ("macos-arm64-cpu", "qwen-image-2.1-turbo", "f16"),  # NOT RUN to the end: swap filled the disk of a 16 GB Mac
+
+
+
+    ("macos-arm64-cpu", "z-image-turbo", "f32"),  # NOT RUN to the end: swap filled the disk of a 16 GB Mac
+
+    ("windows-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes on x86-64 CPUs (#451)
+
+
+
+
+    ("android-arm64", "flux-2-klein-4b", "f32"),  # a 16 GB phone ran out of memory
+    ("android-arm64", "flux-2-klein-4b", "bf16"),  # no picture in 30 minutes, then out of memory, on 16 GB phones
+    ("android-arm64", "flux-2-klein-4b", "fp8"),  # no picture in 20 minutes on a 16 GB phone
+    ("android-arm64", "flux-2-klein-4b", "nvfp4"),  # a 16 GB phone ran out of memory
+
+
+    ("android-arm64", "ltx-2.5-distilled", "bf16"),  # a 16 GB phone ran out of memory
+    ("android-arm64", "ltx-2.5-distilled", "q8_0"),  # a 16 GB phone ran out of memory
+
+
+
+
+
+
+
+
+    ("android-arm64", "z-image-turbo", "bf16"),  # a 16 GB phone ran out of memory
+    ("android-arm64", "z-image-turbo", "f32"),  # a 16 GB phone ran out of memory
+    ("android-arm64", "z-image-turbo", "f16"),  # a 16 GB phone ran out of memory
+    ("android-arm64", "z-image-turbo", "q8_0"),  # a 16 GB phone ran out of memory
 
     # ios-arm64 is the iPhone app. Measured on an iPhone 17 Pro (iOS 26.3.1) with a test app without Apple's
     # increased memory limit (3376 MiB per app). The CLI's signing asks for the increased limit, so a memory failure
@@ -269,6 +270,10 @@ def iphone_gaps(packaging, catalog, sizes, script):
 
 
 class PackageModelsTest(unittest.TestCase):
+    def test_every_gap_gives_its_reason(self):
+        lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([line for line in lines if line.startswith('    ("') and "),  # " not in line], [])
+
     def test_every_precision_has_an_engine(self):
         packaging = json.loads((ROOT / "packaging" / "runners.json").read_text(encoding="utf-8"))
         catalog = [json.loads(path.read_text(encoding="utf-8")) for path in (ROOT / "models" / "catalog").glob("*.json")]

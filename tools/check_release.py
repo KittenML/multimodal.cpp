@@ -869,14 +869,17 @@ class Checker:
         code, out, err, measured = self.package.run(command, device, timeout or self.options.timeout)
         first = measured
         if code != 0 and "out of memory" in err and self.larger_than_card(model, precision, device):
-            command += ["--offload", "auto"]  # what the documentation says to do on a smaller card
-            code, out, err, measured = self.package.run(command, device, timeout or self.options.timeout)
-            measured.update(settings="--offload auto", without_offload_s=first["wall_s"])
+            smaller = ["--offload", "8GB"]  # what the documentation says to do on a smaller card
+            again = self.package.run([*command, *smaller], device, timeout or self.options.timeout)
+            if "does not support --offload" not in again[2]:
+                command += smaller
+                code, out, err, measured = again
+                measured.update(settings="--offload 8GB", without_offload_s=first["wall_s"])
         self.stop_load()  # only the request is timed under load: the judge would take it for minutes, or for ever
         measured["command"] = shlex.join(["multimodal", *command])
         if code != 0:
             if "out of memory" in err and self.larger_than_card(model, precision, device):
-                raise NotRun("needs more memory than the card has, with and without --offload auto: " +
+                raise NotRun("needs more memory than the card has, with and without --offload 8GB: " +
                              failure(code, err), measured)
             raise RequestFailed(failure(code, err), measured)
         with keeping(measured):

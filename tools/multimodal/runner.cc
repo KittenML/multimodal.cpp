@@ -2,6 +2,7 @@
 
 #include "bundled_dlls.h"
 #include "iphone.h"
+#include "log_lines.h"
 #include "request.h"
 #include "request_timeout.h"
 
@@ -32,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "vc/ready.h"
 #if defined(_WIN32)
 #include "vc/windows_process.h"
 #include <psapi.h>
@@ -316,6 +318,19 @@ std::string runner_log_error(const fs::path& path) {
     return best;
 }
 
+// What the log says of a port that could not be opened. Empty if it says nothing of that.
+std::string listen_failure(const fs::path& path) {
+    std::ifstream log(path);
+    for (std::string line; std::getline(log, line);) {
+        line.erase(0, line.find('{'));  // text without a line end can stand before it
+        const auto entry = nlohmann::json::parse(line, nullptr, false);
+        if (!entry.is_object() || !entry.contains("event") || entry["event"] != "listen_failed") continue;
+        if (const auto error = entry.find("error"); error != entry.end() && error->is_string())
+            return error->get<std::string>();
+    }
+    return {};
+}
+
 RunnerError describe_failure(const fs::path& log, std::string_view model, bool loading,
                              std::string_view exit_detail, std::string message, bool local_weights = false) {
     if (message.empty()) {
@@ -323,8 +338,10 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
         message += exit_detail;
     }
     const auto text = lower(message);
+    const bool port_taken = loading && text.starts_with("listen on ");
     // The error that names a failed load often leaves out why: only an earlier line of the log says that memory ran out.
-    const bool oom = message != scratch_full && (memory_failure(text) || (loading && runner_out_of_memory(log)));
+    const bool oom = !port_taken && message != scratch_full &&
+                     (memory_failure(text) || (loading && runner_out_of_memory(log)));
     if (oom && !mentions(text, "memory")) message += ": out of memory";
     std::string hint;
     if (message == scratch_full) {
@@ -361,36 +378,41 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
         hint = loading ? "see the runner log for the final startup error" : "see the runner log for why it stopped";
     }
     using LoadFailure = RunnerError::LoadFailure;
-    const auto load_failure = !loading ? LoadFailure::none : oom ? LoadFailure::out_of_memory : LoadFailure::exited;
+    const auto load_failure = !loading     ? LoadFailure::none
+                              : port_taken ? LoadFailure::port_taken
+                              : oom        ? LoadFailure::out_of_memory
+                                           : LoadFailure::exited;
     return RunnerError(std::string(model) + (loading ? " could not load: " : " generation failed: ") + message,
                        log, std::move(hint), load_failure);
 }
 
 // Prints the runner's log as it grows: all of it with --verbose, else only its notes (a run that is slower than usual).
 void follow_log(StopToken stop, const fs::path& path, bool all) {
-    std::ifstream input(path);
+    std::ifstream input(path, std::ios::binary);
     if (!input) return;
-    std::string pending;
+    std::string line;
     const auto show = [&] {
-        if (all ? !stack_frame(pending) : pending.starts_with("note: "))
-            verbose_line((all ? "[runner] " : "") + pending + "\n");
+        if (all ? !stack_frame(line) : line.starts_with("note: "))
+            verbose_line((all ? "[runner] " : "") + line + "\n");
     };
     for (;;) {
-        std::string line;
-        while (std::getline(input, line)) {
-            pending += line;
-            if (!input.eof()) {
-                show();
-                pending.clear();
-            }
-        }
+        for (; next_line(input, line); line.clear()) show();
         if (stop.stop_requested()) {
-            if (!pending.empty()) show();
+            if (!line.empty()) show();
             return;
         }
-        input.clear();
-        std::this_thread::sleep_for(50ms);
+        stop.sleep_for(50ms);  // until the runner has ended: then the command must not wait
     }
+}
+
+// Whether the runner has written to its log that it listens. `line` keeps the unfinished last line for the next call.
+bool says_ready(std::istream& log, std::string& line) {
+    for (; next_line(log, line); line.clear()) {
+        line.erase(0, line.find('{'));  // text without a line end can stand before it
+        const auto entry = nlohmann::json::parse(line, nullptr, false);
+        if (entry.is_object() && entry.contains("event") && entry["event"] == "ready") return true;
+    }
+    return false;
 }
 
 #if defined(_WIN32)
@@ -411,6 +433,7 @@ struct RunnerHandle::Process {
     vc::win::Handle process;
     vc::win::Handle job;
     vc::win::Handle parent_pipe;
+    vc::win::Handle ready;
     DWORD pid = 0;
 
     void launch(const std::vector<std::string>& args, const fs::path& binary, const fs::path& log,
@@ -428,6 +451,8 @@ struct RunnerHandle::Process {
         parent_pipe.reset(write_end);
         if (!SetHandleInformation(parent_pipe.get(), HANDLE_FLAG_INHERIT, 0))
             fail("cannot configure the runner stdin pipe");
+        ready.reset(CreateEventW(&inherit, TRUE, FALSE, nullptr));
+        if (!ready) fail("cannot create the runner event");
         std::wstring command;
         for (const auto& arg : args) {
             if (!command.empty()) command += L" ";
@@ -435,7 +460,8 @@ struct RunnerHandle::Process {
         }
         std::vector<std::string> overrides;
         for (const auto& [key, value] : options.environment) overrides.push_back(key + "=" + value);
-        overrides.insert(overrides.end(), {"MM_API_KEYS=", "HF_TOKEN="});
+        overrides.insert(overrides.end(), {"MM_API_KEYS=", "HF_TOKEN=",
+            std::string(vc::ready_event) + "=" + std::to_string(reinterpret_cast<std::uintptr_t>(ready.get()))});
         auto environment = vc::win::environment(overrides);
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
@@ -445,7 +471,7 @@ struct RunnerHandle::Process {
         const std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>,
                               decltype(&DeleteProcThreadAttributeList)> attributes(
             list, DeleteProcThreadAttributeList);
-        HANDLE handles[] = {input.get(), output.get()};
+        HANDLE handles[] = {input.get(), output.get(), ready.get()};
         if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles),
                                        nullptr, nullptr)) {
             fail("cannot redirect the runner log");
@@ -476,6 +502,8 @@ struct RunnerHandle::Process {
         }
         if (ResumeThread(thread.get()) == DWORD(-1)) fail("cannot resume the runner");
     }
+
+    bool said_ready() const { return WaitForSingleObject(ready.get(), 0) == WAIT_OBJECT_0; }
 
     bool alive() {
         if (!process) return false;
@@ -510,10 +538,10 @@ struct RunnerHandle::Process {
     }
 #else
     pid_t pid = -1;
-    int parent_pipe = -1;
+    int parent_end = -1;  // of the runner's standard input
 
     ~Process() {
-        if (parent_pipe >= 0) ::close(parent_pipe);
+        if (parent_end >= 0) ::close(parent_end);
     }
 
     void launch(std::vector<std::string>& args, const fs::path& binary, const fs::path& log,
@@ -523,17 +551,17 @@ struct RunnerHandle::Process {
                 throw RunnerError("cannot start the runner: " + std::generic_category().message(error), log);
             }
         };
-        int pipe[2];
-        if (vc::pipe_cloexec(pipe) != 0) check(errno);
-        parent_pipe = pipe[1];
-        const auto close_input = httplib::detail::scope_exit([&] { ::close(pipe[0]); });
+        int ends[2];
+        if (vc::socketpair_cloexec(ends) != 0) check(errno);
+        parent_end = ends[1];
+        const auto close_input = httplib::detail::scope_exit([&] { ::close(ends[0]); });
         posix_spawn_file_actions_t actions;
         check(posix_spawn_file_actions_init(&actions));
         const auto destroy_actions = [](auto* value) { posix_spawn_file_actions_destroy(value); };
         const std::unique_ptr<posix_spawn_file_actions_t, decltype(destroy_actions)> close_actions(&actions, destroy_actions);
-        check(posix_spawn_file_actions_adddup2(&actions, pipe[0], STDIN_FILENO));
-        if (pipe[0] != STDIN_FILENO) check(posix_spawn_file_actions_addclose(&actions, pipe[0]));
-        check(posix_spawn_file_actions_addclose(&actions, parent_pipe));
+        check(posix_spawn_file_actions_adddup2(&actions, ends[0], STDIN_FILENO));
+        if (ends[0] != STDIN_FILENO) check(posix_spawn_file_actions_addclose(&actions, ends[0]));
+        check(posix_spawn_file_actions_addclose(&actions, parent_end));
         check(posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600));
         check(posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO));
 
@@ -582,6 +610,11 @@ struct RunnerHandle::Process {
         pid = child;
     }
 
+    bool said_ready() const {
+        char byte;
+        return recv(parent_end, &byte, 1, MSG_DONTWAIT) == 1;
+    }
+
     bool alive() {
         if (pid <= 0) return false;
         int status = 0;
@@ -609,7 +642,7 @@ struct RunnerHandle::Process {
                 while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
                 break;
             }
-            std::this_thread::sleep_for(25ms);
+            std::this_thread::sleep_for(1ms);  // macOS cannot wait for the end of a process with a time limit
         }
         pid = -1;
     }
@@ -827,8 +860,7 @@ std::chrono::seconds request_timeout() {
     return limit;
 }
 
-RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
-    if (!options.phone.empty()) return iphone::start_runner(runner, config, options);
+RunnerHandle start_once(const std::string& runner, const fs::path& config, const RunOptions& options) {
     RunnerHandle handle;
     const auto binary = runner_binary(runner, options.backend);
     if (!fs::is_regular_file(binary)) {
@@ -888,14 +920,25 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     health.set_connection_timeout(100ms);
     health.set_read_timeout(200ms);
     health.set_write_timeout(200ms);
+    // An answer on the port does not say who gave it: while the runner loads its model, any program can take the port.
+    // So the runner has to say first that it listens there. Runners up to 0.1.7 say it only in their log.
+    std::ifstream log(handle.log_path, std::ios::binary);
+    std::string line;
+    bool listens = false;
     const auto started = Clock::now(), deadline = started + options.load_timeout;
     while (!cancelled() && Clock::now() < deadline) {
         if (!runner_alive(handle)) {
+            // A port that could not be opened is why it ended, whatever else the log says.
+            auto error = listens ? std::string() : listen_failure(handle.log_path);
+            if (error.empty()) error = runner_log_error(handle.log_path);
             throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
-                                   handle.process_->exit_detail, runner_log_error(handle.log_path), options.local_weights);
+                                   handle.process_->exit_detail, std::move(error), options.local_weights);
         }
-        const auto result = health.Get("/health");
-        if (result && result->status == 200 && runner_alive(handle)) return handle;
+        listens = listens || handle.process_->said_ready() || says_ready(log, line);
+        if (listens) {
+            const auto result = health.Get("/health");
+            if (result && result->status == 200 && runner_alive(handle)) return handle;
+        }
         // A small model is ready in under 100 ms, where a wait of 5 ms shows.
         std::this_thread::sleep_for(Clock::now() - started < 500ms ? 1ms : 5ms);
     }
@@ -906,7 +949,21 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
                                handle.process_->exit_detail, std::move(message), options.local_weights);
     }
     throw RunnerError("runner '" + runner + "' did not become healthy within " +
-                          std::to_string(options.load_timeout.count()) + " s", handle.log_path);
+                          std::to_string(options.load_timeout.count()) + " s", handle.log_path,
+                      listens ? "" : "it did not write {\"event\":\"ready\"} to its log, which a runner does once it "
+                                     "listens on its port; check that the disk is not full");
+}
+
+RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
+    if (!options.phone.empty()) return iphone::start_runner(runner, config, options);
+    // Another program can take the free port before the runner opens it. The next try has another port.
+    for (int tries = 3;; --tries) {
+        try {
+            return start_once(runner, config, options);
+        } catch (const RunnerError& error) {
+            if (error.load_failure != RunnerError::LoadFailure::port_taken || tries == 1) throw;
+        }
+    }
 }
 
 bool runner_alive(const RunnerHandle& runner) {

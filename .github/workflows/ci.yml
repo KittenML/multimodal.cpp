@@ -32,6 +32,7 @@ on:
       - tests/test_model_docs.py
       - tests/test_multimodal_catalog.py
       - tests/test_package_*.py
+      - verify/*.py
   workflow_dispatch:
 
 concurrency:
@@ -168,7 +169,11 @@ jobs:
             config=(-C Release)
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
-          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|mm_moonshine|mm_kitten_text_numbers|wespeaker|mm_sha256|mm_nemotron_diar_attention' --no-tests=error --output-on-failure
+          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|mm_moonshine|mm_kitten_text_numbers|wespeaker|mm_sha256|mm_nemotron_diar_attention|multimodal_log_lines' --no-tests=error --output-on-failure
+          # No other job runs the server on a Mac, where Apple's C++ library reads the log of a runner.
+          if [[ $RUNNER_OS == macOS ]]; then
+            ctest --test-dir build/cohere -R '^mm_serve_(routing|port_taken|ready_signs)$' --no-tests=error --output-on-failure
+          fi
       - name: Test the Linux GGUF quantizer
         if: runner.os == 'Linux'
         run: ctest --test-dir build/cohere -R '^gguf_quantize$' --no-tests=error --output-on-failure

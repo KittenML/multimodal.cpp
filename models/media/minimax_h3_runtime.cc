@@ -950,6 +950,7 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
     layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
+  if (step_done) step_done(0, int(kSteps));
   for (size_t step = 0; step < kSteps; ++step) {
     const auto sampling = minimax_h3_image_step(layout, step);
     set_tensor<float>(images, patches);
@@ -1534,7 +1535,7 @@ class MiniMaxH3ImageRuntime::Impl {
 
   static Backend open_backend(const std::string& name, int threads) {
     if (threads < 0 || threads > 256) throw std::invalid_argument("MiniMax-H3 threads must be between 0 and 256");
-    ggml_backend_load_all();
+    load_backends();
     Backend result(ggml_backend_init_by_name(name.c_str(), nullptr), ggml_backend_free);
     if (!result) throw std::invalid_argument("MiniMax-H3 backend unavailable " + name);
     if (threads && is_cpu_backend(result.get())) set_cpu_threads(result.get(), threads);

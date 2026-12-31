@@ -16,6 +16,21 @@ function voicePrefix(text, voices) {
   return {colon, voice: voices.get(plain(text.slice(0, Math.max(colon, 0))))};
 }
 
+// Where an emotion goes: in front of the words it is for. That is the start of the cursor's line, after the name of a voice,
+// or the last pause or [voice:NAME] before the cursor, because an emotion counts up to the next one. It replaces those there.
+export function placeEmotion(text, cursor, emotion, emotions, voices) {
+  const start = text.slice(0, cursor).lastIndexOf("\n") + 1, line = text.slice(start).split("\n", 1)[0];
+  const [before, words] = around(line), {colon, voice} = voicePrefix(words, voices);
+  let from = voice ? line.indexOf(words, before.length) + colon + 1 : 0;
+  for (const {0: mark, index} of line.matchAll(/\[(?:pause: ?[\d.]|voice:)[^[\]\n]*\]/gi)) {
+    const end = index + mark.length;
+    if (index >= from && (start + end <= cursor || !line.slice(from, index).trim())) from = end;
+  }
+  const any = emotions.map(tag => tag.replace(/[[\]]/g, "\\$&")).join("|");
+  const [there] = line.slice(from).match(new RegExp(`^(?:\\s*(?:${any}))*\\s*`, "i"));
+  return {from: start + from, to: start + from + there.length, words: `${from ? " " : ""}${emotion} `};
+}
+
 export function cast(text, voices) {
   const parts = [];
   let named = 0;

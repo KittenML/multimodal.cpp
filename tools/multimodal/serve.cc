@@ -172,8 +172,28 @@ double quantity(const std::string& text, const std::string& flag,
   throw CliError(1, "invalid value '" + text + "' for " + flag, "example: " + flag + " " + example);
 }
 
+// The files that an answer has looked for so far. Precisions and text encoders share many, and each is looked up once.
+using SeenFiles = std::map<std::string, bool>;
+
+bool have_file(const std::string& file, const fs::path& files_dir, SeenFiles& seen) {
+  const auto [entry, first] = seen.try_emplace(file);
+  if (first) entry->second = files_cached(files_dir, {file});
+  return entry->second;
+}
+
+bool cached(const Precision& precision, const fs::path& files_dir, SeenFiles& seen) {
+  return !precision.files.empty() &&
+         std::all_of(precision.files.begin(), precision.files.end(),
+                     [&](const auto& file) { return have_file(file, files_dir, seen); }) &&
+         std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
+                     [&](const auto& file) {
+                       std::error_code ec;
+                       return fs::is_regular_file(files_dir / (file + ".sha256"), ec);
+                     });
+}
+
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
-  if (!precision.convert_command.empty()) return convert_command(precision, device.backend);
+  if (!precision.convert_command.empty()) return precision.convert_command;
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend +
          (precision.text_encoder.empty() ? "" : " --text-encoder " + precision.text_encoder);
 }
@@ -283,8 +303,9 @@ class RunnerPool {
     return lease;
   }
 
-  void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
+  void acquire(Lease& lease, const Model& model, const Precision& listed, const Device& device,
                const json& offload, const json& load, const Connected& connected, std::string_view& start, bool stuck = false) {
+    const auto& precision = installed_form(options_.home, model, listed, device.backend);
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -325,8 +346,9 @@ class RunnerPool {
       if (convert && !converted(precision, device.backend, files)) {
         throw ServeError{503, key + " is not converted", conversion_hint(precision, device.backend, files), "model_not_pulled"};
       }
-      if (slot.weights.empty() && !convert && !cached(precision, files_dir_)) {
-        throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
+      if (SeenFiles seen; slot.weights.empty() && !convert && !cached(precision, files_dir_, seen)) {
+        const bool part = std::ranges::any_of(precision.files, [&](const auto& file) { return fs::exists(files_dir_ / file); });
+        throw ServeError{503, key + (part ? " is incomplete" : " is not pulled"), pull_hint(model, precision, device), "model_not_pulled"};
       }
       // A device holds one copy of a precision: an idle one with another text encoder makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
@@ -389,12 +411,20 @@ class RunnerPool {
           if (entry.at("max_inflight") == 1) entry["options"]["max_batch"] = 1;
           else slot.seats = entry["max_inflight"] = entry.at("options").value("max_batch", slot.seats);
         }
-        // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
-        // would add "options": null, which runners refuse.
-        if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
-            settings != entry.end() && settings->value("offload", json()).is_string()) {
-          if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
-          (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        // MiniMax-H3 fills the free memory of its device, and takes a budget. `--offload auto` keeps to the limit too: the
+        // video models have a limit of their own to lower, and the others take a budget when they need more or nobody knows.
+        // Not operator[] on a model without options: it would add "options": null, which runners refuse.
+        if (const auto settings = entry.find("options"); limited_ && settings != entry.end() &&
+            settings->value("offload", json()).is_string()) {
+          const auto runner = entry.value("backend", "");
+          if (offload == "auto" && (runner == "edge-ltx" || runner == "edge-wan")) {
+            const double own = settings->value("max_vram_gb", 21.0);  // 0: all that is free
+            (*settings)["max_vram_gb"] = own > 0 ? std::min(own, limit_) : limit_;
+          } else if (runner == "minimax-h3-image" ||
+                     (runner != "wan" && offload == "auto" && (estimate <= 0 || slot.memory_gb >= limit_))) {
+            if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
+            (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+          }
         }
         std::ofstream output(path);
         output << config.dump(2) << '\n';
@@ -437,7 +467,7 @@ class RunnerPool {
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
-            if (retried || ex.load_failure == LoadFailure::none) throw;
+            if (retried || ex.load_failure == LoadFailure::none || ex.load_failure == LoadFailure::port_taken) throw;
             lock.lock();
             if (closing_) throw;
             const bool evicted = evict_idle(lock);
@@ -565,7 +595,7 @@ class RunnerPool {
           std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
             return &entry.second != &slot && entry.second.shared_on == slot.shared_on && entry.second.memory_gb > 0;
           }));
-      if (closing_ || !slot.runner || slot.shared == shared) continue;
+      if (closing_ || !slot.runner || slot.shared == shared || !runner_alive(*slot.runner)) continue;
       // shortcut: a runner that does not answer counts as told and is not told again. A model then loads beside what it
       // still holds, and that load is tried once more.
       slot.shared = shared;
@@ -1193,11 +1223,11 @@ std::string request_model(const httplib::Request& request, std::string* device =
 }
 
 // `multimodal run` fills catalog defaults for the parameters a request leaves out (e.g. indic-conformer's language "hi");
-// requests on the OpenAI routes get the same, keyed by each parameter's server field. A size given in one form
+// requests for speech and transcripts get the same, keyed by each parameter's server field. A size given in one form
 // (size, or width/height) skips the defaults of the other, as in the CLI. control.* knobs keep the runner's own default
-// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Only the audio
-// routes get defaults: image and video backends derive missing dimensions from the request (output_resolution, the
-// reference image), which a catalog default would override.
+// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Pictures and video
+// get none: their backends derive missing dimensions from the request (output_resolution, the reference image), which a
+// catalog default would override.
 template <typename Has, typename Set>
 void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
   const bool size = has("size"), axes = has("width") || has("height");
@@ -1571,7 +1601,8 @@ std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Requ
     return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
 }
 
-ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
+ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision,
+                               std::string_view backend, bool phone) {
     const auto body = proxy_json(request);
     auto inputs = body.value("inputs", json::object());
     const auto given = body.value("params", json::object());
@@ -1693,7 +1724,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         if (!present.contains(role) && std::find(required_on.begin(), required_on.end(), task) != required_on.end())
             invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL");
     }
-    if (const auto error = validate_request(model, params, present, task, &precision); !error.empty())
+    if (const auto error = validate_request(model, params, present, task, &precision, backend); !error.empty())
         invalid_proxy_input(error, "see accepted tasks, inputs and params at GET /v1/models/" + model.id);
     for (const auto& [key, value] : params.items()) {
         const auto& param = model.params.at(key);
@@ -1740,6 +1771,9 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
         }
     }
+    if (speech || asr)
+        apply_param_defaults(model, [&](const std::string& field) { return fields.contains(field); },
+            [&](const std::string& field, const json& value) { fields[field] = value; });
     if (asr) {
         if (fields.contains("diarizer"))
             invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions");
@@ -1821,8 +1855,9 @@ std::string encoder_field(const httplib::Request& request) {
     return found->get<std::string>();
 }
 
-ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
-    if (request.path == "/v1/generate") return generic_request(request, model, precision, phone);
+ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision,
+                           std::string_view backend, bool phone) {
+    if (request.path == "/v1/generate") return generic_request(request, model, precision, backend, phone);
     const std::string_view path = request.path;
     const auto query_at = request.target.find('?');
     const std::string_view parameters = query_at == request.target.npos
@@ -1929,9 +1964,23 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             }
         }
     }
-    if (speech)
+    if (speech) {
+        // Some engines answer a value that they refuse as if they had failed. Every other number goes to the engine,
+        // also one that /v1/generate does not take: programs that speak OpenAI's language send what they always sent.
+        for (const auto& [name, param] : model.params) {
+            const bool inside = param.server.starts_with("control.");
+            if (inside && !body.contains("control")) continue;  // beside "control" the engine ignores it
+            const auto& given = inside ? body["control"] : body;
+            const auto value = given.is_object() ? given.find(inside ? param.server.substr(8) : param.server) : given.end();
+            if (!given.is_object() || value == given.end() || !value->is_number()) continue;
+            if (param.type == "int" && !value->is_number_integer()) continue;  // the engine's to judge
+            auto error = engine_error(model, param, *value, backend);
+            if (error.starts_with("--set ")) error.erase(0, 6);
+            if (!error.empty()) invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
+        }
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
+    }
     // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
     if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
     std::string content;
@@ -2472,7 +2521,7 @@ bool explain_memory(json& answer) {
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = memory_hint(request_log.resizes_pictures
-        ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
+        ? "Use fewer pictures, or set output_resolution (Side of an added picture) to 768 or less."
         : kMemoryHint, true);
     return true;
 }
@@ -2706,6 +2755,7 @@ struct SelectedRequest {
     int port;
     std::shared_ptr<void> lease;
     std::string server_model;
+    json language;  // that the catalog names for a request without one, or null
 };
 
 using WebsocketSelector =
@@ -2926,6 +2976,8 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     auto selection = select((*options)["model"].get_ref<const std::string&>(), device, error);
     if (!selection) return websocket_error(client, error);
     (*options)["model"] = selection->server_model;
+    // As for a recording: some models need to be told their language.
+    if (!realtime && !selection->language.is_null()) options->emplace("language", selection->language);
     request.headers.erase("Sec-WebSocket-Extensions");
     request.headers.erase("Sec-WebSocket-Protocol");
     auto runner = open_runner(request, selection->forward, selection->port, error, true);
@@ -3066,7 +3118,8 @@ std::optional<int> local_server(const CliOptions& options, const fs::path& home,
       }
       const auto held = server.value("device", std::string());
       // An iPhone is left out first: select_device() would set up this command for the phone.
-      if (differs("offload") || differs("threads") || differs("text_encoder") || differs("environment") ||
+      // A text encoder that the command names goes with its request.
+      if (differs("offload") || differs("threads") || (options.text_encoder.empty() && differs("text_encoder")) || differs("environment") ||
           (!held.empty() && (iphone::requested(held) || select_device(held, &model, tag).name != device.name))) {
         why += " was started with other settings";
         continue;
@@ -3149,6 +3202,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   if (args.device.empty()) {
     for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
     if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
+    if (unusable_virtual_gpu())
+      std::cerr << "note     models run on the CPU: this virtual machine's GPU cannot run them\n";
   }
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
@@ -3195,6 +3250,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
   auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  std::atomic<int> other_server{0};  // the port that `multimodal run` wanted, when another multimodal server has it
   bool local_only = true;
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
@@ -3355,14 +3411,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     const auto* own = with_text_encoder(listed, args.text_encoder);
     return own ? *own : listed;
   };
-  const auto pulled_precisions = [&](const Model& model) {
-    std::vector<std::string> pulled;
-    for (const auto& [tag, listed] : model.precisions) {
-      const auto& precision = served(listed);
-      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
-                                             : cached(precision, files_dir)) pulled.push_back(tag);
-    }
-    return pulled;
+  const auto is_pulled = [&](const Model& model, const Precision& precision, SeenFiles& seen) {
+    return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                              : cached(precision, files_dir, seen);
   };
   // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
   // limit, and naming the device that is used anyway means the same copy of the model.
@@ -3384,6 +3435,17 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       throw ServeError{400, error.what(), error.hint, "invalid_request"};
     }
   };
+  const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
+    std::vector<std::string> pulled;
+    for (const auto& [tag, listed] : model.precisions) {
+      const auto& precision = served(listed);
+      // An earlier pack was converted for one device: on another one, the model is still to be downloaded.
+      const bool earlier = precision.earlier && &installed_form(home, model, precision, device_for(asked, &model, tag,
+                                                                    args.text_encoder).backend) != &precision;
+      if (earlier || is_pulled(model, precision, seen)) pulled.push_back(tag);
+    }
+    return pulled;
+  };
   const auto respond = [](httplib::Response& res, const auto& action) {
     try {
       action();
@@ -3400,6 +3462,25 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       error_response(res, 500, ex.what(), "check the router configuration and logs", "router_error");
     }
   };
+  // What a precision needs of the disk and of the memory, with the text encoder that it has here.
+  const auto measure = [&](json& entry, const Model& model, const Precision& precision, const std::string& backend,
+                           SeenFiles& seen) {
+    if (const auto bytes = needs_conversion(model, precision) ? 0 : download_size(precision.files)) {
+      const auto& own = installed_form(home, model, precision, backend);
+      auto missing = own.files;  // precisions share files
+      std::erase_if(missing, [&](const auto& file) { return have_file(file, files_dir, seen); });
+      entry["download_bytes"] = bytes;
+      entry["missing_bytes"] = download_size(missing);
+      if (&own == &precision && !cached(precision, files_dir, seen))
+        if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(model, precision).cache_key))
+          entry["partial_bytes"] = left;
+    }
+    if (const auto memory = memory_gb(precision, backend); memory > 0) {
+      entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
+      if (const auto least = minimum_memory_gb(precision, backend); least < memory)
+        entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+    }
+  };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto asked = device_value(req.get_param_value("device"));
@@ -3410,8 +3491,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (args.device.empty() || device.name == select_device(args.device).name) choices.push_back(std::move(device));
       }
     json listing = json::array();
+    SeenFiles seen;
     for (const auto* model : catalog.all()) {
-      auto pulled = pulled_precisions(*model);
+      auto pulled = pulled_precisions(*model, asked, seen);
       const auto device = device_for(asked, model, {}, args.text_encoder);
       json precisions = json::array(), devices = json::array();
       for (const auto& choice : choices) {
@@ -3430,24 +3512,30 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         json entry = {{"id", tag}, {"available", available}};
         if (missing_runner) entry["missing_runner"] = true;
         if (named.name != device.name) entry["device"] = named.name;
+#ifdef __linux__
+        // Only the NVIDIA build of the video engine for Linux can change a part of a video.
+        if (available && named.backend == "cuda" && std::ranges::find(model->tasks, "retake") != model->tasks.end()) entry["changes_video"] = true;
+#endif
         if (needs_conversion(*model, precision)) {
           entry["needs_conversion"] = true;
           // Inventory includes packs prepared for another device. Only offer to run a matching pack.
           entry["prepared"] = available && converted(precision, named.backend, converted_dir(home, *model, precision));
-        } else if (const auto bytes = download_size(precision.files)) {
-          auto missing = precision.files;  // precisions share files
-          std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
-          entry["download_bytes"] = bytes;
-          entry["missing_bytes"] = download_size(missing);
-          if (!cached(precision, files_dir))
-            if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
-              entry["partial_bytes"] = left;
         }
-        if (const auto memory = memory_gb(precision, named.backend); memory > 0) {
-          entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
-          if (const auto least = minimum_memory_gb(precision, named.backend); least < memory)
-            entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+        measure(entry, *model, precision, named.backend, seen);
+        if (!listed.other_encoders.empty()) {
+          entry["text_encoder"] = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
+          for (const auto& name : model->text_encoders) {
+            const auto* choice = with_text_encoder(listed, name);
+            if (!choice) continue;
+            auto& one = entry["text_encoders"][name] = {{"pulled", is_pulled(*model, *choice, seen)},
+                {"file_bytes", download_size({model->manifest.at("text_encoders").at(name).at("file").get<std::string>()})}};
+            measure(one, *model, *choice, named.backend, seen);
+          }
         }
+        // The page names a precision with a larger download only if it streams or both figures were measured.
+        if (measured_on(precision, named.backend)) entry["memory_measured"] = true;
+        if (available && !needs_conversion(*model, precision) && streams_by_default(precision, named.backend))
+          entry["streams"] = true;
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
@@ -3467,6 +3555,13 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
   }); });
+  server.Get("/v1/audio/models", [&](const auto&, auto& res) {
+    json models = json::array();
+    for (const auto* model : catalog.all())
+      if (model->kind == "speech" && (allowed.empty() || allowed.contains(model->id)))
+        models.push_back({{"id", model->id}});
+    json_response(res, 200, {{"models", std::move(models)}});
+  });
   // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
   server.Get("/v1/audio/voices", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto wanted = req.get_param_value("model");
@@ -3492,11 +3587,12 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       }
     }
     std::set<std::string> names;
+    SeenFiles seen;
     bool copies = only && !voice_fields(*only).audio.empty();
     for (const auto* model : catalog.all()) {
       if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
       // A named model can be inspected before download. Without a selector, combine installed packs only.
-      const auto tags = only ? std::vector{tag} : pulled_precisions(*model);
+      const auto tags = only ? std::vector{tag} : pulled_precisions(*model, {}, seen);
       if (tags.empty()) continue;
       if (const auto voice = model->params.find("voice"); voice != model->params.end()) {
         for (const auto& key : tags) {
@@ -3580,7 +3676,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
     check_offload(*model, precision, device, offload);
-    auto forward = map_request(req, *model, precision, !device.phone.empty());
+    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
     auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights);
@@ -3613,7 +3709,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       pending.forward.encoder_log = dir /
           ("iphone-ffmpeg-" + std::to_string(encoders.fetch_add(1) % 16) + ".log");
     }
-    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
+    const auto language = pending.model->params.find("language");
+    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model,
+            language == pending.model->params.end() ? json() : language->second.def};
   };
 
   // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what
@@ -3834,6 +3932,16 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         std::erase_if(info["devices"].get_ref<json::array_t&>(),
                       [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      if (const int port = other_server) {  // the history is there only if it has a page
+        httplib::Client other("127.0.0.1", port);
+        other.set_connection_timeout(200ms);
+        other.set_read_timeout(200ms);
+        const auto page = other.Get("/");
+        if (page && page->status == 200 && page->body.find("<title>Multimodal.cpp</title>") != std::string::npos)
+          info["other_server"] = port;
+        else if (page || page.error() == httplib::Error::Connection)
+          other_server = 0;  // another program can take the port of one that has ended
+      }
       if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
@@ -4015,6 +4123,17 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     if (bound) {
       std::cerr << "note: port " << args.port << " is in use\n";
+      for (const char* held : {".lock", ".page.lock"}) {  // servers before 0.1.7 hold only the first
+        try {
+          DownloadOptions at_once;
+          at_once.interrupted = [] { return true; };
+          lock_file(home / "serve" / (std::to_string(args.port) + held), at_once, true);
+        } catch (const DownloadError&) {
+          other_server = args.port;
+        } catch (const std::exception&) {
+          // The page then does not say so.
+        }
+      }
       args.port = port;
       bound_authority = bound_host + ':' + std::to_string(port);
     }

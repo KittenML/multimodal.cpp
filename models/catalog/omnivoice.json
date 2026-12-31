@@ -16,7 +16,7 @@
     "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
   },
   "params": {
-    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "engine": {"max": 4294967295}, "flag": "--seed", "server": "seed"},
     "reference_text": {"type": "string", "server": "reference_text"},
     "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct", "placeholder": "female, low pitch, british accent"},
     "language": {"type": "string", "flag": "--language", "server": "language"},

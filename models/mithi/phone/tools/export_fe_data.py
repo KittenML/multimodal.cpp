@@ -76,7 +76,6 @@ def main():
             elif callable(v):
                 walk(v, depth + 1)
     walk(g)
-    meta["norm_getter"] = repr(g)[:300]
     from spacy.lang.norm_exceptions import BASE_NORMS
     meta["base_norms"] = dict(BASE_NORMS)
     meta["norm_tables"] = tables

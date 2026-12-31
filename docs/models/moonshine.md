@@ -74,6 +74,8 @@ It is read when the model loads: start the server with `multimodal serve --set l
 
 ### Streaming
 
+To see words as you speak, run `multimodal listen moonshine-streaming-tiny` or press the microphone on the [local page](../ui.md).
+
 Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
 
 ```sh

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "file_range.h"
+
 namespace vc {
 
 // Copies the embedded file `name` of the GGUF `pack` into `out`. `name` is only looked up: it never names a path to
@@ -89,14 +91,14 @@ inline void extract_gguf_file(const std::filesystem::path& pack, const std::stri
   const auto index = static_cast<size_t>(found - names.begin());
   const auto begin = offsets[index], end = offsets[index + 1];
   if (begin > end || end > bytes) throw fail("bad embedded file range");
-  in.seekg(data + static_cast<std::streamoff>(begin));
+  FileRange file(pack);
   std::ofstream to(out, std::ios::binary | std::ios::trunc);
   std::vector<char> block(1 << 20);
-  for (uint64_t left = end - begin; left;) {
-    const auto step = std::min<uint64_t>(left, block.size());
-    take(block.data(), step);
+  for (uint64_t at = begin; at < end;) {
+    const auto step = static_cast<size_t>(std::min<uint64_t>(end - at, block.size()));
+    if (file.read(static_cast<uint64_t>(data) + at, block.data(), step) != step) throw fail("truncated GGUF");
     to.write(block.data(), static_cast<std::streamsize>(step));
-    left -= step;
+    at += step;
   }
   to.close();
   if (!to) throw std::runtime_error("cannot write " + out.string());

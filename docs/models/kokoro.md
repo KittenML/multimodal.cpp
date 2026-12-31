@@ -42,7 +42,7 @@ python3 models/kokoro/tools/kokoro_gguf.py --sdk ../audio.cpp --local ./model/vo
 
 ### Voice blending
 
-Join voice names with `+` to blend them.
+Join voice names with `+` to blend them. The first one sets the language. On the [local page](../ui.md), open **Voice**, turn on **Blend voices** and pick two or more.
 
 ```sh
 multimodal run kokoro Hello --voice 'af_heart+af_bella' -o blend.wav

@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <map>
 #include <random>
@@ -17,6 +16,7 @@
 #include <thread>
 #include <utility>
 
+#include "../../../../core/include/vc/file_range.h"
 #include "json.h"
 #include "kt2n/sha256.h"
 #include "voice_blob.h"
@@ -127,23 +127,22 @@ bool is_version_one(const Value& object) {
 }
 
 std::string read_file(const fs::path& path, const char* what) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) bundle_error(std::string("cannot read ") + what + ": " + path.string());
-  std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (in.bad()) bundle_error(std::string("cannot read ") + what + ": " + path.string());
+  std::string data;
+  if (!vc::FileRange(path).read_all(data)) bundle_error(std::string("cannot read ") + what + ": " + path.string());
   return data;
 }
 
 std::string file_sha256(const fs::path& path) {
-  std::ifstream in(path, std::ios::binary);
+  vc::FileRange in(path);
   if (!in) bundle_error("cannot read asset: " + path.string());
   Sha256 hash;
   std::vector<char> buffer(1 << 20);
-  while (in) {
-    in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    hash.update(buffer.data(), static_cast<size_t>(in.gcount()));
+  uint64_t done = 0;
+  while (const size_t got = in.read(done, buffer.data(), buffer.size())) {
+    hash.update(buffer.data(), got);
+    done += got;
   }
-  if (!in.eof()) bundle_error("cannot read asset: " + path.string());
+  if (done != in.size()) bundle_error("cannot read asset: " + path.string());
   return hash.hexdigest();
 }
 

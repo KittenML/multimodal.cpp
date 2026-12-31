@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {delimiter, dirname, join} from "node:path";
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 const code = app.slice(app.indexOf("const windows = "), app.indexOf("// Results stay in this browser")), S = {};
-const page = userAgent => new Function("navigator", "location", "S", "PICTURES", "fields", "sentDevice", "cloud", "cloudRequest", code + "return {quote, said, curlJson, inShell, command}")(
+const page = userAgent => new Function("navigator", "location", "S", "PICTURES", "fields", "sentDevice", "cloud", "cloudRequest", code + "return {quote, said, curlJson, jsonText, inShell, command}")(
   {userAgent}, {origin: "http://host"}, S, {}, () => ({}), () => ({}), {url: "https://cloud"}, (m, {prompt}) => ["/v1/audio/speech", {input: prompt}]);
 const linux = page("X11; Linux"), windows = page("Windows NT 10.0");
 const texts = ["plain.wav", "two words", "it's", 'say "hi"', "$(echo run) `echo run` $HOME", "wow!", "-n", "two\nlines", "a;b & c | d > e",
@@ -50,13 +50,15 @@ const lines = texts.flatMap(text => {
   const heard = text.replace(/[\x00-\x1f\x7f]+/g, " "), body = {prompt: text, seed: 1};
   const run = windows.inShell(["multimodal run key", ...windows.said(text, ["-o", "a.wav"])].join(" "));
   const post = windows.inShell(windows.curlJson("/v1/generate", body) + " -o a.wav");
+  const set = windows.inShell("multimodal run key a.wav --set boxes=" + windows.quote(windows.jsonText([{desc: text}])));
   // A plain text keeps the plain line.
   assert.equal(run.startsWith("cmd --% /c multimodal run key "), /["`$“”„]|\\$|%.*%/.test(text), text);
   assert.ok(post.startsWith("cmd --% /c curl.exe http://host/v1/generate "), text);
   // The classic console changes curly quotes as it pastes, and cmd completes a file name at a tab.
-  for (const line of [run, post]) assert.doesNotMatch(line, /[“”„\x00-\x1f\x7f]/, text);
-  return [[run, linux.said(text, ["-o", "a.wav"]).map(arg => arg.startsWith("'") ? heard.replace(/[“”„]/g, '"') : arg)], [post, body]];
+  for (const line of [run, post, set]) assert.doesNotMatch(line, /[“”„\x00-\x1f\x7f]/, text);
+  return [[run, linux.said(text, ["-o", "a.wav"]).map(arg => arg.startsWith("'") ? heard.replace(/[“”„]/g, '"') : arg)], [post, body], [set, [{desc: text}]]];
 }).map(([line, want]) => ({line, check(args, shell) {
+  if (want[0]?.desc) return assert.deepEqual([...args.slice(0, 4), JSON.parse(args[4].slice("boxes=".length))], ["run", "key", "a.wav", "--set", want], `${shell}: ${line}`);
   if (Array.isArray(want)) return assert.deepEqual(args, ["run", "key", ...want], `${shell}: ${line}`);
   assert.deepEqual([...args.slice(0, 4), ...args.slice(5)], ["http://host/v1/generate", "-H", "Content-Type: application/json", "-d", "-o", "a.wav"], `${shell}: ${line}`);
   assert.deepEqual(JSON.parse(args[4]), want, `${shell}: ${line}`);
@@ -85,4 +87,47 @@ if (process.platform === "win32") {
     lines.forEach(({check}, i) => check(received(printed[i]), shell));
   }
   for (const {line, check} of lines) check(received(spawnSync(typed(line), {...options, shell: true}).stdout), "cmd");
+}
+
+// A setting that the engine for this hardware has one value for is neither shown nor sent; elsewhere it is.
+{
+  const sano = JSON.parse(readFileSync(new URL("../../models/catalog/sano.json", import.meta.url), "utf8"));
+  const mithi = JSON.parse(readFileSync(new URL("../../models/catalog/mithi.json", import.meta.url), "utf8"));
+  const asr = {id: "asr", params: {vad: {type: "bool"}, vad_threshold: {type: "float", needs: "vad", min: 0, max: 1}}};
+  const turbo = {id: "turbo", params: {top_k: {type: "int", min: 0, max: 100, $backend: {cuda: {min: 1, max: 10}}}, speed: {type: "float", min: .25, max: 4, page: {min: .35}},
+    temperature: {type: "float", min: 0, max: 5, engine: {above: 0}}, scale: {type: "float", engine: {min: 0}},
+    width: {type: "int", min: 32, max: 100, default: 60, $backend: {cuda: {max: 50, default: 40}}}, height: {type: "int", min: 32, max: 100, default: 60, $backend: {cuda: {max: 50, default: 40}}},
+    pack: {type: "enum", values: ["auto", "on"], $backend: {cuda: {values: ["auto"]}}}, seed: {type: "int", default: 5}}};
+  const S = {models: new Map([sano, mithi, asr, turbo].map(m => [m.id, {device: "cuda:0"}])), values: {asr: {}, turbo: {top_k: "0", speed: .4}}};
+  const from = name => app.slice(app.indexOf(`const ${name} = `), app.indexOf("\n", app.indexOf(`const ${name} = `)));
+  const {usesSetting, onDevice, chosen, usual} = new Function("S", "inCloud", "placeOf", "precisionOf", "value", from("fixed")
+    + app.slice(app.indexOf("const onDevice = "), app.indexOf("// The settings of a play's line")) + "return {usesSetting, onDevice, chosen, usual};")(
+    S, () => false, m => m.device, () => undefined, (m, name) => S.values[m.id]?.[name]);
+  assert.deepEqual([usesSetting(sano, "speed"), usesSetting(mithi, "top_p")], [false, false]);
+  // The page offers what the engine takes, and a value that only the processor takes waits for the processor.
+  const range = name => { const {min, max} = onDevice(turbo, turbo.params[name]); return [min, max]; };
+  assert.deepEqual(["top_k", "speed", "temperature", "scale"].map(range), [[1, 10], [.35, 4], [.001, 5], [0, undefined]]);
+  assert.deepEqual([chosen(turbo, "top_k"), chosen(turbo, "speed")], [undefined, .4]);
+  // A picture too wide for this hardware goes back on both sides, or it would become a tall one. An emptied number is the default.
+  const kept = (...names) => names.map(name => chosen(turbo, name));
+  S.values.turbo = {width: 90, height: 45, pack: "on"};
+  assert.deepEqual([...kept("width", "height", "pack"), usual(turbo, "width")], [undefined, undefined, undefined, 40]);
+  S.values.turbo = {width: 45, height: 33, pack: "auto", speed: "", seed: ""};
+  assert.deepEqual(kept("width", "height", "pack", "speed", "seed"), [45, 33, "auto", undefined, ""]);
+  S.values.turbo = {top_k: "0", width: 90, height: 45, pack: "on"};
+  for (const entry of S.models.values()) entry.device = "cpu";
+  assert.deepEqual([range("top_k"), ...kept("top_k", "width", "height", "pack"), usual(turbo, "width")], [[0, 100], "0", 90, 45, "on", 60]);
+  assert.deepEqual([usesSetting(sano, "speed"), usesSetting(mithi, "top_p")], [true, true]);
+  assert.equal(usesSetting(asr, "vad_threshold"), false);
+  S.values.asr.vad = true;
+  assert.equal(usesSetting(asr, "vad_threshold"), true);
+}
+
+// Firefox names Ogg sound .ogx, whatever the page asks for, unless its type says that it is only bytes.
+{
+  const types = [], at = app.indexOf("function download(");
+  const download = new Function("document", "URL", "setTimeout", app.slice(app.indexOf("const fileName = "), app.indexOf("\n}\n", at) + 3) + "return download;")(
+    {createElement: () => ({click() { types.push(this.download, this.href); }})}, {createObjectURL: blob => blob.type}, () => {});
+  for (const [format, type] of [["opus", "audio/ogg"], ["wav", "audio/wav"]]) download(new Blob(["sound"], {type}), "Good morning.", format);
+  assert.deepEqual(types, ["good-morning.opus", "application/octet-stream", "good-morning.wav", "audio/wav"]);
 }

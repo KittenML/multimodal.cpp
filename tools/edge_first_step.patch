@@ -1,0 +1,41 @@
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -86,4 +86,5 @@
+-    void start(int total) {
+-        current_step.store(0, std::memory_order_relaxed);
++    // A video starts at step -1, which lasts until its prompt has been read.
++    void start(int total, int step = 0) {
++        current_step.store(step, std::memory_order_relaxed);
+         total_steps.store(total > 0 ? total : 0, std::memory_order_relaxed);
+         cancel_requested.store(false, std::memory_order_relaxed);
+@@ -111,3 +112,8 @@
+ 
++    void first_step() {
++        int reading = -1;
++        current_step.compare_exchange_strong(reading, 0, std::memory_order_relaxed);
++    }
++
+     void step_done() {
+         current_step.fetch_add(1, std::memory_order_relaxed);
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -909,3 +909,4 @@
++    if (control != nullptr) control->first_step();
+     for (int step = 0; step < steps; ++step) {
+         if (control != nullptr && control->should_cancel()) {
+             control->mark_cancelled();
+@@ -1271,2 +1272,2 @@
+-        control->start(steps + refine_steps);
++        control->start(steps + refine_steps, -1);
+     }
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1174,3 +1174,4 @@
++    if (control != nullptr) control->first_step();
+     for (size_t i = 0; i + 1 < sigmas.size(); ++i) {
+         if (control != nullptr && control->should_cancel()) {
+             control->mark_cancelled();
+@@ -1697,2 +1698,2 @@
+-        control->start(total_steps);
++        control->start(total_steps, -1);
+     }

@@ -103,7 +103,7 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ## Precisions and memory
 
-`q8_0` is the default. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `breeze:q4_k`. On CPU, allow about 4.5 GB of host memory for `q8_0` or 3.9 GB for `q4_k`.
+`q8_0` is the default. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `breeze:q4_k`. On CPU, allow about 6.2 GB of host memory for `q8_0` or 5.7 GB for `q4_k`.
 
 `max_tokens` limits the audio of each text chunk, in 80 ms frames: 1500 (two minutes) by default, at most 16384. A high value costs memory and time even for a short sentence, so raise it only if speech is cut off: at 16384, about 4 GB more host memory, 1.5 GB more GPU memory and 4 s instead of 1 s on an RTX 4090, and twice the memory with `cfg_scale`. A request returns at most 10 minutes of audio, or 10 minutes for each part when `[pause:]` or `[voice:]` tags split it.
 

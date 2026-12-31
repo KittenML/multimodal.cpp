@@ -17,3 +17,7 @@
 /models/kitten_tts/lite/** -text
 /models/kitten_tts/kt2n/** -text
 /models/kitten_asr/kasr/** -text
+# The page's files, which its tests read as text, are the same on every computer.
+/tools/multimodal/ui/*.js text eol=lf
+/tools/multimodal/ui/*.css text eol=lf
+/tools/multimodal/ui/*.html text eol=lf

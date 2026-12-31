@@ -500,6 +500,9 @@ if [[ $windows != 1 && " ${patches[*]} " == *" edge_ltx_fused_wsl.patch "* ]]; t
     git -C "$source_dir" apply "$tools/edge_ltx_retake.patch"
 fi
 
+# Tells reading the prompt from the first step.
+git -C "$source_dir" apply "$tools/edge_first_step.patch"
+
 build="$source_dir/build"
 if [[ $gpu == ios ]]; then
     cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${gpu_flags[@]}" \

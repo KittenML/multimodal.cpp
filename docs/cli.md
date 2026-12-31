@@ -18,7 +18,7 @@ multimodal --version
 
 `multimodal run` opens the [Playground](ui.md) at http://127.0.0.1:8000. Press Ctrl+C to stop it. `multimodal run --no-ui` serves only the API.
 
-If port 8000 is in use, the Playground takes the next free port and prints its address.
+If port 8000 is in use, the Playground takes the next free port and prints its address. A browser keeps the history for each address, so close the other server to get back to it.
 
 After a successful model run in a desktop terminal, the Playground also opens, unless another program has port 8000. Opened this way, it stops after five minutes without a connection or download. To run just the model, use `multimodal run kokoro "Hello" -o hello.wav --no-ui`. Pipes, redirected output, SSH, `--json`, `--quiet` and `--stream` leave the browser closed.
 
@@ -43,7 +43,7 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. GPUs that `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides do not count: with none left, the CLI selects the CPU. |
-| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
+| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. A size such as `8GB` sets a limit: what does not fit waits in system memory, which is slower. `auto` does this only when the free GPU memory is too small, and `none` never. Without this flag, each model uses its own default. |
 | `--text-encoder NAME` | Load another of the model's text encoders, for models that list some in `multimodal show`, such as `q8_0` in place of `bf16`. For `run`, `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. For `serve`, only settings that a model is loaded with, such as `lanes`; a request's own value wins. |
@@ -144,11 +144,17 @@ speaker_0: Shall we start?
 speaker_1: Yes, go ahead.
 ```
 
+`-o meeting.rttm` writes who spoke when, without the words, as diarization tools read it.
+
 The words are still the speech model's. The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart and runs on Linux x86-64 and ARM64, Android, Apple silicon Macs and Windows. Times of words are not exact, so a word next to a change of speaker can get the other speaker.
 
 ## Your microphone
 
-`multimodal listen` writes down what you say as you speak. It works on Linux, macOS and Windows; on Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+`multimodal listen` writes down what you say as you speak. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once.
+
+It works on Linux, macOS and Windows. On Android the microphone is not supported yet.
+
+Use a model for which `multimodal show` lists `live_microphone` as `now` (words as you speak) or `partial` (words after each pause).
 
 ```sh
 multimodal listen whisper-turbo
@@ -156,6 +162,8 @@ multimodal listen whisper-turbo --language de > notes.txt
 ```
 
 Each pause ends a line. In a terminal, models that write as you speak also show the words while you say them. With a redirect, the file gets the finished lines.
+
+`multimodal listen nemotron-3-diarization` writes who speaks when, as subtitles, each turn when it ends.
 
 The default microphone is used. `multimodal listen --list-mics` lists the microphones, and `--mic` takes a name from that list; on macOS and Windows it also takes the number in front of the name. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone. If Windows does not open it, turn on microphone access, also for desktop apps, in Settings under Privacy & security, Microphone.
 
@@ -198,7 +206,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 1 | Invalid command, input, parameter or output path | Check `multimodal --help` or the options in `multimodal show kokoro` for Kokoro. |
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
-| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
+| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload 8GB` where supported. |
 | 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. A `qwen-image-2.1` edit needs memory for each picture: use fewer, or add `--set output_resolution=768`. |
 | 130 | Interrupted | Run the command again to retry. |
 
@@ -242,7 +250,7 @@ multimodal run ltx-2.5:q8_0 "A red kite sways over a grassy field" --device cuda
 ```
 
 ```text
-warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)
+warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload 8GB)
 ```
 
 ## Manage models
@@ -282,7 +290,7 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run kokoro "Hello again" -o again.wav
 ```
 
-`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload`, `--threads` or `--text-encoder`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, or with others that leave no memory for it, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
+`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload` or `--threads`, or with a `--text-encoder` that your command leaves out, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, or with others that leave no memory for it, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
 
 ## Pauses in speech
 

@@ -37,8 +37,6 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 | Your own audio (WAV) and where to start in it, in seconds | `--in audio=beat.wav --set audio_start_time=0.25` | `audio_reference`, `audio_start_time` |
 | No sound | `--set audio=false` | `audio` |
 
-With `ltx-2.5`, your own audio works only on AMD: add `--device rocm:0`.
-
 Over HTTP, send files as base64:
 
 ```bash
@@ -66,11 +64,13 @@ For a rough preview of a text-to-video clip while it is made, select **Show roug
 
 ## Redo part of a video
 
-NVIDIA on Linux only. Describe the whole clip as it should look after the change.
+NVIDIA on Linux only. Describe the scene and what happens in a few sentences. This works best when the range runs to the end of the clip.
 
 ```sh
-multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field, then dives toward the grass' \
-  --in video=kite.mp4 --set retake_start_time=1.0 --set retake_end_time=2.0 -o edited.mp4
+multimodal run ltx-2.5-distilled 'A small red sailboat drifts across a calm blue lake in front of green mountains, clear sky, steady camera' \
+  --set frames=121 -o boat.mp4
+multimodal run ltx-2.5-distilled 'A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.' \
+  --in video=boat.mp4 --set retake_start_time=2 --set retake_end_time=5 -o edited.mp4
 ```
 
 - HTTP fields: `video_reference` (base64), `retake_start_time`, `retake_end_time`.
@@ -95,8 +95,8 @@ Free memory for full speed, at 768x448 and 49 frames:
 - On 12 or 16 GB cards, use `ltx-2.5:q4_k`. A 12 GB RTX 3060 made up to 121 frames at 768x448, or 49 at 1280x704.
 - On Apple silicon with 16 GB, use `ltx-2.5:q4_k` (about 7.7 GB at peak).
 - A PC with 16 GB of RAM also works on the CPU, but takes many minutes per clip.
-- If a model does not fit, add `--offload auto` to `multimodal run` or `multimodal serve`.
-- For `bf16` on a 24 GB NVIDIA card under Linux, give a size instead, such as `--offload 20GB` (53 s instead of 81 s on an RTX 4090); `auto` does not do this. If clips then take minutes, leave it out.
+- To use less graphics memory, add a size such as `--offload 8GB` to `multimodal run` or `multimodal serve`. It is slower.
+- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster (53 s instead of 81 s on an RTX 4090). If clips then take minutes, leave it out.
 
 Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).
 
@@ -106,7 +106,6 @@ Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/lt
 
 ## Known gaps and switches
 
-- `ltx-2.5` does not take your own audio on NVIDIA cards.
 - At 9 frames, some seeds draw odd shapes, as the publisher's pipeline does.
 - With prompts over about 70 words, the sound of `ltx-2.5-distilled` is about 2 dB quieter than the publisher's.
 - On Windows and WSL2, close programs that keep the GPU busy. Otherwise a clip can switch to a slower path: supported, but not optimal (79 s instead of 46 s on an RTX 4090).
