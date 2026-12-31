@@ -6425,13 +6425,14 @@ def page_setup(router):
         assert until(shown) == name
         click("#setup-close")
         until(hidden)
-        click("#privacy")
-        said = until("document.querySelector('#privacy-view').open && document.querySelector('#privacy-body').textContent")
+        click("#privacy")  # opens Settings at its Privacy part
+        said = until("document.activeElement.id === 'settings-privacy' && document.querySelector('#setup').textContent")
         assert "Hugging Face" in said and "no usage statistics" in said and "PostHog" not in said, said
         assert ("Cloud invite" in said) == invites, said
         assert "Unless you run a model in KittenML Cloud" in said and "“Use in cloud”): your text, recordings, pictures" in said, said
         assert "mac-ani.jkcoxson.com" in said and "deviceboxhq.com" in said, said
-        click("[data-privacy-close]")
+        click("#to-playground")  # the same screen as before: no hashchange
+        until(hidden)
 
         reload("localStorage.clear()")  # as new again
         until(shown)
@@ -6454,6 +6455,49 @@ def page_setup(router):
         until("document.querySelector('#chosen').hidden")
         reload()
         assert until(hidden + " && document.querySelector('#chosen').hidden")
+        settings_screen(router, until, click, system, name)
+
+
+def settings_screen(router, until, click, system, name):
+    """Settings holds what is not about one request: the computer, storage, other apps, privacy, look and version."""
+    hidden = "document.querySelector('#setup').hidden"
+    text = "document.querySelector('#setup').textContent"
+    fits = "document.documentElement.scrollWidth <= innerWidth && document.querySelector('main').scrollWidth <= innerWidth"
+    click("#go")  # one result, so there is a history
+    until("!!document.querySelector('[id^=\"t-\"] time')?.textContent")
+    click("#to-settings")
+    said = until(f"document.querySelector('#setup-title')?.textContent === 'Settings' && {text}.includes('Results: 1') && {text}")
+    assert f"127.0.0.1:{router.port}/v1" in said and "claude mcp add multimodal -- multimodal mcp" in said, said
+    assert system["version"] in said and f"Models up to {system['max_memory_gb']:.1f} GB together" in said, (system, said)
+    assert until(fits) and until("document.querySelector('#where').textContent === 'Settings'")
+    assert until("[...document.querySelectorAll('#sidebar [aria-current]')].map(e => e.id).join()") == "to-settings"
+    assert until(f"[...document.querySelectorAll('#setup .links a')].some(a => a.href === {json.dumps(system['repository'])})")
+    example = until("[...document.querySelectorAll('#setup pre')].map(e => e.textContent).find(t => t.includes('/v1/audio/speech'))")
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=20)) as conn:  # the example works
+        conn.request("POST", "/v1/audio/speech", example[example.index("-d '") + 4:example.rindex("' -o")],
+                     {"Content-Type": "application/json"})
+        assert conn.getresponse().status == 200, example
+    assert '"response_format":"wav"' in example, example  # the default is MP3, and the example saves a .wav
+
+    click("#setup-open")  # Run setup again
+    until(f"document.querySelector('#setup-title').textContent === 'This computer' && document.querySelector('#setup h2').textContent === {json.dumps(name)}")
+    click("#setup-close")
+    until(hidden)
+
+    click("#to-settings")
+    theme = until("document.documentElement.dataset.theme")
+    click("#setup-theme")
+    until(f"document.documentElement.dataset.theme !== {json.dumps(theme)} && document.querySelector('#setup-theme').textContent === 'Switch to {theme}'")
+    assert until("document.querySelector('#setup-language').value + document.querySelector('#setup-language').options.length") == "en4"
+    click("#setup-clear")
+    until(f"{text}.includes('Delete the history in this browser (1)?')")
+    click("#setup-clear-no")
+    until("!!document.querySelector('#setup-clear') && !!document.querySelector('[id^=\"t-\"]')")
+    click("#setup-clear")
+    click("#setup-clear-yes")
+    until(f"{text}.includes('Empty') && document.querySelector('#setup-clear').disabled && !document.querySelector('[id^=\"t-\"]')")
+    click("#setup-models")
+    until(f"location.hash === '#models' && {hidden} && !document.querySelector('#models').hidden")
 
 
 def main():
