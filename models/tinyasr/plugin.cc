@@ -120,13 +120,13 @@ class Extra {
   bool named() const { return !path_.empty(); }
   const T* loaded() const { return value_.get(); }
   template <class Load>
-  Status load(const Load& read, const char* what, const char* param) {
+  Status load(const Load& read, const char* what, const char* param, const char* setting) {  // setting: param=value
     if (!named()) return invalid(std::string(what) + " needs a TinyASR file that this server was not given", param);
     const std::lock_guard lock(mutex_);
     if (value_) return Status::Ok();
     std::error_code error;
     if (!std::filesystem::exists(std::filesystem::path(std::u8string(path_.begin(), path_.end())), error))
-      return invalid(std::string(what) + " needs a file that is not downloaded: multimodal pull tinyasr --extras", param);
+      return invalid(std::string(what) + " needs a file that is not downloaded: multimodal pull tinyasr --set " + setting, param);
     try {
       value_ = read(path_);
     } catch (const std::exception& failure) {
@@ -285,7 +285,7 @@ class Instance final : public vc::ModelInstance {
       const Status read = lid_.load([this](const std::string& file) {
         const Backend backend = make_();
         return std::make_unique<const tinyasr::Lid>(file, backend.get());
-      }, "language identification", "language");
+      }, "language identification", "language", "language=auto");
       if (!read.ok()) return code.empty() ? unknown() : read;
     }
     // prompt is free text about the recording; the controls name the publisher's other kinds of context
