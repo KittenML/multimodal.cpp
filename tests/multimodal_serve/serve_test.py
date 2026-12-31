@@ -6400,6 +6400,7 @@ def page_design(router):
             return request
 
         box = lambda: until("document.querySelector('#design-text').value + '|'")[:-1]
+        until("!!document.querySelector('#c-model')")  # the page is there: what is set before that is lost with it
         # Every request for speech is answered with four seconds of sound, as a file or as a stream of samples.
         until("""(ask => (window.asked = [], window.fetch = async (url, options) => {
             if (!String(url).endsWith("/v1/generate")) return ask(url, options);
