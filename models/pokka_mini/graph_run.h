@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mm_pokka {
@@ -54,6 +55,7 @@ class GraphRun {
       ggml_set_output(output);
       ggml_build_forward_expand(execution_, output);
     }
+    keep_float32_products();
     if (!ggml_gallocr_alloc_graph(allocator_.get(), execution_)) {
       throw std::runtime_error("cannot allocate the Pokka Mini graph buffers");
     }
@@ -69,6 +71,18 @@ class GraphRun {
   }
 
  private:
+  // Metal multiplies two float32 operands in half precision unless the node asks for float32, which moves the
+  // Vocos spectrum of the f32 pack away from the CPU's.
+  void keep_float32_products() {
+    auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_));
+    if (std::string_view(ggml_backend_reg_name(registry)) != "MTL") return;
+    for (int i = 0; i < ggml_graph_n_nodes(execution_); ++i) {
+      auto* node = ggml_graph_node(execution_, i);
+      if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F32 && node->src[1]->type == GGML_TYPE_F32)
+        ggml_prec_set_src(node, GGML_PREC_F32, 1);
+    }
+  }
+
   static constexpr std::size_t kNodes = 1024;
   ggml_backend_t backend_;
   ContextPtr context_;
