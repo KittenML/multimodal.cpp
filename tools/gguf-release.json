@@ -7,6 +7,8 @@
     "AST-AudioSet-GGUF/ast-audioset-f16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
     "AST-AudioSet-GGUF/ast-audioset-f32.gguf": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
     "AST-AudioSet-GGUF/ast-audioset-q8_0.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
+    "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": "a262667f06c87054b0c3f6df8b58dc9468ef1140",
+    "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": "a262667f06c87054b0c3f6df8b58dc9468ef1140",
     "Chatterbox-Turbo-GGUF/LICENSE.perth": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "0bb06f5ae252388b1efd17fd6a532d2d289924ea",
