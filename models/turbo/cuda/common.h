@@ -2,7 +2,6 @@
 #pragma once
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
-#include <cudnn.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -30,13 +29,6 @@ struct Error : std::runtime_error {
       throw ::turbo::Error(std::string(__FILE__) + ":" + std::to_string(__LINE__) + " " #x " status " + \
                            std::to_string((int)s__));                                                 \
   } while (0)
-#define TB_CUDNN(x)                                                                                   \
-  do {                                                                                                \
-    cudnnStatus_t s__ = (x);                                                                          \
-    if (s__ != CUDNN_STATUS_SUCCESS)                                                                  \
-      throw ::turbo::Error(std::string(__FILE__) + ":" + std::to_string(__LINE__) + " " #x ": " +     \
-                           cudnnGetErrorString(s__));                                                 \
-  } while (0)
 #define TB_CHECK(c, msg)                                \
   do {                                                  \
     if (!(c)) throw ::turbo::Error(std::string(msg));   \
@@ -62,11 +54,10 @@ struct DBuf {
   }
 };
 
-// One GPU execution context for a pipeline stage: stream + cuBLAS + cuDNN handles bound to it.
+// One GPU execution context for a pipeline stage: stream + cuBLAS handle bound to it.
 struct Gpu {
   cudaStream_t st = nullptr;
   cublasHandle_t blas = nullptr;
-  cudnnHandle_t dnn = nullptr;
   void* ws = nullptr;
   size_t ws_bytes = 0;
   // priority: 0 = the device's lowest (default); higher values ask for a higher stream priority (clamped).
@@ -80,15 +71,12 @@ struct Gpu {
     TB_CUBLAS(cublasSetStream(blas, st));
     // X tier: plain fp32 FFMA GEMMs. No TF32 (the reference runs with NVIDIA_TF32_OVERRIDE=0).
     TB_CUBLAS(cublasSetMathMode(blas, CUBLAS_PEDANTIC_MATH));
-    TB_CUDNN(cudnnCreate(&dnn));
-    TB_CUDNN(cudnnSetStream(dnn, st));
     ws_bytes = workspace_bytes;
     TB_CUDA(cudaMalloc(&ws, ws_bytes));
     TB_CUBLAS(cublasSetWorkspace(blas, ws, ws_bytes / 2));
   }
   void sync() { TB_CUDA(cudaStreamSynchronize(st)); }
   ~Gpu() {
-    if (dnn) cudnnDestroy(dnn);
     if (blas) cublasDestroy(blas);
     if (ws) cudaFree(ws);
     if (st) cudaStreamDestroy(st);
