@@ -175,7 +175,7 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -405,6 +405,14 @@ class Router:
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
                 path.write_text(json.dumps(manifest))
+        if self_checked:  # the image model's engine does not check its file itself
+            path = self.catalog / "flux.json"
+            manifest = json.loads(path.read_text())
+            precision = manifest["precisions"]["q8_0"]
+            precision["files"] = [Mirror.asset]
+            precision["server_config"]["options"] = {"verify_sha256": False}
+            path.write_text(json.dumps(manifest))
+            (self.files / Mirror.asset).write_bytes(Mirror.payload)
         if larger is not None:  # a precision whose files are larger than the default's, listed with less memory
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
@@ -2589,6 +2597,34 @@ def told_shared(router, model):
 def runner_options(router, model):
     [path] = (router.home / "runners").glob(f"*{model}-q8_0-*.json")
     return json.loads(path.read_text())["models"][0].get("options")
+
+
+def changed_files(router):
+    """A server compares the size and time of files that an engine does not check itself, as `run` does."""
+    file = router.files / Mirror.asset
+    ask = lambda: router.request(IMAGES, {"model": "flux", "prompt": "kite"})
+
+    def told(check):
+        expect_ok(ask())
+        assert runner_options(router, "flux") == {"verify_sha256": check}, runner_options(router, "flux")
+        expect_ok(router.request("/v1/models/unload", {"model": "flux"}))
+
+    def write(data, later):
+        before = file.stat().st_mtime_ns
+        file.write_bytes(data)
+        os.utime(file, ns=(before, before + later * 10**9))
+
+    told(True)  # copied by hand: there is no record of a check, so the engine checks
+    pull = subprocess.run([str(router.cli), "pull", "flux"], capture_output=True, text=True, timeout=15, env=router.start["env"])
+    assert pull.returncode == 0, pull
+    told(False)
+    write(b"X" + Mirror.payload[1:], 1)  # damaged: the same size, another time
+    error = expect_error(ask(), 503)
+    assert "damaged file" in error["message"] and "multimodal pull flux" in error["hint"], error
+    assert len(router.starts("flux")) == 2, "a runner was started on a damaged file"
+    write(Mirror.payload, 2)  # whole again: checked once more, and recorded
+    told(False)
+    print("A server checks a changed file again before an engine that does not")
 
 
 def h3_budget(router, expected):
@@ -6314,6 +6350,7 @@ def main():
         "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True, "mirror": True}),
         "server_text_encoder": (server_text_encoder, ["--text-encoder", "q4_k"], {"text_encoder": True, "mirror": True}),
         "load_option": (load_option, [], h3),
+        "changed_files": (changed_files, [], {"self_checked": True}),
         "recording_load_option": (recording_load_option, [], {"whisper_weights": True}),
         "serve_set": (serve_set, ["--set", "lanes=5", "--set", "pack_weights=on"], {}),
         "h3_budget": (lambda router: h3_budget(router, {"offload": "auto"}), [], h3),

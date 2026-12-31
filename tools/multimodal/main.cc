@@ -1040,6 +1040,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     json config = runner_config(*model, precision, device.backend, model_files, gpu_kind(device));
     select_gpu(config, device.backend, device.index);
     auto& model_config = config["models"].at(0);
+    if (!device.phone.empty()) keep_engine_check(model_config);  // the phone's copy has no record of a check
     if (local_weights) {  // the catalog's revision and precision describe its own file, not this one
       if (model->id == "kokoro" && !prepare_local_kokoro(model_config, weights_path))
         throw CliError(4, "could not verify local Kokoro weights", "provide the matching .gguf.sha256 file beside the GGUF");
