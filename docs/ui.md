@@ -53,6 +53,12 @@ Models that clone voices copy a recording of one person, from a file or the micr
 - Save the voice to use it again.
 - You can rename a saved voice, or export it to a file and add that file on another computer the same way as a recording.
 
+### Design a voice
+
+With Qwen3-TTS VoiceDesign, BreezeTTS 2 and OmniVoice, choose **Design a voice** to describe a voice in words and try it. OmniVoice takes only the traits shown. BreezeTTS 2 and OmniVoice are for non-commercial use.
+
+**Keep this voice**, under a result, saves its sound and words as a voice for the models that clone voices.
+
 ### Results
 
 - Play, download, edit, repeat or keep each result as a favourite.
@@ -71,6 +77,7 @@ Write at least two spoken lines and choose **Make editable lines** to make one r
 ### Settings
 
 - **Run on**, in Settings (under **Advanced settings** on this screen), chooses the graphics card or the processor.
+- **Processor threads**, on the **Settings** screen, sets how many CPU threads your requests take.
 - Turn off **Play while it is made**, above the text, to hear speech only once all of it is ready.
 
 ![The Speech screen with Advanced settings open, showing Precision and Run on](ui/settings.png)
