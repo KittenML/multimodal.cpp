@@ -43,6 +43,7 @@ While a request is running, type the next text and choose **Queue speech**. Requ
 
 - Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices.
 - `[pause:2s]` makes a pause, and **Add pause** puts one in the text.
+- **Open text file**, or dropping a `.txt` or `.md` file on the screen, puts its paragraphs in the text, one on each line.
 
 ### Cloned voices
 
@@ -70,6 +71,7 @@ Write at least two spoken lines and choose **Make editable lines** to make one r
 ### Settings
 
 - **Run on**, in Settings (under **Advanced settings** on this screen), chooses the graphics card or the processor.
+- **Processor threads**, on the **Settings** screen, sets how many CPU threads your requests take.
 - Turn off **Play while it is made**, above the text, to hear speech only once all of it is ready.
 
 ![The Speech screen with Advanced settings open, showing Precision and Run on](ui/settings.png)
