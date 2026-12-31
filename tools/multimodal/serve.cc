@@ -223,7 +223,7 @@ class RunnerPool {
     bool phone = false;
     std::string shared_on;  // the device whose memory it shares; empty for a phone, which holds one runner
     bool shared = false;  // whether the runner was told to keep to its estimate
-    bool spent = false;  // it ran out of memory or is about to end: it takes no more requests, and the next one gets a new runner
+    bool spent = false;  // it works no more or is about to end: it takes no more requests, and the next one gets a new runner
     bool out_of_memory = false;  // the next runner loads after the idle ones have made way
     int telling = 0;      // /v1/device calls to the runner that it has not answered
   };
@@ -322,12 +322,14 @@ class RunnerPool {
       slot.busy = true;
       slot.requests.insert(&lease);
       wake();  // the next waiter may fit too
+    } else {  // `retire` may have dropped it since it was admitted
+      slot.busy = true;
+      slot.requests.insert(&lease);
     }
 
     // Two requests can find that the runner has died. Files that are being deleted load on no device.
     while (slot.loading || removing_.contains(slot.id)) wait_for_change(lock, connected);
-    // A spent one still ends the other requests it has.
-    if (slot.runner && runner_alive(*slot.runner) && !(slot.spent && slot.requests.size() == 1)) {
+    if (slot.runner && runner_alive(*slot.runner) && !slot.spent) {
       start = "warm";
     } else {
       start = "cold";
@@ -377,7 +379,7 @@ class RunnerPool {
           return entry.second.telling && entry.second.shared_on == slot.shared_on;
         });
       });
-      if (slot.out_of_memory) evict_idle(lock);
+      if (slot.out_of_memory) unload_idle(lock, [&](const Slot& other) { return other.device == slot.device; });
       lock.unlock();
       try {
         // No failed load unloads idle models for such a runner, so they make room before it starts.
@@ -498,13 +500,15 @@ class RunnerPool {
     lease.log_path = slot.runner->log_path;
   }
 
-  // The runner of this lease takes no more requests. One that ran out of memory may have no way back: Metal refuses all its
-  // later work. One that is about to end, for example because it was asked to, runs on for up to a few seconds.
+  // The runner of this lease takes no more requests, because nothing works in it any more or because it is about to end.
+  // The next request stops it, without waiting for the others that it has: one of them can be a live session.
   void retire(const Lease& lease, bool out_of_memory) {
     std::lock_guard lock(mutex_);
-    if (lease.slot->runner && lease.slot->runner->port != lease.port) return;  // there is a new one already
-    lease.slot->spent = true;
-    if (out_of_memory) lease.slot->out_of_memory = true;
+    Slot& slot = *lease.slot;
+    if (!slot.runner || slot.runner->port != lease.port || slot.spent) return;  // another request was first
+    slot.spent = true;
+    slot.out_of_memory = out_of_memory;
+    std::erase_if(slot.requests, [&](const Lease* other) { return other != &lease; });
   }
 
   void expire() {
@@ -841,8 +845,7 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      slot.requests.erase(&lease);
-      if (slot.requests.empty()) slot.busy = false;
+      if (slot.requests.erase(&lease) && slot.requests.empty()) slot.busy = false;  // `retire` may have dropped it
     }
     wake();
   }
@@ -1021,23 +1024,29 @@ struct RequestLog {
   fs::path runner_log;
   std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
-  std::string hint;  // what to do about it
+  std::string hint, code;  // what to do about it, and which failure it was
   bool resizes_pictures = false;  // an edit by a model that gives every picture the side `output_resolution`
   std::function<std::string(bool loaded)> smaller_precision;  // for an out-of-memory hint, see smaller_precision_hint
-  std::function<void()> ran_out;  // tells the pool, which then does not keep the runner
-  std::function<bool()> ended;  // whether the runner is about to end. It tells the pool too
+  std::function<bool()> ended;  // see runner_ended
 };
 thread_local RequestLog request_log;
 
-// Whether this request's runner got no more memory, which often stands only in its log, or only in its error.
-bool out_of_memory(const std::string& error = "") {
-  if (!says_out_of_memory(error) && !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
-  if (request_log.ran_out) request_log.ran_out();
-  return true;
+// Whether this request's runner got no more memory, which often stands only in its log.
+bool out_of_memory() { return runner_out_of_memory(request_log.runner_log, request_log.runner_log_start); }
+
+// Whether this request, which failed, has a runner that is no good any more, so that the next request gets a new one.
+// `cut`: its connection ended early. A runner that crashed can take connections for a moment longer.
+bool runner_ended(bool cut = false) {
+  if (!request_log.ended) return false;
+  for (int attempt = 0; attempt < (cut ? 10 : 0); ++attempt, std::this_thread::sleep_for(20ms))
+    if (request_log.ended()) return true;
+  return request_log.ended();
 }
 
-// Whether this request, which failed, has a runner that takes no more connections. Its process can run on for seconds.
-bool runner_ended() { return request_log.ended && request_log.ended(); }
+// The code of a failure. The first two promise that the next request gets a new runner.
+std::string failure_code(bool ended, bool full) {
+  return !ended ? "runner_error" : full ? "runner_out_of_memory" : "runner_unavailable";
+}
 
 // `hint`, and the smaller precision of this request's model that would fit, if there is one.
 std::string memory_hint(std::string hint, bool loaded) {
@@ -1072,6 +1081,7 @@ void log_request(const httplib::Request& req, const httplib::Response& res, bool
     if (!request_log.cut.empty()) {
       entry["error"] = log_field(request_log.cut);
       if (!request_log.hint.empty()) entry["hint"] = request_log.hint;
+      if (!request_log.code.empty()) entry["code"] = request_log.code;
     } else if (res.status >= 400) {
       const auto body = json::parse(res.body, nullptr, false);
       if (body.is_object() && body.contains("error") && body["error"].is_object() && body["error"].value("message", json()).is_string())
@@ -2485,9 +2495,8 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
     }
     const auto socket = connect_runner(port);
     if (socket == INVALID_SOCKET) {
-        runner_ended();
         error_response(response, 503, "Could not connect to the model runner.",
-                       "Check the runner log and retry.", "runner_unavailable");
+                       "Check the runner log and retry.", failure_code(runner_ended(), false));
         return {};
     }
     auto upstream = std::make_shared<RunnerConnection>(socket, *downstream_stream);
@@ -2533,10 +2542,10 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         return {};
     }
     const bool full = out_of_memory();
-    if (!full) runner_ended();
     error_response(response, 503,
                    full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
-                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.", "runner_unavailable");
+                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.",
+                   failure_code(runner_ended(true), full));
     return {};
 }
 
@@ -2546,13 +2555,12 @@ bool read_runner_body(RunnerConnection& runner, const httplib::ContentReceiverWi
                               status, nullptr, receive, false);
 }
 
-// Says in a runner's error that memory ran out.
+// Says in a runner's error that memory ran out, which often stands only in the runner's log.
 bool explain_memory(json& answer) {
     if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object()) return false;
     auto& error = answer["error"];
-    if (!error.value("message", json()).is_string()) return false;
-    const auto message = error["message"].get<std::string>();
-    if (!out_of_memory(message)) return false;
+    if (!error.value("message", json()).is_string() || !out_of_memory()) return false;
+    auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = memory_hint(request_log.resizes_pictures
@@ -2561,12 +2569,13 @@ bool explain_memory(json& answer) {
     return true;
 }
 
-// Says in a runner's error why it failed, when that is not the request's fault: memory ran out, or the runner is ending.
+// Says in a runner's error why it failed, when that is not the request's fault: memory ran out, or the runner has ended.
 bool explain_error(json& answer) {
-    if (explain_memory(answer)) return true;
-    if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object() || !runner_ended()) return false;
-    answer["error"].update({{"message", "The model runner stopped."}, {"hint", "Retry: the next request starts it again."},
-                            {"code", "runner_unavailable"}});
+    const bool full = explain_memory(answer);
+    if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object() || !runner_ended()) return full;
+    auto& error = answer["error"];
+    if (!full) error.update({{"message", "The model runner stopped."}, {"hint", "Retry: the next request starts it again."}});
+    error["code"] = failure_code(true, full);
     return true;
 }
 
@@ -2713,11 +2722,11 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         if (!whole) {
             request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
                               : taken ? "the model runner stopped during the answer" : "the client stopped reading the answer";
-            if (taken && out_of_memory()) {  // the answer has begun, so the page asks /v1/requests for the reason
-                request_log.cut = "the model runner stopped: out of memory";
-                request_log.hint = memory_hint(kMemoryHint, true);
-            } else if (taken) {
-                runner_ended();
+            if (taken) {  // the answer has begun, so the page asks /v1/requests for the reason
+                const bool full = out_of_memory();
+                if (full) request_log.cut = "the model runner stopped: out of memory";
+                if (full) request_log.hint = memory_hint(kMemoryHint, true);
+                request_log.code = failure_code(runner_ended(true), full);
             }
         } else if (const auto event = last.rfind(kErrorEvent); event != last.npos) {
             // An event stream names a failure in its last event.
@@ -2796,7 +2805,7 @@ void proxy_websocket(const httplib::Request& request, httplib::Response& respons
         [runner, client, lease = std::move(lease)](size_t, httplib::DataSink&) {
             client->allow_stream();
             relay_websocket(*client, runner->stream);
-            if (!out_of_memory()) runner_ended();  // the session's messages passed unread
+            runner_ended();  // the session's messages passed unread
             return false;
         });
 }
@@ -3056,7 +3065,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     // A Realtime message goes on as it came: its runner has the model from the URL.
     if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask)) {
         relay_websocket(client, runner->stream);
-        if (!out_of_memory()) runner_ended();
+        runner_ended();
     }
 }
 
@@ -3740,17 +3749,18 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                                      device = pending.device](bool loaded) {
       return smaller_precision_hint(*model, *precision, device, loaded);
     };
-    request_log.ran_out = [&runners, held = std::weak_ptr(lease)] {
-      if (const auto still = held.lock()) runners.retire(*still, true);
-    };
-    request_log.ended = [&runners, held = std::weak_ptr(lease), phone = !pending.device.phone.empty()] {
+    request_log.ended = [&runners, held = std::weak_ptr(lease), metal = pending.device.backend == "metal",
+                         phone = !pending.device.phone.empty()] {
       const auto still = held.lock();
       if (!still || phone) return false;  // a phone is reached through a port that stays open
-      if (const auto socket = connect_runner(still->port); socket != INVALID_SOCKET) {
-        wire::close_socket(socket);
-        return false;
+      if (!metal || !runner_metal_failed(request_log.runner_log, request_log.runner_log_start)) {
+        // One that is ending takes no more connections, but its process can run on for seconds.
+        if (const auto socket = connect_runner(still->port); socket != INVALID_SOCKET) {
+          wire::close_socket(socket);
+          return false;
+        }
       }
-      runners.retire(*still, false);
+      runners.retire(*still, out_of_memory());
       return true;
     };
     try {

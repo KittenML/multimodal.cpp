@@ -55,8 +55,8 @@ async function api(path, options = {}) {
 }
 
 const local = new WeakMap(); // the answers of this server, not those of KittenML Cloud, and their models
-// An engine that has ended, in the words of the page
-const plainly = error => /(out of|insufficient|enough|allocate).*memory/i.test(error.message) ? {...error, message: t("The engine ran out of memory. The next request starts it again.")}
+// An engine that the server starts again, in the words of the page. Any other error keeps its own.
+const plainly = error => error.code === "runner_out_of_memory" ? {...error, message: t("The engine ran out of memory. The next request starts it again.")}
   : error.code === "runner_unavailable" ? {...error, message: t("The engine stopped while it worked. The next request starts it again."), hint: ""} : error;
 // A part of an answer, which breaks off when the engine ends while it works. The server's list of requests says why.
 const partOf = (response, part) => part.catch(async error => {
@@ -64,7 +64,7 @@ const partOf = (response, part) => part.catch(async error => {
   await api("/health"); // or the server itself has ended
   const {data} = await api("/v1/requests").then(reply => reply.json()).catch(() => ({data: []}));
   const last = data.find(request => request.model === local.get(response) && request.status === 200 && request.error);
-  throw plainly({code: "runner_unavailable", message: last?.error, hint: last?.hint});
+  throw plainly({code: last ? last.code : "runner_unavailable", message: last?.error, hint: last?.hint ?? ""});
 });
 
 // The events of a streamed answer
