@@ -750,6 +750,10 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
     const named = record(), says = (type, more) => opened.onmessage({data: JSON.stringify({type: `transcript.text.${type}`, ...more})});
     for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
     assert.equal(JSON.parse(opened.sent[0]).session.diarizer, "nemotron-3-diarization:q8_0");
+    // Others use the model: the page says so until the session goes on.
+    opened.onmessage({data: JSON.stringify({type: "session.waiting", message: "The model is busy."})});
+    assert.equal(tellsOf({...S.manifests.asr, features: {live_microphone: "partial"}}), "The model is busy. Your words appear as soon as it is free. Click Stop to finish.");
+    opened.onmessage({data: JSON.stringify({type: "session.updated"})});
     if (unavailable) opened.onmessage({data: JSON.stringify({type: "speakers.unavailable", error: {message: "not enough free memory for x beside y"}})});
     const why = unavailable ? "Not enough memory to show speakers live, so they appear when the recording is finished. " : "";
     assert.equal(tellsOf(S.manifests.asr), why + "Click Stop to finish.");

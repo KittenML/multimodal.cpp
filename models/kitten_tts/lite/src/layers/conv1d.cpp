@@ -7,6 +7,7 @@
 // ConvTranspose1dFp32 uses GEMM-per-kernel-position + scatter-add (groups==1)
 // or scalar scatter-add fallback (groups > 1).
 
+#include "engine/weight_upload.hpp"
 #include "engine/dev_env.hpp"
 #include "conv1d.hpp"
 #include <atomic>
@@ -743,9 +744,7 @@ void Conv1dInt8::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host) return;
     if (!w_gpu_packed_.valid()) return;
-    Buffer d = alloc.make_buffer(w_gpu_packed_.bytes());
-    alloc.copy_h2d(d.ptr(), w_gpu_packed_.ptr(), w_gpu_packed_.bytes());
-    w_gpu_packed_ = std::move(d);
+    w_gpu_packed_ = upload_weight(alloc, w_gpu_packed_.ptr(), w_gpu_packed_.bytes(), &w_gpu_packed_);
 }
 
 void Conv1dInt8::release_runtime_scratch()

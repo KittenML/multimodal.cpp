@@ -1,4 +1,7 @@
-"""Exercise pull, resume, auth failures, checksums, and shared rm on loopback."""
+"""Exercise pull, resume, auth failures, checksums, and shared rm on loopback.
+
+With "retries" as the second argument, only the checks that wait out the whole retry window, about three minutes. ctest
+runs them as a test of their own, beside the others."""
 
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +19,7 @@ from threading import Event, Thread
 import time
 
 
-def main(executable):
+def main(executable, retries):
     root = Path(__file__).resolve().parents[2]
     release = json.loads((root / "tools/gguf-release.json").read_text(encoding="utf-8"))
     repo, revision = release["repository"], release["revision"]
@@ -239,6 +242,76 @@ def main(executable):
             assert result.returncode == code, (args, result.returncode, result.stderr)
             return result
 
+        def check_retries(server, partial):
+            nonlocal mode
+            # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
+            # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own
+            # cache, so the test waits out the backoff once.
+            retry_window = 181
+            with socket.socket() as unlistening:
+                unlistening.bind(("127.0.0.1", 0))
+                refused_port = unlistening.getsockname()[1]
+                # macOS does not refuse a connection to a port that is bound but not listening: it drops it, and each
+                # attempt then waits out the 15 s connect timeout. There the port is let go, so that it refuses.
+                if sys.platform == "darwin":
+                    unlistening.close()
+                refused_start = time.monotonic()
+                refused = subprocess.Popen(
+                    [executable, "pull", "fixture-one"],
+                    env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
+                         "HF_ENDPOINT": f"http://127.0.0.1:{refused_port}"},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                # So do the pulls over slow connections.
+                slow = {kind: subprocess.Popen(
+                    [executable, "pull", "fixture-one"],
+                    env={**env, **({"HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": "*"} if kind.endswith("curl") else {}),
+                         **({"MULTIMODAL_DOWNLOAD_PIECE_BYTES": "5"} if kind.startswith("crawl") else {}),
+                         "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / kind),
+                         "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}/{kind}"},
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for kind in paced}
+                try:
+                    mode = "drop always"
+                    broken["count"] = 0
+                    start = time.monotonic()
+                    failure = cli("pull", "fixture-one", code=3, timeout=retry_window + 60)
+                    assert any(text in failure.stderr for text in (
+                        "network read failed (connection closed or stalled)",  # built-in HTTPS client
+                        "network connection ended before the download completed",  # curl
+                        "server ended the download early",
+                    )), failure.stderr
+                    assert broken["count"] == 11 and time.monotonic() - start >= retry_window, broken
+                    partial.unlink(missing_ok=True)
+                    _, error = refused.communicate(timeout=60)
+                    for kind, pull in slow.items():
+                        if kind.startswith("line"):
+                            assert pull.poll() is None, (kind, paced)
+                            continue
+                        _, failed = pull.communicate(timeout=60)
+                        assert pull.returncode == 0, (kind, failed, paced)
+                finally:
+                    for process in (refused, *slow.values()):
+                        process.kill()
+                        process.wait()
+                assert refused.returncode == 3, (refused.returncode, error)
+                assert "network error" in error or "could not connect" in error, error
+                assert time.monotonic() - refused_start >= retry_window, "a refused connection is retried with backoff"
+                # A slow connection is replaced at the byte it had reached. On a slow line that happens twice in
+                # three minutes, and on a server that starts every file again it happens once.
+                for client in ("built-in", "curl"):
+                    reached = {kind: [int(asked[6:-1]) if asked else 0 for asked in paced[f"{kind}-{client}"]]
+                               for kind in ("first", "line", "whole", "refused")}
+                    assert len(reached["first"]) == 2 and 0 < reached["first"][1] < 20, paced
+                    assert len(reached["line"]) == 3 and 0 < reached["line"][1] < reached["line"][2], paced
+                    # A server too busy for another connection is asked again.
+                    assert len(reached["refused"]) == 3 and 0 < reached["refused"][1] == reached["refused"][2], paced
+                    # curl reports that it cannot resume, and asks once more for the whole file.
+                    assert 0 < reached["whole"][1] < 20 and reached["whole"][2:] in ([], [0]), paced
+                    # 11 pieces over 8 connections: each connection tries another twice, not twice for each piece.
+                    assert 11 < len(paced[f"crawl-{client}"]) <= 11 + 2 * 8, paced
+
         with ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as server:
             env.update(
                 MULTIMODAL_HOME=str(home),
@@ -252,6 +325,11 @@ def main(executable):
                 dest = home / "models" / repo / revision / asset
                 partial = dest.with_name(dest.name + ".part")
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                if retries:
+                    check_retries(server, partial)
+                    print("pull: the whole retry window for broken and refused connections, and replaced slow "
+                          "connections passed")
+                    return
                 partial.write_bytes(payload[:19])
                 full = cli("pull", "fixture-huge", "--device", "cpu", code=3).stderr
                 assert re.fullmatch(r"warning: fixture-huge:q8_0 needs about 80000 GB of memory and this computer has \S+ GB" "\n"
@@ -598,80 +676,13 @@ def main(executable):
                     os.close(controller)
                     assert b"retrying " in shown and b"attempt 2/11 in 1 s" in shown, shown
                     dest.unlink()
-                # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
-                # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own
-                # cache, so the test waits out the backoff once.
-                retry_window = 181
-                with socket.socket() as unlistening:
-                    unlistening.bind(("127.0.0.1", 0))
-                    refused_port = unlistening.getsockname()[1]
-                    # macOS does not refuse a connection to a port that is bound but not listening: it drops it, and each
-                    # attempt then waits out the 15 s connect timeout. There the port is let go, so that it refuses.
-                    if sys.platform == "darwin":
-                        unlistening.close()
-                    refused_start = time.monotonic()
-                    refused = subprocess.Popen(
-                        [executable, "pull", "fixture-one"],
-                        env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
-                             "HF_ENDPOINT": f"http://127.0.0.1:{refused_port}"},
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    # So do the pulls over slow connections.
-                    slow = {kind: subprocess.Popen(
-                        [executable, "pull", "fixture-one"],
-                        env={**env, **({"HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": "*"} if kind.endswith("curl") else {}),
-                             **({"MULTIMODAL_DOWNLOAD_PIECE_BYTES": "5"} if kind.startswith("crawl") else {}),
-                             "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / kind),
-                             "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}/{kind}"},
-                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for kind in paced}
-                    try:
-                        mode = "drop always"
-                        broken["count"] = 0
-                        start = time.monotonic()
-                        failure = cli("pull", "fixture-one", code=3, timeout=retry_window + 60)
-                        assert any(text in failure.stderr for text in (
-                            "network read failed (connection closed or stalled)",  # built-in HTTPS client
-                            "network connection ended before the download completed",  # curl
-                            "server ended the download early",
-                        )), failure.stderr
-                        assert broken["count"] == 11 and time.monotonic() - start >= retry_window, broken
-                        partial.unlink(missing_ok=True)
-                        _, error = refused.communicate(timeout=60)
-                        for kind, pull in slow.items():
-                            if kind.startswith("line"):
-                                assert pull.poll() is None, (kind, paced)
-                                continue
-                            _, failed = pull.communicate(timeout=60)
-                            assert pull.returncode == 0, (kind, failed, paced)
-                    finally:
-                        for process in (refused, *slow.values()):
-                            process.kill()
-                            process.wait()
-                    assert refused.returncode == 3, (refused.returncode, error)
-                    assert "network error" in error or "could not connect" in error, error
-                    assert time.monotonic() - refused_start >= retry_window, "a refused connection is retried with backoff"
-                    # A slow connection is replaced at the byte it had reached. On a slow line that happens twice in
-                    # three minutes, and on a server that starts every file again it happens once.
-                    for client in ("built-in", "curl"):
-                        reached = {kind: [int(asked[6:-1]) if asked else 0 for asked in paced[f"{kind}-{client}"]]
-                                   for kind in ("first", "line", "whole", "refused")}
-                        assert len(reached["first"]) == 2 and 0 < reached["first"][1] < 20, paced
-                        assert len(reached["line"]) == 3 and 0 < reached["line"][1] < reached["line"][2], paced
-                        # A server too busy for another connection is asked again.
-                        assert len(reached["refused"]) == 3 and 0 < reached["refused"][1] == reached["refused"][2], paced
-                        # curl reports that it cannot resume, and asks once more for the whole file.
-                        assert 0 < reached["whole"][1] < 20 and reached["whole"][2:] in ([], [0]), paced
-                        # 11 pieces over 8 connections: each connection tries another twice, not twice for each piece.
-                        assert 11 < len(paced[f"crawl-{client}"]) <= 11 + 2 * 8, paced
             finally:
                 server.shutdown()
                 thread.join()
     print("pull: private or missing repo, gated 403, Range resume, several ranges at once, in-pull retry of broken or "
-          "stalled transfers, replaced slow connections, verified cache hits, shared rm, checksum failure, "
+          "stalled transfers, verified cache hits, shared rm, checksum failure, "
           "and anonymous repair passed")
 
 
 if __name__ == "__main__":
-    main(str(Path(sys.argv[1]).resolve()))
+    main(str(Path(sys.argv[1]).resolve()), sys.argv[2:] == ["retries"])
