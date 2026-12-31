@@ -600,6 +600,37 @@ function Get-Engines($Root) {
         ForEach-Object { $_.Name -replace '-cpu$' } | Sort-Object -Unique)
 }
 
+# Whether a program runs from this folder: nothing may write to the file of a program that runs.
+function Test-Running($Root) {
+    foreach ($program in Get-ChildItem -LiteralPath $Root -Recurse -File -Filter '*.exe' -ErrorAction SilentlyContinue) {
+        try { [IO.File]::Open($program.FullName, 'Open', 'ReadWrite', 'None').Dispose() } catch { return $true }
+    }
+    $false
+}
+
+# The installs before this one go, except one that still runs: each update moves the one it finds to .mm-ID\previous.
+function Remove-EarlierInstalls($Parent) {
+    $count = 0
+    $freed = 0
+    foreach ($folder in Get-ChildItem -LiteralPath $Parent -Directory -Force -ErrorAction SilentlyContinue) {
+        $old = Join-Path $folder.FullName 'previous'
+        if ($folder.Name -cnotmatch '^\.mm-[0-9a-f]{32}\z' -or -not [IO.Directory]::Exists($old)) { continue }
+        $size = (Get-ChildItem -LiteralPath $old -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Measure-Object Length -Sum).Sum / 1GB
+        if (-not (Test-Running $old)) {
+            Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ([IO.Directory]::Exists($old)) {
+            [Console]::Error.WriteLine(
+                "note: an earlier install may still be in use, so it stays: $old. The next update tries again.")
+        } else {
+            $count++
+            $freed += $size
+        }
+    }
+    if ($count) { [Console]::Error.WriteLine(('note: removed {0} earlier install(s), {1:N1} GB' -f $count, $freed)) }
+}
+
 if (-not $Version) { $Version = $env:MULTIMODAL_VERSION }
 $tagPattern = '^[a-zA-Z0-9][a-zA-Z0-9._+-]*\z'
 if ($Version -and $Version -cnotmatch $tagPattern) {
@@ -697,6 +728,14 @@ try {
     } catch {
         Stop-Install "could not prepare shared libraries in $archive" $_.Exception.Message 3
     }
+    # The program must start before it replaces a working install. --help ends before it looks at the processor, list after.
+    $program = Join-Path $staged 'bin\multimodal.exe'
+    $said = try { Invoke-Program { & $program list 2>&1 } } catch { }
+    $starts = try { Invoke-Program { & $program --help | Out-Null }; $LASTEXITCODE -eq 0 } catch { $false }
+    if ($said -match 'this CPU has no AVX2') { Stop-Install 'this CPU has no AVX2' 'use an AVX2-capable x86-64 machine' 2 }
+    if (-not $starts) {
+        Stop-Install "multimodal $Version does not start on this system" 'pass -Version to install another release' 2
+    }
     if ($backend -eq 'cuda') {
         try {
             $manifest = Join-Path $staged 'libexec\multimodal\runtime\cuda-libraries.txt'
@@ -743,6 +782,12 @@ try {
         }
         throw
     }
+    # The new version is in place: whatever happens here is no failed install.
+    try {
+        Remove-EarlierInstalls $parent
+    } catch {
+        [Console]::Error.WriteLine("note: could not remove an earlier install: $($_.Exception.Message)")
+    }
 } catch {
     if ($_.Exception.Message -ceq $stopped) { throw }
     Stop-Install "could not install to $prefix" 'close running multimodal processes, check permissions, and retry'
@@ -750,7 +795,7 @@ try {
     if ($lock) { $lock.Dispose() }
     if ($preserveWork) {
         [Console]::Error.WriteLine("hint: restore your previous installation from $previous")
-    } elseif (Test-Path -LiteralPath $work) {
+    } elseif ([IO.Directory]::Exists($work) -and -not [IO.Directory]::Exists($previous)) {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

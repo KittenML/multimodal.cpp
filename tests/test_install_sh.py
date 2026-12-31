@@ -818,7 +818,8 @@ esac"""}
             self.assertIn("this replaces an install that also had: kokoro video\n", result.stderr)
             # The way back leads to the same place.
             self.assertIn(f"main/install.sh | MULTIMODAL_PREFIX='{root}/prefix' sh\n", result.stderr)
-            self.assertIn(f"its files are still in {before}: delete them", result.stderr)
+            # A Mac has no /proc to look for running programs, so there this Linux package's old folder stays.
+            self.assertEqual(before.exists(), not Path("/proc/self/maps").exists())
             self.assertEqual(subprocess.check_output([link], text=True), "v2\n")
 
             result = self.install(root, "v3", "echo v3", "linux-arm64-cpu-kitten", "--kitten", files=small)
@@ -843,7 +844,124 @@ esac"""}
                     self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(subprocess.check_output([link], text=True), "v7\n")
 
-    def test_a_kitten_package_offers_no_folder_of_another_program_for_deletion(self):
+    def test_an_update_removes_the_earlier_versions(self):
+        engine = "libexec/multimodal/kokoro/multimodal-server"
+        mac = sys.platform == "darwin"
+        package = "macos-arm64-metal" if mac else "linux-arm64-cpu"
+        with tempfile.TemporaryDirectory(prefix="a b ") as temporary:
+            root = Path(temporary)
+            releases = root / "prefix/lib/multimodal/releases"
+            versions = lambda: sorted(path.name.split("-")[0] for path in releases.iterdir())
+            kept = [root / ".cache/multimodal/models/a.gguf", root / ".cache/multimodal/voices/b.json",
+                    releases.parent / "own.txt", releases / "own/note.txt", releases / "v0-linux-arm64-cpu/note.txt",
+                    releases / "v0-linux-arm64-cpu.backup/note.txt"]
+            for path in kept:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("mine")
+            program = shutil.which("bash")
+            if mac:  # Apple Silicon ends a copy of the system's own programs at once
+                program = root / "wait"
+                source = '#include <stdio.h>\nint main(void) { puts("ready"); fflush(stdout); return getchar() != EOF; }\n'
+                subprocess.run(["cc", "-x", "c", "-", "-o", program], input=source, check=True, text=True)
+            files = {engine: Path(program).read_bytes()}
+            # Termux can start a program through the system's linker. Here it is the one that bash names in its file.
+            linker = [] if mac else re.findall(rb"/[\w./+-]*/ld-[\w.-]+", files[engine])[:1]
+            update = lambda tag, program: self.install(root, tag, program, package, files=files, system=dict(
+                SYSTEM="Darwin", ARCH="arm64") if mac else None)
+            # What earlier updates left goes too, a download that broke off included. A link is not the installer's, and
+            # a folder that still has entry belongs to an update that is at work.
+            for name in ("v0.1.5-linux-x64-cuda.a1B2c3", "source-0123456789ab-linux-arm64-cpu-kitten.a1B2c3",
+                         "v0-linux-arm64-cpu.D4e5F6"):
+                (releases / name / "libexec").mkdir(parents=True)
+            (releases / "v0-linux-arm64-cpu.D4e5F6/entry").symlink_to("bin/multimodal")
+            (releases / "v0-linux-arm64-cpu.a1B2c3").symlink_to(releases / "own")
+            own = ["own"] + ["v0"] * 4
+            for tag, gone in (("v1", "source-0123456789ab-linux-arm64-cpu-kitten, v0.1.5-linux-x64-cuda"),
+                              ("v2", f"v1-{package}")):
+                result = update(tag, f"echo {tag}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(result.stderr, rf"note +removed earlier installs: {gone}\n")
+                self.assertNotIn("still be running", result.stderr)
+            self.assertEqual(versions(), [*own, "v2"])
+
+            # An engine of v2 is at work: v2 stays through the next update, and goes with the one after it.
+            old = next(releases.glob("v2-*"))
+            with subprocess.Popen([*linker, old / engine, "-c", "echo ready; read -r _"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as running:
+                self.assertEqual(running.stdout.readline(), b"ready\n")
+                for tag in ("v3", "v4"):
+                    result = update(tag, f"echo {tag}")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertRegex(result.stderr, rf"note +v2-{package} may still be running, so it stays: \S+ in {old}\. "
+                                                    r"The next update tries again\.\n")
+                    self.assertEqual(versions(), [*own, "v2", tag])
+                self.assertIsNone(running.poll())
+                running.stdin.close()
+            result = update("v5", "echo v5")
+            self.assertRegex(result.stderr, rf"note +removed earlier installs: v2-{package}, v4-{package}\n")
+            self.assertEqual(versions(), [*own, "v5"])
+
+            # An update that fails takes nothing away.
+            result = update("v6", "exit 1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(versions(), [*own, "v5"])
+            self.assertEqual([path.read_text() for path in kept], ["mine"] * len(kept))
+
+    def test_a_mac_keeps_an_earlier_version_unless_lsof_finds_nothing(self):
+        # The last one hangs. There sleep is a stand-in, so the installer's 20 seconds pass at once.
+        hangs = f"exec {shutil.which('sleep')} 5"
+        cases = {"exit 1": False, "echo 4711": True, "echo 'lsof: no permission' >&2; exit 1": True,
+                 "exec /no/such/lsof": True, hangs: True}
+        for lsof, stays in cases.items():
+            with self.subTest(lsof=lsof), tempfile.TemporaryDirectory() as temporary, \
+                    patch.dict(STUBS, {"lsof": lsof, **({"sleep": ":"} if lsof == hangs else {})}):
+                root = Path(temporary)
+                for tag in ("v1", "v2"):
+                    result = self.install(root, tag, f"echo {tag}", "macos-arm64-metal",
+                                          system={"SYSTEM": "Darwin", "ARCH": "arm64"})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                there = sorted(path.name[:2] for path in (root / "prefix/lib/multimodal/releases").iterdir())
+                self.assertEqual(there, ["v1", "v2"] if stays else ["v2"])
+                self.assertIn("v1-macos-arm64-metal may still be running" if stays else
+                              "removed earlier installs: v1-macos-arm64-metal\n", result.stderr)
+
+    def test_a_late_answer_of_lsof_is_not_read_as_one_about_the_next_version(self):
+        # About v1, where nothing runs, it answers after the time-out. The question about v2, which runs, would hear it.
+        real = shutil.which("sleep")
+        lsof = f"""if mkdir "$RELEASES/first" 2>/dev/null; then
+    for _ in $(seq 500); do [ ! -e "$RELEASES/second" ] || break; {real} 0.01; done
+    exit 1
+fi
+: >"$RELEASES/second"; {real} 1; echo 4711"""
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, {"lsof": lsof, "sleep": ":"}):
+            root = Path(temporary)
+            for tag in ("v1", "v2", "v3"):
+                result = self.install(root, tag, f"echo {tag}", "macos-arm64-metal",
+                                      system={"SYSTEM": "Darwin", "ARCH": "arm64"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+            there = sorted(path.name[:2] for path in (root / "prefix/lib/multimodal/releases").iterdir())
+            self.assertEqual(there, ["v1", "v2", "v3"])
+            self.assertFalse((root / "v3/second").exists())  # one time-out is enough: 20 seconds in all
+
+    def test_a_new_version_is_marked_until_the_link_leads_to_it(self):
+        # Without the mark, another update's clean-up could remove it in between.
+        real = shutil.which("mv")
+        mv = f"""[ "$1" != -f ] || shift
+for to; do :; done
+case "$to" in
+    */releases/*) [ -L "$1/entry" ] || exit 1 ;;
+    */bin/multimodal) [ "$(readlink "$1")" = "${{1%/entry}}/bin/multimodal" ] || exit 1 ;;
+esac
+exec {real} -f "$@" """
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(STUBS, {"mv": mv}):
+            root = Path(temporary)
+            result = self.install(root, "v1", "echo v1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            release = next((root / "prefix/lib/multimodal/releases").iterdir())
+            self.assertEqual(sorted(path.name for path in release.iterdir()), ["bin", "libexec"])
+            self.assertRegex(release.name, r"^v1-linux-arm64-cpu\.[A-Z0-9]{6}$")
+
+    def test_a_kitten_package_leaves_another_program_alone(self):
         with tempfile.TemporaryDirectory(prefix="it's a ") as temporary:
             root = Path(temporary)
             other = root / "usr/local"
@@ -861,7 +979,7 @@ esac"""}
                                       system={"MULTIMODAL_PREFIX": str(prefix)})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("this replaces an install that also had: kokoro\n", result.stderr)
-                self.assertNotIn("delete", result.stderr)
+                self.assertTrue((other / "libexec/multimodal/kokoro/multimodal-server").exists())
                 back = re.search(r"get everything back with: curl .* \| (.*)", result.stderr).group(1)
                 if number == 1:
                     self.assertEqual(back, "sh")

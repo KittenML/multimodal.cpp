@@ -274,7 +274,7 @@ if(Python3_Interpreter_FOUND)
   if(UNIX)
     add_test(NAME mm_install_script COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_install_sh.py")
-    set_tests_properties(mm_install_script PROPERTIES LABELS cpu TIMEOUT 60)
+    set_tests_properties(mm_install_script PROPERTIES LABELS cpu TIMEOUT 180)
   endif()
   add_test(NAME mm_install_ps1 COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_install_ps1.py")
   set_tests_properties(mm_install_ps1 PROPERTIES LABELS cpu TIMEOUT 600)

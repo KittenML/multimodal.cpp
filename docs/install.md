@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
 
-The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/bin`. Set `MULTIMODAL_PREFIX` to use a different absolute directory, then add its `bin` directory to your PATH.
+The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/bin`. Set `MULTIMODAL_PREFIX` to use a different absolute directory, then add its `bin` directory to your PATH. An update removes the earlier versions.
 
 | Platform | What the installer picks |
 |---|---|
