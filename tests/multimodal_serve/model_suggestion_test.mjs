@@ -11,9 +11,9 @@ const model = (id, kind, memory, extra = {}) => ({id, name: id, kind, device: "c
 // A screen starts with a downloaded model, or with one that fits this computer.
 {
   const parts = [source.slice(start, end), source.slice(source.indexOf("let refreshing = null;"), source.indexOf("const changingDevice =")), "refresh"];
-  const first = async (models, {gpu = 11.45, saved, system = true} = {}) => {
+  const first = async (models, {gpu = 11.45, ram = 17.2, saved, system = true} = {}) => {
     const S = {models: new Map(), computer: null, pulls: {}, picked: {}, values: {}, runOn: {}, manifests: {}, image: {model: saved}, speech: {}};
-    const computer = {device: {id: "metal", memory_gb: gpu}, devices: [{id: "metal", memory_gb: gpu}, {id: "cpu"}], ram_gb: 17.2, disk_free_gb: 100};
+    const computer = {device: {id: "metal", memory_gb: gpu}, devices: [{id: "metal", memory_gb: gpu}, {id: "cpu"}], ram_gb: ram, disk_free_gb: 100};
     const api = async path => {
       if (path === "/v1/system" && !system) throw Error("not allowed here");
       return {json: async () => path === "/v1/models" ? {data: models} : computer};
@@ -33,6 +33,12 @@ const model = (id, kind, memory, extra = {}) => ({id, name: id, kind, device: "c
   assert.equal(await first([other, {...flux, pulled: true, pulled_precisions: ["q8"]}]), "flux");
   assert.equal(await first([other, flux], {saved: "flux"}), "flux");
   assert.equal(await first([other, flux], {system: false}), "flux");
+  // A Mac gets a model that fits whole first, then one that reads weights from its files, and with 8 GB only the first kind.
+  const streamed = (id, memory) => { const m = picture(id, memory); m.precisions[0].minimum_memory_gb = 2.6; return m; };
+  assert.equal(await first([streamed("other", 12.2), picture("smaller", 11), flux]), "smaller");
+  assert.equal(await first([streamed("larger", 20), streamed("other", 12.2), flux]), "other");
+  assert.equal(await first([streamed("other", 12.2), flux], {gpu: 5.73, ram: 8.6}), "flux");
+  assert.equal(await first([streamed("other", 12.2), streamed("flux", 13.2)]), "flux"); // it runs here, so it stays
 }
 
 const large = model("large", "image", 20), small = model("small", "image", 3), smaller = model("smaller", "image", 2), other = model("other", "speech", 1);

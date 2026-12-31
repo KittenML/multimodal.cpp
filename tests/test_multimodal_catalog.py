@@ -117,11 +117,12 @@ def bits(tag):
 
 # An estimate that lists a narrower precision with more memory than a wider one needs a reason here.
 MEMORY_ORDER_NOTES = {
-    ("breeze", "metal", "q4_k", "q8_0"): "q4_k has no Metal figure and shows the NVIDIA one",
     ("chatterbox-turbo", "rocm", "f16", "f32"): "f16 is not measured on an AMD card",
     ("minimax-h3-image", "cuda", "q8_0", "bf16"): "bf16 is kept in 13 bits a value on these cards, q8_0 is not; q8_0 "
                                                   "is not measured, its licence bars the places of our test cards",
     ("qwen-image-2.1-turbo", "cpu", "bf16", "f32"): "most of the resident peak is mapped weights that can be dropped",
+    ("wan2.2-ti2v-5b", "metal", "q4_k", "q8_0"): "q4_k has no Metal figure and shows the one for all devices; q8_0 was "
+                                                 "measured with a clip of 9 frames",
 }
 
 
@@ -403,6 +404,32 @@ def check_mac_defaults(manifests):
                 raise ValueError(f"{model}:{tag}: needs {needs} GiB, too much for the GPU of a 16 GB Mac")
 
 
+def check_mac_memory(manifests, sizes):
+    """No memory figure of a Mac may be smaller than the files that stay in its memory: a process footprint leaves out the
+    weights that Metal reads from the mapped file. minimum_gb is the one place that says how little a model needs which
+    reads weights from the file when memory is short."""
+    for model, manifest in manifests.items():
+        for tag, precision in manifest["precisions"].items():
+            memory = precision.get("memory_by_backend", {}).get("metal", precision).get("memory_gb", 0)
+            if "metal" not in precision["backends"] or memory <= 0:  # without a figure, the size of the files counts
+                continue
+            config = precision["server_config"]
+            metal = config.get("$backend", {}).get("metal", {})
+            options = {**config.get("options", {}), **metal.get("options", {})}
+            assets = {**config.get("assets", {}), **metal.get("assets", {})}
+            loaded = {value.removeprefix("$file:"): part for part, value in reversed(assets.items()) if isinstance(value, str)}
+            loaded = {file: part for file, part in loaded.items() if file in sizes} or dict.fromkeys(precision["files"], "")
+            # Packs of several files name a folder: there the file says what it is.
+            loaded = {file: "text" if part.startswith("text") or "text_encoder" in file else part for file, part in loaded.items()}
+            # Options that never load a part whole. A text encoder's word table, up to a tenth, always stays in the file.
+            text = 0 if any(options.get(name) for name in ("stream_text", "stream_text_weights", "text_encoder_offload")) else .9
+            share = {"text": text, "diffusion": 0 if options.get("dit_offload") else 1, "vae": 0 if options.get("vae_offload") else 1}
+            parts = [sizes[file] * share.get(part, 1) / 2**30 for file, part in loaded.items()]
+            held = max(parts) if options.get("stage_weights") else sum(parts)  # stage_weights: one part at a time
+            if memory < held * .99:
+                raise ValueError(f"{model}:{tag}: a Mac holds {held:.1f} GiB of files, more than its memory_gb {memory}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -429,6 +456,7 @@ def main():
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
             check_memory_order(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
+            check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
             check_kitten_tags(next(manifest for manifest in manifests.values() if manifest["id"] == "kitten-tts-2-gguf"), root)
         else:

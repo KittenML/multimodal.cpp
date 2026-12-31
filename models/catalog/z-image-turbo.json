@@ -178,7 +178,7 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
-      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "memory_by_backend": {"metal": {"memory_gb": 20.0, "memory_gb_source": "estimate", "memory_gb_scope": "the whole model; with less memory the text encoder and the transformer layers are read from the file (minimum: process footprint on a 16 GB Mac)", "minimum_gb": 2.2}},
       "cpu_memory_by_platform": {
         "linux-x86_64": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6},
         "darwin-arm64": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak), 512x512 on an Apple M6 Mac"}
@@ -243,7 +243,7 @@
       ],
       "memory_gb": 36,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"metal": {"memory_gb": 3.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "memory_by_backend": {"metal": {"memory_gb": 36, "memory_gb_source": "estimate", "memory_gb_scope": "the whole model; with less memory the text encoder and the transformer layers are read from the file (minimum: process footprint on a 16 GB Mac)", "minimum_gb": 3.9}},
       "cpu_memory_by_platform": {
         "linux-x86_64": {"memory_gb": 33.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 33.1}
       },
@@ -307,7 +307,7 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
-      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "memory_by_backend": {"metal": {"memory_gb": 20.0, "memory_gb_source": "estimate", "memory_gb_scope": "the whole model; with less memory the text encoder and the transformer layers are read from the file (minimum: process footprint on a 16 GB Mac)", "minimum_gb": 2.2}},
       "cpu_memory_by_platform": {
         "linux-x86_64": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6},
         "darwin-arm64": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak), 512x512 on an Apple M6 Mac"}

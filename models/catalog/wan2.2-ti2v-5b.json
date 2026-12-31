@@ -104,7 +104,8 @@
         "rocm": {
           "memory_gb": 15.1357421875,
           "memory_gb_source": "measured"
-        }
+        },
+        "metal": {"memory_gb": 11.5, "memory_gb_source": "estimate", "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"}
       },
       "server_config": {
         "name": "wan2.2-ti2v-5b",
@@ -153,7 +154,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 10.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.8}},
+      "memory_by_backend": {"cpu": {"memory_gb": 10.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.8}, "metal": {"memory_gb": 11.5, "memory_gb_source": "estimate", "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"}},
       "server_config": {
         "name": "wan2.2-ti2v-5b",
         "backend": "edge-wan",
@@ -201,7 +202,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f32.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 23.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 23.2}},
+      "memory_by_backend": {"cpu": {"memory_gb": 23.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 23.2}, "metal": {"memory_gb": 20.1, "memory_gb_source": "estimate", "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"}},
       "server_config": {
         "name": "wan2.2-ti2v-5b",
         "backend": "edge-wan",
@@ -249,7 +250,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 5.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.9}},
+      "memory_by_backend": {"cpu": {"memory_gb": 5.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.9}, "metal": {"memory_gb": 6.0, "memory_gb_source": "measured", "memory_gb_scope": "512x320, 9 frames on an Apple M6 Mac; one part at a time: text encoder, transformer, VAE"}},
       "server_config": {
         "name": "wan2.2-ti2v-5b",
         "backend": "edge-wan",
