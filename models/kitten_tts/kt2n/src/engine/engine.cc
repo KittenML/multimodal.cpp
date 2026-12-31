@@ -4725,22 +4725,28 @@ static std::vector<vc::ReadAhead::Part> loaded_parts(const std::string& lm, cons
   const std::shared_ptr<const uint8_t> mapped(base, [size](const uint8_t* p) { kt2n::platform::unmap_file(p, size); });
   const auto file = kt2n::container::layout(base, size, "KT2NS3G1");
   const auto meta = kt2n::json::parse(std::string_view(reinterpret_cast<const char*>(base) + file.meta_off, file.meta_len));
-  for (const auto& t : meta.get("tensors")->items()) {
-    const auto* data = t.get("data");
-    if (t.get("group")->as_string().rfind("clone_", 0) != 0)
-      end = std::max(end, uint64_t(data->get("off")->as_int() + data->get("len")->as_int()));
+  // A file that is not as expected is read to its end: saying what is wrong with it is the loader's job.
+  const auto* tensors = meta.get("tensors");
+  for (size_t i = 0; tensors && i < tensors->items().size(); ++i) {
+    const auto& t = tensors->items()[i];
+    const auto *group = t.get("group"), *data = t.get("data");
+    const auto *off = data ? data->get("off") : nullptr, *len = data ? data->get("len") : nullptr;
+    if (group && group->is_string() && off && len && group->as_string().rfind("clone_", 0) != 0)
+      end = std::max(end, uint64_t(off->as_int() + len->as_int()));
   }
-  parts.push_back({path(s3gen), file.data_off, file.data_off + end});
+  parts.push_back({path(s3gen), file.data_off, end ? file.data_off + end : UINT64_MAX});
   return parts;
 }
 
 KT2N_API int32_t kt2n_engine_create(const kt2n_engine_config* cfg, kt2n_engine** out, kt2n_error* err) {
   vc::ReadAhead ahead;
   std::future<void> parts;  // a file that cannot be read is reported by its loader
-  if (cfg && out && cfg->lm_file && cfg->s3gen_file)
-    parts = std::async(std::launch::async, [&ahead, lm = std::string(cfg->lm_file), s3gen = std::string(cfg->s3gen_file)] {
-      ahead.start(loaded_parts(lm, s3gen));
-    });
+  if (cfg && out && cfg->lm_file && cfg->s3gen_file) try {
+      parts = std::async(std::launch::async, [&ahead, lm = std::string(cfg->lm_file), s3gen = std::string(cfg->s3gen_file)] {
+        ahead.start(loaded_parts(lm, s3gen));
+      });
+    } catch (const std::exception&) {  // no thread to be had: only slower
+    }
   const bool mem_block =
       cfg && cfg->struct_size >= offsetof(kt2n_engine_config, min_free_device_bytes) + sizeof(uint64_t);
   if (mem_block && cfg->memory_profile == KT2N_MEMORY_PROFILE_DEFAULT && out) return default_create_checked(cfg, out, err);
