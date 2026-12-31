@@ -24,6 +24,7 @@ constexpr int kWidth = FrameNoise::kWidth;
 constexpr int kVocabulary = 12160;
 constexpr int kPrimeFrames = 3;
 constexpr int kMaxOnsetStep = kPrimeFrames + 8;
+constexpr int64_t kCacheRows = 256;  // the cache grows in these steps, so that one step graph serves many texts
 using Clock = std::chrono::steady_clock;
 
 double elapsed_ms(Clock::time_point start) {
@@ -38,6 +39,7 @@ class KvStorage {
     cache = make_lm_cache(context_.get(), capacity);
     buffer_.reset(ggml_backend_alloc_ctx_tensors(context_.get(), backend));
     if (!buffer_) throw std::runtime_error("cannot allocate Pokka LM cache");
+    ggml_backend_buffer_clear(buffer_.get(), 0);  // rows not yet written are masked, but must be finite
   }
 
   LmCache cache;
@@ -45,6 +47,31 @@ class KvStorage {
  private:
   ContextPtr context_;
   BufferPtr buffer_{nullptr, ggml_backend_buffer_free};
+};
+
+// One frame: the LM decode and the flow step, built once for a cache size and run for every frame.
+struct StepGraph {
+  StepGraph(ggml_backend_t backend, ggml_context* weights, int64_t capacity, ggml_tensor* time)
+      : storage(backend, capacity), graph(backend), mask_values(capacity) {
+    position = graph.input(1, 1, GGML_TYPE_I32);
+    mask = graph.input(capacity, 1);
+    previous = graph.input(kWidth, 1);
+    noise = graph.input(kWidth, 1);
+    const auto lm = build_lm_step(graph.get(), graph.execution(), weights, storage.cache, position, mask, previous);
+    eos = lm.eos;
+    latent = build_flow_step(graph.get(), weights, lm.conditioning, noise, time);
+    graph.plan({eos, latent});
+  }
+
+  KvStorage storage;
+  GraphRun graph;
+  std::vector<float> mask_values;
+  ggml_tensor* position;
+  ggml_tensor* mask;
+  ggml_tensor* previous;
+  ggml_tensor* noise;
+  ggml_tensor* eos;
+  ggml_tensor* latent;
 };
 
 std::vector<float> latent_stats(ggml_context* weights, const char* name) {
@@ -98,6 +125,10 @@ struct SynthesisRunner::Data {
         offset(latent_stats(tensors, "lm.emb_mean")), scale(latent_stats(tensors, "lm.emb_std")) {
     time = build_flow_time_embedding(time_graph.get(), weights);
     time_graph.compute({time}, {});
+    auto* start = ggml_get_tensor(weights, "lm.bos_emb");
+    if (!start || ggml_nelements(start) != kWidth) throw std::runtime_error("missing lm.bos_emb");
+    bos.resize(kWidth);
+    ggml_backend_tensor_get(start, bos.data(), 0, kWidth * sizeof(float));
   }
 
   ggml_backend_t device;
@@ -106,7 +137,8 @@ struct SynthesisRunner::Data {
   ggml_tensor* time = nullptr;
   std::vector<float> offset;
   std::vector<float> scale;
-  std::unique_ptr<KvStorage> storage;
+  std::vector<float> bos;
+  std::unique_ptr<StepGraph> step;
   std::mutex mutex;
 };
 
@@ -129,11 +161,13 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
   }
 
   const auto started = Clock::now();
-  const auto capacity = length + options.max_frames;
-  if (!data_->storage || data_->storage->cache.capacity < capacity) {
-    data_->storage = std::make_unique<KvStorage>(data_->device, capacity);
+  const auto capacity = (length + options.max_frames + kCacheRows - 1) / kCacheRows * kCacheRows;
+  if (!data_->step || data_->step->storage.cache.capacity < capacity) {
+    data_->step.reset();
+    data_->step = std::make_unique<StepGraph>(data_->device, data_->weights, capacity, data_->time);
   }
-  const auto& cache = data_->storage->cache;
+  auto& step = *data_->step;
+  const auto& cache = step.storage.cache;
   {
     GraphRun graph(data_->device);
     std::vector<int32_t> positions(length);
@@ -154,6 +188,9 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
   FrameNoise random(options.seed);
   const float sigma = std::sqrt(options.temperature);
   std::array<float, kWidth> last;
+  std::copy(data_->bos.begin(), data_->bos.end(), last.begin());
+  std::fill(step.mask_values.begin(), step.mask_values.end(), -std::numeric_limits<float>::infinity());
+  std::fill_n(step.mask_values.begin(), length, 0.0f);
   std::vector<float> pending;
   bool speech = false;
   const auto emit = [&](const std::vector<float>& wave, bool final = false) {
@@ -171,27 +208,17 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
       stats.cancelled = true;
       break;
     }
-    GraphRun graph(data_->device);
     const auto position = static_cast<int32_t>(length + frame);
-    auto* at = graph.input(1, 1, GGML_TYPE_I32);
-    auto* previous = frame ? graph.input(kWidth, 1) : nullptr;
-    auto* sample = graph.input(kWidth, 1);
-    auto lm = build_lm_step(graph.get(), graph.execution(), data_->weights, cache, position, at, previous);
-    auto* latent = build_flow_step(graph.get(), data_->weights, lm.conditioning, sample, data_->time);
+    step.mask_values[static_cast<std::size_t>(position)] = 0.0f;
     std::array<float, kWidth> random_frame;
     if (noise.empty()) random_frame = random.next(sigma);
     const auto* draw = noise.empty() ? random_frame.data() : noise.data() + std::size_t(frame) * kWidth;
-    const GraphRun::Input pos_input{at, &position, sizeof(position)};
-    const GraphRun::Input noise_input{sample, draw, sizeof(random_frame)};
-    if (previous) {
-      graph.compute({lm.eos, latent}, {pos_input, noise_input, {previous, last.data(), sizeof(last)}});
-    } else {
-      graph.compute({lm.eos, latent}, {pos_input, noise_input});
-    }
+    step.graph.run({{step.position, &position, sizeof(position)}, make_input(step.mask, step.mask_values),
+                    {step.noise, draw, sizeof(random_frame)}, {step.previous, last.data(), sizeof(last)}});
 
     float eos = 0.0f;
-    ggml_backend_tensor_get(lm.eos, &eos, 0, sizeof(eos));
-    ggml_backend_tensor_get(latent, last.data(), 0, sizeof(last));
+    ggml_backend_tensor_get(step.eos, &eos, 0, sizeof(eos));
+    ggml_backend_tensor_get(step.latent, last.data(), 0, sizeof(last));
     if (stats.eos_frame < 0 && frame >= options.min_steps_before_eos && eos > options.eos_threshold) stats.eos_frame = frame;
     ++stats.frames;
     std::array<float, kWidth> denormalized;

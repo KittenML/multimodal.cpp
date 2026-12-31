@@ -30,9 +30,9 @@ LmCache make_lm_cache(ggml_context* cache_context, int64_t capacity);
 ggml_tensor* build_lm_prefill(ggml_context* graph, ggml_cgraph* execution, ggml_context* weights,
                              const LmCache& cache, ggml_tensor* positions, ggml_tensor* tokens, ggml_tensor* voice);
 
-// Registers one new causal frame. The caller supplies its absolute position and
-// advances `used` only after a successful graph execution. Null previous uses BOS.
+// Registers one new causal frame in a graph whose shape does not depend on the frame: `position` is its
+// cache row and `mask` [capacity] is 0 up to that row and -inf after it. `previous` is the BOS latent first.
 LmStep build_lm_step(ggml_context* graph, ggml_cgraph* execution, ggml_context* weights,
-                    const LmCache& cache, int64_t used, ggml_tensor* position, ggml_tensor* previous);
+                    const LmCache& cache, ggml_tensor* position, ggml_tensor* mask, ggml_tensor* previous);
 
 }  // namespace mm_pokka

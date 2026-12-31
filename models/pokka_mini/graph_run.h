@@ -43,6 +43,13 @@ class GraphRun {
   }
 
   void compute(std::initializer_list<ggml_tensor*> outputs, std::initializer_list<Input> inputs) {
+    plan(outputs);
+    run(inputs);
+  }
+
+  // A planned graph keeps its buffers and can run again with new inputs; the CUDA backend then replays it
+  // as one captured CUDA graph, which spends almost nothing on launching its kernels.
+  void plan(std::initializer_list<ggml_tensor*> outputs) {
     for (auto* output : outputs) {
       ggml_set_output(output);
       ggml_build_forward_expand(execution_, output);
@@ -50,6 +57,9 @@ class GraphRun {
     if (!ggml_gallocr_alloc_graph(allocator_.get(), execution_)) {
       throw std::runtime_error("cannot allocate the Pokka Mini graph buffers");
     }
+  }
+
+  void run(std::initializer_list<Input> inputs) {
     for (const auto& [tensor, data, bytes] : inputs) {
       if (bytes != ggml_nbytes(tensor)) throw std::runtime_error("Pokka graph input size mismatch");
       ggml_backend_tensor_set(tensor, data, 0, bytes);
