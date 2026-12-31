@@ -1,8 +1,6 @@
-# Chatterbox and Chatterbox Multilingual text-to-speech
+# Chatterbox and Chatterbox Multilingual
 
-[Resemble AI's Chatterbox](https://huggingface.co/ResembleAI/chatterbox) (MIT). `chatterbox` speaks English;
-`chatterbox-multilingual` (the V3 weights) speaks 22 other languages as well. Audio is 24 kHz mono and carries the
-publisher's Perth watermark.
+[Chatterbox](https://huggingface.co/ResembleAI/chatterbox) turns English text into 24 kHz speech with its built-in voice or a cloned one. `chatterbox-multilingual` (the V3 weights) speaks 23 languages. Audio carries the publisher's Perth watermark.
 
 [Chatterbox benchmarks](../benchmarks/chatterbox.md) · [Chatterbox Multilingual benchmarks](../benchmarks/chatterbox-multilingual.md)
 
@@ -15,6 +13,8 @@ multimodal pull chatterbox
 multimodal serve
 ```
 
+### Text to speech
+
 ```sh
 multimodal run chatterbox 'Hello there.' -o speech.wav
 ```
@@ -26,19 +26,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-### Languages
-
-```sh
-multimodal run chatterbox-multilingual 'Bonjour à tous.' --language fr -o speech.wav
-```
-
-`ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `he`, `hi`, `it`, `ja`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `ru`,
-`sv`, `sw`, `tr` and `zh`. Japanese must be written in kana: text with kanji is refused. Chinese is read character by
-character, without word segmentation.
-
 ### Voice cloning
 
-A PCM WAV of the voice, 0.5 to 60 seconds long; no transcript is needed. The first 10 seconds drive the speech.
+Save a PCM WAV of the voice, 0.5 to 60 seconds long, as `reference.wav`. The first 10 seconds drive the speech; no transcript is needed.
 
 ```sh
 multimodal run chatterbox 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -51,7 +41,34 @@ printf '{"model":"chatterbox","input":"Hello there.","response_format":"wav","re
     -H 'Content-Type: application/json' --data-binary @- -o clone.wav
 ```
 
+### Languages
+
+```sh
+multimodal pull chatterbox-multilingual
+multimodal run chatterbox-multilingual 'Bonjour à tous.' --language fr -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-multilingual","input":"Bonjour à tous.","language":"fr","response_format":"wav"}' \
+  -o speech.wav
+```
+
+`ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `he`, `hi`, `it`, `ja`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `ru`, `sv`, `sw`, `tr` and `zh`. The default is `en`. Japanese must be written in kana: text with kanji is refused. Chinese is read character by character, without word segmentation.
+
 ### Settings
+
+```sh
+multimodal run chatterbox 'Hello there.' --set exaggeration=0.7 --set cfg_weight=0.3 --seed 1 -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox","input":"Hello there.","cfg_scale":0.3,"temperature":0.6,"seed":1,"response_format":"wav"}' \
+  -o speech.wav
+```
 
 | Setting | Default | Meaning |
 |---|---:|---|
@@ -61,14 +78,17 @@ printf '{"model":"chatterbox","input":"Hello there.","response_format":"wav","re
 | `top_p` | 1.0 | Nucleus sampling. |
 | `min_p` | 0.05 | Drops tokens far less likely than the best one. |
 | `repetition_penalty` | 1.2 | Penalises tokens already spoken. |
-| `max_new_tokens` | 1000 | Upper bound on speech tokens (40 ms each). |
+| `max_new_tokens` | 1000 | Upper bound on speech tokens (40 ms each) for each part of a long text. |
 | `seed` | random | Fixes the draw. |
 
-```sh
-multimodal run chatterbox 'Hello there.' --set exaggeration=0.7 --set cfg_weight=0.3 --seed 1 -o speech.wav
-```
+## Precisions and memory
 
-## Limits
+`f32` is the default on CPU, NVIDIA and AMD; `q8_0` is the default on a Mac GPU. `f16`, `bf16` and `q8_0` are also offered, as in `multimodal run chatterbox:f16`. On an NVIDIA GPU, one request uses about 4.7 GB of memory with `f32`, 2.9 GB with `f16` and 2.1 GB with `q8_0`.
 
-- Voice conversion, which the publisher's package also offers, is not available.
-- One request is generated at a time, and audio is returned when a chunk is finished (no token-level streaming).
+## Not supported yet
+
+Support is partial.
+
+- No voice conversion, which the publisher's package also offers.
+- One request is generated at a time, and audio is returned when a part of the text is finished (no token-level streaming).
+- A long text is read in parts of at most 300 characters.

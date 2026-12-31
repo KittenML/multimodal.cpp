@@ -174,7 +174,8 @@ class T3 {
 
  private:
   struct Step;
-  void reserve(int positions);
+  // Room in the KV cache for `positions`; the first `used` positions are kept when it grows.
+  void reserve(int positions, int used);
   // Appends the rows of `x` [dim, n, batch] at position `past` and returns the last row's logits [vocab, batch].
   ggml_tensor* backbone(const Net& net, ggml_tensor* x, ggml_tensor* positions, ggml_tensor* rows,
                         ggml_tensor* mask, int span);

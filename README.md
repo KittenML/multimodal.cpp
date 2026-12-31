@@ -37,7 +37,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 
 ### Text-to-speech
 
-- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox Turbo). Save a voice and use it by name.
+- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox, Chatterbox Turbo). Save a voice and use it by name.
 - **Preset voices and speed control.** Several voices in one text with `[voice:NAME]`, pauses with `[pause:1s]`.
 - **Streaming** as PCM, server-sent events or WebSocket.
 - **WAV, MP3, Opus, AAC, FLAC or PCM** output.

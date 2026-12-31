@@ -32,21 +32,45 @@ T3::~T3() {
   if (cache_ctx_) ggml_free(cache_ctx_);
 }
 
-void T3::reserve(int positions) {
+// The cache holds what a request has reached, in steps of kRound positions: the 1000 new tokens a request may draw
+// would take 630 MB of F32 keys and values, and a few seconds of speech use a fifth of that.
+void T3::reserve(int positions, int used) {
   if (positions <= positions_) return;
+  ggml_context* ctx = ggml_init({2 * kLayers * ggml_tensor_overhead(), nullptr, true});
+  const ggml_type type = f32_cache_ ? GGML_TYPE_F32 : GGML_TYPE_F16;
+  std::vector<std::pair<ggml_tensor*, ggml_tensor*>> cache;
+  for (int l = 0; l < kLayers; ++l) {
+    cache.emplace_back(ggml_new_tensor_2d(ctx, type, kDim * batch_, positions),
+                       ggml_new_tensor_2d(ctx, type, kDim * batch_, positions));
+  }
+  ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend_);
+  if (!buffer) {
+    ggml_free(ctx);
+    throw std::bad_alloc();
+  }
+  try {
+    if (used > 0) {
+      ggml_context* c = graph_->begin();
+      const auto keep = [&](ggml_tensor* from, ggml_tensor* to) {
+        graph_->keep(ggml_cpy(c, ggml_view_2d(c, from, from->ne[0], used, from->nb[1], 0),
+                              ggml_view_2d(c, to, to->ne[0], used, to->nb[1], 0)));
+      };
+      for (int l = 0; l < kLayers; ++l) {
+        keep(cache_[l].first, cache[l].first);
+        keep(cache_[l].second, cache[l].second);
+      }
+      graph_->run();
+    }
+  } catch (...) {
+    ggml_backend_buffer_free(buffer);
+    ggml_free(ctx);
+    throw;
+  }
   if (cache_buffer_) ggml_backend_buffer_free(cache_buffer_);
   if (cache_ctx_) ggml_free(cache_ctx_);
-  cache_buffer_ = nullptr;
-  positions_ = 0;
-  cache_.clear();
-  cache_ctx_ = ggml_init({2 * kLayers * ggml_tensor_overhead(), nullptr, true});
-  const ggml_type type = f32_cache_ ? GGML_TYPE_F32 : GGML_TYPE_F16;
-  for (int l = 0; l < kLayers; ++l) {
-    cache_.emplace_back(ggml_new_tensor_2d(cache_ctx_, type, kDim * batch_, positions),
-                        ggml_new_tensor_2d(cache_ctx_, type, kDim * batch_, positions));
-  }
-  cache_buffer_ = ggml_backend_alloc_ctx_tensors(cache_ctx_, backend_);
-  if (!cache_buffer_) throw std::bad_alloc();
+  cache_ = std::move(cache);
+  cache_ctx_ = ctx;
+  cache_buffer_ = buffer;
   positions_ = positions;
 }
 
@@ -107,7 +131,6 @@ std::vector<int32_t> T3::generate(const Voice& voice, const std::vector<int32_t>
   const int64_t prompt = static_cast<int64_t>(voice.cond_tokens.size());
   const int n = 1 + 32 + 1 + length + 2;  // speaker, perceiver queries, emotion, text, twice the speech start
   const int max_new = std::min(sampling.max_new_tokens, kMaxSpeechTokens);
-  reserve(round_up(n + max_new));
 
   // ------------------------------------------------------------------------------------- prefill
   std::vector<int32_t> ids;
@@ -122,6 +145,7 @@ std::vector<int32_t> T3::generate(const Voice& voice, const std::vector<int32_t>
   for (int q = 0; q < n; ++q) std::fill_n(mask.begin() + static_cast<size_t>(q) * n, q + 1, 0.0f);
 
   if (!graph_) graph_ = std::make_unique<Graph>(backend_);
+  reserve(round_up(n), 0);
   ggml_context* c = graph_->begin();
   const Net net{pack_, c};
   const auto both = [&](ggml_tensor* v) {  // [dim, m] -> [dim, batch * m], the same for both branches
@@ -232,6 +256,7 @@ std::vector<int32_t> T3::generate(const Voice& voice, const std::vector<int32_t>
     const int wanted = round_up(past + 1);
     if (wanted != span) {
       span = wanted;
+      reserve(span, past);
       step.mask.assign(span, -std::numeric_limits<float>::infinity());
       std::fill_n(step.mask.begin(), past + 1, 0.0f);
       if (!step_graph_) step_graph_ = std::make_unique<Graph>(backend_);
