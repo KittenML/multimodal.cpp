@@ -1,5 +1,5 @@
 diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
-index 7f3cb70..91aa0fb 100644
+index 7f3cb70b..91aa0fbd 100644
 --- a/src/ggml-metal/ggml-metal-device.cpp
 +++ b/src/ggml-metal/ggml-metal-device.cpp
 @@ -2487,6 +2487,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_meta
@@ -24,7 +24,7 @@ index 7f3cb70..91aa0fb 100644
      assert(op->op == GGML_OP_CONV_TRANSPOSE_1D);
  
 diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
-index 4a9918c..f38b309 100644
+index 4a9918cb..f38b309c 100644
 --- a/src/ggml-metal/ggml-metal-device.h
 +++ b/src/ggml-metal/ggml-metal-device.h
 @@ -181,6 +181,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm
@@ -36,37 +36,36 @@ index 4a9918c..f38b309 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_2d (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_col2im_1d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-device.m
-index f3937f5..09944d6 100644
+index 0d327794..1be6e25f 100644
 --- a/src/ggml-metal/ggml-metal-device.m
 +++ b/src/ggml-metal/ggml-metal-device.m
-@@ -2125,6 +2125,25 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
-         case GGML_OP_TOP_K:
-         case GGML_OP_ARANGE:
-             return true;
-+        case GGML_OP_CUSTOM:
-+            {
-+                // the one custom op with a Metal kernel: BiRefNet's sampling op, asked for by its internal op id
-+                const char * id = ggml_internal_op_id(op);
-+                if (id == NULL || strcmp(id, "ggml_internal_birefnet_sample") != 0) {
+@@ -1937,6 +1937,24 @@ static bool ggml_metal_supports_mul_mat_op(
+ }
+ 
+ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_tensor * op) {
++    // BiRefNet's sampling op, asked for by its internal op id. Ahead of the switch: its CUSTOM case belongs to others.
++    if (op->op == GGML_OP_CUSTOM) {
++        const char * id = ggml_internal_op_id(op);
++        if (id != NULL && strcmp(id, "ggml_internal_birefnet_sample") == 0) {
++            for (int i = 0; i < 3; ++i) {
++                if (op->src[i] != NULL && (op->src[i]->type != GGML_TYPE_F32 || !ggml_is_contiguous(op->src[i]))) {
 +                    return false;
 +                }
-+                for (int i = 0; i < 3; ++i) {
-+                    if (op->src[i] != NULL && (op->src[i]->type != GGML_TYPE_F32 || !ggml_is_contiguous(op->src[i]))) {
-+                        return false;
-+                    }
-+                }
-+                if (ggml_nelements(op->src[0]) > INT32_MAX) {  // the kernel indexes the map in 32 bits
-+                    return false;
-+                }
-+                int32_t mode;
-+                memcpy(&mode, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(mode));
-+                return op->type == GGML_TYPE_F32 || (op->type == GGML_TYPE_F16 && mode != 2);
 +            }
-         case GGML_OP_ROLL:
-             return ggml_is_contiguous(op->src[0]);
-         case GGML_OP_FLASH_ATTN_EXT:
++            if (ggml_nelements(op->src[0]) > INT32_MAX) {  // the kernel indexes the map in 32 bits
++                return false;
++            }
++            int32_t mode;
++            memcpy(&mode, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(mode));
++            return op->type == GGML_TYPE_F32 || (op->type == GGML_TYPE_F16 && mode != 2);
++        }
++    }
++
+     const bool has_simdgroup_mm        = dev->props.has_simdgroup_mm;
+     const bool has_simdgroup_reduction = dev->props.has_simdgroup_reduction;
+     const bool has_bfloat              = dev->props.has_bfloat;
 diff --git a/src/ggml-metal/ggml-metal-impl.h b/src/ggml-metal/ggml-metal-impl.h
-index 8a57137..06bc635 100644
+index 8a571370..06bc6351 100644
 --- a/src/ggml-metal/ggml-metal-impl.h
 +++ b/src/ggml-metal/ggml-metal-impl.h
 @@ -826,6 +826,26 @@ typedef struct {
@@ -97,21 +96,25 @@ index 8a57137..06bc635 100644
      int32_t  IW;
      int32_t  IH;
 diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
-index 6bad84f..8b39ac7 100644
+index 6bad84fa..d797456c 100644
 --- a/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/src/ggml-metal/ggml-metal-ops.cpp
-@@ -440,6 +440,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
-             {
-                 n_fuse = ggml_metal_op_im2col(ctx, idx);
-             } break;
-+        case GGML_OP_CUSTOM:
-+            {
-+                n_fuse = ggml_metal_op_birefnet_sample(ctx, idx);
-+            } break;
-         case GGML_OP_CONV_2D:
-             {
-                 n_fuse = ggml_metal_op_conv_2d(ctx, idx);
-@@ -5058,6 +5062,55 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
+@@ -206,6 +206,14 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+         return 1;
+     }
+ 
++    // BiRefNet's sampling op, ahead of the switch: its CUSTOM case belongs to others.
++    if (node->op == GGML_OP_CUSTOM) {
++        const char * id = ggml_internal_op_id(node);
++        if (id != NULL && strcmp(id, "ggml_internal_birefnet_sample") == 0) {
++            return ggml_metal_op_birefnet_sample(ctx, idx);
++        }
++    }
++
+     switch (node->op) {
+         case GGML_OP_NONE:
+         case GGML_OP_RESHAPE:
+@@ -5058,6 +5066,55 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
      return 1;
  }
  
@@ -168,7 +171,7 @@ index 6bad84f..8b39ac7 100644
      ggml_tensor * op = ctx->node(idx);
  
 diff --git a/src/ggml-metal/ggml-metal-ops.h b/src/ggml-metal/ggml-metal-ops.h
-index 2330bff..e104850 100644
+index 2330bff1..e1048501 100644
 --- a/src/ggml-metal/ggml-metal-ops.h
 +++ b/src/ggml-metal/ggml-metal-ops.h
 @@ -92,6 +92,7 @@ int ggml_metal_op_group_norm        (ggml_metal_op_t ctx, int idx);
@@ -180,7 +183,7 @@ index 2330bff..e104850 100644
  int ggml_metal_op_conv_2d_dw        (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_conv_3d           (ggml_metal_op_t ctx, int idx);
 diff --git a/src/ggml-metal/kernels/conv.metal b/src/ggml-metal/kernels/conv.metal
-index 9f9b6ed..02cf919 100644
+index 9f9b6edf..02cf919e 100644
 --- a/src/ggml-metal/kernels/conv.metal
 +++ b/src/ggml-metal/kernels/conv.metal
 @@ -1078,3 +1078,74 @@ kernel void kernel_conv_3d<half>(

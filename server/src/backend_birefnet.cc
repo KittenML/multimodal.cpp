@@ -91,7 +91,7 @@ class BirefnetBackend final : public Backend {
     } else {
       std::vector<uint8_t> cutout = picture.rgba;
       for (size_t i = 0; i < pixels; ++i) cutout[4 * i + 3] = mask[i];
-      png = encode_png(cutout.data(), width, height, 4, profile);
+      png = encode_png(cutout.data(), width, height, 4, 8, profile);
     }
     auto effective = identity_;
     effective.update({{"mask_only", mask_only}, {"width", width}, {"height", height}, {"model", name_}});

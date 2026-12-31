@@ -1,6 +1,6 @@
 diff --git a/src/ggml-cuda/birefnet-ops.cu b/src/ggml-cuda/birefnet-ops.cu
 new file mode 100644
-index 0000000..15ee03b
+index 00000000..15ee03bd
 --- /dev/null
 +++ b/src/ggml-cuda/birefnet-ops.cu
 @@ -0,0 +1,119 @@
@@ -125,7 +125,7 @@ index 0000000..15ee03b
 +}
 diff --git a/src/ggml-cuda/birefnet-ops.cuh b/src/ggml-cuda/birefnet-ops.cuh
 new file mode 100644
-index 0000000..34a1254
+index 00000000..34a12543
 --- /dev/null
 +++ b/src/ggml-cuda/birefnet-ops.cuh
 @@ -0,0 +1,8 @@
@@ -138,17 +138,18 @@ index 0000000..34a1254
 +bool ggml_cuda_birefnet_supported(const ggml_tensor * op);
 +void ggml_cuda_birefnet_sample(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
-index 84b2e0c..ebefd9e 100644
+index 2753f369..c6ee6217 100644
 --- a/src/ggml-cuda/internal-ops.cu
 +++ b/src/ggml-cuda/internal-ops.cu
-@@ -1,3 +1,4 @@
+@@ -1,4 +1,5 @@
+ #include "sr-ops.cuh"
 +#include "birefnet-ops.cuh"
  #include "internal-ops.cuh"
  #include "dit-ops.cuh"
  
-@@ -44,6 +45,7 @@ struct ggml_cuda_internal_op {
- 
- static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
+@@ -48,6 +49,7 @@ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
+     { "ggml_internal_sr_conv", ggml_cuda_sr_supported, ggml_cuda_sr_conv },
+     { "ggml_internal_sr_emit", ggml_cuda_sr_supported, ggml_cuda_sr_emit },
      { "ggml_internal_saxpy", ggml_cuda_internal_saxpy_supported, ggml_cuda_internal_saxpy },
 +    { "ggml_internal_birefnet_sample", ggml_cuda_birefnet_supported, ggml_cuda_birefnet_sample },
      { "ggml_internal_dit_dequant", ggml_cuda_dit_supported, ggml_cuda_dit_dequant },
