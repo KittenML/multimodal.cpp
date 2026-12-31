@@ -386,7 +386,7 @@ void follow_log(StopToken stop, const fs::path& path, bool all) {
             if (!line.empty()) show();
             return;
         }
-        std::this_thread::sleep_for(50ms);
+        stop.sleep_for(50ms);  // until the runner has ended: then the command must not wait
     }
 }
 
@@ -627,7 +627,7 @@ struct RunnerHandle::Process {
                 while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
                 break;
             }
-            std::this_thread::sleep_for(25ms);
+            std::this_thread::sleep_for(1ms);  // macOS cannot wait for the end of a process with a time limit
         }
         pid = -1;
     }
