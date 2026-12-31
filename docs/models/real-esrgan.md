@@ -63,7 +63,7 @@ Give a setting with `--set name=value`, or as a field of the request.
 | Setting | Default | Meaning |
 |---|---|---|
 | `outscale` | the model's scale, once per repeat | size of the result relative to the input, for example 3.5 |
-| `tile` | 0 (off) | upscale in tiles of this side, for large pictures on a small GPU |
+| `tile` | 0 (off) | upscale in tiles of this side, for large pictures on a small GPU. On a CPU, 0 uses tiles of 512 for a picture of more than 1,048,576 pixels (four times that for `real-esrgan-x2plus`, with tiles of 1024) |
 | `tile_pad` | 10 | overlap around each tile |
 | `pre_pad` | 0 | reflected border added before upscaling |
 | `repeats` | 1 | run the model this many times, up to 4; each run multiplies the size |

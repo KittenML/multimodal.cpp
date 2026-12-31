@@ -80,7 +80,7 @@ class RealEsrganBackend final : public Backend {
       auto clip = std::make_shared<std::string>(std::move(request.video));
       return queue_.submit(request.deadline_ns, std::move(sink),
                            [this, clip = std::move(clip), ffmpeg = std::move(request.ffmpeg), settings = std::move(settings)] {
-                             return upscale_clip(*clip, ffmpeg, settings);
+                             return rejecting([&] { return upscale_clip(*clip, ffmpeg, settings); });
                            },
                            handle);
     }
@@ -107,7 +107,7 @@ class RealEsrganBackend final : public Backend {
     };
     return queue_.submit(request.deadline_ns, std::move(sink),
                          [this, image = std::move(image), ahead, ffmpeg = std::move(request.ffmpeg), settings = std::move(settings)] {
-                           return upscale(*image, ffmpeg, settings, std::move(*ahead));
+                           return rejecting([&] { return upscale(*image, ffmpeg, settings, std::move(*ahead)); });
                          },
                          handle, std::move(prepare));
   }
@@ -116,6 +116,16 @@ class RealEsrganBackend final : public Backend {
   void shutdown() override { queue_.stop(); }
 
  private:
+  // The engine and the video reader throw std::invalid_argument for what was asked of them wrongly: a 400, not a 500.
+  template <class Run>
+  static json rejecting(Run&& run) {
+    try {
+      return run();
+    } catch (const std::invalid_argument& error) {
+      throw MediaRejected(invalid("", error.what()));
+    }
+  }
+
   static Error validate(const json& settings) {
     const auto whole = [&](const char* field, int low, int high) {
       const auto& value = settings.at(field);

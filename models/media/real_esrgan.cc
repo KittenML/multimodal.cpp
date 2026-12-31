@@ -113,6 +113,11 @@ Network load(const std::string& path) {
 
 int pad_to(int value, int step) { return (value + step - 1) / step * step; }
 
+// On a CPU a run's memory grows with the pixels the network takes at once, about 1.7 KB each for x4plus: with tile 0, a
+// picture of more than this many is upscaled in tiles of this side.
+constexpr int64_t kWholeCpuPixels = 1 << 20;
+constexpr int kCpuTile = 512;
+
 // ------------------------------------------------------------------------------------------------- packed weights
 
 // The weights of a network in the order one backend's kernels read them, in that backend's memory.
@@ -557,16 +562,21 @@ SrImage RealEsrgan::pass(const SrImage& input, const SrOptions& options, const s
     const int kept_w = width * scale, kept_h = height * scale;
     std::vector<uint8_t> out(size_t(kept_w) * kept_h * pixel);
     Target target{out.data(), size_t(kept_w) * pixel, pixel, 0, 0};
-    if (options.tile == 0) {
+    int tile = options.tile, tile_pad = options.tile_pad;
+    if (tile == 0 && impl_->cpu && int64_t(w / factor) * (h / factor) > kWholeCpuPixels) {
+      tile = kCpuTile * factor;
+      tile_pad += tile_pad % factor;  // a 2x model's tiles have even sides
+    }
+    if (tile == 0) {
       if (factor != 1) image = take(image, w, 0, 0, w, h, factor);
       impl_->forward(image, w / factor, h / factor, 3 * factor * factor, {0, 0, kept_w, kept_h}, element, target);
       return out;
     }
-    for (int y = 0; y < h; y += options.tile) {
-      for (int x = 0; x < w; x += options.tile) {
-        const int x1 = std::min(x + options.tile, w), y1 = std::min(y + options.tile, h);
-        const int left = std::max(x - options.tile_pad, 0), right = std::min(x1 + options.tile_pad, w);
-        const int top = std::max(y - options.tile_pad, 0), bottom = std::min(y1 + options.tile_pad, h);
+    for (int y = 0; y < h; y += tile) {
+      for (int x = 0; x < w; x += tile) {
+        const int x1 = std::min(x + tile, w), y1 = std::min(y + tile, h);
+        const int left = std::max(x - tile_pad, 0), right = std::min(x1 + tile_pad, w);
+        const int top = std::max(y - tile_pad, 0), bottom = std::min(y1 + tile_pad, h);
         // the part of this tile inside the output that is kept
         const int window_w = std::min(x1 * scale, kept_w) - x * scale, window_h = std::min(y1 * scale, kept_h) - y * scale;
         if (window_w <= 0 || window_h <= 0) continue;

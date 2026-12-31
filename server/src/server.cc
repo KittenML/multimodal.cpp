@@ -917,7 +917,7 @@ void HttpSession::upscale(bool video) {
   picture_ = nullptr;
   bool stream = false;
   try {
-    const auto body = json::parse(req_.body());
+    const auto body = vc::parse_client_json(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     p.model = body.value("model", srv_.host->sole_media_model("upscale"));
     if (p.model.empty()) return send_error(invalid("model", "select a model for this upscale request"));

@@ -854,6 +854,8 @@ const translations = {
   "Reading the prompt and your files, {0}": ["Leyendo la descripción y tus archivos, {0}", "正在读取提示词和文件，{0}", "جارٍ قراءة الوصف والملفات، {0}"],
   "Reading the prompt, {0}": ["Leyendo la descripción, {0}", "正在读取提示词，{0}", "جارٍ قراءة الوصف، {0}"],
   "Ready": ["Listo", "已就绪", "جاهز"],
+  "Replace photo.png with your file.": ["Sustituye photo.png por tu archivo.", "将 photo.png 替换为你的文件。", "ضع اسم ملفك مكان photo.png."],
+  "Upscale a picture or a video with the command below.": ["Amplía una imagen o un vídeo con el comando de abajo.", "使用下面的命令放大图片或视频。", "كبّر صورة أو مقطع فيديو بالأمر أدناه."],
   "Replace recording.wav with your file.": ["Sustituye recording.wav por tu archivo.", "将 recording.wav 替换为你的文件。", "ضع اسم ملفك مكان recording.wav."],
   "Replace voice.wav with the reference recording.": ["Sustituye voice.wav por la grabación de referencia.", "将 voice.wav 替换为参考录音。", "ضع اسم التسجيل المرجعي مكان voice.wav."],
   "Reset": ["Restablecer", "重置", "إعادة الضبط"],

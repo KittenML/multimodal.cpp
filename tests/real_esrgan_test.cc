@@ -297,6 +297,30 @@ int main() {
       }
     }
   }
+  // On the CPU, a picture of over 2^20 pixels takes tiles of 512 with tile 0. Without padding the seams tell tiles
+  // from a run over the whole picture.
+  if (devices[0] == "CPU") {
+    Weights weights;
+    for (int i = 0; i <= 2; ++i) {
+      weights.conv("body." + std::to_string(2 * i), i == 0 ? 3 : 64, i == 2 ? 48 : 64);
+      if (i <= 1) weights.add("body." + std::to_string(2 * i + 1) + ".weight", {64}, 0.2f, 0.25f);
+    }
+    const auto path = (folder / "srvgg-large.gguf").string();
+    write(weights, path, "srvgg", 4, "realesrgan.convs", 1, false);
+    vc::media::RealEsrgan model(path, "", "CPU", 3);
+    vc::media::SrImage image;
+    image.width = 1100;
+    image.height = 960;
+    image.bytes.resize(size_t(image.width) * image.height * 3);
+    std::mt19937 random(11);
+    for (auto& byte : image.bytes) byte = uint8_t(random() % 256);
+    vc::media::SrOptions automatic, tiled;
+    automatic.tile_pad = tiled.tile_pad = 0;
+    tiled.tile = 512;
+    const bool same = model.upscale(image, automatic).bytes == model.upscale(image, tiled).bytes;
+    std::printf("tile 0 on a large picture on the CPU: %s\n", same ? "tiles of 512" : "NOT the tiles of 512");
+    failures += !same;
+  }
   std::filesystem::remove_all(folder);
   return failures != 0;
 }

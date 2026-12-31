@@ -200,7 +200,7 @@ jobs:
         if: matrix.name == 'linux-x64'
         env:
           MM_REQUIRE_REAL_ESRGAN_CPU: 1
-        run: ctest --test-dir build/cohere -R '^mm_real_esrgan_test$' --no-tests=error --output-on-failure
+        run: ctest --test-dir build/cohere -R '^(mm_real_esrgan_test|server_upscale_errors)$' --no-tests=error --output-on-failure
       - name: Compile the KittenTTS 2 engine on this ggml
         if: runner.os != 'Windows'
         run: |
