@@ -1032,6 +1032,32 @@ int main(int argc, char** argv) {
                   std::vector<std::string>(cached.begin(), cached.end()),
               "one removal plan must include the base and alternate encoder once each");
     }
+    // The files that only some settings need go with their precision on a phone, unless another one there lists them.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_phone_extras";
+      std::filesystem::create_directories(root);
+      auto manifest = find(catalog, "z-image-turbo").manifest;
+      const auto param = manifest.at("params").begin();
+      const nlohmann::json when{{param.key(), 1}};
+      manifest["extra_files"] = {{"x/all.gguf", when}};
+      for (const char* tag : {"q4_k", "q8_0"}) manifest["precisions"][tag]["extra_files"] = {{"x/own.gguf", when}};
+      std::ofstream(root / "z-image-turbo.json") << manifest.dump();
+      mm::override_cpu_platform("ios-arm64");
+      const auto phone = mm::Catalog::load(root);
+      mm::override_cpu_platform("");
+      std::filesystem::remove_all(root);
+      const auto& model = find(phone, "z-image-turbo");
+      const auto& q4 = model.precisions.at("q4_k");
+      const auto& q8 = model.precisions.at("q8_0");
+      std::set<std::string> cached(q4.files.begin(), q4.files.end());
+      cached.insert({"x/all.gguf", "x/own.gguf"});
+      require(mm::unshared_phone_files(phone, model, q4, cached) == std::vector<std::string>(cached.begin(), cached.end()),
+              "removing the only precision on a phone must take its extra files");
+      cached.insert(q8.files.begin(), q8.files.end());
+      const auto plan = mm::unshared_phone_files(phone, model, q4, cached);
+      require(std::ranges::find(plan, "x/all.gguf") == plan.end() && std::ranges::find(plan, "x/own.gguf") == plan.end(),
+              "an extra file that another precision on the phone lists must stay");
+    }
     {
       const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_text_encoder_estimate";
       std::filesystem::create_directories(root);
