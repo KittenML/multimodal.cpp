@@ -1,10 +1,11 @@
 // Turbo CUDA engine: fp32 building blocks (see ops.h). Every op keeps the reference's fp32 operation order where it
-// is cheap to do so; GEMMs and convolutions use cuBLAS (pedantic fp32) and cuDNN (FMA math), never TF32.
+// is cheap to do so; GEMMs use cuBLAS (pedantic fp32) and convolutions the vck kernels, never TF32.
 #include <cuda_runtime.h>
 
 #include <cmath>
 
 #include "ops.h"
+#include "vck/vck.h"
 
 namespace turbo {
 namespace {
@@ -180,20 +181,6 @@ __global__ void k_conv_bias(float* x, const float* __restrict__ bias, int C, int
   }
 }
 // Snake (reference op order: inv = 1/(alpha + 1e-9); x + inv * sin(x * alpha)^2)
-__global__ void k_snake(const float* __restrict__ x, float* __restrict__ y, const float* __restrict__ alpha, int C,
-                        int T) {
-  const int c = blockIdx.y;
-  const float a = alpha[c];
-  const float inv = 1.0f / (a + 1e-9f);
-  const float* xr = x + (size_t)c * T;
-  float* yr = y + (size_t)c * T;
-  for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < T; t += gridDim.x * blockDim.x) {
-    const float v = xr[t];
-    const float s = sinf(v * a);
-    yr[t] = v + inv * (s * s);
-  }
-}
-
 // ---- estimator attention ----
 #define FA_BM 64
 #define FA_BN 64
@@ -469,10 +456,6 @@ void add_channel_bias(cudaStream_t st, float* x, const float* cb, int B, int C, 
 void act_inplace(cudaStream_t st, float* y, size_t n, Act act, float slope) {
   k_act<<<blocks_for(n), kThreads, 0, st>>>(y, n, act, slope);
 }
-void snake(cudaStream_t st, const float* x, float* y, const float* alpha, int C, int T) {
-  dim3 grid((T + 255) / 256 > 64 ? 64 : (T + 255) / 256, C);
-  k_snake<<<grid, 256, 0, st>>>(x, y, alpha, C, T);
-}
 
 void attn_simt(cudaStream_t st, const float* q, const float* k, const float* v, float* o, const int* lens, int B,
                int H, int T, long sqb, long sqh, long sqt, long skb, long skh, long skt, long svb, long svh, long svt,
@@ -500,93 +483,94 @@ void uniform_fill(cudaStream_t st, float* x, size_t n, uint64_t seed, uint64_t o
   k_uniform<<<blocks_for(n), kThreads, 0, st>>>(x, n, seed, offset);
 }
 
-// ---------------- cuDNN convolution ----------------
+// ---------------- convolution ----------------
+namespace {
+// The layers that run on vck: every transposed one, and stride 1 with a tap count it has a kernel for. One tap is left
+// to cuBLAS, which is several times faster there.
+bool on_vck(const ConvSpec& s) {
+  if (s.transposed) return true;
+  const bool taps = s.k == 2 || s.k == 3 || s.k == 5 || s.k == 7 || s.k == 11;
+  return s.stride == 1 && taps;
+}
+// Up to this many input columns (rows x length) a convolution is too few blocks to fill the card, so vck splits its
+// input channels over more blocks (2-3x faster for one short row; slower for large batches).
+constexpr long long kSplitColumns = 4096;
+// col[b][ci * K + k][m] = x[b][ci][stride * m + dil * k - pad], zero outside [0, T).
+__global__ void k_unfold(const float* __restrict__ x, float* __restrict__ col, int cin, int T, int K, int stride,
+                         int pad, int dil, int Tout, size_t total) {
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
+    const int m = (int)(i % Tout);
+    const size_t row = i / Tout;
+    const int k = (int)(row % K);
+    const size_t bc = row / K;  // b * cin + ci
+    const int t = stride * m + dil * k - pad;
+    col[i] = (t >= 0 && t < T) ? x[bc * T + t] : 0.f;
+  }
+}
+}  // namespace
+
 int Conv::out_len(const ConvSpec& s, int T) {
   if (s.transposed) return (T - 1) * s.stride - 2 * s.pad + s.dil * (s.k - 1) + 1;
   return (T + 2 * s.pad - s.dil * (s.k - 1) - 1) / s.stride + 1;
 }
 
 Conv::~Conv() {
-  for (auto& kv : plans_) {
-    cudnnDestroyTensorDescriptor(kv.second.xd);
-    cudnnDestroyTensorDescriptor(kv.second.yd);
-    cudnnDestroyTensorDescriptor(kv.second.bd);
-    cudnnDestroyFilterDescriptor(kv.second.wd);
-    cudnnDestroyConvolutionDescriptor(kv.second.cd);
-  }
+  for (float* p : owned_) cudaFree(p);
 }
 
-void Conv::run(Gpu& g, const ConvSpec& s, const float* w, const float* bias, const float* x, int N, int T, float* y) {
-  auto key = std::make_tuple(s.cin, s.cout, s.k, s.stride, s.pad, s.dil, (int)s.transposed, N, T);
-  auto it = plans_.find(key);
-  if (it == plans_.end()) {
-    Plan p{};
-    TB_CUDNN(cudnnCreateTensorDescriptor(&p.xd));
-    TB_CUDNN(cudnnCreateTensorDescriptor(&p.yd));
-    TB_CUDNN(cudnnCreateTensorDescriptor(&p.bd));
-    TB_CUDNN(cudnnCreateFilterDescriptor(&p.wd));
-    TB_CUDNN(cudnnCreateConvolutionDescriptor(&p.cd));
-    TB_CUDNN(cudnnSetConvolution2dDescriptor(p.cd, 0, s.pad, 1, s.stride, 1, s.dil, CUDNN_CROSS_CORRELATION,
-                                             CUDNN_DATA_FLOAT));
-    TB_CUDNN(cudnnSetConvolutionMathType(p.cd, CUDNN_FMA_MATH));
-    p.tout = out_len(s, T);
-    TB_CUDNN(cudnnSetTensor4dDescriptor(p.bd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, s.cout, 1, 1));
-    if (!s.transposed) {
-      TB_CUDNN(cudnnSetTensor4dDescriptor(p.xd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N, s.cin, 1, T));
-      TB_CUDNN(cudnnSetFilter4dDescriptor(p.wd, CUDNN_DATA_FLOAT, CUDNN_TENSOR_NCHW, s.cout, s.cin, 1, s.k));
-      int n, c, h, wd;
-      TB_CUDNN(cudnnGetConvolution2dForwardOutputDim(p.cd, p.xd, p.wd, &n, &c, &h, &wd));
-      TB_CHECK(wd == p.tout && c == s.cout, "conv output shape mismatch");
-      TB_CUDNN(cudnnSetTensor4dDescriptor(p.yd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N, s.cout, 1, p.tout));
-      // One fixed algorithm (implicit precomputed GEMM, FMA math) when supported: batch-invariant and no
-      // per-shape autotuning; otherwise the heuristic's first FMA-math choice.
-      size_t ws = 0;
-      if (cudnnGetConvolutionForwardWorkspaceSize(g.dnn, p.xd, p.wd, p.cd, p.yd,
-                                                  CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM, &ws) ==
-          CUDNN_STATUS_SUCCESS) {
-        p.algo = CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM;
-        p.ws = ws;
-      } else {
-        cudnnConvolutionFwdAlgoPerf_t perf[8];
-        int got = 0;
-        TB_CUDNN(cudnnGetConvolutionForwardAlgorithm_v7(g.dnn, p.xd, p.wd, p.cd, p.yd, 8, &got, perf));
-        int pick = -1;
-        for (int i = 0; i < got; ++i)
-          if (perf[i].status == CUDNN_STATUS_SUCCESS && perf[i].mathType == CUDNN_FMA_MATH) { pick = i; break; }
-        TB_CHECK(pick >= 0, "no FMA-math cuDNN forward algorithm");
-        p.algo = perf[pick].algo;
-        p.ws = perf[pick].memory;
-      }
-    } else {
-      // ConvTranspose1d = backward-data of the conv cout -> cin. Filter [cin(K), cout(C), 1, k].
-      TB_CUDNN(cudnnSetTensor4dDescriptor(p.xd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N, s.cin, 1, T));   // dy
-      TB_CUDNN(cudnnSetFilter4dDescriptor(p.wd, CUDNN_DATA_FLOAT, CUDNN_TENSOR_NCHW, s.cin, s.cout, 1, s.k));
-      TB_CUDNN(cudnnSetTensor4dDescriptor(p.yd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N, s.cout, 1, p.tout));  // dx
-      cudnnConvolutionBwdDataAlgoPerf_t perf[8];
-      int got = 0;
-      TB_CUDNN(cudnnGetConvolutionBackwardDataAlgorithm_v7(g.dnn, p.wd, p.xd, p.cd, p.yd, 8, &got, perf));
-      int pick = -1;
-      for (int i = 0; i < got; ++i)
-        if (perf[i].status == CUDNN_STATUS_SUCCESS && perf[i].mathType == CUDNN_FMA_MATH &&
-            perf[i].determinism == CUDNN_DETERMINISTIC) { pick = i; break; }
-      TB_CHECK(pick >= 0, "no deterministic FMA-math cuDNN backward-data algorithm");
-      p.algo = perf[pick].algo;
-      p.ws = perf[pick].memory;
-    }
-    it = plans_.emplace(key, p).first;
+const float* Conv::load(const ConvSpec& s, const float* host_w) {
+  const float* src = host_w;
+  size_t n = (size_t)s.cin * s.cout * s.k;  // the cuBLAS layers read [cout][cin * k], the PyTorch layout as it is
+  std::vector<float> packed;
+  if (on_vck(s)) {
+    n = s.transposed ? vck_convt1d_packed_floats(s.cin, s.cout, s.k, s.stride)
+                     : vck_conv1d_packed_floats(s.cin, s.cout, s.k);
+    packed.resize(n);
+    if (s.transposed) vck_convt1d_pack(host_w, s.cin, s.cout, s.k, s.stride, packed.data());
+    else vck_conv1d_pack(host_w, s.cin, s.cout, s.k, packed.data());
+    src = packed.data();
   }
-  Plan& p = it->second;
-  void* ws = p.ws ? ws_.get((p.ws + 3) / 4) : nullptr;
-  const float one = 1.f, zero = 0.f;
-  if (!s.transposed)
-    TB_CUDNN(cudnnConvolutionForward(g.dnn, &one, p.xd, x, p.wd, w, p.cd, (cudnnConvolutionFwdAlgo_t)p.algo, ws, p.ws,
-                                     &zero, p.yd, y));
-  else
-    TB_CUDNN(cudnnConvolutionBackwardData(g.dnn, &one, p.wd, w, p.xd, x, p.cd, (cudnnConvolutionBwdDataAlgo_t)p.algo,
-                                          ws, p.ws, &zero, p.yd, y));
+  float* d = nullptr;
+  TB_CUDA(cudaMalloc(&d, n * 4));
+  owned_.push_back(d);
+  TB_CUDA(cudaMemcpy(d, src, n * 4, cudaMemcpyHostToDevice));
+  // cudaMemcpy may return before the last bytes are on the card, and the stage streams do not wait for them.
+  TB_CUDA(cudaStreamSynchronize(nullptr));
+  return d;
+}
+
+void Conv::run(Gpu& g, const ConvSpec& s, const float* w, const float* bias, const float* x, int N, int T, float* y,
+               const Fuse& f) {
+  const int To = out_len(s, T);
+  if (on_vck(s)) {
+    vck_conv1d_args a{};
+    a.x = x; a.x_bstride = (long long)s.cin * T; a.y = y; a.y_bstride = (long long)s.cout * To;
+    a.wp = w; a.bias = bias; a.res = f.res; a.res_bstride = a.y_bstride; a.out_scale = 1.f;
+    a.B = N; a.cin = s.cin; a.cout = s.cout; a.lin = T; a.lout = To; a.K = s.k; a.pad = s.pad;
+    a.transposed = s.transposed ? 1 : 0; a.dil = s.transposed ? s.stride : s.dil;
+    a.pre = f.pre; a.slope = f.slope; a.alpha = f.alpha; a.inv_alpha = f.inv_alpha;
+    // The fused vocoder convolutions stay unsplit. The split changes the summation order, not the result's precision.
+    if (!s.transposed && f.pre == VCK_PRE_NONE && !f.res && (long long)N * T <= kSplitColumns) {
+      a.ksplit = vck_conv1d_suggest_ksplit(&a);
+      if (a.ksplit > 1) a.ws = ws_.get(vck_conv1d_ws_floats(&a));
+    }
+    const int rc = vck_conv1d(&a, g.st);
+    TB_CHECK(rc == 0, "vck_conv1d failed: " + std::to_string(rc));
+    return;
+  }
+  TB_CHECK(f.pre == VCK_PRE_NONE && !f.res, "this convolution cannot fuse an activation or a residual");
+  const int kdim = s.cin * s.k;
+  const float* col = x;  // one tap, stride 1, no padding: the input is already the matrix
+  if (s.k != 1 || s.stride != 1 || s.pad != 0) {
+    const size_t ncol = (size_t)N * kdim * To;
+    float* unfolded = col_.get(ncol);
+    k_unfold<<<blocks_for(ncol), kThreads, 0, g.st>>>(x, unfolded, s.cin, T, s.k, s.stride, s.pad, s.dil, To, ncol);
+    col = unfolded;
+  }
+  gemm_rm(g, false, false, s.cout, To, kdim, w, kdim, 0, col, To, (long long)kdim * To, y, To, (long long)s.cout * To, N);
   if (bias) {
-    const size_t n = (size_t)N * s.cout * p.tout;
-    k_conv_bias<<<blocks_for(n), kThreads, 0, g.st>>>(y, bias, s.cout, p.tout, n);
+    const size_t n = (size_t)N * s.cout * To;
+    k_conv_bias<<<blocks_for(n), kThreads, 0, g.st>>>(y, bias, s.cout, To, n);
   }
 }
 

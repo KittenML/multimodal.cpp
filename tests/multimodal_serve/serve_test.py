@@ -178,7 +178,8 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False,
+                 turbo=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -362,6 +363,13 @@ class Router:
                                       **{name: {"type": "bool", "server": name} for name in ("retake_video", "retake_audio", "retake_keep_source")})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
             path.write_text(json.dumps(manifest))
+        if turbo:  # the speech model runs as Turbo does: by a ggml plugin on the processor, and natively on a GPU
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["server_model"] = "chatterbox-turbo"
+            config = manifest["precisions"]["q8_0"].setdefault("server_config", {})
+            config.update(plugin="chatterbox-turbo-ggml", **{"$backend": {"cuda": {"plugin": None}}})
+            path.write_text(json.dumps(manifest))
         for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
             path = self.catalog / f"{model}.json"
             manifest = json.loads(path.read_text())
@@ -409,11 +417,12 @@ class Router:
                 path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
-            for model in (VOICE, "whisper", *(name for name in real if name.startswith("kitten-tts"))):
+            for model in (VOICE, "whisper", *(name for name in real if name in SETUP_MODELS)):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text(encoding="utf-8"))
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
+                    precision.setdefault("memory_gb", 1)  # the setup screen needs a figure to say that a model fits
                 path.write_text(json.dumps(manifest))
         if self_checked:  # the image model's engine does not check its file itself
             path = self.catalog / "flux.json"
@@ -996,6 +1005,63 @@ def offload(router, own):
         assert refused["message"] == message and refused["code"] == "invalid_request" and refused["hint"], refused
     assert len(router.starts("flux")) == starts and len(router.starts(VOICE)) == 1 and not router.starts("ltx")
     print("A request chose how much of a model stays on the card")
+
+
+def threads(router, served):
+    """A request names its CPU threads, as `run --threads`: that copy of the model runs with them. `served` is the server's
+    own --threads, or None."""
+    draw = lambda **more: expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "a kite", **more}))
+    def count():  # of the runner that was set up last
+        newest = max((router.home / "runners").glob("*flux-q8_0-*.json"), key=lambda path: path.stat().st_mtime_ns)
+        return json.loads(newest.read_text())["models"][0].get("options", {}).get("threads")
+    held = lambda: [model.get("threads") for model in expect_ok(router.request("/v1/models/loaded"))["data"]]
+    system = expect_ok(router.request("/v1/system"))
+    most = system["max_threads"]
+    assert most >= 1 and system.get("threads") == served, system
+    usual = draw()
+    own = count()
+    assert own == served or served is None, own
+    told = expect_ok(router.request("/v1/models/flux/threads"))
+    assert told["max"] == most and told.get("default") == own, (told, own)
+    other = 1 if served != 1 else 2
+    reply = draw(threads=other)
+    assert "threads" not in reply["request"] and count() == other and held() == [other], (reply, count(), held())
+    assert not router.healthy(usual["port"]), "the computer holds two copies of one precision"
+    assert draw(threads=str(other))["port"] == reply["port"], "the same count loaded the model again"
+    # An upload takes the field too.
+    form = b"".join(b'--t\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % field
+                    for field in ((b"model", b"flux"), (b"prompt", b"a kite"), (b"threads", str(other).encode())))
+    form += b'--t\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\n\r\nPNG\r\n--t--\r\n'
+    edited = expect_ok(router.request(EDITS, form, "multipart/form-data; boundary=t"))
+    assert "threads" not in edited["request"] and edited["port"] == reply["port"], edited
+    expect_ok(router.request("/v1/generate", {"model": "flux", "prompt": "a kite", "threads": other}))
+    for wrong in (0, -1, most + 1, "two", 1.5):
+        refused = expect_error(router.request(IMAGES, {"model": "flux", "prompt": "a kite", "threads": wrong}), 400)
+        assert refused["message"] == f"threads must be a whole number from 1 to {most}", refused
+    # Nothing, and the server's own count, is the server's own copy.
+    port = draw()["port"]
+    assert count() == own and held() == [None], (count(), held())
+    if served:
+        assert draw(threads=served)["port"] == port and held() == [None], held()
+    print("A request chose the CPU threads of its model")
+
+
+def threads_fixed(router):
+    """Turbo's native CUDA runner has no thread count: a request that names one there loads nothing again, and the model
+    list says that there is none. Its ggml plugin, on the processor, takes one."""
+    say = lambda **more: expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", **more}))
+    listed = lambda query="": next(p for m in expect_ok(router.request("/v1/models" + query))["data"] if m["id"] == VOICE
+                                   for p in m["precisions"] if p["id"] == "q8_0").get("threads")
+    held = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert (listed(), listed("?device=cpu")) == (False, None), (listed(), listed("?device=cpu"))
+    starts = lambda: len((router.state / "start-chatterbox-turbo").read_text().split())
+    say()
+    say(threads=1)
+    [after] = held()
+    assert starts() == 1 and "threads" not in after, (starts(), after)
+    say(threads=1, device="cpu")
+    assert starts() == 2 and sorted(model.get("threads", 0) for model in held()) == [0, 1], (starts(), held())
+    print("A thread count that the engine does not take loaded nothing again")
 
 
 def offload_unchanged(router, values, own):
@@ -3854,6 +3920,9 @@ def refused_size(router, path, size):
 
 def downloads_network(router):
     assert "25 MiB" in refused_size(router, ASR, 30_000_000)
+    # Nor does one of the others choose the threads that every model runs with.
+    for refused in (router.request(SPEECH, {"model": VOICE, "input": "hi", "threads": 1}), router.request(f"/v1/models/{VOICE}/threads")):
+        assert expect_error(refused, 403)["code"] == "management_disabled", refused
     for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
                                ("GET", "/v1/system", None), ("GET", "/v1/requests", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
@@ -4231,8 +4300,9 @@ def devices_held(router, held, name, refused):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/design.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
+    parts["/ui/textfile.js"] = "text/javascript"
     for path, kind in parts.items():
         status, headers, body = get(router, path)
         charset = "; charset=utf-8" if kind.startswith("text/") else ""
@@ -5384,6 +5454,85 @@ def page_player(router):
         until("document.querySelector('#player time').textContent.startsWith('0:00 ')")
 
 
+def page_upscaling(router):
+    """Upscaling has no screen of its own: every picture and video result has an Upscale button, and Upscale a file takes
+    your own on Images and Video. Earlier results stay, and a link to the old screen lands on Images."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#upscale") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && !el.hidden && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def shows(page, tiles):
+            until(f"location.hash === '#{page}' && document.querySelector('.head h1').textContent === '{page.split('/')[0].title()}'")
+            until(f"document.querySelectorAll('#tiles li').length === {tiles} && !document.querySelector('#tiles progress')")
+            upscaling = page.endswith("/upscale")
+            until(f"document.querySelector('#text').hidden === {str(upscaling).lower()} && document.querySelector('#upscale-add').hidden === {str(upscaling).lower()}")
+            assert until(f"document.querySelector('#upscale-back').hidden === {str(not upscaling).lower()}")
+
+        def add(*files):
+            added = "".join(f"data.items.add(new File([atob({json.dumps(picture)})], {json.dumps(name)}, {{type: {json.dumps(kind)}}})), " for name, kind in files)
+            until(f"""(input => input && (data => ({added}input.files = data.files,
+                      input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#upscale-files"))""")
+
+        def files():
+            return until("[...document.querySelectorAll('#refs [data-unref]')].map(button => button.getAttribute('aria-label'))")
+
+        shows("images/upscale", 0)
+        assert until("!document.querySelector('#at-upscale, #to-upscale') && !!document.querySelector('#refs input[data-ref=image]')")
+        until(f"""(ask => (window.sent = [], window.fetch = async (url, options) => /\\/upscale$/.test(url) && options?.method === "POST"
+            ? (sent.push(url), new Response('data: {{"b64_json": "{picture}"}}\\n\\n', {{headers: {{"content-type": "text/event-stream"}}}})) : ask(url, options), true))(window.fetch)""")
+        click("#upscale-back")
+        shows("images", 0)
+        add(("photo.png", "image/png"), ("clip.mp4", "video/mp4"))
+        shows("images/upscale", 0)
+        assert files() == ["Remove photo.png", "Remove clip.mp4"]
+        click("#go[data-act=create]")
+        shows("images/upscale", 2)  # both stay where they were asked for
+        assert until("sent") == ["/v1/images/upscale", "/v1/videos/upscale"]
+
+        click("#upscale-back")
+        shows("images", 2)
+        click("#tiles li:has([title='photo.png']) button")
+        click("#tool-code")
+        until("document.body.innerText.includes('multimodal run real-esrgan-x4plus:q8_0 photo.png -o photo_out.png')")
+        click("#tool-code")
+        click("#tool-upscale")  # a result goes in as the file to upscale
+        shows("images/upscale", 2)
+        until("document.querySelectorAll('#refs [data-unref]').length === 1")
+        assert files() == ["Remove photo.png"]
+        click("#upscale-back")
+        shows("images", 2)
+        click("#tool-edit")  # Change the settings brings its own file back
+        shows("images/upscale", 2)
+        assert files() == ["Remove photo.png"]
+        click("#tool-again")
+        shows("images/upscale", 3)
+
+        until("location.hash = 'video'")
+        shows("video", 0)
+        add(("own.mp4", "video/mp4"))
+        shows("video/upscale", 0)
+        until("document.querySelectorAll('#refs [data-unref]').length === 1")
+        assert files() == ["Remove own.mp4"]  # what waited on the other screen is not sent along
+        click("#go[data-act=create]")
+        shows("video/upscale", 1)
+        assert until("!!document.querySelector('#tool-upscale')")
+
+        # Results of an earlier version say no screen: pictures show on Images, videos on Video.
+        until("""(indexedDB.open("multimodal", 1).onsuccess = ({target}) => { const takes = target.result.transaction("takes", "readwrite").objectStore("takes");
+            takes.getAll().onsuccess = ({target}) => { for (const {screen, ...take} of target.result) takes.put(take); };
+            takes.transaction.oncomplete = () => window.aged = true; }, true)""")
+        until("window.aged")
+        until("(window.old = true, location.hash = 'images', location.reload(), true)")
+        until("!window.old")
+        shows("images", 2)
+        until("location.hash = 'video'")
+        shows("video", 2)
+
+
 def page_deleted(router):
     """A result that another tab deleted leaves the list, when that tab says so and when nothing is found behind it."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -5997,6 +6146,91 @@ def limits_devices(router):
     expect_ok(router.request(SPEECH, {"model": "mithi", "input": "Hello.", "device": "cuda:0", "top_p": .5}))
 
 
+def page_textfile(router):
+    """A .txt or .md file, opened or dropped on Speech, becomes one line per paragraph. A file that is too large or in
+    another encoding is refused."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def give(name, data, way):
+            made = data if isinstance(data, str) else json.dumps(list(data))  # a large file is made in the page
+            until(f"""(() => {{
+                const data = new DataTransfer();
+                data.items.add(new File([new Uint8Array({made})], {json.dumps(name)}));
+                if ({json.dumps(way)} === "drop")
+                    document.body.dispatchEvent(new DragEvent("drop", {{dataTransfer: data, bubbles: true, cancelable: true}}));
+                else {{
+                    const picker = document.querySelector("#script-file");
+                    picker.files = data.files;
+                    picker.dispatchEvent(new Event("change"));
+                }}
+                return true;
+            }})()""")
+
+        def script(expected):
+            until(f"document.querySelector('#text').value === {json.dumps(expected)}")
+
+        until("!!document.querySelector('#c-model') && !document.querySelector('#script-open').hidden")
+        until("(document.querySelector('#c-model').click(), true)")
+        until("""(el => el && (el.click(), true))(document.querySelector('#menu [data-pick="kokoro"]'))""")
+        until("document.querySelector('#c-model').innerText.includes('Kokoro')")
+        def undo_open(shown):
+            until(f"(document.querySelector('#script-undo-open').offsetWidth > 0) === {json.dumps(shown)}")
+
+        def type_in(text):
+            until(f"""(box => (box.value = {json.dumps(text)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), true))(
+                      document.querySelector("#text"))""")
+
+        # A typed draft that a file replaces is had back with a button, also after a second file, until an edit.
+        undo_open(False)
+        type_in("My draft.")
+        give("z.txt", b"From the file.", "open")
+        script("From the file.")
+        give("y.txt", b"From another file.", "drop")
+        script("From another file.")
+        undo_open(True)
+        until("(document.querySelector('#script-undo-open').click(), true)")
+        script("My draft.")
+        undo_open(False)
+        give("z.txt", b"From the file.", "open")
+        undo_open(True)
+        type_in("From the file, edited.")
+        undo_open(False)
+        type_in("")
+        undo_open(False)
+        give("a.txt", b"One line\nof the first.\n\nThe second.\n", "open")
+        script("One line of the first.\nThe second.")
+        until("document.querySelector('#note').textContent === '2 paragraphs are in the script.'")
+        until("!document.querySelector('#line-mode').hidden")
+        give("b.md", "\ufeff# Title\n\nSome **bold** words.".encode("utf-16-le"), "drop")
+        script("Title\nSome bold words.")
+        until("(document.execCommand('undo'), true)")  # the browser's own Undo takes the file back
+        script("One line of the first.\nThe second.")
+        give("c.txt", "café".encode("latin-1"), "drop")
+        until("document.querySelector('#alert').innerText.includes('not UTF-8 or UTF-16')")
+        script("One line of the first.\nThe second.")
+        give("d.txt", "new Array(100001).fill(97)", "open")
+        until("document.querySelector('#alert').innerText.includes('100,000 characters')")
+        give("e.txt", b" \n\n", "open")
+        until("document.querySelector('#alert').innerText.includes('no text')")
+        give("f.txt", b"Fine again.", "drop")
+        script("Fine again.")
+        until("!document.querySelector('#alert').innerText.includes('no text')")
+        # A long file does not take the place of a script, nor a file that of a long script: Undo could not bring it back.
+        long = "new TextEncoder().encode('a line of a long file\\n'.repeat(400))"
+        give("g.txt", long, "open")
+        until("document.querySelector('#alert').innerText.includes('Clear the script')")
+        script("Fine again.")
+        until("(document.querySelector('#script-clear').click(), true)")
+        give("g.txt", long, "open")
+        until("document.querySelector('#text').value.split('\\n').length === 400")
+        until("!document.querySelector('#line-mode').hidden")
+        give("h.txt", b"Short.", "drop")
+        until("document.querySelector('#alert').innerText.includes('Clear the script')")
+        assert until("String(document.querySelector('#text').value.split('\\n').length)") == "400"
+
+
 def page_speech(router):
     """What the speech and speaker models can do besides words works on the page as it does in the command it shows."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -6288,6 +6522,97 @@ def page_choices(router):
 
         # Moonshine writes while a person speaks.
         until("(location.hash = 'transcribe', document.querySelector('#mic-title').textContent === 'Live microphone')")
+
+
+def page_design(router):
+    """Design a voice is offered where a model takes a description. Each try has a new seed and no voice to copy, and
+    Keep this voice saves a result's sound and its words."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    part = b'--v\r\nContent-Disposition: form-data; name="'
+    expect_ok(router.request("/v1/audio/voices", part + b'name"\r\n\r\nAnna\r\n' + part + b'text"\r\n\r\nHello.\r\n' + part
+                             + b'audio_sample"; filename="a.wav"\r\n\r\n' + silence(2) + b"\r\n--v--\r\n", "multipart/form-data; boundary=v"))
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def fill(selector, text):
+            until(f"""(el => el && (el.value = {json.dumps(text)}, el.dispatchEvent(new Event("input", {{bubbles: true}})), true))(
+                      document.querySelector({json.dumps(selector)}))""")
+
+        def pick(model):
+            click("#c-model")
+            click(f'#menu [data-pick="{model}"]')
+
+        def asked():
+            request = until("asked.length && asked.shift()")
+            until("!document.querySelector('#go[data-act=stop]') && !!document.querySelector('#player #tool-voice')")
+            return request
+
+        box = lambda: until("document.querySelector('#design-text').value + '|'")[:-1]
+        until("!!document.querySelector('#c-model')")  # the page is there: what is set before that is lost with it
+        # Every request for speech is answered with four seconds of sound, as a file or as a stream of samples.
+        until("""(ask => (window.asked = [], window.fetch = async (url, options) => {
+            if (!String(url).endsWith("/v1/generate")) return ask(url, options);
+            const request = JSON.parse(options.body), size = 4 * 24000 * 2, head = new DataView(new ArrayBuffer(44));
+            asked.push(request);
+            const word = (at, text) => [...text].forEach((c, i) => head.setUint8(at + i, c.charCodeAt(0)));
+            word(0, "RIFF"), word(8, "WAVE"), word(12, "fmt "), word(36, "data");
+            [[4, 36 + size], [16, 16], [24, 24000], [28, 48000], [40, size]].forEach(([at, n]) => head.setUint32(at, n, true));
+            [[20, 1], [22, 1], [32, 2], [34, 16]].forEach(([at, n]) => head.setUint16(at, n, true));
+            return new Response(new Blob(request.params.stream ? [new Uint8Array(size)] : [head, new Uint8Array(size)]), {headers: {"content-type": "audio/wav"}});
+          }, true))(window.fetch)""")
+        pick("kokoro")
+        until("document.querySelector('#c-voice') && !document.querySelector('#c-design') && document.querySelector('#design').hidden")
+
+        pick("qwen3-tts-design-1.7b")
+        click("#c-design")
+        until("!document.querySelector('#design').hidden && document.querySelector('#design').innerText.includes('Licence: Apache-2.0')")
+        assert box() == "A calm, warm female voice."
+        assert until("String(document.querySelectorAll('[data-design-trait]').length)") == "0"
+        click('[data-design-starter="1"]')
+        description = "A clear, confident female news anchor who speaks at a steady pace."
+        assert box() == description and until("document.querySelector('#f-instructions').value") == description
+        fill("#text", "")
+        click("#design-go")
+        first = asked()
+        assert first["params"]["instructions"] == description and isinstance(first["params"]["seed"], int), first
+        assert first["prompt"].startswith("Hello there."), first
+        until("document.querySelector('#design-go').textContent === 'Try again with a new seed'")
+        fill("#text", "Good [laugh] morning to you.")
+        click("#design-go")
+        second = asked()
+        assert second["prompt"] == "Good [laugh] morning to you." and second["params"]["seed"] != first["params"]["seed"], (first, second)
+        # The box keeps the words for another try, and the seed of a try is not left in the settings.
+        assert until("document.querySelector('#text').value") == "Good [laugh] morning to you."
+        assert until("document.querySelector('#f-seed').value + '|'") == "|"
+
+        click("#player #tool-voice")
+        until("document.querySelector('#keep-voice').open")
+        assert until("document.querySelector('#keep-voice-words').value") == "Good morning to you."
+        assert "4.0 s long" in until("document.querySelector('#keep-voice-note').textContent")
+        fill("#keep-voice-name", "Designed")
+        click("#keep-voice-save")
+        until("!document.querySelector('#keep-voice').open")
+        words = expect_ok(router.request("/v1/audio/voices/Designed"))["text"]
+        assert words == "Good morning to you.", words
+
+        click('[data-design-model="omnivoice"]')
+        until("document.querySelector('#design').innerText.includes('Non-commercial use only: CC BY-NC')")
+        click('#voices [data-copy="Designed"]')
+        for trait in ("female", "young adult", "british accent", "male"):
+            click(f'[data-design-trait="{trait}"]')
+        assert box() == "male, young adult, british accent"
+        assert until("[...document.querySelectorAll('[data-design-trait][aria-pressed=true]')].map(b => b.dataset.designTrait).join()") == "male,young adult,british accent"
+        click("#design-go")
+        third = asked()
+        # A designed voice copies none, and the chosen one stays chosen.
+        assert third["params"]["instructions"] == "male, young adult, british accent", third
+        assert "voice" not in third["params"] and not third.get("inputs"), third
+        assert "Designed" in until("document.querySelector('#c-voice').innerText")
+        click("#design [data-design-close]")
+        until("document.querySelector('#design').hidden")
 
 
 def silence(seconds):
@@ -6597,15 +6922,21 @@ def page_no_gpu(router):
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
 
 
-SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8")
+SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8", "parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")
 
 
-def page_setup(router):
-    """A new install gets one screen: what this computer has and one speech model for it. Nothing is downloaded without
-    a press, a skipped screen stays away but for the hardware list, and a downloaded model is chosen on Speech."""
+def page_setup(router, small=False):
+    """A new install gets one screen: what this computer has and one model for each task, with a verdict. Nothing is
+    downloaded without a press, one press gets all that fit, each download has its own Cancel, a skipped screen stays
+    away but for the hardware list, and a downloaded model is chosen on its screen."""
     system = expect_ok(router.request("/v1/system"))
     card, invites = system["device"]["id"] != "cpu", "waitlist" in system
-    name = "KittenTTS 2 GGUF" if card else "KittenTTS Mini 0.8"
+    named = lambda model: json.loads((REAL_CATALOG / f"{model}.json").read_text(encoding="utf-8"))["name"]
+    name = named("kitten-tts-2-gguf" if card else "kitten-tts-mini-0.8")
+    models = [named(model) for model in ("parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")]
+    # On the processor alone the picture and video models are very slow, and on the small card the video one has no room.
+    fitting = ["speech", "transcription", "image", "video"] if card and not small else \
+        ["speech", "transcription", "image"] if card else ["speech", "transcription"]
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
@@ -6621,10 +6952,24 @@ def page_setup(router):
         hidden = "document.querySelector('#setup').hidden"
         pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
         fits = "document.documentElement.scrollWidth <= innerWidth && document.querySelector('main').scrollWidth <= innerWidth"
+        of = lambda kind: f"document.querySelector('#setup [data-kind={kind}]')?.textContent"
+        running = "[...document.querySelectorAll('#setup [data-kind]')].filter(c => c.querySelector('progress')).map(c => c.dataset.kind).join()"
         until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
         assert until(shown) == name
+        headings = until("[...document.querySelectorAll('#setup [data-kind] h2')].map(h => h.textContent).join('|')")
+        assert headings == "|".join([name, *(models[:2] if small else models)]), headings
         facts = until("document.querySelector('#setup dl').textContent")
         assert "Multimodal.cpp can use" in facts and "Free disk space" in facts and ("None is used" in facts) != card, facts
+        for kind in fitting:
+            said = until(of(kind))
+            assert "Precision: q8_0" in said and "Download size: " in said and "License: " in said and "fit: uses about" in said.lower(), said
+        for kind in ("image", "video"):
+            said = until(of(kind))
+            assert ("one picture can take several minutes" if kind == "image" else "a one-second clip can take more than half an hour") in said or card, said
+        if small:
+            said = until(of("video"))
+            assert "Video models might not run on this computer. Needs about 3.2 GB of memory" in said, said
+            assert until("!document.querySelector('#setup-download-video')")
         assert until(fits) and until(f"String({pulls})") == "0"
         click("#setup-skip")
         until(hidden + " && !!document.querySelector('#go')")
@@ -6647,12 +6992,30 @@ def page_setup(router):
 
         reload("localStorage.clear()")  # as new again
         until(shown)
-        click("#setup-download")
-        until("!!document.querySelector('#setup-cancel') && /^\\d+%$/.test(document.querySelector('#setup [data-percent]')?.textContent)")
-        click("#setup-cancel")
-        click("#setup-download")
-        until("!!document.querySelector('#setup-cancel')")
+        # One press starts every one that fits, and each shows how far it is and can be stopped.
+        click("#setup-all")
+        until(f"{running} === {json.dumps(','.join(fitting))}")
+        assert until(f"String({pulls})") == str(len(fitting)) and until(fits)
+        until("/^\\d+%$/.test(document.querySelector('#setup [data-percent]')?.textContent)")
+        click("#setup-cancel-speech")
+        until("!!document.querySelector('#setup-download-speech') && !!document.querySelector('#setup-cancel-transcription')")
+        if len(fitting) > 2:
+            click("#setup-cancel-all")
+        else:
+            click("#setup-cancel-transcription")
+        until(f"{running} === ''")
+        click("#setup-all")
+        until(f"{running} === {json.dumps(','.join(fitting))}")
         router.mirror.flow.set()
+        # The stand-ins share one file, so the other tasks can turn out to be downloaded too.
+        until(f"{json.dumps(fitting)}.every(kind => document.querySelector('#setup-use-' + kind))")
+        assert until("!document.querySelector('#setup-all')") and until(fits)
+        if "image" in fitting:
+            click("#setup-use-image")
+            until(f"location.hash === '#images' && {hidden} && document.querySelector('#bar').textContent.includes({json.dumps(models[1])})")
+            until("(location.hash = 'create', true)")
+        else:
+            click("#setup-skip")  # Continue
         note = until(hidden + " && !document.querySelector('#chosen').hidden && document.querySelector('#chosen').textContent")
         assert f"We chose {name} for this computer." in note and ("Multimodal.cpp Cloud" in note) == invites, note
         assert until("document.querySelector('#c-model').textContent").strip() == name and until(fits)
@@ -6749,6 +7112,9 @@ def main():
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
+        "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
+        "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),
+        "threads_fixed": (threads_fixed, [], {"gpus": True, "turbo": True}),
         "offload": (lambda router: offload(router, None), [], {"gpus": True, "streams": True}),
         "offload_served": (lambda router: offload(router, "auto"), ["--offload", "auto"], {"gpus": True, "streams": True}),
         "offload_limited": (offload_limited, ["--max-memory", "6GB"], {"gpus": True, "streams": True}),
@@ -6831,16 +7197,21 @@ def main():
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
-        **{case: (page_setup, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
-                                   "mirror": True, **more})
-           for case, more in (("page_setup", {}), ("page_setup_card", {"gpus": True, "no_invites": True}))},
+        **{case: (page, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
+                             "mirror": True, **more})
+           for case, page, more in (("page_setup", page_setup, {}),
+                                    ("page_setup_card", page_setup, {"gpus": True, "no_invites": True}),
+                                    ("page_setup_small", lambda router: page_setup(router, small=True),
+                                     {"gpus": True, "card_mib": 2048, "no_invites": True}))},
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
+        "page_textfile": (page_textfile, [], {"real": ("kokoro",)}),
         "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
         "defaults": (defaults, [], {"real": ("qwen3-tts-design-1.7b", "indic-conformer-nemo-hi")}),
         "page_files": (page_files, [], {"missing": {"whisper"}, "mirror": True, "sized": True}),
         "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
+        "page_design": (page_design, [], {"real": ("kokoro", "omnivoice", "qwen3-tts-design-1.7b")}),
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
                                                        "kitten-tts-nano-0.8", "sano")}),
@@ -6874,6 +7245,7 @@ def main():
         "page_two_downloads": (page_two_downloads, [], {"missing": {"whisper"}, "mirror": True}),
         "page_deleted": (page_deleted, [], {"real": ("kokoro",)}),
         "page_player": (page_player, [], {"real": ("kokoro",)}),
+        "page_upscaling": (page_upscaling, [], {"real": ("real-esrgan-x4plus",)}),
         "page_time": (page_time, [], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
