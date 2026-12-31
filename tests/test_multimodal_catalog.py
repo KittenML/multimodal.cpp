@@ -49,15 +49,18 @@ def check_kitten_voices(manifests, root):
 
 
 def check_kitten_tags(manifest, root):
-    """The page and the CLI name the tags of the catalog, so both runners must know exactly those."""
+    """The page and the CLI name the tags of the catalog, so both runners and the server must know exactly those."""
     listed = sorted(tag[1:-1] for tag in manifest["text_tags"] if tag != "(((word)))")
     native = re.findall(r'U"([a-z]+)"', (root / "models/kitten_tts/kt2n/src/textplan/spans.cc").read_text())
     patch = (root / "models/ggml_tts/sdk-kitten2-expression.patch").read_text()
     gguf = re.findall("[a-z]+", re.search(r'regex tag\(R"\((.*)\)"', patch)[1])
-    if sorted(native) != listed or sorted(gguf) != listed:
-        raise ValueError("kitten-tts-2-gguf: the catalog's text_tags differ from a runner's")
+    feelings = re.search(r'kFeelings\[\] = R"\((.*)\)";', (root / "server/src/host.h").read_text())[1]
+    sounds = re.search(r'"\|<(.*)>"', (root / "server/src/host.cc").read_text())[1]
+    server = re.findall("[a-z]+", feelings + sounds)
+    if sorted(native) != listed or sorted(gguf) != listed or sorted(server) != listed:
+        raise ValueError("kitten-tts-2-gguf: the catalog's text_tags differ from a runner's or the server's")
     # A tag counts for the whole request, so a long text is asked once and not chunk by chunk.
-    if "+        const bool expressive = has_expression(request.text_input->text);" not in patch:
+    if ": has_expression(request.text_input->text);" not in patch:
         raise ValueError("kitten-tts-2-gguf: the GGUF runner no longer looks for tags in the whole request")
 
 

@@ -63,7 +63,7 @@ static size_t utf8_chars(const std::string& s) {
 }
 
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
-                  std::vector<std::string>* voices) {
+                  std::vector<std::string>* voices, bool feelings) {
   static const std::regex mark(R"(\[(?:pause: ?([0-9]{1,6}(?:\.[0-9]{1,6})?) ?(ms|s)? ?|voice: ?([^\[\]\n]{1,100}?) ?)\])",
                                std::regex::icase);
   const auto refuse = [](const char* message) {
@@ -71,8 +71,10 @@ Error split_marks(const std::string& text, std::string voice, std::vector<AudioP
   };
   size_t from = 0;
   double pause = 0, all = 0;
+  static const std::regex feeling(kFeelings, std::regex::icase);
   const auto part = [&](size_t to) {
     if (!has_words(std::string_view(text).substr(from, to - from))) return;
+    if (feelings && !has_words(std::regex_replace(text.substr(from, to - from), feeling, " "))) return;
     const auto space = [&](size_t at) { return text[at] == ' ' || text[at] == '\n' || text[at] == '\r' || text[at] == '\t'; };
     while (space(from)) ++from;
     while (space(to - 1)) --to;
@@ -98,6 +100,21 @@ Error split_marks(const std::string& text, std::string voice, std::vector<AudioP
   if (parts->empty()) return refuse("input has no words between its marks");
   pauses->push_back(pause);
   return {};
+}
+
+bool has_expression(const std::string& text) {
+  // The rule of both KittenTTS 2 engines: a feeling, a sound, or (((emphasis))) of 1 to 80 characters that are not all blank.
+  static const std::regex tag(std::string(kFeelings) + "|<(?:pause|sigh|gasp|laugh|giggle|sob|scoff|growl|um|gulp)>", std::regex::icase);
+  if (std::regex_search(text, tag)) return true;
+  for (size_t open = text.find("((("); open != std::string::npos; open = text.find("(((", open + 1)) {
+    const size_t end = text.find_first_of("()\n", open + 3);
+    if (end == std::string::npos) break;
+    const auto characters = std::count_if(text.begin() + open + 3, text.begin() + end, [](char c) { return (c & 0xC0) != 0x80; });
+    if (characters >= 1 && characters <= 80 && text.find_first_not_of(" \t\r\f\v", open + 3) < end &&
+        text.compare(end, 3, ")))") == 0)
+      return true;
+  }
+  return false;
 }
 
 void split_long(const std::string& text, size_t limit, const std::string& voice, std::vector<AudioPiece>* parts,
