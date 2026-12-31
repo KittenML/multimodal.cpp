@@ -20,7 +20,7 @@
 //   batch overlaps the generator of the other. The first takes any queued work; the others only while an engine is
 //   busy and a second request is unfinished, or a cancelled request is still being computed, so requests sent one at a
 //   time grow one activation arena),
-//   "verify_sha256": true, "max_input_chars": 100000
+//   "verify_sha256": true (false: the file is read ahead), "max_input_chars": 100000
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
@@ -42,6 +42,7 @@
 #include "../prosody_only.h"
 #include "../backend.h"
 #include "kokoro_cuda.h"
+#include "vc/read_ahead.h"
 
 namespace mm_kokoro {
 
@@ -668,8 +669,11 @@ Status make_cuda_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelI
   if (!vc::json::parse(ctx.options_json, &opt, &perr)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "options_json: " + perr, "options_json");
   const std::string dir = ctx.desc->pack;
   const bool gguf = dir.size() > 5 && dir.compare(dir.size() - 5, 5, ".gguf") == 0;  // the GGUF pack (gguf_pack.h)
+  const bool verify = opt.bool_or("verify_sha256", true);
+  vc::ReadAhead ahead;  // the check reads the whole file into memory; without it, this does while the engine starts
+  if (gguf && !verify) ahead.start({{std::filesystem::u8path(dir)}});
   Pack pack;
-  Status s = load_pack(dir, opt.bool_or("verify_sha256", true), opt.string_or("default_voice", "af_heart"), &pack);
+  Status s = load_pack(dir, verify, opt.string_or("default_voice", "af_heart"), &pack);
   if (!s.ok()) return s;
   if (ctx.desc->revision && *ctx.desc->revision && pack.revision != ctx.desc->revision)
     return Status::Error(MM_ERR_INTEGRITY, "kokoro pack revision " + pack.revision + " != requested " + ctx.desc->revision, "revision");

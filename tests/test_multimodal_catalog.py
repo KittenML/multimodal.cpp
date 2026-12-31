@@ -349,6 +349,11 @@ def check_runner_configs(root, binary, manifests, checksums):
                 check=True, stdout=subprocess.PIPE, text=True,
             )
             actual = json.loads(result.stdout)
+            if model_id == "kokoro":  # only `run` and `serve` know that the files are checked
+                entry = actual["models"][0]
+                del entry["options"]["verify_sha256"]
+                if not entry["options"]:
+                    del entry["options"]
             if actual != expected:
                 raise ValueError(f"{model_id}:{tag} on {backend}: generated server.json differs\n"
                                  f"legacy: {json.dumps(expected, sort_keys=True)}\n"

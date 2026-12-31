@@ -32,7 +32,9 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -55,11 +57,15 @@
 #if !defined(KT2N_GGML)
 #include "kt2n/lazy_range.h"
 #endif
+#include "kt2n/platform.h"
 #include "kt2n/post/encoder.h"
 #include "kt2n/post/post.h"
 #include "kt2n/post/response.h"
 #include "kt2n/sha256.h"
 #include "../../../../../core/include/vc/file_range.h"
+#include "../../../../../core/include/vc/read_ahead.h"
+#include "../core/container.h"
+#include "kt2n/engine_file.h"
 #include "policy.h"
 #include "text_front.h"
 #include "json.h"
@@ -4705,7 +4711,36 @@ static int32_t default_create_checked(const kt2n_engine_config* cfg, kt2n_engine
   return rc;
 }
 
+// What an engine loads of its two large files. More than half of each is not needed at the start: the embedding table before
+// the layers, of which only the head and single rows are used, and the clone groups after the decoder.
+static std::vector<vc::ReadAhead::Part> loaded_parts(const std::string& lm, const std::string& s3gen) {
+  const auto path = [](const std::string& utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); };
+  std::vector<vc::ReadAhead::Part> parts;
+  const auto model = kt2n::EngineFile::open(lm);
+  if (const auto* table = model.find("model.embed_tokens.weight"))
+    parts.push_back({path(lm), table->data.abs_off + table->data.len});
+  const uint8_t* base = nullptr;
+  uint64_t size = 0, end = 0;
+  if (kt2n::platform::map_file(s3gen, &base, &size) != kt2n::platform::MapResult::kOk) return parts;
+  const std::shared_ptr<const uint8_t> mapped(base, [size](const uint8_t* p) { kt2n::platform::unmap_file(p, size); });
+  const auto file = kt2n::container::layout(base, size, "KT2NS3G1");
+  const auto meta = kt2n::json::parse(std::string_view(reinterpret_cast<const char*>(base) + file.meta_off, file.meta_len));
+  for (const auto& t : meta.get("tensors")->items()) {
+    const auto* data = t.get("data");
+    if (t.get("group")->as_string().rfind("clone_", 0) != 0)
+      end = std::max(end, uint64_t(data->get("off")->as_int() + data->get("len")->as_int()));
+  }
+  parts.push_back({path(s3gen), file.data_off, file.data_off + end});
+  return parts;
+}
+
 KT2N_API int32_t kt2n_engine_create(const kt2n_engine_config* cfg, kt2n_engine** out, kt2n_error* err) {
+  vc::ReadAhead ahead;
+  std::future<void> parts;  // a file that cannot be read is reported by its loader
+  if (cfg && out && cfg->lm_file && cfg->s3gen_file)
+    parts = std::async(std::launch::async, [&ahead, lm = std::string(cfg->lm_file), s3gen = std::string(cfg->s3gen_file)] {
+      ahead.start(loaded_parts(lm, s3gen));
+    });
   const bool mem_block =
       cfg && cfg->struct_size >= offsetof(kt2n_engine_config, min_free_device_bytes) + sizeof(uint64_t);
   if (mem_block && cfg->memory_profile == KT2N_MEMORY_PROFILE_DEFAULT && out) return default_create_checked(cfg, out, err);

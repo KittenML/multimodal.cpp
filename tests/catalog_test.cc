@@ -1079,6 +1079,14 @@ int main(int argc, char** argv) {
     }
 
     const auto& kokoro = find(catalog, "kokoro");
+    // `run` and `serve` have already compared the files with their last check, so the engines do not check them again.
+    for (const auto* model : {&kokoro, &find(catalog, "kitten-tts-2-gguf")})
+      for (const auto& [tag, precision] : model->precisions)
+        for (const auto& backend : precision.backends)
+          if (model == &kokoro || precision.server_config.value("plugin", "") == "kitten2")
+            require(!mm::runner_config(*model, precision, backend, path).at("models").at(0)
+                         .value("options", json::object()).value("verify_sha256", true),
+                    model->id + ":" + tag + " checks its files at every start on " + backend);
     require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
             "Kokoro rejected a text request");
     const auto& kokoro_seed = kokoro.params.at("seed");
