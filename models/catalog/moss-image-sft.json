@@ -476,7 +476,8 @@
       },
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
@@ -493,7 +494,8 @@
         }
       },
       "cpu_default_platforms": [
-        "darwin-arm64"
+        "darwin-arm64",
+        "windows"
       ]
     }
   },
