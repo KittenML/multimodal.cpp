@@ -87,7 +87,12 @@ def fake_runner():
                 self.reply(503, {"error": {"message": "GGML_CUDA_MMQ_PREC=q8 is required"}})
 
     port = int(sys.argv[sys.argv.index("--port") + 1])
-    server = HTTPServer(("127.0.0.1", port), Runner)
+    try:
+        server = HTTPServer(("127.0.0.1", port), Runner)
+    except OSError as error:  # as a real runner reports it: the command then starts one on another port
+        failed = {"event": "listen_failed", "error": f"listen on 127.0.0.1:{port}: {error}"}
+        print(json.dumps(failed), file=sys.stderr, flush=True)
+        return 1
     print('{"event":"ready"}', flush=True)
     server.serve_forever()
 
