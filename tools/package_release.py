@@ -137,6 +137,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
         # Real-ESRGAN's convolutions, as internal ops.
         patches.append(ROOT / "tools" / "ggml_metal_sr_ops.patch")
+        # FLUX.3 can widen BF16 text weights in the tensor matmul that consumes them.
+        patches.append(ROOT / "tools" / "ggml_metal_bf16_linear.patch")
+        # Short Q4_K and Q8_0 projections in the denoiser can use smaller tensor tiles.
+        patches.append(ROOT / "tools" / "ggml_metal_half_tile.patch")
         # BiRefNet's sampling op.
         patches.append(ROOT / "tools" / "ggml_metal_birefnet.patch")
     if sys.platform == "win32":
