@@ -1363,6 +1363,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (!file.flush()) throw CliError(4, "could not write output '" + result.output_path + "'", "check space and permissions");
     }
   }
+  // In a terminal the "wrote" lines have just shown the paths. A pipe or a file gets them as before.
+  const bool paths_shown = show_stages && terminal(stderr) && terminal(stdout);
   if (options.json) {
     auto json_result = run_report(*model, precision, device, timings,
                                   result.output_path.empty() ? json(nullptr) : json(result.output_path));
@@ -1377,10 +1379,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (!options.listed_name.empty()) json_result["name"] = options.listed_name;
     std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
   } else if (!result.images.empty()) {
-    for (const auto& image : result.images) std::cout << image.first << '\n';
+    for (const auto& image : result.images)
+      if (!paths_shown) std::cout << image.first << '\n';
     std::cout << std::flush;
   } else if (!result.output_path.empty() && result.output_path != "-") {
-    std::cout << result.output_path << '\n' << std::flush;
+    if (!paths_shown) std::cout << result.output_path << '\n' << std::flush;
   } else if (!result.text.empty()) {
     std::cout << result.text;
     if (result.text.back() != '\n') std::cout << '\n';

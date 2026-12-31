@@ -40,6 +40,7 @@
 #include <vc/posix_process.h>
 #include <csignal>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 extern char** environ;
@@ -54,6 +55,17 @@ std::string format_size(std::uintmax_t bytes) {
   else if (bytes >= 1'000) out << std::fixed << std::setprecision(1) << bytes / 1e3 << " kB";
   else out << bytes << " B";
   return out.str();
+}
+
+std::size_t terminal_columns() {
+#ifdef _WIN32
+  CONSOLE_SCREEN_BUFFER_INFO info{};
+  if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &info)) return 0;
+  return info.srWindow.Right - info.srWindow.Left + 1;
+#else
+  winsize size{};
+  return ioctl(STDERR_FILENO, TIOCGWINSZ, &size) == 0 ? size.ws_col : 0;
+#endif
 }
 
 namespace {
@@ -361,6 +373,11 @@ class Unfinished {
   int unwinding_;
 };
 
+std::string bar(int size, double fraction) {
+  const int done = int(size * fraction);
+  return "  [" + std::string(done, '#') + std::string(size - done, '-') + ']';
+}
+
 class Progress {
  public:
   Progress(const DownloadOptions& options, const std::string& file, bool many)
@@ -426,22 +443,44 @@ class Progress {
     last_ = now;
     const auto elapsed = std::max(0.1, std::chrono::duration<double>(now - start_).count());
     const auto speed = bytes > offset ? (bytes - offset) / elapsed : 0;
-    std::ostringstream out;
-    out << "pulling  " << label_ << "  " << format_size(total ? total : bytes);
+    const auto columns = terminal_columns();
+    // The last column stays empty: some consoles go to the next line as soon as it is written.
+    const auto room = columns ? columns - 1 : std::string::npos;
+    const double fraction = total ? std::min(1.0, double(bytes) / total) : 0;
+    std::string size, graph, percent, rate, left;
     if (total) {
-      constexpr int bar_size = 20;
-      const double fraction = std::min(1.0, double(bytes) / total);
-      const int done = int(bar_size * fraction);
-      out << "  [" << std::string(done, '#') << std::string(bar_size - done, '-') << "]  "
-          << std::setw(3) << int(100 * fraction) << '%';
+      size = "  " + format_size(total);
+      graph = bar(20, fraction);
+      const auto done = std::to_string(int(100 * fraction));
+      percent = "  " + std::string(3 - done.size(), ' ') + done + '%';
+    } else {
+      percent = "  " + format_size(bytes);
     }
-    out << "  " << format_size(static_cast<std::uint64_t>(speed)) << "/s";
+    rate = "  " + format_size(static_cast<std::uint64_t>(speed)) + "/s";
     if (speed > 0 && total > bytes) {
       const auto seconds = static_cast<std::uint64_t>((total - bytes) / speed);
-      out << "  " << seconds / 60 << ':' << std::setfill('0') << std::setw(2) << seconds % 60 << " left";
+      const auto rest = std::to_string(seconds % 60);
+      left = "  " + std::to_string(seconds / 60) + ':' + std::string(2 - rest.size(), '0') + rest + " left";
     }
-    const auto line = out.str();
-    std::cerr << '\r' << line << std::string(width_ > line.size() ? width_ - line.size() : 0, ' ') << std::flush;
+    // In a narrow window the bar shrinks, then parts go until a third of the line is left for the name, which is cut.
+    const std::string head = "pulling  ";
+    const auto least = columns ? std::min(label_.size(), std::max<std::size_t>(12, room / 3)) : label_.size();
+    const auto others = [&] {
+      return head.size() + size.size() + graph.size() + percent.size() + rate.size() + left.size();
+    };
+    if (total && others() + least > room) graph = bar(10, fraction);
+    for (auto* part : {&graph, &size, &rate, &left})
+      if (others() + least > room) part->clear();
+    auto name = label_;
+    if (const auto space = room > others() ? room - others() : 0; name.size() > space && space > 3) {
+      const auto end = space < 24 ? 0 : (space - 3) / 2;  // a short name keeps its start alone
+      name = name.substr(0, space - 3 - end) + "..." + name.substr(name.size() - end);
+    }
+    auto line = head + name + size + graph + percent + rate + left;
+    if (line.size() > room) line.resize(room);
+    // Spaces cover the last line, up to the edge only: the window may have become narrower since.
+    const auto cover = std::max(line.size(), std::min(width_, room));
+    std::cerr << '\r' << line << std::string(cover - line.size(), ' ') << std::flush;
     width_ = line.size();
   }
 

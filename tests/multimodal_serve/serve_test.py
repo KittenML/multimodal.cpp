@@ -1800,6 +1800,74 @@ def bare_name(router):
     print("A model name alone used what was downloaded")
 
 
+def terminal_output(router):
+    """In a terminal the redrawn lines fit the window, also after it narrows, and a written file is named once."""
+    import fcntl, select, struct, termios
+    env = router.start["env"]
+
+    def terminal(*args, columns=80, meanwhile=None, fails=False, **streams):
+        master, slave = os.openpty()
+        resize = lambda width: fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
+        resize(columns)
+        seen = bytearray()
+
+        def read(seconds):
+            if select.select([master], [], [], seconds)[0]:
+                seen.extend(os.read(master, 4096))
+                return True
+            return False
+
+        process = subprocess.Popen([str(router.cli), *args], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=streams.get("stdout", slave), stderr=slave)
+        try:
+            if meanwhile:
+                meanwhile(read, resize, seen)
+            deadline = time.monotonic() + 20
+            while process.poll() is None:
+                assert time.monotonic() < deadline, bytes(seen)
+                read(0.05)
+            while read(0.1):
+                pass
+            piped = process.stdout.read().decode() if process.stdout else ""
+            assert bool(process.returncode) == fails, (args, bytes(seen))
+            return seen.decode(), piped
+        finally:
+            process.kill()
+            os.close(slave)
+            os.close(master)
+
+    def narrow(read, resize, seen):
+        deadline = time.monotonic() + 10
+        while b"pulling" not in seen:  # the mirror holds the rest of the file back
+            assert time.monotonic() < deadline, bytes(seen)
+            read(0.05)
+        resize(20)
+        seen.extend(b"<narrowed>")
+        router.mirror.flow.set()
+
+    shown, _ = terminal("pull", VOICE, columns=40, meanwhile=narrow)
+    before, after = shown.split("<narrowed>")
+    drawn = lambda text: [line for line in re.split(r"[\r\n]+", text) if line.startswith("pulling")]
+    assert drawn(before) and all(len(line) < 40 and "%" in line for line in drawn(before)), shown
+    assert drawn(after) and all(len(line) < 20 for line in drawn(after)), shown
+
+    audio, out = router.state / "one.wav", router.state / "out.json"
+    audio.write_bytes(b"RIFF")
+    command = ("run", "whisper", str(audio), "--no-ui", "-o", str(out))
+    shown, _ = terminal(*command)
+    assert shown.count(str(out)) == 1, shown
+    shown, piped = terminal(*command, stdout=subprocess.PIPE)
+    assert piped.strip() == str(out) and shown.count(str(out)) == 1, (shown, piped)
+
+    # The line that counts the seconds of a request. This stand-in's reply is no audio, so the run fails after it.
+    shown, _ = terminal("run", VOICE, "work 1500", "--no-ui", "-o", str(router.state / "said.wav"), columns=20, fails=True)
+    counted = [line for line in re.split(r"[\r\n]+", shown) if line.startswith("speaking") or (line and not line.strip())]
+    assert counted and all(len(line) < 20 for line in counted), shown
+
+    slip = subprocess.run([str(router.cli), "rnu"], env=env, capture_output=True, text=True, timeout=15)
+    assert slip.returncode == 1 and "did you mean multimodal run?" in slip.stderr, slip
+
+
 def run_uses_server(router):
     """`run` sends its work to this computer's server, which keeps the model loaded, and runs alone when it cannot."""
     router.mirror.flow.set()
@@ -6291,6 +6359,7 @@ def main():
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "interrupt": (interrupt, [], {"mirror": True}),
         "run": (run_uses_server, [], {"mirror": True}),
+        "terminal_output": (terminal_output, [], {"missing": {VOICE}, "mirror": True}),
         "bare_name": (bare_name, [], {"several": True, "missing": {"whisper"}, "gpus": True, "text_encoder": True, "mirror": True}),
         "playground": (playground, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "run_playground": (run_playground, [], {"mirror": True}),
