@@ -116,6 +116,10 @@
     "stream": true
   },
   "route": "/v1/audio/transcriptions",
+  "extra_files": {
+    "TinyASR-GGUF/tinyasr-lid.gguf": {"language": "auto"},
+    "TinyASR-GGUF/tinyasr-paragraphs.gguf": {"paragraphs": true}
+  },
   "precisions": {
     "int4": {
       "backends": [
@@ -152,9 +156,7 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
-        "TinyASR-GGUF/tinyasr-lid.gguf",
-        "TinyASR-GGUF/tinyasr-paragraphs.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -216,9 +218,7 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
-        "TinyASR-GGUF/tinyasr-lid.gguf",
-        "TinyASR-GGUF/tinyasr-paragraphs.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -280,9 +280,7 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
-        "TinyASR-GGUF/tinyasr-lid.gguf",
-        "TinyASR-GGUF/tinyasr-paragraphs.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -344,9 +342,7 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
-        "TinyASR-GGUF/tinyasr-lid.gguf",
-        "TinyASR-GGUF/tinyasr-paragraphs.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -408,9 +404,7 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
-        "TinyASR-GGUF/tinyasr-lid.gguf",
-        "TinyASR-GGUF/tinyasr-paragraphs.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
@@ -472,9 +466,7 @@
         ]
       },
       "files": [
-        "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
-        "TinyASR-GGUF/tinyasr-lid.gguf",
-        "TinyASR-GGUF/tinyasr-paragraphs.gguf"
+        "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf"
       ],
       "memory_gb": 0,
       "memory_by_backend": {
