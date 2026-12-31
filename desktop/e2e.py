@@ -255,9 +255,9 @@ def another_program():
 
     post("/v1/audio/translations", {})
     post("/v1/models/pull", {"model": "kitten-tts-nano-0.8:int8"})
-    wait("the other program's download", 600, lambda: "int8" in next((
+    wait("the other program's download", 600, lambda: "int8" in next(
         model for model in json.loads(get("http://127.0.0.1:8000/v1/models") or b'{"data": []}')["data"]
-        if model["id"] == "kitten-tts-nano-0.8"), {}).get("pulled_precisions", []))
+        if model["id"] == "kitten-tts-nano-0.8").get("pulled_precisions", []))
 
 
 def check_events(events):
