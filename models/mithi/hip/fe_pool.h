@@ -23,7 +23,7 @@ struct FEOptions {
   std::vector<std::string> env;   // extra "K=V" entries
   int instances = 4;
   int start_timeout_ms = 300000;  // import + warm-up of the Python front end (spaCy, espeak)
-  int call_timeout_ms = 30000;
+  int call_timeout_ms = 30000;    // and 1 ms more for each byte of text: a long text takes longer
   int max_phonemes = 400;         // config.json inference.max_phonemes_per_piece
 };
 

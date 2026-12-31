@@ -202,7 +202,7 @@ vc::Status FEPool::pieces(const std::string& text, const std::string& lang, std:
   std::string resp;
   vc::Status s = vc::Status::Ok();
   if (!write_line(p.to_child, req.dump())) s = vc::Status::Error(MM_ERR_INTERNAL, "mithi front end: write failed");
-  else if (!read_line(p.from_child, &p.buf, &resp, mono_ms() + opt_.call_timeout_ms))
+  else if (!read_line(p.from_child, &p.buf, &resp, mono_ms() + opt_.call_timeout_ms + int64_t(text.size())))
     s = vc::Status::Error(MM_ERR_INTERNAL, "mithi front end: no response (timeout or exit)");
   json v;
   if (s.ok()) {
