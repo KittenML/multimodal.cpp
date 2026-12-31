@@ -4834,6 +4834,43 @@ def page_two_downloads(router):
         until("!document.querySelector('#model-row-whisper .load')")
 
 
+def page_deleted(router):
+    """A result that another tab deleted leaves the list, when that tab says so and when nothing is found behind it."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        rows = "document.querySelectorAll('#takes li').length"
+        until("!!document.querySelector('#go[data-act=speak]')")
+        until("""(ask => (window.sound = new Uint8Array(%s), window.fetch = async (url, options) => /generate|speech/.test(url) && options?.method === "POST"
+            ? new Response(sound, {headers: {"content-type": "audio/wav"}}) : ask(url, options), true))(window.fetch)""" % list(short_sound()))
+        until("(stream => (stream.checked && stream.click(), !stream.checked))(document.querySelector('#stream'))")
+        for n in (1, 2, 3):
+            until(f"(box => (box.value = 'Number {n}.', box.dispatchEvent(new Event('input', {{bubbles: true}})), true))(document.querySelector('#text'))")
+            click("#go[data-act=speak]")
+            until(f"{rows} === {n} && document.querySelector('#go[data-act=speak]') && !!document.querySelector('#tool-bin')")
+        until("(window.other = new BroadcastChannel('deleted-results'), other.onmessage = ({data}) => { window.told = data; }, true)")
+        newest = until("document.querySelector('#takes li').id.slice(2)")
+        click("#tool-bin")
+        click('#player [data-tool="delete"]')
+        assert until("window.told?.join()") == newest
+        until(f"{rows} === 2")
+        until("(other.postMessage([Number(document.querySelector('#takes li').id.slice(2))]), true)")
+        until(f"{rows} === 1 && document.querySelector('#takes').textContent.includes('Number 1.')")
+        until("""(open => (open.onsuccess = () => {
+            const change = open.result.transaction(["takes", "sounds"], "readwrite");
+            for (const name of ["takes", "sounds"]) change.objectStore(name).clear();
+            change.oncomplete = () => { window.emptied = true; };
+          }, true))(indexedDB.open("multimodal", 1))""")
+        until("window.emptied")
+        click("#takes li .round")
+        until("document.querySelector('#note').textContent === 'This sound is no longer in the browser.'")
+        until(f"{rows} === 0")
+
+
 def page_errors(router):
     """What went wrong is said where it happened, until that page is left or the server answers again."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -6058,6 +6095,7 @@ def main():
         "page_errors": (page_errors, [], {"sized": True, "real": ("kokoro",)}),
         "page_reload": (page_reload, [], {"sized": True, "real": ("kokoro",)}),
         "page_two_downloads": (page_two_downloads, [], {"missing": {"whisper"}, "mirror": True}),
+        "page_deleted": (page_deleted, [], {"real": ("kokoro",)}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),

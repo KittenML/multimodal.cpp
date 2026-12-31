@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, missing, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -901,7 +901,7 @@ export async function drawStage(fresh) {
     const file = await soundOf(take).catch(() => null);
     const data = file && take.kind === "video" && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
-    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; }
+    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; missing(take, t("This one is no longer in the browser.")); }
     else {
       shown = data ? "" : URL.createObjectURL(file);
       el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
@@ -966,7 +966,7 @@ export function usePicture(take, name) {
     if (name === "save") download(file, take.text.slice(0, 40), take.format);
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
     else await start(name, file, "picture.png");
-  }).catch(() => note(t("This one is no longer in the browser.")));
+  }).catch(() => missing(take, t("This one is no longer in the browser.")));
   else return;
   return true;
 }

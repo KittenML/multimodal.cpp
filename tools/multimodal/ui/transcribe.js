@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, onCard, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, missing, note, onCard, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -288,7 +288,7 @@ export async function again(take) {
   if (at.retry !== request) return; // changed or cleared the selection while reading the recording
   at.retry = null;
   if (at.on !== take.id || at.model !== model || inCloud(model) !== there) return;
-  if (!sound) return note(t("This sound is no longer in the browser."));
+  if (!sound) return missing(take, t("This sound is no longer in the browser."));
   const files = take.compared ? split(take, sound) : [new File([sound], take.mic ? "Recording.wav" : take.voice)];
   if (!files) return note(t("This sound is no longer in the browser."));
   if (compares(model, there)) return compare(take.compared ? files : [...waiting(), ...files]);
@@ -824,7 +824,7 @@ export function saveMenu() {
 }
 export async function save(take, kind) {
   const sound = kind === "sound" ? await soundOf(take).catch(() => null) : kind === "json" && take.whole ? await replyOf(take).catch(() => null) : new Blob([FILES[kind](take)], {type: "text/plain"});
-  if (!sound) return note(kind === "sound" ? t("This sound is no longer in the browser.") : t("This result is no longer stored in the browser."));
+  if (!sound) return missing(take, kind === "sound" ? t("This sound is no longer in the browser.") : t("This result is no longer stored in the browser."));
   const name = take.voice.replace(/\.[^.]*$/, "");
   if (kind === "markers") return download(sound, name + "-markers", "txt");
   download(sound, name, kind === "sound" ? take.format : kind);

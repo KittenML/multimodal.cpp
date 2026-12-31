@@ -880,7 +880,7 @@ async function loadSound(take) { // false when the sound is gone
   if (request && now.pending !== request) return false; // cleared or changed transcript while loading
   if (request) now.pending = null;
   if (now.take === take && !now.line) return true; // another call put it in meanwhile: loading it again would stop its start
-  if (!sound) { note(t("This sound is no longer in the browser.")); return false; }
+  if (!sound) { missing(take, t("This sound is no longer in the browser.")); return false; }
   setSound(take, sound);
   return true;
 }
@@ -2538,14 +2538,26 @@ async function useTool(take, tool) {
   else if (tool === "save") {
     if (emptyLines(take)) return;
     const sound = await soundOf(take).catch(() => null);
-    if (!sound) return note(t("This sound is no longer in the browser."));
+    if (!sound) return missing(take, t("This sound is no longer in the browser."));
     download(sound, take.text.slice(0, 40), take.format);
   }
   else if (tool === "code") { if (S.menu === "code") return closeMenu("code"); try { await manifest(take.model); openMenu("code"); } catch (error) { note(error.message); } }
   else if (tool === "bin" || tool === "keep") { S.asking = tool === "bin" ? take.id : null; drawPlayer(); $(tool === "bin" ? "#tool-keep" : "#tool-bin").focus(); }
   else if (tool === "delete") discard([take]);
 }
+// Another tab says what was deleted there, so that it leaves this list too.
+const tabs = "BroadcastChannel" in window ? new BroadcastChannel("deleted-results") : null;
+if (tabs) tabs.onmessage = ({data}) => takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
+// The file of a result cannot be found. If the whole result is gone, its row goes as well.
+async function missing(take, words) {
+  note(words);
+  if (await records("readonly", takes => takes.getKey(take.id)).catch(() => take.id) === undefined) takeAway([take]);
+}
 function discard(gone) {
+  takeAway(gone);
+  erase(gone).then(() => tabs?.postMessage(gone.filter(take => !S.takes.includes(take)).map(take => take.id))).catch(() => {});
+}
+function takeAway(gone) {
   for (const take of gone) {
     if (now.take === take) setSound(null, null);
     if (live.take === take) endLive();
@@ -2559,7 +2571,6 @@ function discard(gone) {
   if (open) select(S.takes.findLast(t => t.kind === S.kind), S.kind);
   drawEmpty();
   if (S.kind === "transcription") drawVoices(); // the count of transcripts
-  erase(gone).catch(() => {});
 }
 
 document.addEventListener("click", async event => {
@@ -3000,7 +3011,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, missing, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {
