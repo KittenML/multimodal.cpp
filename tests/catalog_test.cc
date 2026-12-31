@@ -296,11 +296,11 @@ int main(int argc, char** argv) {
         const bool slow = backend == "cpu" || backend == "metal";
         const auto defaults = mm::runner_config(small, precision, backend, path).at("models").at(0).at("defaults");
         for (const auto& [name, value] : std::map<std::string, int>{
-                 {"width", 832}, {"height", 480}, {"frames", slow ? 33 : 81},
+                 {"width", slow ? 416 : 832}, {"height", slow ? 240 : 480}, {"frames", slow ? 17 : 81},
                  {"steps", 50}, {"guidance_scale", 5}, {"flow_shift", 3}})
           require(mm::param_default(small.params.at(name), backend) == value &&
                       defaults.at(name == "frames" ? "num_frames" : name) == value,
-                  "Wan2.1 " + tag + " on " + backend + " should default to the publisher's clip: " + name);
+                  "Wan2.1 " + tag + " on " + backend + " should default to the clip of its device: " + name);
       }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",

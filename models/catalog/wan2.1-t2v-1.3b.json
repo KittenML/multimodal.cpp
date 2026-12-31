@@ -30,7 +30,15 @@
       "default": 832,
       "min": 32,
       "max": 1280,
-      "step": 16
+      "step": 16,
+      "$backend": {
+        "cpu": {
+          "default": 416
+        },
+        "metal": {
+          "default": 416
+        }
+      }
     },
     "height": {
       "type": "int",
@@ -38,7 +46,15 @@
       "default": 480,
       "min": 32,
       "max": 1280,
-      "step": 16
+      "step": 16,
+      "$backend": {
+        "cpu": {
+          "default": 240
+        },
+        "metal": {
+          "default": 240
+        }
+      }
     },
     "size": {
       "type": "size",
@@ -57,10 +73,10 @@
       "step": 4,
       "$backend": {
         "cpu": {
-          "default": 33
+          "default": 17
         },
         "metal": {
-          "default": 33
+          "default": 17
         }
       }
     },
@@ -183,7 +199,9 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -197,7 +215,9 @@
           },
           "metal": {
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "MTL0"
@@ -259,7 +279,9 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -273,7 +295,9 @@
           },
           "metal": {
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "MTL0"
@@ -335,7 +359,9 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -349,7 +375,9 @@
           },
           "metal": {
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "MTL0"
@@ -410,7 +438,9 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -424,7 +454,9 @@
           },
           "metal": {
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "MTL0"
@@ -486,7 +518,9 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -500,7 +534,9 @@
           },
           "metal": {
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "MTL0"
@@ -562,7 +598,9 @@
           "cpu": {
             "queue_timeout_ms": 3600000,
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "CPU",
@@ -576,7 +614,9 @@
           },
           "metal": {
             "defaults": {
-              "num_frames": 33
+              "width": 416,
+              "height": 240,
+              "num_frames": 17
             },
             "options": {
               "device": "MTL0"

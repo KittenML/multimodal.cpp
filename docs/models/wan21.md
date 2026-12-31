@@ -22,7 +22,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > cat.mp4
 ```
 
-The default clip uses 50 steps and 81 frames at 16 fps. CPU and Metal use 33 frames. Prompts are limited to 512 tokens.
+The default clip is 832x480 with 81 frames at 16 fps and 50 steps. On CPUs and Apple silicon it is 416x240 with 17 frames. Prompts are limited to 512 tokens.
 
 ### Generation settings
 
@@ -30,8 +30,8 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | each side at least 32 and a multiple of 16, at most 1280 × 720 total pixels | 832x480 |
-| `num_frames` | 1 to 625, one plus a multiple of 4 | 81; 33 on CPUs and Apple silicon |
+| `size`, or `width` and `height` | each side at least 32 and a multiple of 16, at most 1280 × 720 total pixels | 832x480; 416x240 on CPUs and Apple silicon |
+| `num_frames` | 1 to 625, one plus a multiple of 4 | 81; 17 on CPUs and Apple silicon |
 | `fps` | 1 to 120 | 16 |
 | `steps` | 1 to 250 | 50 |
 | `seed` | 0 or more; -1 picks one and reports it | 84037 |
