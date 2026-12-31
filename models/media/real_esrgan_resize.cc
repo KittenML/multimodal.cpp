@@ -1,4 +1,5 @@
 #include "real_esrgan.h"
+#include "vc/platform/usable_cpus.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -75,7 +76,7 @@ Axis axis(int from, int to, int taps) {
 // Rows [0, rows) in slices on up to 16 threads.
 template <class Work>
 void parallel_rows(int rows, const Work& work) {
-  const int count = std::clamp(std::min(rows / 64, int(std::thread::hardware_concurrency())), 1, 16);
+  const int count = std::clamp(std::min(rows / 64, int(vc::platform::usable_cpus())), 1, 16);
   std::vector<std::future<void>> parts;
   for (int i = 1; i < count; ++i)
     parts.push_back(std::async(std::launch::async, work, int(int64_t(rows) * i / count), int(int64_t(rows) * (i + 1) / count)));
