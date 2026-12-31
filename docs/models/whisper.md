@@ -1,14 +1,19 @@
-# Whisper large-v3-turbo speech-to-text
+# Whisper speech-to-text
 
-Whisper large-v3-turbo writes down what is said in a recording.
+Whisper writes down what is said in a recording.
 
 ## Models
 
 | Model | Precisions |
 | --- | --- |
 | `whisper-large-v3-turbo` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
+| `whisper-large-v3` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
+| `whisper-small` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
+| `whisper-base` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
 
-It also answers to `whisper-1`, the name OpenAI clients send.
+- Turbo also answers to `whisper-1`, the name OpenAI clients send. The examples below use Turbo; the other names work the same way.
+- Base and small are quicker and use less memory, with more mistakes. Large-v3 is the slowest.
+- Base, small and large-v3 are tested on Linux x86-64, on the CPU and on NVIDIA GPUs. [Prepare them first](#base-small-and-large-v3).
 
 ## Run it
 
@@ -24,6 +29,20 @@ Pull the model, then start [`multimodal serve`](../server.md) in another termina
 multimodal pull whisper-large-v3-turbo
 multimodal serve
 ```
+
+### Base, small and large-v3
+
+These are converted on your computer from OpenAI's checkpoint. You need a checkout of this repository, Python, Git and [uv](https://docs.astral.sh/uv/). `pull` prints the command and the folder to copy the result to.
+
+```sh
+multimodal pull whisper-small
+python3 tools/get_model.py whisper-small --backend cpu --precision f16
+mkdir -p ~/.cache/multimodal/converted/whisper-small/f16
+cp packs/whisper-small/cpu-f16/* ~/.cache/multimodal/converted/whisper-small/f16/
+multimodal run whisper-small speech.wav
+```
+
+The same file serves the CPU and the GPU. For another precision, change `f16` in the command and in both folders.
 
 ### Transcription
 
@@ -205,7 +224,7 @@ Your own program sends sound over the [live transcription](../server.md#websocke
 
 ### Translation
 
-Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation.
+Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation; `whisper-large-v3` translates reliably.
 
 CLI:
 
@@ -296,4 +315,4 @@ On a Ryzen 9 7950X, a 5-second recording takes 3.9 seconds instead of 6.2. Other
 
 A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (70 MiB at the default beam size of 5). This is because whisper.cpp cannot recover if growing it fails.
 
-[Build from source](../build.md) · [iPhone setup](../hardware/iphone.md)
+[Build from source](../build.md) · [Licences](../licences.md) · [iPhone setup](../hardware/iphone.md)

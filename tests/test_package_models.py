@@ -206,6 +206,22 @@ GAPS = {
     ("ios-arm64", "z-image-turbo", "f16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
+
+    ("ios-arm64", "whisper-base", "f32"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-base", "bf16"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-base", "f16"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-base", "q8_0"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-base", "q4_k"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-small", "f32"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-small", "bf16"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-small", "f16"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-small", "q8_0"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-small", "q4_k"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-large-v3", "f32"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-large-v3", "bf16"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-large-v3", "f16"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-large-v3", "q8_0"),  # converted on a computer; a phone takes release files only (#1247)
+    ("ios-arm64", "whisper-large-v3", "q4_k"),  # converted on a computer; a phone takes release files only (#1247)
 }
 
 
