@@ -98,6 +98,7 @@ constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
     "  run [--no-ui]                          Open the local Playground (Ctrl+C to stop)\n"
+    "  ui                                     The same page, opened by name\n"
     "  run   <model[:precision]> [text|file|-] Run inference\n"
     "  listen <model[:precision]>             Write down what the microphone hears\n"
     "  serve                                  Start the model router\n"

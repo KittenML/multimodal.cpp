@@ -1447,6 +1447,13 @@ def playground(router):
         assert process.returncode == 130 and url[:-1] in output and "Ctrl+C" in output, output
         assert "GET /" not in output, output  # its files do not push the address off the terminal
     log.unlink()
+    with start("ui") as (process, page):  # `multimodal ui` is bare `run`: the same page
+        assert get(page, "/")[0] == 200 and get(page, "/v1/models")[0] == 200
+        process.send_signal(stop)
+        assert process.communicate(timeout=6)[0] is not None
+    extra = subprocess.run([router.cli, "ui", "model"], capture_output=True, timeout=10)
+    assert extra.returncode != 0 and b"ui takes no other arguments" in extra.stderr, extra
+    log.unlink()
     with start("run", "--no-ui") as (process, page):
         assert get(page, "/")[0] == 404 and get(page, "/v1/models")[0] == 200
         process.send_signal(stop)

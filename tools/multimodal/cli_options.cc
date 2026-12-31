@@ -808,6 +808,15 @@ CliOptions parse_cli(int argc, char** argv) {
     if (argc > 2) usage("--version takes no other arguments");
     return options;
   }
+  if (options.command == "ui") {  // the page alone: the same as bare `run`, which opens it without a model
+    if (argc == 3 && (std::string_view(argv[2]) == "--help" || std::string_view(argv[2]) == "-h")) {
+      options.help = true;
+      return options;
+    }
+    if (argc > 2) usage("ui takes no other arguments", "open the page with: multimodal ui");
+    options.command = "run";
+    return options;
+  }
   const bool run = options.command == "run";
   const bool listen = options.command == "listen";
   const bool serve = options.command == "serve";

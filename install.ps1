@@ -828,4 +828,5 @@ $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {
     [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
 }
+Write-Output 'open the page with: multimodal ui'
 }
