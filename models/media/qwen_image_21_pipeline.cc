@@ -1831,7 +1831,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
   // The encoders leave memory that stays through the denoiser and that the decode takes back. A picture that skips them
   // holds as much: else another program that fills the card during the denoiser takes it, and the decode finds no room.
-  if (repeated && model_->memory) {
+  // With the VAE held, every picture releases that memory above, so there is nothing to hold.
+  if (repeated && model_->memory && !model_->hold_vae) {
     if (reuse) model_->memory->hold(inputs.phase_bytes);
     else inputs.phase_bytes = model_->memory->kept_bytes();
   }
