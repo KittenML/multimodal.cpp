@@ -4476,6 +4476,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         else if (page || page.error() == httplib::Error::Connection)
           other_server = 0;  // another program can take the port of one that has ended
       }
+      info["version"] = MM_VERSION;
+      info["repository"] = "https://github.com/KittenML/multimodal.cpp";  // for the links under Settings, About
+      // What loaded models may take together (--max-memory); one that needs more runs alone.
+      if (info.contains("ram_gb")) info["max_memory_gb"] = std::round(max_memory * gib_in_gb * 100) / 100;
       if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);

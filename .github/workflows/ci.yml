@@ -102,7 +102,6 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install ninja boost nlohmann-json
       - uses: ./.github/actions/ccache
-        if: runner.os != 'Windows'
         with:
           name: cohere-${{ matrix.name }}
       - uses: ./.github/actions/windows-vcpkg
@@ -211,5 +210,6 @@ jobs:
           cmake --build build/kt2n-text-build --config Release --parallel ${{ matrix.jobs }} --target install
           cmake --preset windows-cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
             -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
-            ${{ matrix.cohere_options }}
+            -DCMAKE_VS_GLOBALS="$MM_VS_CCACHE" ${{ matrix.cohere_options }}
           cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server --config Release
+      - run: ccache --show-stats --verbose
