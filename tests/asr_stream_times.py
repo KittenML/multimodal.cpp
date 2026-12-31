@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import http.client
 import json
 import math
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -420,7 +421,10 @@ def main(server):
                                                  {"name": "stub-long", "plugin": "stub-asr", "backend": "multimodal",
                                                   "engine": "second", "options": {"max_audio_s": 40}},
                                                  {"name": "moonshine-stub", "backend": "multimodal", "engine": "own"}]}))
-        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
+        # AddressSanitizer keeps freed blocks mapped, up to 256 MiB, which check_memory would read as a leak.
+        asan = os.environ.get("ASAN_OPTIONS", "") + ":quarantine_size_mb=16"
+        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)],
+                                   env={**os.environ, "ASAN_OPTIONS": asan})
         try:
             for _ in range(100):
                 assert process.poll() is None, "the server did not start"

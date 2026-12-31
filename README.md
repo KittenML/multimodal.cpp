@@ -58,7 +58,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 ### Server and apps
 
 - **OpenAI-compatible API** for speech, transcription, images and video.
-- **Works with [Open WebUI and llama-swap](docs/apps.md)**, and with Claude and Cursor through [`multimodal mcp`](docs/cli.md#use-from-an-assistant).
+- **Works with [Open WebUI, SillyTavern, n8n and other apps](docs/apps.md)**, and with [Claude Code, Codex and other agents](docs/agents.md) through `multimodal mcp`.
 - **Voice for [Home Assistant](docs/home-assistant.md)**, through the Wyoming protocol proxy wyoming_openai.
 - **[Built-in web page](docs/ui.md)**, opened by `multimodal run`.
 - **Models load on demand** and unload when idle.
