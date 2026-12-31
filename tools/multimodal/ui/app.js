@@ -1741,6 +1741,8 @@ function drawDock() {
   const alert = $("#alert"), html = failed ? problem(failed) : suggestion ? `<div class="suggestion"><p class="warn">${esc(short(S.models.get(m.id), p))}</p><button type="button" class="chip" id="suggest-try" data-suggest="${esc(suggestion.id)}">${esc(t("Try {0}", suggestion.name))}</button><button type="button" class="chip" id="suggest-dismiss" data-act="suggest-dismiss" aria-label="${t("Dismiss suggestion")}">${t("Dismiss")}</button></div>` : warn ? `<p class="warn">${esc(warn)}</p>` : "";
   const message = setup && !S.problem && job?.state !== "failed" ? "" : html;
   if (alert.innerHTML !== message) swap(alert, message);
+  // On a phone the message can stand below the screen.
+  if (S.problem !== shownProblem && (shownProblem = S.problem)) $(".problem", alert)?.scrollIntoView({block: "nearest"});
   drawCloud();
 }
 // Above a model that runs in Cloud: that the input leaves this computer, and what Cloud needs before it can run.
@@ -2290,7 +2292,7 @@ function rows() {
     || emptyModelSearch(S.filter, words, "find");
 }
 // Draws a part of the page anew. A field that a person is typing in stays the same one, with its text and its cursor.
-let swapping = false;
+let swapping = false, shownProblem = null;
 function swap(el, html) {
   const old = document.activeElement, typing = el.contains(old) && old.matches("input:not([type=checkbox],[type=radio],[type=range],[type=file]),textarea");
   if (typing) old.onblur = null;

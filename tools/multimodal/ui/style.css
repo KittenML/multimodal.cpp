@@ -157,7 +157,7 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .get kbd{border:0;padding:0;opacity:.6}
 .load{display:flex;max-width:100%;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
 .load progress{flex:0 1 90px;width:90px;min-width:24px}
-.problem{padding:10px 14px;border-radius:10px;background:var(--warn)}
+.problem{padding:10px 14px;border-radius:10px;background:var(--warn);white-space:pre-line;scroll-margin-block:14px}
 .fields .beside p{display:block}
 @media(min-width:861px){.beside{display:none}}
 .problem b{display:block;color:var(--bad);font-weight:600}

@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, onCard, params, path, placed, play, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, onCard, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -208,6 +208,8 @@ function split({compared}, sound) {
     return new File([wav([pcm], length * 2)], name);
   });
 }
+// What is plainly something else is refused at once, and not after a model was downloaded for it. Some systems call a .ts video text.
+const other = ({type, name}) => /^(text|image|font)\/|^application\/(pdf|zip|json|msword|vnd\.)/.test(type) && !/\.m?ts$/i.test(name);
 // Recordings dropped or chosen together are written down one after another.
 let more = []; // the ones that wait for their turn
 // The files go where the user sent them: a batch that had to wait carries that with it in `cloud`.
@@ -217,16 +219,21 @@ export async function useFiles(files) {
   if (at.opening) return note(t("Cancel microphone startup first."));
   if (at.job || more.length) return note(t("Stop the other recording first, or wait for it."));
   const there = files.cloud ?? inCloud(at.model);
+  const wrong = files.map(file => !file.size ? t("This file is empty.") : other(file) ? t("This is not an audio or video file.") : ""), first = wrong.find(Boolean);
+  if (first && (files.length === 1 || compares(at.model, there))) {
+    at.problem = {message: files.length === 1 ? first : `${files[wrong.indexOf(first)].name}: ${first}`, hint: t("Choose an audio or video file.")};
+    return drawBox();
+  }
   // Of what could not be compared, two or more new ones take the place. One alone joins the others.
   if (compares(at.model, there)) return compare([...files.length > 1 && waiting().length > 1 ? [] : waiting(), ...files]);
-  more = [...files];
+  more = files.filter((file, i) => !wrong[i] || !failed.push(`${file.name}: ${wrong[i]}`));
   while (more.length) {
     const file = more.shift();
     if (await useFile(file, false, there) === null) return;
     if (at.problem) failed.push(`${file.name}: ${at.problem.message}`); // the next file clears it
   }
   if (files.length > 1 && failed.length) {
-    at.problem = {message: t("{0} of {1} files were not transcribed.", failed.length, files.length), hint: failed.join(" ")};
+    at.problem = {message: t("{0} of {1} files were not transcribed.", failed.length, files.length), hint: failed.join("\n")};
     drawBox();
   }
 }
@@ -461,7 +468,7 @@ export async function record() {
 // What is on the screen
 export function drawRecorder(m, loading) {
   const reason = !inCloud(m.id) && speakerProblem(m);
-  const {job, opening} = S.transcription, busy = job?.doing === "Listening";
+  const {job, opening} = S.transcription, busy = job?.doing === "Listening", {available, needs_conversion} = precisionOf(m.id);
   // The button is cached by its markup, so a device change must be part of that render.
   const switching = S.deviceChange?.id === m.id, enabled = !job && !loading && !reason && !switching && ready(m.id);
   // The catalog says who writes while a person speaks, "now", or after each pause, "partial". The second needs the server
@@ -476,7 +483,7 @@ export function drawRecorder(m, loading) {
   $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : shows ? t("Live microphone") : t("Record audio");
   $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
     busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : shows && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
-    : switching ? t("Updating the device…") : !enabled ? t("Choose a ready model to record.") :
+    : switching ? t("Updating the device…") : !enabled ? available && !needs_conversion ? t("You can record when the model is downloaded.") : t("Choose a ready model to record.") :
     shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + t("Speaker labels appear when the recording is finished.") : "") : t("Click the mic to record. Transcription starts when you stop.");
   if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }
 }
@@ -710,7 +717,7 @@ export function drawPaper() {
   if (el.transcript !== take?.id) {
     reading = false;
     el.scrollTop = 0;
-  }
+  } else if (take?.done && $("#draft", el) && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = 0; // a draft is followed at its end, and what comes of it is read from the start
   el.transcript = take?.id;
   marked = [];
   paperFind = undefined;

@@ -17,7 +17,7 @@ let saving = () => {}, downloaded = true, card = false, sent = [], posted, setti
 Object.assign(globalThis, await import("data:text/javascript," + encodeURIComponent(streamSource)), {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
-  speakerProblem: () => labels, onCard: () => card,
+  speakerProblem: () => labels, onCard: () => card, precisionOf: () => ({available: true}),
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
   sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
@@ -328,6 +328,16 @@ reset();
   await useFiles([new File([], "empty.wav")]);
   assert.equal(sent.length, 0);
   assert.equal(S.transcription.problem.message, "This file is empty.");
+  // Another kind of file is refused at once, alone or beside a recording, which goes on.
+  const letter = new File(["Dear Ann"], "letter.txt", {type: "text/plain"});
+  await useFiles([letter]);
+  assert.equal(sent.length, 0);
+  assert.equal(S.transcription.problem.message, "This is not an audio or video file.");
+  answer = () => ({text: "words"});
+  await useFiles([letter, files[0], new File([], "empty.wav")]);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(S.transcription.problem, {message: "2 of 3 files were not transcribed.", hint: "letter.txt: This is not an audio or video file.\nempty.wav: This file is empty."});
+  sent.length = 0;
   answer = () => { throw {code: "invalid_audio", message: "Not audio", hint: "Check the value of 'file'."}; };
   const before = S.takes.at(-1) ?? {id: 1};
   S.transcription.on = before.id;

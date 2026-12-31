@@ -5397,6 +5397,56 @@ def defaults(router):
         assert sent.count('name="language"\r\n\r\nhi\r\n') == 1, sent
 
 
+def page_files(router):
+    """On a phone: a file of another kind is refused at once and in sight, one line for each, and a transcript is read from
+    its start."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    router.mirror.flow.set()
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+
+        def choose(field, *files):
+            until(f"""(input => input && !input.disabled && (files => ({json.dumps(files)}.forEach(([name, type, bytes]) => files.items.add(new File([new Uint8Array(bytes)], name, {{type}}))),
+                      input.files = files.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector({json.dumps(field)}))""")
+
+        words = list(b"Dear Ann")
+        choose("#refs input[type=file]", ("letter.png", "image/png", words))
+        until("document.querySelector('#alert .problem')?.textContent.includes('could not be read as a picture')")
+        until("(r => r.top >= 0 && r.bottom <= innerHeight)(document.querySelector('#alert .problem').getBoundingClientRect())")
+
+        # The model is not here yet: what is no recording does not wait for its download.
+        until("location.hash = 'transcribe'")
+        until("document.querySelector('#mic-help').textContent === 'You can record when the model is downloaded.'")
+        letter = ("letter.txt", "text/plain", words)
+        choose("#file", letter)
+        until("document.querySelector('#alert .problem')?.textContent.startsWith('This is not an audio or video file.')")
+        choose("#file", letter, ("empty.wav", "audio/wav", []))
+        until("document.querySelector('#alert .problem').innerText.endsWith('letter.txt: This is not an audio or video file.\\nempty.wav: This file is empty.')")
+        assert until("document.querySelector('#drop-file').innerText").startswith("Drop audio or video here")
+
+        # A draft is followed at its end. The transcript that comes of it is read from its start.
+        until("(sheet => (sheet.textContent = '#paper{max-height:90px!important}', document.head.append(sheet), true))(document.createElement('style'))")
+        until("""(ask => (window.fetch = async (url, options) => {
+            if (!String(url).endsWith("/v1/audio/transcriptions")) return ask(url, options);
+            const text = "word ".repeat(400), send = event => new TextEncoder().encode("data: " + JSON.stringify(event) + "\\n\\n");
+            return new Response(new ReadableStream({async start(out) {
+              out.enqueue(send({type: "transcript.text.delta", delta: text}));
+              await new Promise(done => window.finish = done);
+              out.enqueue(send({type: "transcript.text.done", text}));
+              out.close();
+            }}), {headers: {"content-type": "text/event-stream"}});
+          }, true))(window.fetch)""")
+        until("(el => el && (el.click(), true))(document.querySelector('#go[data-act=\"pull-go\"]'))")
+        until("document.querySelector('#mic-help').textContent.startsWith('Click the mic')")
+        choose("#file", ("talk.wav", "audio/wav", list(short_sound())))
+        until("document.querySelector('#draft')?.textContent.length > 1000 && document.querySelector('#paper').scrollTop > 50")
+        until("(window.finish(), true)")
+        until("!document.querySelector('#draft') && document.querySelector('#paper').textContent.length > 1000")
+        assert until("String(document.querySelector('#paper').scrollTop)") == "0"
+
+
 def page_choices(router):
     """The page offers what the chosen voice can do, and asks for what a model needs before it makes speech."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -5897,6 +5947,7 @@ def main():
         "page_find_across": (page_find_across, [], {}),
         "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
         "defaults": (defaults, [], {"real": ("qwen3-tts-design-1.7b", "indic-conformer-nemo-hi")}),
+        "page_files": (page_files, [], {"missing": {"whisper"}, "mirror": True, "sized": True}),
         "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
