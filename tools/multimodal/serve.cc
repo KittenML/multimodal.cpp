@@ -980,7 +980,7 @@ class PullQueue {
     std::atomic<std::uint64_t> done{0};  // kept when a cancelled or failed pull is asked for again: it resumes there
     std::atomic<bool> cancel{false};
     std::atomic<bool> retrying{false};  // no connection: it is tried again until bytes arrive
-    bool extras = false;  // also the model's extra files
+    json extras = false;  // also extra files: true for all of them, or the settings whose files
     const Model* model = nullptr;
     const Precision* precision = nullptr;
     json error;
@@ -991,18 +991,28 @@ class PullQueue {
       : files_dir_(std::move(files_dir)), encoder_(std::move(encoder)), worker_([this](StopToken stop) { work(stop); }) {}
 
   // A download's name: model:precision, and its text encoder when that is not the one this server uses.
-  std::string job_key(const Model& model, const Precision& precision, bool extras = false) const {
+  std::string job_key(const Model& model, const Precision& precision, const json& extras = false) const {
     const auto& name = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
     const bool has = std::find(model.text_encoders.begin(), model.text_encoders.end(), encoder_) != model.text_encoders.end();
     const bool usual = name.empty() || name == (has ? encoder_ : precision.default_encoder);
-    return model.id + ":" + precision.tag + (usual ? "" : "+" + name) + (extras ? " --extras" : "");
+    return model.id + ":" + precision.tag + (usual ? "" : "+" + name) + extras_suffix(extras);
   }
 
-  // Starts a download, or joins the one already waiting or running. With the extra files, which only some settings
-  // need, it is a download of its own.
-  json start(const Model& model, const Precision& precision, bool extras) {
+  static std::string extras_suffix(const json& extras) {
+    return extras.is_object() ? " --extras " + extras.dump() : extras == true ? " --extras" : "";
+  }
+
+  static std::vector<Extra> wanted_files(const Model& model, const Precision& precision, const json& extras) {
+    if (extras == false) return {};
+    return extra_files(model, precision, extras.is_object() ? extras : json());
+  }
+
+  // Starts a download, or joins the one already waiting or running. With extra files, which only some settings need, it
+  // is a download of its own.
+  json start(const Model& model, const Precision& precision, const json& extras) {
     const auto key = job_key(model, precision, extras);
-    const auto total = download_size(precision.files) + (extras ? download_size(extra_files(model, json())) : 0);
+    auto total = download_size(precision.files);
+    for (const auto& extra : wanted_files(model, precision, extras)) total += download_size({extra.file});
     std::lock_guard lock(mutex_);
     Job& job = jobs_[key];
     if (!waiting(key) && (key != running_ || job.cancel)) {
@@ -1036,8 +1046,10 @@ class PullQueue {
   void forget(const Model& model, const Precision& precision) {
     std::vector<std::string> keys{job_key(model, precision)};
     for (const auto& [name, other] : precision.other_encoders) keys.push_back(job_key(model, *other));
-    if (!model.extras.empty()) keys.push_back(job_key(model, precision, true));
     std::lock_guard lock(mutex_);
+    const auto usual = job_key(model, precision) + " --extras";
+    for (const auto& [key, job] : jobs_)
+      if (key.starts_with(usual)) keys.push_back(key);
     for (const auto& key : keys)
       if (waiting(key) || key == running_)
         throw ServeError{409, key + " is downloading", "cancel it first with POST /v1/models/pull/cancel", "model_downloading"};
@@ -1081,7 +1093,7 @@ class PullQueue {
       job.retrying = false;
       job.error = nullptr;
       const auto files = job.precision->files;
-      const auto extras = job.extras ? extra_files(*job.model, json()) : std::vector<std::string>{};
+      const auto extras = wanted_files(*job.model, *job.precision, job.extras);
       auto options = download_options(*job.model, *job.precision);
       // Files that were verified count at once, so the progress shows what is here and not a second check of all of it.
       options.reuse_verification = true;
@@ -1097,11 +1109,11 @@ class PullQueue {
       try {
         pull_files(files_dir_, files, options);
         std::uint64_t before = download_size(files);
-        for (const auto& file : extras) {
-          auto more = extra_options(*job.model, file, options);
+        for (const auto& extra : extras) {
+          auto more = extra_options(*job.model, extra, options);
           more.on_bytes = [&, before](std::uint64_t bytes) { options.on_bytes(before + bytes); };
-          pull_files(files_dir_, {file}, more);
-          before += download_size({file});
+          pull_files(files_dir_, {extra.file}, more);
+          before += download_size({extra.file});
         }
       } catch (const DownloadError& ex) {
         state = ex.interrupted ? "cancelled" : "failed";
@@ -1414,14 +1426,17 @@ std::string named_device(const json& fields) {
 }
 
 // The model that a request names, and in `device` the hardware, or "".
-// Whether a download request also asks for the files that only some settings need.
-bool wants_extras(const httplib::Request& request) {
+// Which files that only some settings need a download request also asks for: false, true for all of them, or the
+// settings, such as {"language": "de"}.
+json wants_extras(const httplib::Request& request) {
     if (request.is_multipart_form_data()) return false;
     const auto body = proxy_json(request);
     const auto value = body.find("extras");
     if (value == body.end() || value->is_null()) return false;
-    if (!value->is_boolean()) invalid_proxy_input("extras must be true or false", "send true, or leave it out");
-    return value->get<bool>();
+    if (value->is_boolean() || (value->is_object() && !value->empty() &&
+                                std::ranges::all_of(*value, [](const json& setting) { return setting.is_primitive(); })))
+      return *value;
+    invalid_proxy_input("extras must be true, false or an object of settings", "send true, such as {\"language\": \"de\"}, or leave it out");
 }
 
 std::string request_model(const httplib::Request& request, std::string* device = nullptr) {
@@ -4041,6 +4056,14 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
     }
   };
+  // The files that only some settings need, and what of each is still to be downloaded.
+  const auto listed_extras = [&](const std::vector<Extra>& extras, SeenFiles& seen) {
+    json result = json::array();
+    for (const auto& extra : extras)
+      result.push_back({{"param", extra.param}, {"value", extra.value},
+                        {"missing_bytes", have_file(extra.file, files_dir, seen) ? 0 : download_size({extra.file})}});
+    return result;
+  };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto asked = device_value(req.get_param_value("device"));
@@ -4098,6 +4121,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (measured_on(precision, named.backend)) entry["memory_measured"] = true;
         if (available && !needs_conversion(*model, precision) && streams_by_default(precision, named.backend))
           entry["streams"] = true;
+        if (!precision.extras.empty()) entry["extras"] = listed_extras(precision.extras, seen);
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
@@ -4107,12 +4131,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     {"license", model->license}, {"gated", model->gated}};
       if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
       if (!model->text_encoders.empty()) entry["text_encoders"] = model->text_encoders;
-      // The files that only some settings need, and what of each is still to be downloaded.
-      for (const auto& extra : model->extras) {
-        const auto bytes = download_size({extra.file});
-        entry["extras"].push_back({{"param", extra.param}, {"value", extra.value},
-                                   {"missing_bytes", have_file(extra.file, files_dir, seen) ? 0 : bytes}});
-      }
+      if (!model->extras.empty()) entry["extras"] = listed_extras(model->extras, seen);
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
         entry["precision"] = precision_to_run(*model, "", device, args.text_encoder).tag;

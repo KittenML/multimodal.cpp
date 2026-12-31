@@ -34,7 +34,8 @@ def main(executable, retries):
     extra_payload = (root / "models/kitten_tts/kt2n/licenses/Apache-2.0.txt").read_bytes()
     assert hashlib.sha256(extra_payload).hexdigest() == release["sha256"][extra]
     second = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
-    assert release["sha256"][second] == release["sha256"][extra]
+    third = "Wan2.2-TI2V-5B-GGUF/LICENSE"
+    assert release["sha256"][second] == release["sha256"][extra] == release["sha256"][third]
 
     seen = []
     mode = "resume"
@@ -152,7 +153,7 @@ def main(executable, retries):
             if mode == "hold" and not release_held.is_set():
                 held.set()
                 release_held.wait(20)
-            if self.path.endswith(("/" + extra, "/" + second)) and mode == "public":  # it can be pinned at its own revision
+            if self.path.endswith(("/" + extra, "/" + second, "/" + third)) and mode == "public":  # it can be pinned at its own revision
                 status, body = 200, extra_payload
             elif self.path != resolve or mode == "missing":
                 status = 404
@@ -228,11 +229,13 @@ def main(executable, retries):
         manifest["precisions"] = {"q8_0": dict(small, files=["layout-map.json"], aliases=[])}
         encoders = {"full": {"file": "layout-map.json", "memory_gb": 1}, "small": {"file": asset, "memory_gb": 1}}
         (catalog / "fixture-encoder.json").write_text(json.dumps(dict(manifest, text_encoders=encoders)), encoding="utf-8")
-        # A file that only the setting paragraphs=true needs, and one for notes=true.
+        # A file that only the setting paragraphs=true needs, one for notes=true, and one of the precision's own for
+        # two values of pack.
         manifest["id"] = "fixture-extra"
-        manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[])}
+        manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[],
+                                               extra_files={third: {"pack": ["de", "fr"]}})}
         params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
-                      notes=dict(type="bool", default=False))
+                      notes=dict(type="bool", default=False), pack=dict(type="string", default=""))
         (catalog / "fixture-extra.json").write_text(
             json.dumps(dict(manifest, params=params, extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
             encoding="utf-8")
@@ -299,6 +302,14 @@ def main(executable, retries):
             assert len([path for path, _, _ in seen[since:] if path.endswith((extra, second))]) == 2, seen[since:]
             run("rm", "fixture-extra")
             assert not (files / asset).exists() and not (files / extra).exists() and not (files / second).exists()
+            # A pull with a setting gets what that setting needs and no more; either value of the list will do.
+            for setting in ("pack=fr", "pack=de"):
+                since = len(seen)
+                run("pull", "fixture-extra", "--set", setting)
+                assert (files / third).read_bytes() == extra_payload and not (files / extra).exists(), setting
+                assert asked(since) == ([asset, "LICENSE"] if setting == "pack=fr" else []), seen[since:]
+            run("rm", "fixture-extra")
+            assert not (files / third).exists()
             # Ahead of time, two at once: each file is downloaded once.
             since = len(seen)
             pulls = [subprocess.Popen([executable, "pull", "fixture-extra", "--extras"], env=fresh,
@@ -306,7 +317,7 @@ def main(executable, retries):
             for pull in pulls:
                 _, error = pull.communicate(timeout=30)
                 assert pull.returncode == 0, error
-            assert asked(since) == sorted([asset, "LICENSE", "LICENSE.md"]) and len(seen) == since + 3, seen[since:]
+            assert asked(since) == sorted([asset, "LICENSE", "LICENSE.md"]) and len(seen) == since + 4, seen[since:]
             run("rm", "fixture-extra")
 
             # The same over HTTP: the listing says what is missing, and a download can ask for it.
@@ -338,6 +349,16 @@ def main(executable, retries):
                            for name in ("notes", "paragraphs")]  # the files in their order
                 assert listed()["extras"] == missing, listed()
                 here = [dict(entry, missing_bytes=0) for entry in missing]
+                own = lambda: next(p for p in listed()["precisions"] if p["id"] == "q8_0")["extras"]
+                assert own() == [{"param": "pack", "value": ["de", "fr"], "missing_bytes": len(extra_payload)}], own()
+                since = len(seen)
+                reply = post({"model": "fixture-extra", "extras": {"pack": "de"}})
+                assert reply["model"] == 'fixture-extra:q8_0 --extras {"pack":"de"}', reply
+                deadline = time.monotonic() + 20
+                while own()[0]["missing_bytes"]:
+                    assert time.monotonic() < deadline, listed()
+                    time.sleep(0.05)
+                assert asked(since) == [asset, "LICENSE"] and listed()["extras"] == missing, seen[since:]
                 for body, wanted in (({"model": "fixture-extra"}, missing), ({"model": "fixture-extra", "extras": True}, here)):
                     since = len(seen)
                     post(body)
@@ -345,7 +366,7 @@ def main(executable, retries):
                     while not listed()["pulled"] or listed()["extras"] != wanted:
                         assert time.monotonic() < deadline, listed()
                         time.sleep(0.05)
-                    assert asked(since) == ([asset] if "extras" not in body else ["LICENSE", "LICENSE.md"]), seen[since:]
+                    assert asked(since) == ([] if "extras" not in body else ["LICENSE", "LICENSE.md"]), seen[since:]
             finally:
                 served.terminate()
                 served.wait(timeout=10)

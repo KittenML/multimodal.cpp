@@ -34,7 +34,7 @@ struct CliOptions {
   bool intermediate = false;  // a picture that an upscaler reads next: where it was written is no result
   bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, play = false, no_ui = false,
        list_mics = false, yes = false,  // yes: download without asking
-       extras = false;                  // pull --extras: also the files that only some settings need
+       extras = false;                  // pull --extras: all the files that only some settings need
   std::vector<Assignment> params, inputs;
   std::vector<std::string> more;  // recordings after the first one
   std::string listed_path;  // the file that a list named, when the upload is a copy of it
