@@ -1085,9 +1085,11 @@ void HttpSession::transcriptions() {
     else if (part.name == "beam_size") {
       const auto* end = part.data.data() + part.data.size();
       const auto parsed = std::from_chars(part.data.data(), end, p.beam_size);
-      if (parsed.ec != std::errc{} || parsed.ptr != end || p.beam_size < 0 || p.beam_size > 8)
+      // TinyASR takes a beam of up to 16; the other models' backends refuse more than 8.
+      if (parsed.ec != std::errc{} || parsed.ptr != end || p.beam_size < 0 || p.beam_size > 16)
         return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_beam_size",
-                                          "beam_size must be an integer from 0 (default) to 8 (1 is greedy)", "beam_size"));
+                                          "beam_size must be an integer from 0 (default) to 8, or to 16 for TinyASR (1 is greedy)",
+                                          "beam_size"));
     }
     else if (part.name == "vad_threshold") {
       char* end = nullptr;

@@ -56,6 +56,9 @@ class WhisperBackend final : public Backend {
     if (p.vad.value_or(false))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "vad requires the whisper.cpp plugin (backend multimodal, plugin whisper-turbo)", "vad");
+    if (p.beam_size > 8)
+      return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_beam_size",
+                         "beam_size must be an integer from 0 (default) to 8 (1 is greedy)", "beam_size");
     auto j = std::make_shared<Job>();
     j->p = std::move(p);
     j->sink = std::move(sink);
