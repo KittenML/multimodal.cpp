@@ -7,7 +7,6 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
-#include <thread>
 
 #include "dsp.h"
 #include "ggml-backend.h"
@@ -75,7 +74,7 @@ int main(int argc, char** argv) {
                                                                         ggml_backend_free);
     if (!backend) throw std::runtime_error("cannot start the device");
     const int threads = paths.count("threads") ? std::stoi(paths["threads"])
-                                               : int(std::max(1u, std::thread::hardware_concurrency()));
+                                               : int(vc::platform::usable_cpus());
     if (threads < 1) throw std::invalid_argument("--threads must be at least 1");
     const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(ggml_backend_reg_get_proc_address(
         ggml_backend_dev_backend_reg(dev), "ggml_backend_set_n_threads"));

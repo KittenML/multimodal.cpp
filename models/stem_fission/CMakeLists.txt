@@ -10,7 +10,8 @@ find_package(Threads REQUIRED)
 
 add_library(mm_stem_fission_request STATIC request.cc wav.cc dsp.cc)
 target_include_directories(mm_stem_fission_request PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
-                           "${CMAKE_CURRENT_SOURCE_DIR}/../../core/include")
+                           "${CMAKE_CURRENT_SOURCE_DIR}/../../core/include"
+                           "${CMAKE_CURRENT_SOURCE_DIR}/../../core/platform/include")
 target_link_libraries(mm_stem_fission_request PUBLIC Threads::Threads)
 
 add_executable(mm-stem-fission cli.cc network.cc weights.cc)

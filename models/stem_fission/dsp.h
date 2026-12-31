@@ -9,6 +9,8 @@
 #include <thread>
 #include <vector>
 
+#include "vc/platform/usable_cpus.h"
+
 namespace vc::stem_fission {
 
 // f(i) for every i below `count`, on up to 16 threads. `f` must not throw.
@@ -18,7 +20,8 @@ void parallel_for(size_t count, F f) {
   const auto work = [&] {
     for (size_t i = next++; i < count; i = next++) f(i);
   };
-  std::vector<std::thread> threads(std::min<size_t>(count, std::clamp(std::thread::hardware_concurrency(), 1u, 16u)));
+  static const unsigned usable = std::clamp(vc::platform::usable_cpus(), 1u, 16u);
+  std::vector<std::thread> threads(std::min<size_t>(count, usable));
   for (auto& t : threads) t = std::thread(work);
   for (auto& t : threads) t.join();
 }
