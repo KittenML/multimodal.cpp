@@ -107,7 +107,7 @@ struct Job {
 class Instance final : public vc::ModelInstance {
  public:
   Instance(vc::EventSink* sink, const std::string& path, std::function<Backend()> make, int workers)
-      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()), keep_(static_cast<size_t>(workers)) {
+      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()) {
     for (int i = 0; i < workers; ++i) workers_.emplace_back([this] { work(); });
   }
   ~Instance() override { shutdown(); }
@@ -359,10 +359,10 @@ class Instance final : public vc::ModelInstance {
     return std::make_unique<Runner>(model_, make_());
   }
 
-  // Keeps as many as there are workers; one more is freed, outside the lock.
+  // A new one is made only when none is idle, so there are never more than the workers that hold them.
   void give(std::unique_ptr<Runner> runner) {
     std::lock_guard lock(mutex_);
-    if (idle_.size() < keep_) idle_.push_back(std::move(runner));
+    idle_.push_back(std::move(runner));
   }
 
   // The oldest request a worker can do something for; requests past their deadline count as cancelled.
@@ -433,7 +433,6 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
-  const size_t keep_;
   std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
   std::condition_variable ready_;
