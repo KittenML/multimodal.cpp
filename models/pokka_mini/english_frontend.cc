@@ -6,7 +6,6 @@
 
 #include <gguf.h>
 
-#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -59,12 +58,10 @@ struct EnglishFrontend::Data {
       : tokenizer(lookup_string(metadata, "tokenizer.huggingface.json"),
                   lookup_string(metadata, "pokka_mini.frontend.pin_json"),
                   asset(metadata, "frontend/assets/en_us.json"), asset(metadata, "frontend/assets/en_gb.json")),
-        pos_data(asset(metadata, "frontend/assets/en_pos.bin")) {}
+        pos(asset(metadata, "frontend/assets/en_pos.bin")) {}
 
   EnglishTokens tokenizer;
-  std::string pos_data;
-  std::once_flag load_pos;
-  std::unique_ptr<EnglishPosTagger> pos;
+  EnglishPosTagger pos;  // read at load: reading it on the first ambiguous word delayed that request by 30 ms
 };
 
 EnglishFrontend::EnglishFrontend(const gguf_context* metadata) : data_(std::make_shared<Data>(metadata)) {}
@@ -73,13 +70,7 @@ std::vector<int32_t> EnglishFrontend::encode(std::string_view text, std::string_
   const bool american = variety.empty() || variety == "en" || variety == "en-US" || variety == "en-CA" || variety == "en-PH";
   const auto normalized = normalize_english_numbers(clean_english_text(text), american);
   auto parts = split_normalized_english(normalized);
-  if (data_->tokenizer.requires_pos(parts, variety)) {
-    std::call_once(data_->load_pos, [&] {
-      data_->pos = std::make_unique<EnglishPosTagger>(data_->pos_data);
-      std::string().swap(data_->pos_data);
-    });
-    data_->pos->tag(parts);
-  }
+  if (data_->tokenizer.requires_pos(parts, variety)) data_->pos.tag(parts);
   return data_->tokenizer.encode(parts, variety);
 }
 
