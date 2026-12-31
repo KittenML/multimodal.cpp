@@ -73,6 +73,6 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 The pack uses `bf16` weights, a 4.3 GB download. It takes 4 to 6 GB of memory.
 
-On an ARM64 computer or a phone, it can take longer to generate speech than to play it. Phones with less than 12 GB of memory are not verified.
+On an ARM64 computer or a phone, it can take longer to generate speech than to play it, so streamed playback pauses. `--threads` does not change its speed. Phones with less than 12 GB of memory are not verified.
 
 The weights are CC BY 4.0. [Licences](../licences.md) · [Build from source](../build.md#development-builds)

@@ -29,7 +29,7 @@ The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/b
 | Linux ARM64 | CPU with NEON. |
 | Apple silicon | Metal and CPU in one download. |
 
-If your GPU has no working driver, the installer says so and prints the command that fixes it. Then run the installer again.
+If your GPU has no working driver, the installer says so and prints the command that fixes it. Then run the installer again. Until then, `--backend cuda` stops before the download and `run` refuses a GPU model. If the driver is loaded and only `nvidia-smi` fails, the installer says so and goes on.
 
 | Download | Needs |
 |---|---|
@@ -38,7 +38,7 @@ If your GPU has no working driver, the installer says so and prints the command 
 | Mac | macOS 15 or later |
 | All x86-64 computers | A CPU with AVX2 |
 
-For an older system or CPU, [build from source](build.md).
+On Debian 12 with a GPU, the installer takes the CPU download. For an older system or CPU, [build from source](build.md). If a model cannot use your GPU, try `--device cpu`.
 
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 
@@ -60,11 +60,11 @@ The installer picks CUDA for an RTX 40 series, L4 or newer GPU, and CPU otherwis
 
 On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md).
 
-For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. See the [iPhone guide](hardware/iphone.md).
+For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. A Linux computer needs glibc 2.38 or newer for this. See the [iPhone guide](hardware/iphone.md).
 
 ## What's included
 
-Each download includes the CLI, the model runtimes, eSpeak NG and FFmpeg. CUDA and ROCm downloads also run on the CPU. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
+Each download includes the CLI, the model runtimes, eSpeak NG and FFmpeg. CUDA and ROCm downloads also run on the CPU. The CUDA installer downloads CUDA libraries too if yours are missing. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
 
 For GPU drivers, WSL2 and supported GPUs, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
 

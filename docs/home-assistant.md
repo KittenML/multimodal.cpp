@@ -2,7 +2,7 @@
 
 Speak to [Home Assistant](https://www.home-assistant.io/) in English and hear it answer, with speech and transcription running on your own computer. [wyoming_openai](https://github.com/roryeckel/wyoming_openai) connects the two.
 
-You need a Linux computer with Docker on the same network as Home Assistant. The two models are about 1 GB to download.
+You need a Linux computer with Docker on the same network as Home Assistant. It need not be the one that runs Home Assistant. The two models are about 1 GB to download.
 
 ## Start Multimodal.cpp
 
@@ -14,11 +14,11 @@ multimodal pull kitten-tts-nano-0.8
 multimodal serve --keep-alive 24h
 ```
 
-Leave it running, and start it again after a restart of the computer. `--keep-alive 24h` keeps the models loaded for a day after their last use, so answers come at once.
+Leave it running, and start it again after a restart of the computer. `--keep-alive 24h` keeps the models loaded for a day after their last use, so answers come at once. Without it, they unload after 5 minutes and the next request waits.
 
 ## Start the proxy
 
-In another terminal:
+In another terminal (add `sudo` before `docker` if your user needs it):
 
 ```sh
 docker run -d --name wyoming-openai --restart unless-stopped --network=host \
@@ -31,7 +31,7 @@ docker run -d --name wyoming-openai --restart unless-stopped --network=host \
   ghcr.io/roryeckel/wyoming_openai:0.11.0
 ```
 
-`TTS_VOICES` lists the voices that you can choose in Home Assistant.
+`TTS_VOICES` lists the voices that you can choose in Home Assistant. Keep it: without it, you get OpenAI's voice names, which all sound the same here.
 
 The proxy listens on port 10300 and has no password. Use it only on a network you trust, and never forward the port from your router. If Home Assistant is on another computer, allow TCP port 10300 through the firewall.
 
@@ -61,7 +61,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 multimodal pull kokoro
 ```
 
-Then run `docker rm -f wyoming-openai` and start the proxy again with `TTS_MODELS=kokoro`, `TTS_STREAMING_MODELS=kokoro` and `TTS_VOICES=af_heart am_michael`. Reload the Wyoming Protocol integration and choose the voice again in your assistant.
+Then run `docker rm -f wyoming-openai` and start the proxy again with `TTS_MODELS=kokoro`, `TTS_STREAMING_MODELS=kokoro` and `TTS_VOICES=af_heart am_michael`. Kokoro's first answer is slow while it loads. Reload the Wyoming Protocol integration and choose the voice again in your assistant.
 
 To see the voices of a model:
 

@@ -72,6 +72,6 @@ jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
 
 ## Precision and memory
 
-The pack uses `f32` and takes about 1.8 GB on a CPU.
+The pack uses `f32` and takes about 1.8 GB on a CPU. It picks its own cores, so `--threads` does not change its speed.
 
 The weights are Apache-2.0. [Licences](../licences.md)

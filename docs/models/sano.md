@@ -71,7 +71,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-On NVIDIA GPUs, `multimodal serve` speaks up to 16 requests at the same time. Send them in parallel.
+On NVIDIA GPUs, `multimodal serve` speaks up to 16 requests at the same time; further ones wait. Send them in parallel.
 
 ## Precision and memory
 

@@ -14,19 +14,19 @@ multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
 multimodal mcp
 ```
 
-Leave off `:precision` to use the default for your device. If you have only a smaller one, `run` uses it and says so. When the default does not fit the GPU, some models use a smaller one.
+Leave off `:precision` to use the default for your device. If you have only a smaller one, `run` uses it and says so. When the default does not fit the GPU's free memory, some models use a smaller one, unless you pass `--offload`. A precision that you name is never changed. `pull` and `rm` without one mean the default.
 
 A file after the model name fills its main input, such as a recording to transcribe. Use `--in` for the other inputs. `multimodal show` lists the inputs and settings of a model.
 
-`multimodal run` without a model opens the [local page](ui.md) in your browser. After `run` with a model in a desktop terminal, the page opens too. See [`serve` options](server.md).
+`multimodal run` without a model opens the [local page](ui.md) in your browser. After `run` with a model in a desktop terminal, the page opens too, and stops after five minutes without use. Pipes, SSH, `--json`, `--quiet`, `--stream` and `--no-ui` do not open it. If port 8000 is in use, `multimodal run` takes the next free port, with its own history. See [`serve` options](server.md).
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal\|iphone` | Choose a device. GPU indices start at zero. If omitted, the CLI takes the GPU, or the CPU for a model that the GPU cannot run. It takes the CPU too if `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides every GPU. |
+| `--device cpu\|cuda:N\|rocm:N\|metal\|iphone` | Choose a device. GPU indices start at zero. If omitted, the CLI takes the GPU, or the CPU for a model that the GPU cannot run. The CPU is taken only if main memory is large enough. It takes the CPU too if `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides every GPU. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. A size such as `8GB` sets a limit: what does not fit waits in system memory, which is slower. `auto` does this only when the free GPU memory is too small, and `none` never. |
 | `--text-encoder NAME` | Load a smaller text encoder, such as `q8_0`, for models that list some. Also for `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
-| `--set key=value` | Set a model parameter. Repeat for additional parameters. For `serve`, only settings that a model is loaded with, such as `lanes`. |
+| `--set key=value` | Set a model parameter. Repeat for additional parameters. For `serve`, only settings that a model is loaded with, such as `lanes`; a request's own value wins. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
 | `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it. |
 | `-n N` | Make 1 to 10 images at once. |
@@ -83,6 +83,10 @@ echo "Hello" | multimodal run kokoro -o hello.wav
 your-program | multimodal run kokoro --play
 ```
 
+The `.wav` file is written at the end. With `--json`, `run` waits for the whole text first.
+
+A single word such as `notes.txt` names a file, and a missing one is an error: pipe it to have it read as text.
+
 Image and video models read a prompt from standard input with `-`. `--play` is tested on Linux only, where it needs `pw-play`, `paplay` or `aplay`.
 
 ### Pauses in speech
@@ -122,9 +126,13 @@ multimodal listen whisper-turbo
 multimodal listen whisper-turbo --language de > notes.txt
 ```
 
+A second Ctrl-C stops at once, without the last words. Android microphones are not supported yet.
+
 It works with models that list `live_microphone` in `multimodal show`: `now` writes words as you speak, `partial` after each pause. With `nemotron-3-diarization` it writes who speaks when.
 
 `--list-mics` lists the microphones, `--set vad=false` does not split at pauses, and `--json` prints every event as a line of JSON.
+
+`--mic` takes a name from the list, or its number on macOS and Windows. Linux without PulseAudio or PipeWire takes `alsa:NAME`. If the microphone does not open, allow it for your terminal (macOS), or for desktop apps under Privacy & security (Windows).
 
 ### Video files
 
@@ -143,9 +151,9 @@ multimodal run whisper-turbo talks/*.mp3 -o .srt
 multimodal run whisper-turbo talks/*.mp3 -o subtitles/.srt
 ```
 
-In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`. A recording that fails does not stop the others.
+In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`. A recording that fails does not stop the others: the last line on standard error names it, and the exit code is that of the first failure. Without `-o`, the texts go to standard output.
 
-The recordings can also come from a list: a Kaldi `.scp` file with a name and a file on each line, or a NeMo `.json` or `.jsonl` manifest. A manifest has `audio_filepath` on each line, and optionally `uniq_id`, `offset` and `duration`.
+The recordings can also come from a list: a Kaldi `.scp` file with a name and a file on each line, or a NeMo `.json` or `.jsonl` manifest. A manifest has `audio_filepath` on each line, and optionally `uniq_id`, `offset` and `duration` (a part needs ffmpeg). Relative paths are looked for from the current folder, then beside the list. A missing file stops the run before it starts.
 
 ```sh
 multimodal run nemotron-3-diarization meetings.jsonl -o results/.srt
@@ -172,7 +180,7 @@ speaker_0: Shall we start?
 speaker_1: Yes, go ahead.
 ```
 
-`-o meeting.rttm` writes who spoke when, without the words.
+`-o meeting.rttm` writes who spoke when, without the words. Times of words are not exact, so a word next to a change of speaker can get the other speaker.
 
 ## Images
 
@@ -188,7 +196,7 @@ A PNG keeps its model, prompt, seed and settings inside. `--set embed_settings=f
 
 ## Errors and exit codes
 
-Errors come with a hint on standard error. If a model worker started, the CLI includes its log path and the end of the log.
+Errors come with a hint on standard error. If a model worker started, the CLI includes its log path and the end of the log. `run` warns, and goes on, when a model seems to need more memory than there is.
 
 | Exit | Meaning | What to try |
 | --- | --- | --- |
@@ -197,7 +205,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
 | 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload 8GB` where supported. |
-| 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. |
+| 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. For a `qwen-image-2.1` edit, use fewer pictures or `--set output_resolution=768`. |
 | 130 | Interrupted | Run the command again to retry. |
 
 For example, an unsupported precision gets the options for that device.
@@ -216,7 +224,7 @@ multimodal pull kokoro:f32
 multimodal list
 ```
 
-`list` shows downloaded models, and `list --all` shows the full catalog. `run` downloads any missing model files; `pull` downloads ahead of time. Downloads are resumable and checked with SHA-256. In a Linux or macOS terminal, a download of 20 GB or more asks first.
+`list` shows downloaded models, and `list --all` shows the full catalog. `run` downloads any missing model files; `pull` downloads ahead of time. Downloads are resumable and checked with SHA-256. In a Linux or macOS terminal, a download of 20 GB or more asks first; `-y` skips the question. Scripts, containers and Windows are never asked.
 
 Remove a downloaded precision with `rm`. Files that other downloaded models use stay.
 
@@ -231,7 +239,7 @@ multimodal ps
 multimodal stop kokoro
 ```
 
-`run` loads the model itself if you ask for another `--device`, `--offload`, `--threads` or `--text-encoder` than the server has.
+`run` loads the model itself if you ask for another `--device`, `--offload`, `--threads` or `--text-encoder` than the server has. It does the same with `--verbose`, and with a server of another version, with other GPU variables such as `CUDA_VISIBLE_DEVICES`, or on a network address. If the server is busy, `run` waits its turn. Ctrl-C cancels your command, not the server.
 
 ## Use from an assistant
 
@@ -247,7 +255,7 @@ Claude Desktop, Cursor and others read a settings file.
 {"mcpServers": {"multimodal": {"command": "multimodal", "args": ["mcp"]}}}
 ```
 
-If the assistant does not find `multimodal`, write its full path. Results are new files in your Downloads folder. The tools never replace a file and never download a model.
+If the assistant does not find `multimodal`, write its full path. Results are new files in your Downloads folder. The tools never replace a file and never download a model. Without `multimodal serve`, each call loads its model again.
 
 ## Files and offline use
 

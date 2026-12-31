@@ -47,7 +47,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Prompting
 
-Give names or spellings that the recording uses.
+Give names or spellings that the recording uses. With `condition_on_previous_text`, they apply only to the start.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --set prompt=Kennedy
@@ -103,7 +103,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Translation
 
-This asks for English text from a Spanish recording, `spanish.wav`. OpenAI did not train the turbo model to translate, so expect Spanish text back.
+This asks for English text from a Spanish recording, `spanish.wav`. OpenAI did not train the turbo model to translate, so expect Spanish text back. The web page does not offer translation.
 
 ```sh
 multimodal run whisper-large-v3-turbo spanish.wav --language es --task translate
@@ -123,7 +123,7 @@ Use your own GGUF of Whisper large-v3-turbo. The tag must match its precision.
 multimodal run whisper-turbo:f16 speech.wav --set weights=turbo-f16.gguf
 ```
 
-For HTTP, put the file in `~/.multimodal/addons` on the server (`%LOCALAPPDATA%\multimodal\addons` on Windows). Everyone who can use the server can then select it.
+For HTTP, put the file in `~/.multimodal/addons` on the server (`%LOCALAPPDATA%\multimodal\addons` on Windows, or `$MULTIMODAL_HOME/addons` if set). Everyone who can use the server can then select it.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -139,7 +139,7 @@ python -m pip install gguf==0.17.1 numpy==1.26.4
 python models/whisper/ggml/tools/whisper_gguf.py convert ggml-model.bin turbo-f16.gguf
 ```
 
-A fine-tune of this model in OpenAI's `.pt` format also needs `torch==2.8.0`, and our F16 GGUF as a template.
+A fine-tune of this model in OpenAI's `.pt` format also needs `torch==2.8.0`, and our F16 GGUF as a template. It must keep the original vocabulary and sizes.
 
 ```sh
 python models/whisper/ggml/tools/whisper_gguf.py convert-pt my-turbo.pt whisper-large-v3-turbo-f16.gguf my-turbo.gguf
@@ -152,12 +152,14 @@ Set these with `--set name=value`.
 | Setting | What it does | Default | HTTP |
 | --- | --- | --- | --- |
 | `temperature` | Randomness, 0 to 1 | 0 | `temperature` |
-| `beam_size` | Beams to search, 1 to 8. 1 is greedy | chosen by the server | `beam_size` |
+| `beam_size` | Beams to search, 1 to 8. 1 is greedy. A larger one than before is refused if memory is short | chosen by the server | `beam_size` |
 | `vad` | Skips silence | false | `vad` |
 | `vad_threshold` | How sure it must be that a sound is speech, 0 to 1 | | `vad_threshold` |
-| `condition_on_previous_text` | Gives each 30-second part the text before it, for steadier names. Sentences can then repeat | false | in `control` |
+| `condition_on_previous_text` | Gives each 30-second part the text before it, for steadier names. Sentences can then repeat, or one after a pause can be lost | false | `control={"condition_on_previous_text":true}` |
 | `flash_attention` | `true` or `false` for the whole model. Best set with `multimodal serve --set` | chosen by the device | `flash_attention` |
 | `diarizer` | Puts speakers on the transcript: see [Who said what](../cli.md#who-said-what) | none | `diarizer` |
+
+`flash_attention` is read when the model loads: start the server with it, or send it with every request.
 
 On a CPU with 16 or more cores, `--threads 8` can be faster than the usual 4.
 

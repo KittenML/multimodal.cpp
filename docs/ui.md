@@ -28,7 +28,7 @@ The **GPU** or **CPU** button at the top chooses where the model runs.
 | Use a copied voice again | Save it. You can rename it, or export it for another computer |
 | Use several voices | Start each line with a voice, such as `Bella: Hello.` |
 | Make a pause | Press **Add pause**, or type `[pause:2s]` |
-| Add more work while one runs | Type the next text and press **Queue speech** |
+| Add more work while one runs | Type the next text and press **Queue speech**. **Cancel** removes a waiting request, **Stop** ends the current one |
 | Change one line of a recording | Press **Make editable lines**, then redo, edit, move or remove a line under **Recording lines** |
 | Hear it only when all of it is ready | Turn off **Play while it is made** |
 
@@ -40,7 +40,7 @@ Choose the **precision** beside the model. **Advanced settings** has **Run on**,
 
 ## Transcribe
 
-Drop sound or video files of up to 250 MB each, or press the microphone and speak.
+Drop sound or video files of up to 250 MB each, or press the microphone and speak. Several files run one after another, and **Stop** ends them all. If a long video is refused, save its sound as MP3. The microphone leaves out silence and noise.
 
 ![The Transcribe screen with a transcript that marks tone, pauses and emphasis](ui/transcribe.png)
 
@@ -51,7 +51,7 @@ Drop sound or video files of up to 250 MB each, or press the microphone and spea
 | See who is speaking | Use Nemotron 3 Diarization with the microphone |
 | See tone, pauses and emphasis | Use a KittenASR Enhanced model. Switch between **Emotion-aware** and **Clean text** |
 | Hide words until the end | Turn off **Show words as they come** in Settings |
-| Listen faster or slower | Change **Playback speed**, 0.75× to 2× |
+| Listen faster or slower | Change **Playback speed**, 0.75× to 2×. The saved file does not change |
 
 ## Images and video
 
@@ -63,13 +63,13 @@ Drop sound or video files of up to 250 MB each, or press the microphone and spea
 | Make several pictures | Set **How many**, up to 10 |
 | Change a picture | Add it, then describe the change |
 | See the picture while it is made | Turn on **Show rough preview while generating**, where offered |
-| Make the same picture again | Add a saved picture on the Images screen and press **Use its settings**. This brings back its prompt, seed and settings |
+| Make the same picture again | Add a saved picture on the Images screen and press **Use its settings**. This brings back its prompt, seed and settings, but not the pictures an edit started from. Videos and recordings do not keep settings |
 | Share a picture without its prompt | Turn off **Keep these settings in the picture** before you make it |
 | Turn a picture into a video | Press **Make a video from it** |
 | Make a longer video | Press **Continue from the last frame**, then describe the next clip |
 | Put things in their places | With FLUX.3 Klein, use **Things and their places** in the settings: press **Add a thing**, then move the box and pull its corner |
 | Need less memory | Choose a smaller **Precision** in the settings. Some image models also have a smaller **Text encoder** |
-| Change a part of a video | On an NVIDIA card under Linux, drop the video with LTX-2.5, set **From second** and **To second**, and describe the scene and what happens |
+| Change a part of a video | On an NVIDIA card under Linux, drop the video with LTX-2.5, set **From second** and **To second**, and describe the scene and what happens. Best when the part runs to the end |
 
 A video can start from a picture. With LTX-2.5, it can also end on one. A larger **Size** allows a shorter **Length**. The model button marks models without sound as **Video only**.
 
@@ -97,4 +97,6 @@ KittenML Cloud is by invitation. Press **Cloud access** to ask for one. This sen
 - Your results stay in this browser: the last 500, and all favourites.
 - **Go to** (Ctrl+K, ⌘K on a Mac, or the magnifying glass on a phone) jumps to a screen, model, voice or saved settings.
 - The page is in English, Español, 简体中文 and العربية. Changing the language reloads it, so save your work first.
+- On a phone-width window, the button at the top left opens the sidebar.
+- A GPU install uses the GPU where the model supports it. `multimodal serve --device cpu` uses the processor.
 - Only this computer can open the page. [`multimodal serve`](server.md) hosts it too, on another port with `--port`, or not at all with `--no-ui`.

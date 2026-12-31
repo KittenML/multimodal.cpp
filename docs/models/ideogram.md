@@ -75,5 +75,7 @@ The publisher's script can also screen prompts and pictures for safety. Multimod
 multimodal run ideogram-4.6-dev:q4_k --text-encoder q4_k 'A red fox in fresh snow at sunrise' -o fox.png
 ```
 
-- A 24 GB card runs out of memory above 2048x1536.
+- A 24 GB card runs out of memory above 2048x1536: scale large photos down before you edit them.
+- A picture over 4096 a side is scaled down.
+- There is no inpainting mask, LoRA or guidance. A seed gives another picture than in PyTorch.
 - It runs on NVIDIA, AMD (ROCm), CPUs, Apple silicon and Android, not on an iPhone. It is not verified on Windows.

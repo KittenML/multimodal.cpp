@@ -82,4 +82,8 @@ Set these with `--set name=value`, or under the same name in the HTTP request.
 | AMD, 24 GB card | 21 GiB | 25 GiB free |
 | CPU | | 83 GiB at 256x256 |
 
-A card with 5 GiB free (7 GiB on AMD) is enough even for 2048x2048, but slower. `--offload 12GB` sets a budget. With `q8_0` on a 32 GB card, `--offload none` makes new prompts faster.
+A card with 5 GiB free (7 GiB on AMD) is enough even for 2048x2048, but slower. `--offload 12GB` sets a budget, and so does `--max-memory` on `multimodal serve` with an NVIDIA or AMD GPU.
+
+New prompts start fastest with another 46 GiB of main memory free. On AMD with less than 25 GiB free, weights are read from disk at each step, which is several times slower; `f32` needs more still. `q4_k` peaks at about 13 GiB of GPU memory.
+
+With `q8_0` on a 32 GB card, `--offload none` makes new prompts faster.

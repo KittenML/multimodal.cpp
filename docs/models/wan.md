@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > kite.mp4
 ```
 
-Add `"stream":true,"preview":true` for a rough preview after each step.
+Add `"stream":true,"preview":true` for a rough preview after each step, for text to video only.
 
 ### Image to video
 
@@ -55,12 +55,12 @@ multimodal run wan2.2-ti2v-5b 'A red paper kite sways in a deep blue sky above a
 | Setting | Values | Default |
 | --- | --- | --- |
 | `size`, or `width` and `height` | 32 to 4096, multiples of 32, up to 4096x2304, 3072x3072 or 2304x4096. Below 768x448, plain areas can show dark blocks | 768x448 |
-| `num_frames` | One plus a multiple of 4, up to 625. Use at least 25: shorter clips are often noise | 49; 25 on CPUs and Apple silicon |
+| `num_frames` | One plus a multiple of 4, up to 625. Use at least 25: 5 to 21 are often coloured noise, though 1 works | 49; 25 on CPUs and Apple silicon |
 | `fps` | 1 to 120 | 24 |
 | `steps` | 1 to 250 | 20 |
 | `seed` | 0 or more; -1 picks one | 84037 |
 | `guidance_scale` | Above 0, up to 100 | 5 |
-| `flow_shift` | 0.01 to 20. Changes the denoising schedule | 5 |
+| `flow_shift` | 0.01 to 20. Changes the denoising schedule. 3 can leave dark blocks in a clear sky | 5 |
 | `sampler` | `unipc`, `euler`. UniPC keeps more colour and detail | `unipc` |
 | `negative_prompt` | What to avoid | `text, subtitles, distorted shapes, frozen motion, clipping` |
 
@@ -74,7 +74,7 @@ CPUs, CUDA and ROCm default to `mixed` weights (F16 and Q8_0), and Metal to `q4_
 | `bf16` | 23 GB | 17 GB on a 24 GB card |
 | `q4_k` | 9.4 GB | about 8.6 GB on Apple silicon |
 
-A CPU or a Mac takes many minutes for one second of video. `q4_k` clips on Apple silicon and phones are experimental: they look worse.
+A CPU or a Mac takes many minutes for one second of video, and a 16 GB Mac swaps. Fewer steps or a smaller size are faster but look worse. With a first picture, short clips can get wrong colours or blocks. `q4_k` clips on Apple silicon and phones are experimental: they look worse.
 
 On AMD Instinct GPUs, start the server with `ED_BF16_GEMM_F32_OUT=1 ED_HIP_BLASLT=1` for faster `bf16`. Do not set them on Radeon cards. To compute more like PyTorch, set `ED_BF16_ACT_ROUND=1` and the slower `ED_ATTN_BF16_GEMM=1`.
 

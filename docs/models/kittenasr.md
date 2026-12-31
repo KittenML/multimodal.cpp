@@ -46,7 +46,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Subtitles
 
-Write SRT subtitles, or use `.vtt` and `response_format=vtt` for WebVTT. The lines follow the pauses in the recording and can be off by about a second.
+Write SRT subtitles, or use `.vtt` and `response_format=vtt` for WebVTT. The lines follow the pauses in the recording and can be off by about a second. A recording of pure silence (all zeros) gives an empty transcript.
 
 ```sh
 multimodal run kitten-asr-small-enhanced speech.wav -o speech.srt
@@ -80,11 +80,11 @@ For your microphone, use `multimodal listen kitten-asr-tiny`. From a program, us
 {"type":"session.config","session":{"model":"kitten-asr-tiny"}}
 ```
 
-On an NVIDIA GPU with `bf16`, `multimodal serve` keeps up to eight live sessions and uploads open for each model, and computes one at a time.
+On an NVIDIA GPU with `bf16`, `multimodal serve` keeps up to eight live sessions and uploads open for each model, and computes one at a time. More wait, and a live session holds its place until it ends. Text arrives later with several open, and beside a large upload the last words can be more than 15 seconds late.
 
 ### Long recordings
 
-A recording over 60 seconds is cut at quiet moments and comes back as one transcript.
+A recording over 60 seconds is cut at quiet moments and comes back as one transcript. With Metal or `stream=true`, parts are up to 60 seconds.
 
 ```sh
 multimodal run kitten-asr-small-enhanced long.wav --set max_chunk_sec=16 --set parallel_chunks=8
@@ -99,8 +99,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 | Setting | What it does | Default |
 |---|---|---|
 | `max_chunk_sec` | Longest part, 10 to 300 seconds, for a recording of up to 600 seconds. Long parts can lose repeated phrases | about 30 |
-| `parallel_chunks` | Parts decoded together, 1 to 16. Fewer save GPU memory | 4; 1 with Metal |
-| `vad` | Skips silence. Over HTTP, send it as a form field | false |
+| `parallel_chunks` | Parts decoded together, 1 to 16. Fewer save GPU memory. More than 4 helps only with `max_chunk_sec` | 4; 1 with Metal |
+| `vad` | Skips silence, and transcribes each stretch of speech by itself. Over HTTP, send it as a form field | false |
 
 ## Precisions and memory
 
@@ -111,5 +111,7 @@ Choose a precision with a suffix, such as `kitten-asr-tiny:int8`.
 | `kitten-asr-tiny` | 1.4 / 1.9 GB | 1.2 / 1.6 GB | 0.9 / 1.5 GB |
 | `kitten-asr-small-enhanced` | 2.1 / 2.9 GB | 1.9 / 2.2 GB | 1.5 / 1.9 GB |
 | `kitten-asr-medium-enhanced` | 4.4 / 5.2 GB | 4.3 / 3.4 GB | 2.9 / 2.8 GB |
+
+Four parts at once take up to 0.8 GB more GPU memory with Medium Enhanced; when memory is short, parts run singly. With Metal, `bf16` peaks at about 1.4, 2.0 and 4.5 GB. On NVIDIA, start the server with `KITTEN_ASR_CONV_GROUP_CHUNKS=8` to save about 450 MiB, at the cost of small changes in a few transcripts.
 
 Small Enhanced is Apache-2.0. The publisher lists no licence for the other two. [Licences](../licences.md) · [Build from source](../build.md)

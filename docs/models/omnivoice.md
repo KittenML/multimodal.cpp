@@ -75,10 +75,12 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 8 short requests together. A seed then no longer gives exactly the same sound.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 8 short requests together. A seed then no longer gives exactly the same sound. On these GPUs, one sentence can be at most 399 s of speech: a longer one is refused.
+
+On an x86-64 Linux CPU it uses up to 20 threads, on other CPUs 2; `--threads` changes that.
 
 ## Precision and memory
 
-The pack uses `q8_0` weights, a 1.4 GB download. It takes about 1.8 GB on a CPU and 2.2 GB on a GPU, and 0.4 GB more after the first clone.
+The pack uses `q8_0` weights, a 1.4 GB download. It takes about 1.8 GB on a CPU and 2.2 GB on a GPU, and 0.4 GB more after the first clone, which also takes longer.
 
 To transcribe a reference locally, use a [source build](../build.md#development-builds) with the Whisper plugin and set the model option `reference_transcriber_pack` to a Whisper GGUF.

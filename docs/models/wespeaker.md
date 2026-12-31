@@ -19,7 +19,7 @@ multimodal serve
 
 ### Embedding
 
-The answer is the embedding as a JSON array, or `segments[0].embedding` in verbose JSON. A recording can be up to 10 minutes long.
+The answer is the embedding as a JSON array, or `segments[0].embedding` in verbose JSON. A recording needs at least 105 ms and can be up to 10 minutes long. `stream` and live sessions are refused.
 
 ```sh
 multimodal run wespeaker-resnet34-lm speech.wav
@@ -31,7 +31,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-To leave out silence, add `--set vad=true` or `-F vad=true`.
+To leave out silence, add `--set vad=true` or `-F vad=true`. A recording with no speech is then refused.
 
 ### Compare and recognise speakers
 
@@ -65,7 +65,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'control={"diarization":true}' -F response_format=verbose_json
 ```
 
-It names one speaker at a time. For overlapping speech or live audio, use [Nemotron 3 Diarization](nemotron-diar.md).
+A recording can be as long as the [upload limits](../server.md#post-v1audiotranscriptions) allow, and one without speech gets no segments. It names one speaker at a time, and its results differ a little from the publisher's program. For overlapping speech or live audio, use [Nemotron 3 Diarization](nemotron-diar.md).
 
 | Setting | What it does | Default |
 |---|---|---:|
@@ -78,6 +78,6 @@ Set them with `--set diar_window_secs=2`, or in `control` over HTTP. Diarization
 
 ## Precisions and memory
 
-`f32` (the default) is a 27 MB download, `f16` and `bf16` are 13 MB. Choose one with a suffix, such as `wespeaker-resnet34-lm:bf16`. All of them take about 0.3 GB of memory. On an iPhone, add `--device iphone`.
+`f32` (the default) is a 27 MB download, `f16` and `bf16` are 13 MB. Choose one with a suffix, such as `wespeaker-resnet34-lm:bf16`. All of them take about 0.3 GB of memory. `bf16` with CUDA needs an Ampere (RTX 30) or newer GPU. A CPU uses one thread per physical core; `--threads` changes that. On an iPhone, add `--device iphone`.
 
 The weights are [CC BY 4.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e), by the WeSpeaker authors. [Licences](../licences.md) · [Build from source](../build.md)

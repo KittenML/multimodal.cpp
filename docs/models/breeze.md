@@ -120,10 +120,12 @@ Set these with `--set name=value`, or under the same name in the HTTP request.
 | --- | --- | --- |
 | `seed` | Repeats a result on the same device, 0 to 4294967295 | the model's own |
 | `temperature`, `top_p`, `top_k`, `cfg_scale` | Sampling | the model's own |
-| `max_tokens` | Longest speech for each piece of text, in frames of 80 ms, up to 16384. Raise it only if speech is cut off: it costs memory and time | 1500, two minutes |
+| `max_tokens` | Longest speech for each piece of text, in frames of 80 ms, up to 16384. Raise it only if speech is cut off: it costs memory and time (at 16384, about 4 GB more main memory and 1.5 GB more GPU memory) | 1500, two minutes |
 | `stream_frames_per_event` | Largest piece of a stream, in frames of 80 ms, 1 to 50. Only over HTTP, in `control` | 5 |
 
-A request returns up to 10 minutes of audio.
+A request returns up to 10 minutes of audio, or 10 minutes for each part that `[pause:]` or `[voice:]` tags make.
+
+Streamed audio is not sample-identical to the whole file and takes a little longer in total. Windows cannot stream Breeze yet.
 
 ## Precisions and memory
 

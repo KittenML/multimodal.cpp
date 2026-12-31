@@ -88,7 +88,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-`multimodal serve` speaks up to 16 requests at the same time on an NVIDIA GPU, and up to 64 on an AMD GPU. Send them in parallel.
+`multimodal serve` speaks up to 16 requests at the same time on an NVIDIA GPU, and up to 64 on an AMD GPU; further ones wait. Send them in parallel. On AMD, pauses in a long text can then differ slightly.
 
 ## Precisions and memory
 
@@ -105,4 +105,4 @@ Choose a precision with a suffix, such as `vieneu-v3-turbo:bf16`.
 | AMD, on Linux | RDNA3, RDNA3.5 or RDNA4 |
 | CPU | x86-64 Linux and Windows, ARM64 Linux (Armv8.2 with dot-product), Apple silicon Macs and Android phones |
 
-With an older GPU, the model runs on the CPU.
+With an older GPU, the model runs on the CPU, as `int8` does on any computer.

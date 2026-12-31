@@ -35,7 +35,7 @@ multimodal serve --device iphone --port 8080   # the OpenAI-compatible server ru
 
 `serve --device iphone` keeps one model loaded on the iPhone. A request for another model replaces it.
 
-iOS limits how much memory one app may use. A model that needs more stops with an error that names smaller precisions to try.
+iOS limits how much memory one app may use. A model that needs more stops with an out-of-memory error (exit code 4) that names smaller precisions to try.
 
 Use `--device iphone:UDID` when several iPhones are connected.
 

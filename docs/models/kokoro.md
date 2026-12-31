@@ -11,7 +11,7 @@ multimodal serve
 
 ### Preset voices
 
-Select a voice with `--voice`; `multimodal show kokoro` lists them. Set a seed to repeat a take on the same device.
+Select a voice with `--voice`; `multimodal show kokoro` lists them. Set a seed (0 to 4294967295) to repeat a take on the same device.
 
 ```sh
 multimodal run kokoro Hello --voice af_heart --seed 42 -o hello.wav
@@ -24,7 +24,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-OpenAI clients can keep the model name `tts-1` and voices such as `alloy`.
+OpenAI clients can keep the model name `tts-1` and the voices `alloy`, `echo`, `fable`, `onyx`, `nova` and `shimmer` (`af_bella`). Over HTTP, OpenAI's other voice names get `af_heart`.
 
 ### Voice blending
 
@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Pronunciation
 
-Write `[word](/sounds/)` to say how a word sounds, in IPA or in [Kokoro's own notation](https://github.com/hexgrad/misaki/blob/main/EN_PHONES.md). Take Markdown links out of a text: they look the same.
+Write `[word](/sounds/)` to say how a word sounds, in IPA or in [Kokoro's own notation](https://github.com/hexgrad/misaki/blob/main/EN_PHONES.md). Take Markdown links out of a text: they look the same. An unknown sound gives an error that names it. In English, `$5.99` and `3:05` are read as prices and times.
 
 ```sh
 multimodal run kokoro 'I met [Siobhan](/ʃɪˈvɔːn/) in [Worcester](/ˈwʊstər/).' -o names.wav
@@ -73,7 +73,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-Stream raw 24 kHz PCM as Kokoro generates it.
+Stream raw 24 kHz PCM as Kokoro generates it. On a CPU, the sound starts after the first sentence or so, and pauses can differ from unstreamed speech. Kokoro does not give word timings.
 
 ```sh
 multimodal run kokoro 'Hello there. How are you today?' --stream -o speech.pcm
@@ -88,13 +88,13 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time. Send them in parallel.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time; further ones wait. Send them in parallel.
 
 ### Languages
 
 Choose a voice for the language you want. Spanish works on Linux CPU with the `ef_dora` voice.
 
-For Japanese, use `kokoro:f32-multilingual` with MeCab (`sudo apt install libmecab2` on Ubuntu or Debian). On an iPhone, only English is checked.
+For Japanese, use `kokoro:f32-multilingual` with MeCab (`sudo apt install libmecab2` on Ubuntu or Debian). On an iPhone, only English is checked, and Japanese does not work.
 
 ```sh
 multimodal run kokoro 'Buenos días.' --language es --voice ef_dora -o spanish.wav
@@ -132,5 +132,7 @@ python3 models/kokoro/tools/kokoro_gguf.py --sdk ../audio.cpp --local ./model/vo
 | CUDA | 3.5 GB, or 5.5 GB for long texts at speed 0.5 |
 | ROCm | 2.1 GB |
 | Metal | 0.95 GB |
+
+Long texts at speed 0.5 take about 2 GB on a Mac's CPU. On an iPhone, `f32-multilingual` reaches the memory limit of an app without Apple's increased limit.
 
 See the [Android](../hardware/android.md) and [iPhone](../hardware/iphone.md) guides and [build from source](../build.md#model-builds).

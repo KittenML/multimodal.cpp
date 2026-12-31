@@ -29,6 +29,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+A recording can be up to four hours and 256 MiB (25 MiB when the server listens on a network address).
+
 For your microphone, use `multimodal listen nemotron-3.5-asr-streaming`.
 
 ### Batch transcription
@@ -106,7 +108,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-With `f32` on an NVIDIA or AMD GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at the same time. `q8_0` does so on NVIDIA GPUs, and `f16` and `bf16` on the RTX 40 and RX 7900 series.
+With `f32` on an NVIDIA or AMD GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at the same time. `q8_0` does so on NVIDIA GPUs, and `f16` and `bf16` on the RTX 40 and RX 7900 series. Further ones wait, and a live session holds its place until it ends. Other setups, CPUs and Macs included, do not batch.
+
+A long recording can differ in a few words when others run beside it. Waiting audio takes about 230 MB of main memory for each hour. On NVIDIA GPUs, `f32` can move a word time or change a close word; `NVIDIA_TF32_OVERRIDE=0` reduces this.
 
 ## Precisions and memory
 

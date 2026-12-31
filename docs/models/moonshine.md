@@ -31,7 +31,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Batch transcription
 
-Give up to 16 recordings at once. You get one transcript for each, in the order given.
+Give up to 16 recordings at once. You get one transcript for each, in the order given. A recording can be up to four hours and 256 MiB (25 MiB when the server listens on a network address).
 
 ```sh
 multimodal run moonshine-streaming-tiny --in audio=speech.wav --in audio=speech.wav
@@ -67,7 +67,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
   -F stream=true
 ```
 
-For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio, at most 30 minutes ahead of the model.
+For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio, at most 30 minutes ahead of the model. Text arrives when the speaker pauses for half a second, or after 20 seconds without a pause.
 
 ```json
 {"type":"session.config","session":{"model":"moonshine-streaming-tiny"}}
@@ -75,7 +75,9 @@ For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live
 
 ### Several requests at once
 
-On Linux x86-64, `multimodal serve` transcribes up to 16 requests at the same time on a GPU and 8 on a CPU. Send them in parallel.
+On Linux x86-64, `multimodal serve` transcribes up to 16 requests at the same time on a GPU and 8 on a CPU; further ones wait. Send them in parallel. Other CPUs do not batch. A GPU batch can change a word now and then.
+
+On a CPU it uses one thread per physical core, up to 8; `--threads` changes that. A part that gives no text is retried in pieces, unless you set `max_tokens`.
 
 ### Settings
 
@@ -83,9 +85,9 @@ Set these with `--set name=value`. Over HTTP, `lanes` is a form field, and the o
 
 | Setting | What it does | Default |
 |---|---|---|
-| `max_chunk_sec` | Longest part that a recording is split into, 1 to 30 seconds | 30 |
+| `max_chunk_sec` | Longest part that a recording is split into, 1 to 30 seconds. Very short parts can split a word | 30 |
 | `max_tokens` | Most tokens to write for each part | 6.5 for each second |
-| `lanes` | Workers for many recordings at once, 1 to 8. Use 8 only on a Linux server with more than 8 L3 caches (`lscpu` shows them), with `multimodal serve --set lanes=8` | 1 |
+| `lanes` | Workers for many recordings at once, 1 to 8. Use 8 only on a Linux server with more than 8 L3 caches (`lscpu` shows them), with `multimodal serve --set lanes=8`. About 0.7 GB more memory | 1 |
 
 ## Precisions and memory
 

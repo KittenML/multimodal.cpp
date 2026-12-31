@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > kite.mp4
 ```
 
-Add `"stream":true,"preview":true` for a rough preview while the clip is made.
+Add `"stream":true,"preview":true` for a rough preview while the clip is made, for text to video only.
 
 ### Fast version (distilled)
 
@@ -88,7 +88,7 @@ jq -n --rawfile ref1 <(base64 < boat.mp4 | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > edited.mp4
 ```
 
-The video can be an MP4, MOV, MKV or WebM (H.264, H.265, VP8, VP9 or MPEG-4) of up to 120 seconds and about 18 MiB. The result keeps its size and length.
+The video can be an MP4, MOV, MKV or WebM (H.264, H.265, VP8, VP9 or MPEG-4) of up to 120 seconds and about 18 MiB. The result keeps its length and its size, cropped to multiples of 32. `size` rescales it, and `num_frames` keeps only the start.
 
 ## Settings
 
@@ -108,11 +108,11 @@ Set these with `--set name=value`, or under the HTTP name in the request.
 | `retake_audio`, `retake_video` | the same | `false` keeps the old sound or the old picture | true |
 | `retake_keep_source` | the same | `false` makes the frames outside the range anew too | true |
 
-On CPUs and Apple silicon, `ltx-2.5` makes 9 frames in 6 steps unless you set more.
+On CPUs and Apple silicon, `ltx-2.5` makes 9 frames in 6 steps unless you set more. `ltx-2.5-distilled` refuses `steps`, `guidance` and `negative`.
 
 ## Precision and memory
 
-The default is `q8_0`, or `q4_k` on Apple silicon. Choose another with a suffix, such as `ltx-2.5:q4_k`. See `multimodal show ltx-2.5` for all of them.
+The default is `q8_0`, or `q4_k` on Apple silicon. Choose another with a suffix, such as `ltx-2.5:q4_k`, and pull it before you use it over HTTP. See `multimodal show ltx-2.5` for all of them.
 
 | Memory for full speed, 49 frames at 768x448 | `q8_0` | `bf16` |
 | --- | --- | --- |
@@ -121,8 +121,11 @@ The default is `q8_0`, or `q4_k` on Apple silicon. Choose another with a suffix,
 | `ltx-2.5-distilled`, CPU | 29 GB | 52 GB |
 
 - With less memory it still runs, but slower. If a model does not fit, add `--offload 8GB` to `run` or `serve`.
-- On a 12 or 16 GB card, or a 16 GB Mac, use `ltx-2.5:q4_k`.
+- On a 12 or 16 GB card, or a 16 GB Mac, use `ltx-2.5:q4_k`. A 12 GB card makes up to 121 frames at 768x448, or 49 at 1280x704.
+- A CPU with 16 GB of memory takes many minutes per clip.
 - For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster. Leave it out if clips then take minutes.
+- Under Linux, a card with about 45 GB free (`q8_0`) or 75 GB (`bf16`) keeps the model loaded and holds 34 or 61 GiB. `multimodal stop ltx-2.5-distilled` frees it, as do five idle minutes.
+- On Windows and WSL2, close other programs that use the GPU, or clips can get much slower.
 
 Set these in the server's environment if you need them:
 
@@ -131,5 +134,7 @@ Set these in the server's environment if you need them:
 | `ED_LTX_KEEP_LOADED=0` | Frees the memory of a large NVIDIA card after each clip |
 | `ED_LTX_FUSED_DIT=0` | A seed gives the same clip whatever memory is free, but slower |
 | `ED_BF16_GEMM_F32_OUT=1 ED_HIP_BLASLT=1` | Faster `bf16` on AMD Instinct cards. Do not set them on Radeon cards |
+
+Some seeds draw odd shapes at 9 frames. With prompts over about 70 words, the sound of `ltx-2.5-distilled` is a little quieter.
 
 Benchmarks: [LTX-2.5](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).

@@ -15,7 +15,7 @@ Run in PowerShell.
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
 ```
 
-The installer picks CUDA for an RTX 40 series, L4 or newer GPU, and CPU otherwise. For an RTX 20 or 30 series GPU, [build an engine from source](../build.md#smaller-builds).
+The installer picks CUDA for an RTX 40 series, L4 or newer GPU, and CPU otherwise. On an older NVIDIA GPU it says why. For an RTX 20 or 30 series GPU, [build an engine from source](../build.md#smaller-builds).
 
 It installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. To uninstall, see [Install](../install.md#uninstall).
 

@@ -13,7 +13,7 @@ multimodal pull flux-3-image-klein:q4_k
 multimodal serve
 ```
 
-In another terminal, start Open WebUI with these settings. Leave out the last six if you do not want pictures, which need a GPU to be fast.
+In another terminal, start Open WebUI with these settings. Leave out the last six if you do not want pictures. Without a GPU, a 512x512 picture can take minutes: see [FLUX memory](models/flux.md#precision-and-memory).
 
 ```sh
 export AUDIO_TTS_ENGINE=openai
@@ -36,7 +36,9 @@ open-webui serve
 
 In Windows PowerShell, write `$env:NAME="value"` for each `export NAME=value`.
 
-Open WebUI saves the settings on its first start. After that, change them in its admin panel, under Audio and Images.
+Open WebUI saves the settings on its first start. After that, change them in its admin panel, under Audio and Images: new variables are ignored, even in a new container with the same volume. Apps cannot download or delete models, or use your saved voices.
+
+Other models work too, such as `kokoro` with the voice `af_heart`.
 
 ### Open WebUI in Docker
 

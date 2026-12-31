@@ -87,7 +87,7 @@ CustomVoice can skip French words on Android.
 
 ### Several requests at once
 
-On NVIDIA GPUs under Linux and on AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time (one at a time with `q4_k`, and with the 1.7B models on NVIDIA). Each one takes about 0.3 GB more memory. `multimodal serve --set max_batch=4` lowers the number for the 0.6B models.
+On NVIDIA GPUs under Linux and on AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time (one at a time with `q4_k`, and with the 1.7B models on NVIDIA). Each one takes about 0.3 GB more memory, and more for a long text. All 8 need about 6.5 GB free on NVIDIA and 8 GB on AMD (10 GB with 1.7B Base in `f32`). Further requests wait, also while the card is full. A text too long for the card fails, and the server stays up. Windows with NVIDIA, CPUs and Macs do not batch. `multimodal serve --set max_batch=4` lowers the number for the 0.6B models.
 
 ## 1.7B Base
 
@@ -100,7 +100,7 @@ multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav -
 
 ## 1.7B VoiceDesign
 
-VoiceDesign makes a new voice from a description. Without one it uses `A calm, warm female voice.`
+VoiceDesign makes a new voice from a description, and takes no reference audio. Without one it uses `A calm, warm female voice.`
 
 ```sh
 multimodal pull qwen3-tts-design-1.7b

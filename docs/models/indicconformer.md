@@ -18,7 +18,7 @@ multimodal serve --device cpu
 
 ### Transcription
 
-`indic-conformer-nemo-hi` is Hindi on a CPU: Linux, Windows or a Mac with Apple silicon.
+`indic-conformer-nemo-hi` is Hindi on a CPU: Linux, Windows or a Mac with Apple silicon. It shares its download with `indic-conformer:f32`.
 
 ```sh
 multimodal run indic-conformer-nemo-hi hindi.wav --device cpu -o hindi.txt

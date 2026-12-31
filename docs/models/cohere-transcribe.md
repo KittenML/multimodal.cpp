@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Word timestamps
 
-Get the start and end of each word in seconds. For subtitles with one word at a time, use `-o words.srt` or `response_format=srt`.
+Get the start and end of each word in seconds. For subtitles with one word at a time, use `-o words.srt` or `response_format=srt`. In Chinese and Japanese, a "word" is a piece of text.
 
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o words.verbose_json

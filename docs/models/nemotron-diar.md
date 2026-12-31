@@ -13,7 +13,7 @@ multimodal serve
 
 ### Who spoke when
 
-Each turn of a speaker is one segment, with `start` and `end` in seconds. Turns can overlap.
+Each turn of a speaker is one segment, with `start` and `end` in seconds. Turns can overlap. Speakers are numbered in the order they are first heard.
 
 ```sh
 multimodal run nemotron-3-diarization meeting.wav
@@ -26,6 +26,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 For an RTTM file, use `-o meeting.rttm` or `response_format=rttm`.
+
+An upload can be up to four hours and 256 MiB (25 MiB when the server listens on a network address). Up to 16 recordings can go in one request: repeat `file` and use `response_format=json`.
 
 ### Turns as they are found
 
@@ -47,7 +49,7 @@ In your own program, use the [WebSocket route](../server.md#websocket-speech-and
 {"type":"session.config","session":{"model":"nemotron-3-diarization"}}
 ```
 
-A turn that has ended arrives as `transcript.text.segment`, and one that still goes on as `transcript.text.segment.partial`. A stream can be up to four hours long.
+A turn that has ended arrives as `transcript.text.segment`, and one that still goes on as `transcript.text.segment.partial`. A stream can be up to four hours long, and is stopped if it falls more than 30 minutes behind.
 
 ## Latency
 
@@ -90,7 +92,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 | `filter_speech_first` | Drops short turns before it joins. `false` joins first | true |
 | `frame_ms` | Averages probabilities over this many milliseconds, a multiple of 10 | 10 |
 | `frame_probabilities` | Returns the probabilities too | false |
-| `frame_embeddings` | Returns the model's 512 features for each 80 ms too, as base64 32-bit floats, for recordings only. They do not identify a person: see [WeSpeaker](wespeaker.md) | false |
+| `frame_embeddings` | Returns the model's 512 features for each 80 ms too, as base64 32-bit floats (about 120 MB for an hour), for recordings only. They do not identify a person: see [WeSpeaker](wespeaker.md) | false |
 | `attention` | `flash`, or `exact` for more precise and slower | `flash`; `exact` for `bf16` on CUDA |
 | `chunk_length`, `right_context` | In place of `latency`: frames of 80 ms in one step, and of look-ahead | from `latency` |
 | `fifo_length`, `update_period` | Recent frames that are read again, and how many move on at a time | from `latency` |
@@ -103,6 +105,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 | `f32` (default) | 0.4 GB | 0.45 GB |
 | `bf16`, `f16` | 0.2 GB | 0.27 GB |
 | `q8_0` | 0.1 GB | 0.18 GB |
+
+A turn can start or end slightly differently on a GPU than on a CPU, or when requests run at the same time. The model option `"batch": 1` gives the same result as a request run alone, but serves fewer requests.
 
 On an iPhone, add `--device iphone`. On ROCm under WSL2, set `AMD_SERIALIZE_COPY=3` if `q8_0` with `exact` attention hangs.
 

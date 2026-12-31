@@ -17,7 +17,7 @@ multimodal serve
 
 ### Transcription
 
-Give Parakeet a recording of any length. It detects the spoken language.
+Give Parakeet a recording of any length. It detects the spoken language. A long one is cut at quiet moments into parts of up to 30 seconds. Where sound gets no words, a part is tried again, which takes two or three times as long.
 
 ```sh
 multimodal run parakeet speech.wav

@@ -56,7 +56,7 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 ### Settings
 
-Drama3 can skip a sentence or pause for long in a long text. These settings help against it.
+Drama3 can skip a sentence or pause for long in a long text. These settings help against it, but it can still happen.
 
 ```sh
 multimodal run drama 'A long story.' --seed 42 --set max_pause_frames=20 -o speech.wav
@@ -87,6 +87,8 @@ The Small pack uses `iq3_xxs`, a 10.5 GB download, and about 11 GB of memory. On
 | 9 to 11 GiB | 32 | 8.1 GiB | 10.9 GiB |
 | under 9 GiB | 40 | 6.1 GiB | 9.7 GiB |
 
-Choose the number yourself with `--set cpu_expert_layers=N` (0 to 40) for `run` or `serve`. More layers save memory and take longer. On an 8 GB card, clone from a short recording.
+Choose the number yourself with `--set cpu_expert_layers=N` (0 to 40) for `run` or `serve`. More layers save memory and take longer. To clone a long recording with less free than the last column, use 32 with 11 to 14 GiB free, or 40 with about 10. Below about 9.7 GiB, as on an 8 GB card, use a shorter recording.
+
+On a CPU, Drama3 uses 2 to 4 threads; `--threads` changes that.
 
 On Android, enable disk-backed experts: see [Android setup](../hardware/android.md). [Licences](../licences.md) · [Build from source](../build.md#development-builds)
