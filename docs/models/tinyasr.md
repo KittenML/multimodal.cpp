@@ -94,7 +94,6 @@ Paragraphs need a file of 0.9 MiB, which is not part of the model's download. `m
 time. For `multimodal serve`, or before going offline, get it with `multimodal pull tinyasr --set paragraphs=true`; the web page
 offers the download beside the Paragraphs setting.
 
-
 ### Batch transcription
 
 Give TinyASR up to 16 recordings at once. It returns one transcript per recording, in the order given.
