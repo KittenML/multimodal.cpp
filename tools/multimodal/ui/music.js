@@ -9,6 +9,12 @@ function bytesOf(base64) {
   return bytes;
 }
 const chance = () => Math.floor(Math.random() * 2 ** 31);
+// The denoising steps of a custom noise schedule, as the engine counts them: without the zeros at its end, at most 20.
+export function denoisingSteps({timesteps, steps}) {
+  const own = [...timesteps ?? []];
+  while (own.length && !Number(own.at(-1))) own.pop();
+  return Math.min(own.length, 20) || steps;
+}
 // The engine counts the audio codes it writes first, five for each second of the song, and then the denoising steps.
 export function musicPhase({step, steps}, denoising) {
   if (steps !== denoising) return t("Writing the song, {0}%", Math.floor(step / steps * 100));
@@ -44,7 +50,7 @@ export async function compose(again) {
       if (event.error) throw event.error;
       if (!event.steps) { last = event; continue; }
       job.cold = false;
-      job.doing = musicPhase(event, all.timesteps?.length ?? all.steps);
+      job.doing = musicPhase(event, denoisingSteps(all));
     }
     job.stop.signal.throwIfAborted();
     if (!last?.b64_json) throw {message: t("The model returned no sound."), hint: t("Try again.")};
@@ -76,7 +82,8 @@ export async function compose(again) {
 // The request of a song, for a terminal or a program.
 export function musicCommand(take, m, view) {
   const {device, offload} = sentDevice(take);
-  if (view === "Command") {
+  // A command line on Windows cannot hold the lines of lyrics, and the song depends on them: the request is shown.
+  if (view === "Command" && !(windows() && /\n/.test(take.set.lyrics ?? ""))) {
     const options = Object.entries(take.set).map(([name, v]) => {
       const text = quote(Array.isArray(v) ? jsonText(v) : String(v));
       return m.params[name]?.flag ? `${m.params[name].flag} ${text}` : `--set ${name}=${text}`;
@@ -107,6 +114,6 @@ export function useCodes(take) {
   drawSettings();
   $("#music-options").open = true;
   $("#f-audio_codes")?.focus();
-  note(t("The next song uses these audio codes."));
+  note(t("These audio codes are used until you clear the field."));
 }
 export const copyCodes = take => navigator.clipboard.writeText(codesText(take.made.audio_codes)).then(() => note(t("Copied.")), () => note(t("The browser did not allow copying.")));

@@ -14,7 +14,7 @@ assert.deepEqual(Object.entries(m.params).filter(([, p]) => fixed(p)).map(([name
 const S = {kind: "music", page: "music", values: {}, manifests: {[m.id]: m}, takes: [], music: {model: m.id, job: null}};
 const element = {"#text": {value: "a calm piano ballad", focus() {}}, "#lyrics": {value: "[verse]\nrain"}};
 const calls = [], kept = [];
-let events = [];
+let events = [], win = false;
 const value = (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? "";
 const params = (m, all) => Object.fromEntries(Object.keys(m.params).map(name => [name, value(m, name)])
   .filter(([name, v]) => v !== "" && (all || v !== m.params[name].default)));
@@ -24,12 +24,14 @@ Object.assign(globalThis, {
   sentDevice: () => ({}), keep: async (take, sound) => kept.push([take, sound]), meterOf: () => ({heights: []}), measure() {}, squeeze: () => [1],
   OfflineAudioContext: class { async decodeAudioData() { return {duration: 12, sampleRate: 48000, getChannelData: () => []}; } },
   api: async (path, {body}) => { calls.push([path, body]); return {}; }, eventsOf: async function* () { yield* events; },
-  quote: text => `'${text}'`, said: (text, options) => [`'${text}'`, ...options], jsonText: JSON.stringify, windows: () => false,
+  quote: text => `'${text}'`, said: (text, options) => [`'${text}'`, ...options], jsonText: JSON.stringify, windows: () => win,
   curlJson: (path, body) => `curl ${path} -d ${JSON.stringify(body)}`,
   fields: (m, set) => Object.fromEntries(Object.entries(set).map(([name, v]) => [m.params[name].server, v])),
 });
-const {compose, musicCommand, musicPhase} = await import("data:text/javascript," + encodeURIComponent(source));
+const {compose, denoisingSteps, musicCommand, musicPhase} = await import("data:text/javascript," + encodeURIComponent(source));
 
+// The engine drops the zeros that end a custom schedule and keeps at most 20 steps.
+assert.deepEqual([[1, 0.6, 0.2, 0], Array(25).fill(1), [0], undefined].map(timesteps => denoisingSteps({timesteps, steps: 8})), [3, 20, 8, 8]);
 assert.equal(musicPhase({step: 75, steps: 150}, 8), "Writing the song, 50%");
 assert.equal(musicPhase({step: 2, steps: 8}, 8), "Making the sound, step 3 of 8");
 assert.equal(musicPhase({step: 8, steps: 8}, 8), "Finishing");
@@ -47,6 +49,11 @@ assert.deepEqual([take.done, take.seconds, take.lyrics, take.set.lyrics, take.ma
 assert.equal(musicCommand(take, m, "Command"), "multimodal run ace-step-1.5:bf16 'a calm piano ballad' --lyrics '[verse]\nrain' -o song.wav");
 assert.ok(musicCommand(take, m, "API").startsWith("curl /v1/audio/music "));
 assert.ok(musicCommand(take, m, "API").endsWith(" | jq -er .audio_b64 | base64 -d > song.wav"));
+// A command line on Windows cannot hold two lines of lyrics: the request is shown, which keeps them.
+win = true;
+assert.ok(musicCommand(take, m, "Command").startsWith("curl /v1/audio/music ") && musicCommand(take, m, "Command").includes("[verse]\\nrain"));
+assert.ok(musicCommand({...take, set: {...take.set, lyrics: "rain"}}, m, "Command").startsWith("multimodal run "));
+win = false;
 
 // An emptied seed is drawn here; "Make it again" keeps it, with the words of that song.
 S.values[m.id] = {seed: ""};
