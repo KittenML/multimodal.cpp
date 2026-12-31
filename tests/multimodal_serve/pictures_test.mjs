@@ -350,6 +350,15 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   assert.equal(pictureCommand(whole, cut, "Command"), "multimodal run birefnet-lite 'my dog.jpg' --device cuda:0 -o 'my dog-cutout.png'");
   assert.equal(pictureCommand(mask, cut, "API"), "curl http://127.0.0.1:8080/v1/images/edits -F model=birefnet-lite -F device=cuda:0 -F mask_only=true -F 'image=@cat.png'");
   assert.deepEqual([pictureTools(whole), pictureTools(mask)], ["edit video save ", "edit save "]);
+  // A still picture made any other way offers it, while a model that removes backgrounds is there.
+  Object.assign(globalThis, {WORDLESS: [cut.id], list: kind => [...S.models.values()].filter(m => m.kind === kind)});
+  const offers = take => /data-tool="cutout"/.test(pictureTools({format: "png", set: {}, ...take}));
+  assert.deepEqual([offers({kind: "image"}), offers({kind: "upscale"}), offers({kind: "upscale", film: true}), offers({kind: "video"})], [true, true, false, false]);
+  S.models.delete(cut.id);
+  assert.equal(offers({kind: "image"}), false);
+  S.models.set(cut.id, cut);
+  delete globalThis.list;
+  delete globalThis.WORDLESS;
   assert.doesNotMatch(pictureFacts(whole), /seed/);
   // The route reads PNG and JPEG only: what else the browser can read is sent as a PNG.
   Object.assign(S, {takes: [], values: {}, image: {model: cut.id, refs: {}, on: null}});
@@ -359,6 +368,34 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   const redrawn = sent.at(-1)[1].get("image");
   assert.deepEqual([redrawn.name, redrawn.type, await redrawn.text()], ["sign.webp", "image/png", "redrawn"]);
   Object.assign(globalThis, Object.fromEntries(["value", "params", "sentDevice", "placed", "keyOf", "quote", "tool", "select", "api", "eventsOf", "inCloud", "OffscreenCanvas"].map(name => [name, before[name]])));
+}
+
+// Its ways in on Images, the button under a picture and Remove a background, choose the model for the new file only,
+// Back to the prompt returns to a model that takes words, and neither it nor setup ever starts with the remover.
+{
+  const remover = "birefnet-lite", words = "painter", log = [], saved = {}, added = {name: "a.png"};
+  const S = {kind: "image", image: {model: words, refs: {image: [1, 2], mask: [3]}}, get model() { return this.image.model; },
+    models: new Map([[remover, {id: remover, kind: "image"}], [words, {id: words, kind: "image", pulled: true}]])};
+  const between = (from, to) => app.slice(app.indexOf(from), app.indexOf(to));
+  const page = new Function("S", "list", "WORDLESS", "unref", "openHash", "where", "pickModel", "drawBox", "drawEmpty", "addRefs", "$",
+    between("const remover = ", "// Downloads and loaded models") + "return {remover, writer, imagesWith}")(S,
+    () => [...S.models.values()], [remover], (kind, role) => S[kind].refs[role].shift(), hash => log.push(hash), () => {},
+    async id => { if (!remover.includes(S.image.model)) S.image.words = S.image.model; S.image.model = id; }, () => {}, () => {},
+    async files => log.push(...files), query => ({hidden: query === "#text" && S.model === remover, focus: () => log.push(query)}));
+  assert.equal(page.remover(), remover);
+  await page.imagesWith(remover, [added]);
+  assert.deepEqual([S.image.refs, S.image.model, log], [{image: [], mask: []}, remover, ["images", added, "#go"]]);
+  assert.equal(page.writer(), words);
+  await page.imagesWith(page.writer(), []);
+  assert.deepEqual([S.image.model, log.slice(-2)], [words, ["images", "#text"]]);
+  const at = {kind: "image", model: words}, choose = new Function("S", "cloud", "otherDevice", "manifest", "findVoices", "PICTURES", "resetPreview", "store", "WORDLESS", "refRole", "stopMic",
+    between("async function choose(", "// Background removal is offered") + "return choose")({image: at, deviceChange: null, models: S.models},
+    {models: new Map()}, () => "", async () => ({}), async () => {}, {image: 1}, () => {}, {set: (key, value) => saved[key] = value}, [remover], () => true, () => {});
+  await choose(remover);
+  assert.deepEqual([at.model, at.words, saved], [remover, words, {}]);
+  await choose(words);
+  assert.deepEqual(saved, {"image-model": words});
+  assert.doesNotMatch(between("const PICKS = ", "const memoryNeed"), /birefnet/);
 }
 
 globalThis.$ = query => query === "#stage canvas" || query === "img" ? null : element;

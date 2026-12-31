@@ -638,6 +638,8 @@ const translations = {
   "Try again with a new seed": ["Probar otra vez con una semilla nueva", "换一个随机种子再试", "المحاولة مجددًا ببذرة جديدة"],
   "Try this voice": ["Probar esta voz", "试听这个声音", "تجربة هذا الصوت"],
   "Unless you run a model in KittenML Cloud, models run on this computer: your text, recordings and pictures are processed here. Results are kept in this browser.": ["Salvo que ejecutes un modelo en KittenML Cloud, los modelos se ejecutan en este equipo: tu texto, grabaciones e imágenes se procesan aquí. Los resultados se guardan en este navegador.", "除非您在 KittenML Cloud 中运行模型，否则模型都在这台电脑上运行：您的文本、录音和图片在本机处理。结果保存在此浏览器中。", "ما لم تشغّل نموذجًا في KittenML Cloud، تعمل النماذج على هذا الكمبيوتر: تُعالَج نصوصك وتسجيلاتك وصورك هنا. وتُحفظ النتائج في هذا المتصفح."],
+  "Remove a background": ["Quitar el fondo de un archivo", "去除图片背景", "إزالة خلفية صورة"],
+  "Remove background": ["Quitar el fondo", "去除背景", "إزالة الخلفية"],
   "Upscale a file": ["Ampliar un archivo", "放大文件", "تكبير ملف"],
   "Use from other apps": ["Usar desde otras aplicaciones", "在其他应用中使用", "الاستخدام من تطبيقات أخرى"],
   "Use it": ["Usarlo", "使用", "استخدامه"],

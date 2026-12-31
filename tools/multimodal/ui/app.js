@@ -16,7 +16,7 @@ const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("
 const ICON = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 8v.2",
   cloud: "M7 19a5 5 0 0 1-.9-9.9A6.5 6.5 0 0 1 18.7 11A4 4 0 0 1 18 19Z",
-  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z", upscale: "M4 14h6v6H4zM4 10V4h16v16h-6M14 10l4-4m0 0h-4m4 0v4",
+  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z", upscale: "M4 14h6v6H4zM4 10V4h16v16h-6M14 10l4-4m0 0h-4m4 0v4", cutout: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 10a3 3 0 1 0 6 0a3 3 0 1 0-6 0M7 18c1-3 3-3.5 5-3.5s4 .5 5 3.5",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", down: "M7 10l5 5 5-5", settings: "M4 8h9m4 0h3M4 16h3m4 0h9M15 5.5v5M9 13.5v5", record: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
   send: "M12 19V5M6 11l6-6 6 6", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5", edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", save: "M12 4v11m-5-4l5 5 5-5M5 20h14", code: "M8 7l-5 5 5 5M16 7l5 5-5 5", star: "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z", bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   play: "M8 5l11 7-11 7z", pause: "M7 5h4v14H7zM13 5h4v14h-4z", stop: "M7 7h10v10H7z", copy: "M9 9h11v11H9zM5 15V4h11", next: "M5 12h14M13 6l6 6-6 6", close: "M7 7l10 10M17 7L7 17",
@@ -326,10 +326,30 @@ async function choose(id, wanted = () => true) {
   try { await findVoices(await manifest(id)); } catch (error) { if (wanted()) at.problem = error; return; }
   if (!wanted()) return;
   if (kind in PICTURES && at.model !== id) resetPreview(kind);
+  // A background remover takes no words: the model that does is kept for the way back, and for the next start.
+  const wordless = kind === "image" && WORDLESS.includes(id);
+  if (wordless && !WORDLESS.includes(at.model)) at.words = at.model;
   at.model = id;
   at.chosen = true;
-  store.set(kind + "-model", id);
+  if (!wordless) store.set(kind + "-model", id);
   if (kind === "speech" && !refRole(S.manifests[id])) stopMic();
+}
+
+// Background removal is offered where a picture is, as upscaling is: a button under each picture, and Remove a
+// background for a file of your own, both on Images.
+const remover = () => list("image").find(m => WORDLESS.includes(m.id))?.id; // the only picture models without words
+const writer = () => [S.image.words, ...list("image").filter(m => m.pulled).map(m => m.id)].find(id => S.models.has(id) && !WORDLESS.includes(id));
+// To the Images screen with this model, and without the files that were added for the one before it.
+async function imagesWith(id, files) {
+  for (const role in S.image.refs) while (S.image.refs[role].length) unref("image", role, 0);
+  openHash("images");
+  where(id, false);
+  await pickModel(id);
+  drawBox();
+  drawEmpty();
+  if (S.kind !== "image" || S.model !== id) return;
+  if (files.length) await addRefs(files, "image");
+  $($("#text").hidden ? "#go" : "#text")?.focus();
 }
 
 // Downloads and loaded models belong to the server. This only follows them, so a reload or a second tab shows the same.
@@ -1760,7 +1780,8 @@ function drawDock() {
   const p = precisionOf(m.id), remote = inCloud(m.id), focus = document.activeElement;
   const media = S.kind in PICTURES;
   $("#upscale-add").hidden = !(S.kind === "image" || S.kind === "video") || !list("upscale").length;
-  $("#upscale-back").hidden = S.kind !== "upscale" || !list(S.screen).length;
+  $("#cutout-add").hidden = S.kind !== "image" || !remover() || bare();
+  $("#upscale-back").hidden = !(S.kind === "upscale" && list(S.screen).length || bare() && writer());
   $("#upscale-back").href = "#" + S.page;
   const model = S.models.get(m.id), elsewhere = otherDevice(model);
   const hint = elsewhere ? t("Choose {0} under Run on, in Settings.", deviceName(elsewhere)) : t("See: multimodal show {0}", m.id);
@@ -2181,6 +2202,7 @@ function drawPlaces(text) {
   places = [
     ...pages().map(([page, [name]]) => [name, t("Screen"), () => location.hash = page]),
     ...list("upscale").length ? [[t("Upscale"), t("Images"), () => location.hash = "images/upscale"]] : [],
+    ...remover() ? [[t("Remove background"), t("Images"), () => imagesWith(remover(), [])]] : [],
     ...presets().map(p => [p.name, t("Saved settings"), async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = hashOf(p.kind); drawSettings(); } }]),
     ...models.filter(m => ready(m.id, false)).map(m => [m.name, KIND[m.kind], () => use(m.id), m]),
     [t("Light or dark look"), t("Page"), () => theme(true)],
@@ -3166,6 +3188,7 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
+  else if (el.id === "cutout-files" && el.files.length) { const files = [...el.files]; el.value = ""; imagesWith(remover(), files); }
   else if (el.id === "upscale-files" && el.files.length) { const files = [...el.files]; el.value = "";
     while (S.upscale.refs.image?.length) unref("upscale", "image", 0); // a new batch; Add pictures or videos adds to it
     openHash(hashOf("upscale", S.screen)); addRefs(files); }
@@ -3377,6 +3400,7 @@ $("#setup").addEventListener("change", event => {
   picker.dispatchEvent(new Event("change"));
 });
 $("#sidebar").addEventListener("click", event => { if (event.target.closest("a")) closeSetup(); });
+$("#upscale-back").addEventListener("click", event => { if (bare()) { event.preventDefault(); imagesWith(writer(), []); } });
 addEventListener("pagehide", () => { if (S.transcription.opening) { cancelOpening(); drawBox(); } });
 // Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (S.speech.job || speechQueue.length || S.transcription.job) event.preventDefault(); });
@@ -3430,7 +3454,7 @@ await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, hush, icon, imagesWith, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

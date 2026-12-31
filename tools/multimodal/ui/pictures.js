@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curl, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, WORDLESS, amend, S, TONES, api, base64, choose, clock, curl, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, imagesWith, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -989,8 +989,12 @@ export const pictureTools = take => take.cutout
     + tool("save", esc(t("Save {0}", take.format.toUpperCase())))
   : (take.kind === "upscale" ? tool("again", t("Upscale again")) + tool("edit", t("Change the settings")) : tool("again", t("Make another")) + tool("edit", t("Change the prompt")))
   + (take.kind === "image" || take.kind === "upscale" && !take.film ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : take.kind === "video" ? tool("next", t("Continue from the last frame")) : "")
+  + (canCut(take) ? `<button type="button" class="chip" id="tool-cutout" data-tool="cutout">${icon("cutout")}<span>${t("Remove background")}</span></button>` : "")
   + (list("upscale").length ? `<button type="button" class="chip" id="tool-upscale" data-tool="upscale">${icon("upscale")}<span>${t("Upscale")}</span></button>` : "") + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
 export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), take.set.seed !== undefined && t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
+
+// Whether background removal is offered under a result: a still picture, and a model that removes backgrounds.
+const canCut = take => (take.kind === "image" || take.kind === "upscale" && !take.film) && list("image").some(m => WORDLESS.includes(m.id));
 
 // Returns nothing where the common tools of every result do the work.
 const start = (kind, blob, name, media) => { // from a result
@@ -1032,10 +1036,11 @@ export function usePicture(take, name) {
     else { moveToCloud(take); add({...take, thumb: null, took: 0, set: take.kind === "upscale" ? {...take.set} : {...take.set, seed: chance()}}); }
   } else if (name === "edit") edit(take);
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
-  else if (["image", "video", "next", "upscale", "save"].includes(name)) soundOf(take).then(async file => {
+  else if (["image", "video", "next", "upscale", "cutout", "save"].includes(name)) soundOf(take).then(async file => {
     if (name === "save") download(file, take.cutout ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-${take.set.mask_only ? "mask" : "cutout"}` : take.kind === "upscale" ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-upscaled` : take.text.slice(0, 40), take.format);
     else if (name === "upscale") await start("upscale", file, fileName((take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), take.format), screenOf(take));
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
+    else if (name === "cutout") await imagesWith(list("image").find(m => WORDLESS.includes(m.id)).id, [new File([file], fileName(take.text.slice(0, 40), take.format), {type: file.type || "image/png"})]);
     else await start(name, file, "picture.png");
   }).catch(() => missing(take, t("This one is no longer in the browser.")));
   else return;
