@@ -233,7 +233,7 @@ class Instance final : public vc::ModelInstance {
     };
     if (!take(MM_SAMPLER_HAS_TEMPERATURE, s.temperature, 0, 100, out.temperature))
       return Status::Error(MM_ERR_INVALID_INPUT, "out of range", "temperature");
-    if (!take(MM_SAMPLER_HAS_TOP_P, s.top_p, 0, 1, out.top_p))
+    if (!take(MM_SAMPLER_HAS_TOP_P, s.top_p, 0, 1, out.top_p) || ((s.present & MM_SAMPLER_HAS_TOP_P) && !(out.top_p > 0)))
       return Status::Error(MM_ERR_INVALID_INPUT, "out of range", "top_p");
     if (!take(MM_SAMPLER_HAS_MIN_P, s.min_p, 0, 1, out.min_p))
       return Status::Error(MM_ERR_INVALID_INPUT, "out of range", "min_p");

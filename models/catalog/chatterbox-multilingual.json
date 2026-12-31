@@ -106,6 +106,9 @@
       "type": "float",
       "min": 0,
       "max": 1,
+      "engine": {
+        "above": 0
+      },
       "server": "top_p"
     },
     "min_p": {
