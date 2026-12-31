@@ -256,16 +256,15 @@ def main(executable, retries):
             assert result.returncode == code, (args, result.returncode, result.stderr)
             return result
 
-        def cli_at(environment, *args, code=0, **more):
-            result = subprocess.run([executable, *args], env={**environment, **more}, capture_output=True, text=True,
-                                    timeout=28)
+        def cli_at(environment, *args, code=0):
+            result = subprocess.run([executable, *args], env=environment, capture_output=True, text=True, timeout=28)
             assert result.returncode == code, (args, result.returncode, result.stderr)
             return result
 
         def check_extras(server):
             fresh = {**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "extras-cache")}
             files = Path(fresh["MULTIMODAL_HOME"]) / "models" / repo / revision
-            run = lambda *args, code=0, **more: cli_at(fresh, *args, code=code, **more)
+            run = lambda *args, code=0: cli_at(fresh, *args, code=code)
 
             def asked(since):
                 return sorted({path.rsplit("/", 1)[-1] for path, _, _ in seen[since:]})
@@ -276,7 +275,12 @@ def main(executable, retries):
             assert "runner 'qwen-tts' was not found" in run("run", "fixture-extra", "Hello", code=4).stderr
             assert asked(since) == [asset] and not (files / extra).exists(), seen[since:]
             # A run that may not download says what to pull.
-            said = run("run", "fixture-extra", "Hello", "--set", "paragraphs=true", code=3, MULTIMODAL_MCP_CALL="1").stderr
+            with subprocess.Popen([executable, "run", "fixture-extra", "Hello", "--set", "paragraphs=true"],
+                                  env=dict(fresh, MULTIMODAL_MCP_CALL="1"),
+                                  stdin=subprocess.PIPE,  # its end would stop the run
+                                  stderr=subprocess.PIPE, text=True) as assistant:
+                assert assistant.wait(timeout=20) == 3
+                said = assistant.stderr.read()
             assert "is incomplete\nhint: run: multimodal pull fixture-extra:q8_0 --extras" in said, said
             assert asked(since) == [asset], seen[since:]
             # The first request with the setting gets it, once.
