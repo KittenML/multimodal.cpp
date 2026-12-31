@@ -355,6 +355,7 @@ def check_runner_configs(root, binary, manifests, checksums):
                 check=True, stdout=subprocess.PIPE, text=True,
             )
             actual = json.loads(result.stdout)
+            actual["models"][0].pop("live_max_inflight", None)  # for `serve`; it is no setting of the runner
             if model_id == "kokoro":  # only `run` and `serve` know that the files are checked
                 entry = actual["models"][0]
                 del entry["options"]["verify_sha256"]
