@@ -127,8 +127,10 @@ def speech(port, model):
 
 # FLUX.2 streams on a full card instead of failing to load, so the router unloads idle models before it starts.
 def serve_and_stream(executable, root, env):
-    for free, steps in (("24000", [("big", {"big"}), ("big-klein", {"big", "big-klein"})]),
-                        ("4096", [("big", {"big"}), ("big-klein", {"big-klein"}), ("big", {"big", "big-klein"})])):
+    for free, fills, steps in (
+            ("24000", False, [("big", {"big"}), ("big-klein", {"big", "big-klein"})]),
+            ("4096", False, [("big", {"big"}), ("big-klein", {"big-klein"}), ("big", {"big", "big-klein"})]),
+            ("24000", True, [("big", {"big"}), ("big-klein", {"big-klein"})])):
         with router(executable, root, dict(env, MM_TEST_FREE_MIB=free), "--max-memory", "64GB") as port:
             for model, expected in steps:
                 with contextlib.suppress(urllib.error.HTTPError):  # the runner refuses the text and stays loaded
@@ -136,6 +138,9 @@ def serve_and_stream(executable, root, env):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models/loaded", timeout=15) as reply:
                     loaded = {entry["id"].split(":")[0] for entry in json.load(reply)["data"]}
                 assert loaded == expected, (free, model, loaded)
+                if fills:  # another program takes the memory that was free when the server started
+                    (root / "smi" / "nvidia-smi.full").touch()
+    (root / "smi" / "nvidia-smi.full").unlink()
 
 
 def serve_and_check(executable, root, env, status):
@@ -210,11 +215,12 @@ def test(executable, backend="cpu"):
             tag: {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"] if tag == "f32" else [], "files": [marker],
                   "memory_gb": gib} for tag, gib in (("f32", 8), ("f16", 6), ("q8_0", 2))}
         big.write_text(json.dumps(content))
-        # A card with as much free memory as MM_TEST_FREE_MIB says.
+        # A card with as much free memory as MM_TEST_FREE_MIB says, until the file `full` is there.
         smi = root / "smi" / "nvidia-smi"
         smi.parent.mkdir()
-        smi.write_text('#!/bin/sh\ncase "$1" in --query-gpu=memory.free,memory.total) '
-                       'echo "$MM_TEST_FREE_MIB, ${MM_TEST_TOTAL_MIB:-24576}" ;; *) exit 1 ;; esac\n')
+        smi.write_text('#!/bin/sh\n[ -e "$0.full" ] && MM_TEST_FREE_MIB=4096\n'
+                       'case "$1" in --query-gpu=uuid,memory.free,memory.total,name) '
+                       'echo "GPU-one, $MM_TEST_FREE_MIB, ${MM_TEST_TOTAL_MIB:-24576}, GPU" ;; *) exit 1 ;; esac\n')
         smi.chmod(0o700)
         (root / "input.wav").write_bytes(wav_bytes())
         runner = root / "multimodal-server"

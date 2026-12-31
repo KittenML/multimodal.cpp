@@ -25,6 +25,19 @@ def command(path, script):
     path.chmod(0o700)
 
 
+def nvidia_smi(path, *cards):
+    """A stand-in that lists these cards, each as (compute capability, MiB free, MiB in all), and notes what it is asked."""
+    kinds = "\\n".join(kind for kind, _, _ in cards)
+    rows = "\\n".join(f"GPU-{slot}, {free}, {total}, GPU" for slot, (_, free, total) in enumerate(cards))
+    command(path, f"""echo "$1" >> "$0.asked"
+case "$1" in
+    --query-gpu=compute_cap) printf '{kinds}\\n' ;;
+    --query-gpu=uuid,memory.free,memory.total,name) printf '{rows}\\n' ;;
+    *) exit 1 ;;
+esac
+""")
+
+
 @contextmanager
 def reject_downloads():
     # These tests need an immediate final download error after architecture/memory
@@ -199,12 +212,7 @@ def main(binary, catalog, hip, backend="cpu"):
     hip = Path(hip).resolve()
     with tempfile.TemporaryDirectory(prefix="multimodal-gpu-") as temp, reject_downloads() as endpoint:
         root = Path(temp)
-        command(root / "nvidia-smi", """case "$1" in
-    --query-gpu=compute_cap) printf '7.5\\n8.9\\n' ;;
-    --query-gpu=memory.free,memory.total) printf '15258, 16380\\n24576, 24576\\n' ;;
-    *) exit 1 ;;
-esac
-""")
+        nvidia_smi(root / "nvidia-smi", ("7.5", 15258, 16380), ("8.9", 24576, 24576))
         command(
             root / "rocminfo",
             "printf 'Name: AMD CPU\\nName: gfx1030\\nName: gfx1102:sramecc+:xnack-\\n"
@@ -220,6 +228,7 @@ esac
             no_proxy="127.0.0.1,localhost",
             PATH=str(root) + os.pathsep + os.environ.get("PATH", ""),
             LD_LIBRARY_PATH=str(hip.parent),
+            MULTIMODAL_TEST_CUDA_ORDER="GPU-0,GPU-1",
             MULTIMODAL_SYSTEM_ROOT=str(root / "system"),  # an empty one: this computer's own GPUs are not looked at
         )
         env.pop("HF_TOKEN", None)
@@ -251,7 +260,7 @@ esac
                 ["run", "vieneu", "hello", "--device", "cuda:0"],
                 2,
                 "vieneu:bf16 requires CUDA compute capability 8.0+; cuda:0 has 7.5",
-                "try vieneu:int8 --device cpu",
+                "try vieneu:bf16 --device cuda:1 or vieneu:int8 --device cpu",
             )
             # A shared pack may have distinct architecture floors in the Linux and Windows packages.
             scoped_catalog = root / "platform-catalog"
@@ -265,7 +274,7 @@ esac
             env["MULTIMODAL_CATALOG_DIR"] = str(scoped_catalog)
             check(["run", "vieneu", "hello", "--device", "cuda:0"], 2,
                   "vieneu:bf16 requires CUDA compute capability 8.9+; cuda:0 has 7.5",
-                  "try vieneu:int8 --device cpu")
+                  "try vieneu:bf16 --device cuda:1 or vieneu:int8 --device cpu")
             check(["run", "vieneu", "--device", "cuda:1"], 1, "vieneu-v3-turbo needs text to speak")
             # A platform default tested up to some GPU gives way to the general default on a newer one.
             model_path = catalog / "kitten-tts-2-gguf.json"
@@ -462,6 +471,16 @@ def gpu_without_a_driver(root, env, check, backend, binary):
                   note="nvidia-smi fails or does not answer here; run it to see why" if backend == "cuda" else
                   "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why "
                   "(--device cpu hides this)")
+        if backend == "cuda":  # `run` asks for the card's kind, and once for the rest: a warning goes by what is free now
+            smi = broken / "nvidia-smi"
+            asked = Path(f"{smi}.asked")
+            video = ["run", "ltx-2.5:q8_0", "a kite"]
+            for free, warning in ((8000, "ltx-2.5:q8_0 needs about 30 GB and this GPU has 8.4 GB free "
+                                         "(try ltx-2.5:q4_k or --offload auto)"), ("[N/A]", None)):
+                nvidia_smi(smi, ("8.9", free, 24576))
+                check(video, 3, "could not download '", warning=warning)
+                assert len(asked.read_text().splitlines()) == 2, asked.read_text()
+                asked.unlink()
         # Without the driver in a container, --gpus all alone cannot help: the host has none loaded.
         loaded.unlink()
         command(broken / "nvidia-smi", "exit 9\n")
@@ -576,12 +595,7 @@ def default_precision_fits_the_card(root, catalog, env, check, binary):
         return [name for name in precisions[tag]["files"] if not (files / name).exists()]
 
     def card(free, total):  # MiB
-        command(root / "nvidia-smi", f"""case "$1" in
-    --query-gpu=compute_cap) echo 8.9 ;;
-    --query-gpu=memory.free,memory.total) echo '{free}, {total}' ;;
-    *) exit 1 ;;
-esac
-""")
+        nvidia_smi(root / "nvidia-smi", ("8.9", free, total))
 
     def run(*args):
         return subprocess.run([binary, *args, "--device", "cuda:0"], env=env, stdin=subprocess.DEVNULL,
