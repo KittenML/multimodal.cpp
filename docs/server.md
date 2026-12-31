@@ -503,7 +503,7 @@ For a microphone, leave out `turn_detection`. The server then ends each turn at 
 HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`.
 
 ```json
-{"error":{"code":"model_not_found","hint":"see: multimodal list --all","message":"no model named 'unknown'"}}
+{"error":{"code":"model_not_found","hint":"did you mean kokoro? See: multimodal list --all","message":"no model named 'kokorro'"}}
 ```
 
 | Status | Meaning |
