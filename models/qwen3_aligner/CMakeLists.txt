@@ -1,0 +1,16 @@
+find_package(ggml 1.2 CONFIG REQUIRED)
+add_library(mm_model_qwen3_aligner OBJECT plugin.cc model.cc weights.cc pack.cc frontend.cc gelu.cc text.cc japanese.cc timing.cc)
+include(../media/cpu_gemm.cmake)
+target_link_libraries(mm_model_qwen3_aligner PUBLIC mm_core_iface mm_platform mm_cpu_gemm ggml::ggml)
+# Packages with the cohere-asr runner, which installs this shared ggml and its CPU modules.
+if(GGML_BACKEND_DL)
+  target_compile_definitions(mm_model_qwen3_aligner PRIVATE MM_COHERE_GGML_DISPATCH)
+elseif(MM_GPU STREQUAL "CUDA")
+  target_link_libraries(mm_model_qwen3_aligner PUBLIC ggml::ggml-cuda)
+elseif(MM_GPU STREQUAL "HIP")
+  target_link_libraries(mm_model_qwen3_aligner PUBLIC ggml::ggml-hip)
+endif()
+mm_target(mm_model_qwen3_aligner)
+set_target_properties(mm_model_qwen3_aligner PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+# Lets the compiler fuse a*b+c, which the project turns off, and take the logarithm of many values at once.
+set_source_files_properties(frontend.cc gelu.cc PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=fast;-fno-trapping-math>")

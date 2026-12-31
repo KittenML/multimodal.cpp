@@ -212,7 +212,7 @@ function fitting(m) {
 }
 const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p.download_bytes)) : t("Download");
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
-const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm"];  // sounds and voices, not words
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm", "qwen3-forced-aligner"];  // sounds and voices, not words, or words that are known
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {

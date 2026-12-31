@@ -67,6 +67,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
+| Word timestamps | Qwen3-ForcedAligner 0.6B |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
 † Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on CUDA.

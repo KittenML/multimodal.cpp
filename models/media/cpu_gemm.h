@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -35,6 +36,10 @@ bool cpu_gemm_rounds(CpuGemm kernel);
 // `rounded` rounds the values to BF16, for BF16 weights and quantised ones (which are then rounded too); a kernel without
 // a BF16 mode gives the same result with its FP32 products.
 ggml_tensor* cpu_gemm_pack_input(ggml_context* context, CpuGemm kernel, ggml_tensor* input, bool rounded = false);
+// A convolution as a product: the packed side x side patches of an image [channels, width, height], one token per output pixel.
+// The weight is then [channels * side * side, outputs] with the channels innermost, and the result [outputs, width' * height'].
+ggml_tensor* cpu_gemm_pack_patches(ggml_context* context, CpuGemm kernel, ggml_tensor* image, int side, int stride, int padding,
+                                   bool rounded = false);
 // Packed norm(hidden) * (1 + scale) + shift for hidden [width, tokens]. A row of `modulation` holds the shift, the scale and
 // (optional here) the gate of one timestep, `width` values each; `rows` (I32) tells the row of every token, null: all 0.
 ggml_tensor* cpu_gemm_pack_modulated(ggml_context* context, CpuGemm kernel, ggml_tensor* hidden, ggml_tensor* modulation,
@@ -86,7 +91,13 @@ ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_te
 // [prefix + tokens, queries] added to the scores -> [width * heads, queries]. All F32 (mask F32 or F16), width a multiple
 // of 32. `rounded` is for a query that is rounded to BF16 already: it rounds the keys and the values too, and the softmax
 // where PyTorch does; scores and sums stay FP32.
+// Keys and values with fewer heads are shared by neighbouring query heads. `visible` limits what a query sees without a mask.
+struct CpuVisible {
+  uint32_t window = 0;  // the tokens fall into windows of this length (the last can be shorter) that see only themselves; 0: one
+  bool causal = false;  // nothing after the query itself
+};
 ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value,
-                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask, bool rounded = false);
+                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask, bool rounded = false,
+                           CpuVisible visible = {});
 
 }  // namespace vc::media

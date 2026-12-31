@@ -450,6 +450,8 @@ class VcBackend final : public Backend {
     if (!beam && p.beam_size != 0)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
+    if (p.control.contains("align_text") && !cohere && plugin_ != "qwen3-forced-aligner")
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "this model cannot align a transcript", "align_text");
     const bool wespeaker = plugin_.starts_with("wespeaker-");
     // For every model but WeSpeaker, vad cuts the recording into the stretches with speech, each transcribed by itself.
     // WeSpeaker gets the whole recording and, from the server, the times of its speech.
@@ -498,10 +500,10 @@ class VcBackend final : public Backend {
       route(*req, silent);
       return {};
     }
-    // Cohere, KittenASR, Nemotron and Moonshine copy PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere, KittenASR, Nemotron, Moonshine and Qwen3-ForcedAligner copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
     const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-") ||
-                            plugin_.starts_with("moonshine-");
+                            plugin_.starts_with("moonshine-") || plugin_ == "qwen3-forced-aligner";
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
