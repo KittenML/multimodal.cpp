@@ -24,6 +24,8 @@ curl -fsS http://127.0.0.1:8000/v1/images/edits \
 Send one PNG or JPEG picture of at most 25 MiB and 64 megapixels. The colours are kept as they are, and transparency the
 picture already had is replaced.
 
+On the page, choose BiRefNet Lite on **Images**, add one or more pictures and press **Generate**.
+
 ## Mask only
 
 For the grayscale mask in place of the cut-out picture:
