@@ -58,8 +58,9 @@ Describe what you want and press **Generate**. The page shows each step while it
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
 - If a model needs too much memory, choose a smaller **Precision** in the settings. Some image models also have a smaller **Text encoder**.
-- A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.
+- A saved picture keeps its model, prompt, seed and settings. To bring them back, add it on the Images screen and press **Use its settings**. Words that are already in the box stay. The pictures an edit started from are not kept: add them again.
 - To share a picture without its prompt, clear **Keep these settings in the picture** in the settings before you make it. Videos and recordings do not keep their settings.
+- **Length** on the Video screen goes up to what the model can make in the chosen **Size**. A larger picture allows a shorter video.
 - The model button says whether a video model makes sound or **Video only**.
 - A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** sets the first frame of the next clip. Describe it and press **Generate**.
 - On an NVIDIA card under Linux, LTX-2.5 can change a part of a video. Drop the video, set **From second** and **To second**, and describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.

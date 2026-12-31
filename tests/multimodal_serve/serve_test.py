@@ -23,6 +23,7 @@ import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+import zlib
 
 
 SPEECH = "/v1/audio/speech"
@@ -168,7 +169,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False):
         self.cli = cli
@@ -245,6 +246,13 @@ class Router:
             for model in PREVIEW_VIDEOS:
                 video.update(id=model, name=model, server_model=model, aliases=[])
                 (self.catalog / f"{model}.json").write_text(json.dumps(video), encoding="utf-8")
+        if shipped_media:  # the media models with their own places and settings, on the fake runners
+            for model in (*PREVIEW_MODELS, "ideogram-4.6-dev", *PREVIEW_VIDEOS):
+                shipped = json.loads((Path(__file__).parents[2] / f"models/catalog/{model}.json").read_text(encoding="utf-8"))
+                manifest = json.loads((self.catalog / ("ltx.json" if shipped["kind"] == "video" else "flux.json")).read_text())
+                manifest["precisions"]["q8_0"]["aliases"] = []
+                manifest.update({key: shipped[key] for key in ("id", "name", "tasks", "inputs", "params")}, server_model=model, aliases=[])
+                (self.catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
         if text_encoder:
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -3753,6 +3761,114 @@ def page_video_change(router):
         assert (sent["model"], sent["params"]["retake_start_time"], sent["params"]["retake_end_time"]) == ("ltx:card", .7, 1.6), sent
 
 
+def saved_picture(**made):
+    """A PNG of one point as the page saves it, with the model, the prompt and the settings that made it."""
+    chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"iTXt", b"multimodal\0\0\0\0\0" + json.dumps(made).encode())
+            + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b""))
+
+
+def page_media_settings(router):
+    """A picture or video setting that cannot act now is greyed out and says what it needs, and the request leaves it out."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        def pick(model):
+            until("(button => button && (button.click(), true))(document.querySelector('#c-model'))")
+            until(f"""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="{model}"]'))""")
+            until(f"JSON.stringify(localStorage).includes('{model}') && !!document.querySelector('#f-seed')")
+
+        def fill(name, text):
+            until(f"""(el => el && !el.disabled && (el.focus(), el.value = {json.dumps(text)},
+                      ["input", "change"].forEach(type => el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector("#f-{name}"))""")
+
+        def waits(**reasons):  # greyed out with these words; "" is a setting that can act
+            for name, reason in reasons.items():
+                until(f"""(el => el && el.disabled === {json.dumps(bool(reason))} &&
+                          (document.querySelector("#needs-{name}")?.textContent ?? "") === {json.dumps(reason)} &&
+                          el.getAttribute("aria-describedby") === {json.dumps(f"needs-{name}" if reason else None)})(document.querySelector("#f-{name}"))""")
+
+        def ask():
+            until("""(box => (window.sent = null, box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})),
+                      document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+            return json.loads(until("window.sent"))["params"]
+
+        def add(count):
+            made = base64.b64encode(saved_picture(model="z-image-turbo", prompt="a teapot", settings={"seed": 7, "steps": 5})).decode()
+            until(f"""((input, bytes) => input && (Array.from({{length: {count}}}, (_, i) => bytes.items.add(new File([Uint8Array.from(atob("{made}"), c => c.charCodeAt(0))], i + ".png", {{type: "image/png"}}))),
+                      input.files = bytes.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(document.querySelector("#refs [data-ref=image]"), new DataTransfer())""")
+
+        until("!!document.querySelector('#f-seed')")
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("(document.querySelector('#settings').open = true)")
+        pick("qwen-image-2.1-turbo")
+        waits(guidance_scale="Needs text under Leave out.", negative_prompt="", output_resolution="Needs a picture.")
+        fill("negative_prompt", "text")
+        waits(guidance_scale="")
+        until("!document.querySelector('#f-negative_prompt').disabled && document.querySelector('#needs-negative_prompt').textContent === 'Needs Guidance above 1.'")
+        assert "negative_prompt" not in ask()
+        fill("guidance_scale", "4")
+        waits(guidance_scale="", negative_prompt="")
+        assert until("document.activeElement.id") == "f-guidance_scale"
+        params = ask()
+        assert (params["negative_prompt"], params["guidance_scale"]) == ("text", 4), params
+        width = until("document.querySelector('#f-width').value")
+        fill("width", "")  # then this setting is the size
+        waits(output_resolution="")
+        fill("width", width)
+        pick("z-image-turbo")
+        waits(strength="Needs a picture.", **dict.fromkeys(("negative_prompt", "cfg_normalization", "cfg_truncation"), "Needs Guidance above 0."))
+        fill("guidance_scale", "2")
+        waits(negative_prompt="", cfg_normalization="", cfg_truncation="")
+        pick("flux-2-klein-4b")
+        waits(strength="Needs a mask.")
+        add(12)
+        until("document.querySelectorAll('#refs img').length === 10 && document.body.innerText.includes('This model takes up to 10 pictures.')")
+        until("(button => !button || void button.click())(document.querySelector('#refs [data-unref]'))")
+        until("(box => (box.value = '', box.dispatchEvent(new Event('input', {bubbles: true}))))(document.querySelector('#text'))")
+        add(1)  # a picture that was made here is one to work from, also with an empty box
+        until("document.querySelectorAll('#refs img').length === 1 && document.querySelector('#text').value === ''")
+        waits(strength="Needs a mask.")
+        until("(document.querySelector('#use-settings-0').click(), true)")
+        until("document.querySelector('#text').value === 'a teapot' && document.querySelector('#f-steps')?.value === '5' && !document.querySelector('#refs img, #refs .chip')")
+        waits(strength="Needs a picture.")  # its model
+        add(1)
+        waits(strength="")
+        until("(document.querySelector('#refs [data-unref]').click(), true)")
+        pick("ideogram-4.6-dev")
+        waits(snapback="Needs a picture.")
+        assert until("document.querySelector('#f-std').value") == "2.25"
+        until("location.hash = 'video'")
+        pick("ltx-2.5-dev")
+        waits(strength="Needs a first or last frame.", audio_start_time="Needs a sound.", negative="")
+        fill("guidance", "1")
+        waits(negative="Needs Guidance above 1.")
+        fill("guidance", "0.5")
+        waits(negative="")
+        fill("guidance", "1")
+        assert not {"strength", "audio_start_time", "negative"} & set(ask())
+
+        def drag(frames, shown):  # Length: any the model makes, in seconds
+            until(f"""(el => (el.value = {frames}, ["input", "change"].forEach(type => el.dispatchEvent(new Event(type, {{bubbles: true}}))),
+                      el.parentNode.querySelector("output").textContent === "{shown}" && el.getAttribute("aria-valuetext") === "{shown}"))(document.querySelector("#frames"))""")
+
+        assert until("document.querySelector('#frames').max") == "465"  # of 768 x 448: 160 million pixels in all
+        drag(95, "4.0 seconds")
+        assert ask()["frames"] == 97
+        fill("fps", "12")
+        until("document.querySelector('#frames').parentNode.innerText.includes('8.1 seconds')")
+        fill("fps", "")
+        until("document.querySelector('#frames').parentNode.innerText.includes('4.0 seconds')")
+        pick("wan2.2-ti2v-5b")
+        drag(100, "4.2 seconds")
+        assert ask()["frames"] == 101
+        for side in ("width", "height"):
+            fill(side, "640")
+        until("document.querySelector('#frames').max === '389'")  # one frame and steps of 4; steps of 8 would end at 385
+
+
 def page_prepared(router):
     """Keep the other device's pack in the inventory without offering to run it here."""
     def check(prepared):
@@ -4537,6 +4653,7 @@ def main():
                                 {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
         "page_text_encoder": (page_text_encoder, [], {"text_encoder": True, "sized": True}),
         "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
+        "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],
                                   {"converted_voice": ["cuda"], "without_runners": {RUNNERS[VOICE]}}),
         "page_quiet_cloud": (page_quiet, [], {}),

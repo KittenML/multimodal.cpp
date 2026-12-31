@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFiles} from "./transcribe.js";
-import {PICTURES, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, ltr, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, resetPreview, sameDraftAfterDownload, setPreview, source, takeFiles, unref, usePicture} from "./pictures.js";
+import {PICTURES, addRefs, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, resetPreview, sameDraftAfterDownload, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, plain, wavHeader} from "./cast.js";
 import {speechOptions, switchShown, watching} from "./stream.js";
@@ -502,7 +502,10 @@ function field(m, name) {
     const option = x => `<option value="${esc(x)}" ${x === v ? "selected" : ""}>${esc(typeof x === "string" && name !== "voice" ? t(x) : x)}</option>`;
     return `<label>${esc(label(name))}<select ${at}>${v === "" ? `<option value="">${t("Automatic")}</option>` : ""}${p.values.map(option).join("")}</select></label>`;
   }
-  if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} aria-label="${esc(label(name))}" min="${p.min}" max="${p.max}" step="0.05" value="${v}"></label>`;
+  if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) {
+    const step = [.05, .01, .005].find(step => Number.isInteger(+((p.default - p.min) / step).toFixed(6))) ?? "any"; // the default is one of the steps
+    return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} aria-label="${esc(label(name))}" min="${p.min}" max="${p.max}" step="${step}" value="${v}"></label>`;
+  }
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" && m.id !== "kokoro" ? t("A new one every time") : t("Automatic")}"></label>`;
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
@@ -531,6 +534,7 @@ function params(m, all) {
   const out = {};
   for (const [name, p] of Object.entries(m.params)) {
     if (fixed(p) || name === "sigmas" && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
+    if (m.kind in PICTURES && needs(m, name)) continue;
     const v = isRefText(p) ? S.ref && S.refText : value(m, name);
     if (v === "" || v == null || v === false && !p.default || (!all && v === p.default)) continue;
     out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
@@ -1686,6 +1690,19 @@ function drawLineMode(m) {
   button.hidden = S.kind !== "speech" || !m || inCloud(m.id) || !ready(m.id) || !box.value.trim().includes("\n");
   button.disabled = !!S.speech.job;
 }
+// A setting that cannot act now is greyed out, with one line that says what it needs.
+function showNeeds(m) {
+  if (!(m.kind in PICTURES)) return;
+  for (const el of $$("#fields [data-param]")) {
+    const {param} = el.dataset, text = needs(m, param), row = el.closest("label"), was = document.getElementById("needs-" + param);
+    el.disabled = !!text && !(param === "negative_prompt" && m.id.startsWith("qwen-image")); // there Guidance waits for these words
+    if (text === (was?.textContent ?? "")) continue;
+    was?.remove();
+    if (!text) { el.removeAttribute("aria-describedby"); continue; }
+    row.insertAdjacentHTML("afterend", `<p class="dim" id="needs-${param}">${text}</p>`);
+    el.setAttribute("aria-describedby", "needs-" + param);
+  }
+}
 const drawBox = () => { drawDock(); drawVoices(); drawSettings(); };
 // Its ids are those of the Models rows too, so it is empty while that screen shows.
 function drawSettings() {
@@ -1694,6 +1711,7 @@ function drawSettings() {
   delivery?.remove(); // Speech and transcription share the same switch id.
   $("#settings").hidden = !shown;
   swap($("#fields"), shown ? settingsHTML(m) : "");
+  if (shown) showNeeds(m);
   if (shown && S.kind === "speech") {
     $("#script-count").after($("#stream-row"));
     if (focused) $("#stream")?.focus({preventScroll: true});
@@ -2428,6 +2446,7 @@ document.addEventListener("click", async event => {
   else if (d.act === "preset-keep" || d.act === "preset-delete") keepPreset(d.act === "preset-delete");
   else if (d.act === "defaults") { const {voice, text_encoder} = S.values[S.model]; S.values[S.model] = {...voice && {voice}, ...text_encoder && {text_encoder}}; S.preset = ""; drawBox(); $("#preset")?.focus({preventScroll: true}); }
   else if (d.act === "earlier") { S.shown += 50; drawTakes(); }
+  else if (d.act === "use-settings") useSettings(Number(d.i));
   else if (d.act === "copy") navigator.clipboard.writeText($("pre", menu).textContent).then(() => note(t("Copied.")), () => note(t("Select the text to copy it.")));
 });
 document.addEventListener("input", ({target: el}) => {
@@ -2436,6 +2455,11 @@ document.addEventListener("input", ({target: el}) => {
   else if (el.dataset.line) correct(el);
   else if (el.id === "volume") setVolume(Number(el.value) / 100);
   else if (el.id === "look") search(el.value);
+  else if (el.id === "frames") {
+    const length = lengthOf(S.manifests[S.model], el.value);
+    $("output", el.parentNode).textContent = length;
+    el.setAttribute("aria-valuetext", length);
+  }
   else if (el.id === "model-find") {
     const list = $("#model-list");
     list.innerHTML = modelChoices(el.value);
@@ -2459,6 +2483,7 @@ document.addEventListener("input", ({target: el}) => {
     }
     (S.values[S.model] ??= {})[name] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     if (S.kind === "speech") $("#speech-reset").disabled = false;
+    showNeeds(S.manifests[S.model]);
     const shown = $("output", el.parentNode);
     if (shown) shown.textContent = el.value;
   }
@@ -2478,7 +2503,7 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "image-preview" || el.id === "video-preview") setPreview(el.checked);
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
-  else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
+  else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
   else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawVoices(); // Shape, Size and Length follow; redrawing Create would eat the click that ends the typing
   else if (el.dataset.precision) {
@@ -2608,13 +2633,13 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
   }
   $("#left").classList.toggle("over", type === "dragover" && file);
   if (type !== "drop" || !sound || !m || S.page === "models") return;
-  if (S.kind in PICTURES) takeFiles([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (refRole(m)) useRecording(sound);
+  if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (refRole(m)) useRecording(sound);
 });
 document.addEventListener("paste", event => {
   const files = event.clipboardData?.files;
   if (!files?.length) return;
   if ($("#access-dialog").open || howDialog.open) return event.preventDefault();
-  if (S.kind in PICTURES && S.page !== "models") takeFiles([...files]);
+  if (S.kind in PICTURES && S.page !== "models") addRefs([...files]);
 });
 // The keyboard of a phone changes the size too, and must not close the menu someone types in.
 addEventListener("resize", () => { if (S.menu && (matchMedia("(pointer:fine)").matches || !menu.contains(document.activeElement))) closeMenu(); grow(); });
