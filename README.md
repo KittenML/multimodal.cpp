@@ -126,7 +126,7 @@ Each guide lists what you need, the install command, an example run, the models 
 
 ## Benchmarks
 
-![How many times faster Multimodal.cpp finishes one request than other engines and the original PyTorch code, for each model and device](docs/benchmark-latency.png)
+![How many times faster Multimodal.cpp finishes one request than other engines and each model's original code, for each model and device](docs/benchmark-latency.png)
 
 [All benchmark results](docs/benchmarks.md)
 
