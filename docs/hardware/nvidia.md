@@ -226,6 +226,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 8-bit Q8_0 | Multimodal.cpp<br>stable-⁠diffusion.cpp | 8.94 s<br>**7.70 s** |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **1.86 s**<br>2.15 s<br>2.64 s |
 | Ideogram 4.6 dev | NVIDIA RTX 4090 | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 8.58 s<br>**7.65 s**<br>10.9 s |
+| Qwen Image Edit 2511 | NVIDIA A100 80 GB | 1024x1024 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 120 s<br>139 s<br>**95.2 s** |
+| Qwen Image Edit 2511 | NVIDIA A100 80 GB | 1248x832 editing of 2 pictures, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 199 s<br>221 s<br>**156 s** |
+| Qwen Image Edit 2511 | NVIDIA A100 80 GB | 1024x1024 editing, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **127 s**<br>207 s |
+| Qwen Image Edit 2511 | NVIDIA A100 80 GB | 1248x832 editing of 2 pictures, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **217 s**<br>329 s |
+| Qwen Image Edit 2511 | NVIDIA A100 80 GB | 1024x1024 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **127 s**<br>210 s |
+| Qwen Image Edit 2511 | NVIDIA A100 80 GB | 1248x832 editing of 2 pictures, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **209 s**<br>333 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **18.6 s**<br>26.1 s<br>26.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 4090 | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **13.7 s**<br>22.9 s |
 | Wan2.2 TI2V-5B | NVIDIA RTX 5090 | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **14.2 s**<br>20.3 s |
