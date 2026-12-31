@@ -210,7 +210,7 @@ if(Python3_Interpreter_FOUND)
     find_package(nlohmann_json 3.10 REQUIRED)
     add_executable(mm_cohere_embedding_probe cohere_embedding_probe.cc ../models/cohere_asr/gguf_pack.cc)
     target_include_directories(mm_cohere_embedding_probe PRIVATE ../models/cohere_asr)
-    target_link_libraries(mm_cohere_embedding_probe PRIVATE ggml::ggml-base nlohmann_json::nlohmann_json)
+    target_link_libraries(mm_cohere_embedding_probe PRIVATE mm_core_iface ggml::ggml-base nlohmann_json::nlohmann_json)
     mm_target(mm_cohere_embedding_probe)
     add_test(NAME mm_cohere_embedding_fixture COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_embedding.py" "$<TARGET_FILE:mm_cohere_embedding_probe>")
