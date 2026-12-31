@@ -16,3 +16,7 @@
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **878 ms**<br>905 ms<br>2.03 s | **5.16 GiB**<br>5.53 GiB<br>6.84 GiB | **32**<br>4<br>2 | **2.0 s**<br>4.5 s<br>40.6 s |
 | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp | 908 ms | 5.16 GiB | 32 | 2.6 s |
 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **781 ms**<br>855 ms | **3.17 GiB**<br>3.50 GiB | **36**<br>4 | **2.2 s**<br>3.4 s |
+| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **4.25 s**<br>26.3 s | **9.33 GiB**<br>12.5 GiB | **3**<br>0 | **5.3 s**<br>50.9 s |
+| AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.90 s**<br>4.34 s<br>17.6 s | **5.07 GiB**<br>5.47 GiB<br>7.28 GiB | **13**<br>1<br>0 | **3.3 s**<br>8.9 s<br>42.9 s |
+| AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp | 2.24 s | 5.07 GiB | 12 | 3.4 s |
+| AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **1.50 s**<br>3.78 s | **3.06 GiB**<br>3.61 GiB | **18**<br>1 | **2.3 s**<br>7.1 s |
