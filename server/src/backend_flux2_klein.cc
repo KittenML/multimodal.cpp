@@ -1,5 +1,6 @@
 #include "buffered_media_queue.h"
 #include "flux2_klein.h"
+#include "flux_image_3_text.h"
 #include "latent_preview.h"
 #include "offload_option.h"
 #include "png_encode.h"
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <stdexcept>
 
 namespace vc {
@@ -25,7 +27,7 @@ using Device = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 
 Device open_device(const std::string& name, int threads) {
   if (threads < 1 || threads > 128) throw std::invalid_argument("invalid FLUX.2 thread count");
-  ggml_backend_load_all();
+  media::load_backends();
   Device result(ggml_backend_init_by_name(name.c_str(), nullptr), &ggml_backend_free);
   if (!result) throw std::runtime_error("FLUX.2 device is unavailable " + name);
   if (media::is_cpu_backend(result.get())) media::set_cpu_threads(result.get(), threads);
@@ -55,7 +57,7 @@ Error invalid(std::string field, std::string detail) {
 // wired and the request fails past that. On an NVIDIA GPU: the files alone, with 512 MiB for any request at all, exceed
 // its free memory, so no request could run with every weight on it.
 bool short_of_memory(const json& assets, const std::string& device) {
-  ggml_backend_load_all();
+  media::load_backends();
   auto* found = ggml_backend_dev_by_name(device.c_str());
   auto* registry = found ? ggml_backend_dev_backend_reg(found) : nullptr;
   const std::string_view kind = registry ? ggml_backend_reg_name(registry) : "";
@@ -90,8 +92,10 @@ json flux2_options(json options, const json& assets) {
   return options;
 }
 
-media::Flux2KleinOptions klein_options(const json& options, ggml_backend* image_backend) {
+media::Flux2KleinOptions klein_options(const json& options, ggml_backend* image_backend,
+                                       const decltype(media::Flux2KleinOptions::tokenizer)& tokenizer) {
   media::Flux2KleinOptions result;
+  result.tokenizer = tokenizer;
   result.stream_text = options.value("stream_text", result.stream_text);
   result.pin_text_weights = parse_offload(options).streams()
                                 ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(image_backend)) != nullptr
@@ -112,13 +116,16 @@ media::Flux2KleinOptions klein_options(const json& options, ggml_backend* image_
 class Flux2KleinBackend final : public Backend {
  public:
   Flux2KleinBackend(const std::string& name, const json& config)
-      : name_(name), identity_(config.value("identity", json::object())), options_(flux2_options(config.value("options", json::object()), config.at("assets"))),
+      : name_(name), identity_(config.value("identity", json::object())),
+        tokenizer_(std::async(std::launch::async, media::FluxImage3Text::read_tokenizer,
+                              std::filesystem::path(config.at("assets").at("text").get<std::string>()))),
+        options_(flux2_options(config.value("options", json::object()), config.at("assets"))),
         device_(options_.value("device", "CUDA0")), image_backend_(open_device(device_, options_.value("threads", 6))),
         text_backend_(open_device(options_.value("stream_text", false) ? std::string("CPU") : options_.value("text_device", device_),
                                   options_.value("threads", 6))),
         runtime_(config.at("assets").at("diffusion").get<std::string>(), config.at("assets").at("text").get<std::string>(),
                  config.at("assets").at("vae").get<std::string>(), image_backend_.get(), text_backend_.get(),
-                 klein_options(options_, image_backend_.get())),
+                 klein_options(options_, image_backend_.get(), tokenizer_)),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = validate(defaults_)) throw std::invalid_argument(error.message);
@@ -270,6 +277,8 @@ class Flux2KleinBackend final : public Backend {
 
   std::string name_;
   json identity_;
+  // Begun first: it takes a third of a second, and starting CUDA to ask for its free memory fits beside it.
+  decltype(media::Flux2KleinOptions::tokenizer) tokenizer_;
   json options_;
   std::string device_;
   json defaults_{{"width", nullptr}, {"height", nullptr}, {"steps", 4}, {"guidance_scale", 1}, {"seed", 417},

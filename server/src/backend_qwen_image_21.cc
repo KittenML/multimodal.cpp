@@ -1,4 +1,5 @@
 #include "offload_option.h"
+#include "ggml_cpu_backend.h"
 #include "latent_preview.h"
 #include <utility>
 #include "png_encode.h"
@@ -55,7 +56,7 @@ class Placement {
     when_short_ = offload_.mode == Offload::Mode::unset && !fixed_ && partial_ && device.starts_with("CUDA");
     if (when_short_) offload_.mode = Offload::Mode::automatic;
     if (!offload_.streams()) return;
-    ggml_backend_load_all();
+    media::load_backends();
     device_ = ggml_backend_dev_by_name(device.c_str());
     if (!device_) throw std::invalid_argument("Qwen Image device not found: " + device);
     available_ = free_at_start_ = free_memory();
