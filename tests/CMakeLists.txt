@@ -21,6 +21,12 @@ mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core 
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kokoro_spoken_text_test SOURCES core/kokoro_spoken_text_test.cc LABELS cpu)
 mm_add_test(mm_kokoro_prosody_test SOURCES core/kokoro_prosody_test.cc LABELS cpu)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  mm_add_test(mm_kokoro_pool_test SOURCES core/kokoro_pool_test.cc ../models/kokoro/frontend/g2p_helper.cc
+      LIBS mm_core_static ${CMAKE_DL_LIBS} LABELS cpu)
+  target_compile_definitions(mm_kokoro_pool_test PRIVATE MM_PYTHON="${Python3_EXECUTABLE}")
+endif()
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)

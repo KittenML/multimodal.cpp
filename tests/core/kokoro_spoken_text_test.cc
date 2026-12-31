@@ -1,4 +1,5 @@
 // How English text is handed to eSpeak: prices, times and titles the way they are said.
+#include <chrono>
 #include <cstdio>
 #include <string>
 
@@ -42,11 +43,21 @@ int main() {
       {"at 3:00 o'clock", "at 3 o'clock"},
       {"at 0:00", "at 0:00"},
       {"room 3:051", "room 3:051"},
+      {"-$3, \xe2\x88\x92""$4 and (-$5)", "minus 3 dollars, minus 4 dollars and (minus 5 dollars)"},
+      {"a-$3 b\xe2\x88\x92\xc2\xa3""4", "a-3 dollars b\xe2\x88\x92""4 pounds"},
+      {"$-$5 and --$6", "$-5 dollars and --6 dollars"},
   };
   int failed = 0;
   for (const auto& c : cases) {
     const std::string said = mm_kokoro::spoken_english(c.text);
     if (said != c.said) ++failed, std::printf("FAILED %s -> %s, not %s\n", c.text, said.c_str(), c.said);
   }
+  // A long paragraph without a hyphen: a matter of milliseconds, and minutes with MSVC if the pattern is searched for.
+  std::string paragraph;
+  while (paragraph.size() < 200000) paragraph += "The harbour was quiet when the ship came in. ";
+  const auto start = std::chrono::steady_clock::now();
+  if (mm_kokoro::spoken_english(paragraph) != paragraph) ++failed, std::printf("FAILED the long paragraph changed\n");
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  if (seconds > 30) ++failed, std::printf("FAILED %zu characters took %.0f s\n", paragraph.size(), seconds);
   return failed ? 1 : 0;
 }

@@ -282,6 +282,7 @@ struct MultilingualG2P::Impl {
     mutable std::once_flag ja_once, zh_once;
     mutable std::unordered_map<U, U> kana;
     mutable std::set<std::string> ja_words;
+    mutable size_t ja_longest = 0;
     mutable Value zh;
     explicit Impl(std::filesystem::path path) : root(std::move(path)) {}
     void load_ja() const {
@@ -294,7 +295,10 @@ struct MultilingualG2P::Impl {
             }
             auto value = engine::io::json::parse_file(g2p_path);
             for (const auto & [k, v] : value.require("kana").as_object()) kana.emplace(decode(k), decode(v.as_string()));
-            for (const auto & v : value.require("words").as_array()) ja_words.insert(v.as_string());
+            for (const auto & v : value.require("words").as_array()) {
+                ja_words.insert(v.as_string());
+                ja_longest = std::max(ja_longest, v.as_string().size());
+            }
         });
     }
     std::string japanese(const std::string & text) const {
@@ -344,6 +348,7 @@ struct MultilingualG2P::Impl {
             std::string combined; size_t last = i;
             for (size_t j = i; j < words.size() && words[j].type == words[i].type; ++j) {
                 combined += words[j].surface;
+                if (combined.size() > ja_longest) break;  // or a long text is read to its end for every word
                 if (ja_words.count(combined)) last = j;
             }
             while (last > i) {

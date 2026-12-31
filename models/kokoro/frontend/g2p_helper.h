@@ -31,7 +31,7 @@ struct G2PHelperOptions {
   std::vector<std::string> env;   // extra "K=V" entries appended to the inherited environment
   int instances = 4;
   int start_timeout_ms = 180000;  // import + warm-up of the Python front end
-  int call_timeout_ms = 10000;
+  int call_timeout_ms = 10000;    // and 1 ms more for each byte of text: a long text on a busy computer takes longer
 };
 
 class G2PPool {

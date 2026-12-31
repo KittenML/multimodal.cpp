@@ -323,7 +323,7 @@ vc::Status G2PPool::phonemize(const std::string& text, const std::string& lang, 
   const std::string req = "{\"id\":" + std::to_string(id) + ",\"lang\":" + vc::json::quote(lang) +
                           ",\"text\":" + vc::json::quote(text) + "}";
   std::string resp;
-  vc::Status s = call(&p, req, &resp, opt_.call_timeout_ms);
+  vc::Status s = call(&p, req, &resp, opt_.call_timeout_ms + int(text.size()));
   vc::json::Value v;
   std::string perr;
   if (s.ok() && (!vc::json::parse(resp, &v, &perr) || uint64_t(v.number_or("id", -1)) != id))
