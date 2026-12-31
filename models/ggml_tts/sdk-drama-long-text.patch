@@ -19,16 +19,19 @@ index 7c457da..dc9358e 100644
  
  class Drama3Generator {
 diff --git a/include/engine/community_models/fish_drama3/prompt.h b/include/engine/community_models/fish_drama3/prompt.h
-index 6b79b45..d444d78 100644
+index 6b79b45..917bbc3 100644
 --- a/include/engine/community_models/fish_drama3/prompt.h
 +++ b/include/engine/community_models/fish_drama3/prompt.h
-@@ -14,6 +14,9 @@ struct Drama3Take {
+@@ -14,6 +14,12 @@ struct Drama3Take {
  
  void validate_drama3_text(const std::string & text, const char * location);
  void validate_drama3_codes(const codecs::FishDacCodes & codes, int64_t codebook_size);
 +// Long text is split, so a take can start inside a speaker's turn. It gets the turn's tag, or the prompt builder would
 +// give it speaker 0. `speaker` is the last tag of the takes before and is updated; start with it empty.
 +void carry_speaker_tag(std::string & take, std::string & speaker);
++// The earlier takes that the next one, `text`, reads: the first one with its speaker's voice (else the first of all) and
++// the latest. Without the speaker's own take, its voice is lost as soon as another speaker has had a turn.
++std::vector<Drama3Take> takes_to_read(const std::vector<Drama3Take> & takes, const std::string & text);
  // Explicit references/history are required. Automatic history keeps the first and
  // latest turns, dropping the latest then the first only when max_rows requires it.
  std::vector<Drama3Frame> build_drama3_prompt(const Drama3Assets & assets,
@@ -160,10 +163,10 @@ index cba4b15..71ccf26 100644
          component_started = ProfileClock::now();
          auto embedding = backbone_->token_embedding({current[0]});
 diff --git a/src/community_models/fish_drama3/prompt.cpp b/src/community_models/fish_drama3/prompt.cpp
-index b6407d4..c2bc565 100644
+index b6407d4..1e42847 100644
 --- a/src/community_models/fish_drama3/prompt.cpp
 +++ b/src/community_models/fish_drama3/prompt.cpp
-@@ -65,6 +65,14 @@ void validate_drama3_text(const std::string & text, const char * location) {
+@@ -65,6 +65,30 @@ void validate_drama3_text(const std::string & text, const char * location) {
      }
  }
  
@@ -175,11 +178,27 @@ index b6407d4..c2bc565 100644
 +    for (std::sregex_iterator tag(take.begin(), take.end(), speaker_pattern), end; tag != end; ++tag) speaker = tag->str();
 +}
 +
++std::vector<Drama3Take> takes_to_read(const std::vector<Drama3Take> & takes, const std::string & text) {
++    if (takes.empty()) return {};
++    std::smatch match;
++    const auto body = text.substr(leading_space_bytes(text));
++    const std::string speaker = std::regex_search(body, match, speaker_pattern, std::regex_constants::match_continuous)
++        ? match.str() : "<|speaker:0|>";
++    const auto own = std::find_if(takes.begin(), takes.end(), [&](const Drama3Take & take) {
++        return take.text.find(speaker) != std::string::npos ||
++            (speaker == "<|speaker:0|>" && take.text.find("<|speaker:") == std::string::npos);
++    });
++    const auto first = own == takes.end() ? takes.begin() : own;
++    std::vector<Drama3Take> read{*first};
++    if (first + 1 != takes.end()) read.push_back(takes.back());
++    return read;
++}
++
  void validate_drama3_codes(const codecs::FishDacCodes & codes, int64_t size) {
      if (codes.codebooks != 10 || codes.frames <= 0 ||
          codes.codes.size() != static_cast<size_t>(codes.frames * codes.codebooks)) {
 diff --git a/src/community_models/fish_drama3/session.cpp b/src/community_models/fish_drama3/session.cpp
-index 5a5c17f..8777371 100644
+index 5a5c17f..f0f6d73 100644
 --- a/src/community_models/fish_drama3/session.cpp
 +++ b/src/community_models/fish_drama3/session.cpp
 @@ -10,6 +10,7 @@
@@ -228,7 +247,7 @@ index 5a5c17f..8777371 100644
      for (size_t index = 0; index < chunks.size(); ++index) {
          auto chunk_sampling = sampling;
          chunk_sampling.seed += static_cast<uint32_t>(index);
-@@ -228,8 +239,19 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
+@@ -228,8 +239,20 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
                  stream_event_sink()(event);
              };
          }
@@ -236,13 +255,14 @@ index 5a5c17f..8777371 100644
 -        auto generated = generator_->generate(text, references, history, chunk_sampling, streaming, callback, index > 0, generated_takes, skip_empty_chunks);
 +        auto text = chunks[index].text_input->text;
 +        carry_speaker_tag(text, speaker);
++        const auto read = takes_to_read(generated_takes, text);
 +        Drama3Generation generated;
 +        // Drama 3 can fall silent and not end a take. Such a take is dropped and drawn again. The last draw has no such
 +        // limit, so no take ends sooner than max_tokens allows. Streamed audio is already sent and cannot be redrawn.
 +        for (int64_t retry = 0;; ++retry) {
 +            chunk_sampling.stop_overlong = !streaming && retry < retries;
 +            generated = generator_->generate(text, references, history, chunk_sampling, streaming, callback, index > 0,
-+                generated_takes, skip_empty_chunks);
++                read, skip_empty_chunks);
 +            if (!generated.overlong) break;
 +            std::cerr << "[fish_drama3] a take ran far past its text; drawing it again\n";
 +            chunk_sampling.seed += 0x9E3779B9U;  // far from the seeds of the other chunks
@@ -460,7 +480,7 @@ index 5b85fb4..62ada50 100644
  
  }  // namespace engine::text
 diff --git a/tests/fish_drama3/sampler_test.cpp b/tests/fish_drama3/sampler_test.cpp
-index 223afaf..711e240 100644
+index 223afaf..aa84266 100644
 --- a/tests/fish_drama3/sampler_test.cpp
 +++ b/tests/fish_drama3/sampler_test.cpp
 @@ -1,6 +1,7 @@
@@ -471,7 +491,7 @@ index 223afaf..711e240 100644
  #include <iostream>
  
  namespace {
-@@ -101,6 +102,61 @@ void test_device_top_p_boundary(engine::core::BackendType backend_type) {
+@@ -101,6 +102,78 @@ void test_device_top_p_boundary(engine::core::BackendType backend_type) {
      }
      engine::core::release_backend_graph_resources(execution.backend(), graph, true);
  }
@@ -519,6 +539,23 @@ index 223afaf..711e240 100644
 +    std::cout << "speaker_tags=true\n";
 +}
 +
++// A take reads its own speaker's first take and the latest one; one speaker's text reads the first and the latest.
++void test_takes_to_read() {
++    using engine::models::fish_drama3::Drama3Take;
++    const std::vector<Drama3Take> takes{{"a", {}}, {"<|speaker:1|> b", {}}, {"<|speaker:0|> c", {}}, {"<|speaker:1|> d", {}},
++        {"<|speaker:0|> e", {}}};
++    const auto read = [&](size_t count, const std::string & text) {
++        std::string got;
++        for (const auto & take : engine::models::fish_drama3::takes_to_read({takes.begin(), takes.begin() + count}, text))
++            got += take.text.back();
++        return got;
++    };
++    const std::string got = read(0, "x") + "," + read(1, "x") + "," + read(5, "x") + "," + read(3, "<|speaker:1|> x") + "," +
++        read(5, "<|speaker:1|> x") + "," + read(2, "<|speaker:1|> x") + "," + read(5, "<|speaker:2|> x");
++    if (got != ",a,ae,bc,be,b,ae") throw std::runtime_error("takes to read: " + got);
++    std::cout << "takes_to_read=true\n";
++}
++
 +// The length past which a take is drawn again: 18 s (388 frames) for a short text, longer for a long one.
 +void test_overlong_frames() {
 +    using namespace engine::models::fish_drama3;
@@ -533,13 +570,14 @@ index 223afaf..711e240 100644
  }
  
  int main(int argc, char ** argv) {
-@@ -115,6 +171,9 @@ int main(int argc, char ** argv) {
+@@ -115,6 +188,10 @@ int main(int argc, char ** argv) {
          test_device_top_p_boundary(backend == "cuda" ? engine::core::BackendType::Cuda
              : backend == "vulkan" ? engine::core::BackendType::Vulkan : engine::core::BackendType::Cpu);
          std::cout << "device_top_p_boundary_matches=true backend=" << backend << '\n';
 +        test_pause_limit();
 +        test_overlong_frames();
 +        test_speaker_tags();
++        test_takes_to_read();
          std::mt19937 source(1729);
          std::normal_distribution<float> normal(0, 3);
          size_t draws = 0;
