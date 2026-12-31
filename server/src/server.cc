@@ -1190,6 +1190,9 @@ void HttpSession::transcriptions() {
     if (diarizes(p.control))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                         "diarization takes one recording per request", "file"));
+    if (p.control.contains("align_text"))
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "align_text takes one recording per request", "align_text"));
     similarity_ = false;
     if (const auto it = p.control.find("similarity"); it != p.control.end()) {
       if (!it->is_boolean() || (it->get<bool>() && asr_format_ != "json"))
@@ -1232,6 +1235,8 @@ void HttpSession::transcriptions() {
 void HttpSession::transcribe(vc::AsrParams p) {
   p.sample_rate = 16000;
   p.request_id = rid_;
+  // A text to align comes back with the times of its words, which is all that the model adds to it.
+  want_words_ |= p.control.contains("align_text");
   p.word_timestamps = want_words_ || label_words_;
   p.segment_timestamps = want_words_ || want_segments_ || labelled_ || asr_format_ == "verbose_json" ||
                          asr_format_ == "srt" || asr_format_ == "vtt" || asr_format_ == "rttm";
