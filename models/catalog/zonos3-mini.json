@@ -132,6 +132,7 @@
         "dtype": "q4_0",
         "quant": "q4_0",
         "default_voice": "Imogen",
+        "max_chunk_chars": 300,
         "options": {
           "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
           "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
@@ -196,6 +197,7 @@
         "dtype": "q8_0",
         "quant": "q8_0",
         "default_voice": "Imogen",
+        "max_chunk_chars": 300,
         "options": {
           "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
           "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
@@ -260,6 +262,7 @@
         "dtype": "f16",
         "quant": "none",
         "default_voice": "Imogen",
+        "max_chunk_chars": 300,
         "options": {
           "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
           "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
@@ -324,6 +327,7 @@
         "dtype": "bf16",
         "quant": "none",
         "default_voice": "Imogen",
+        "max_chunk_chars": 300,
         "options": {
           "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
           "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"
@@ -384,6 +388,7 @@
         "dtype": "f32",
         "quant": "none",
         "default_voice": "Imogen",
+        "max_chunk_chars": 300,
         "options": {
           "codec": "$file:ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf",
           "speaker": "$file:ZONOS3-Mini-GGUF/zonos3-speaker.gguf"

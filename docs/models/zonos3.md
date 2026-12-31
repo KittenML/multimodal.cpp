@@ -69,7 +69,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-The defaults are `temperature` 0.75, `top_k` 80, `top_p` 0.69, `min_p` 0 (off), `repetition_penalty` 2.4 and `max_new_tokens` 2000, about two minutes of speech. Raise `max_new_tokens` for longer speech.
+The defaults are `temperature` 0.75, `top_k` 80, `top_p` 0.69, `min_p` 0 (off), `repetition_penalty` 2.4 and `max_new_tokens` 2000, about two minutes of speech. The limit applies to each part of a long text.
 
 ### Streaming
 
@@ -97,7 +97,7 @@ On an NVIDIA or AMD GPU, `multimodal serve` speaks up to 64 requests at once. On
 Support is partial.
 
 - No text normalization, cloning from the raw recording (`reference` speaker mode), speech editing, accents, pause markers or steering.
-- Long texts can stop early. Split them into a few sentences per request.
+- A text of more than 300 characters is read in parts, cut at sentence ends where there are any. A part can still stop early, so check the audio of a long text.
 - Only English has been checked.
 - Windows has not been run, and NVIDIA GPUs are not offered there yet. Android and iPhone have only run `q4_0`.
 
