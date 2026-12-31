@@ -6,9 +6,10 @@ find_path(MM_GGML_TTS_INCLUDE audiocpp.h PATHS "${MM_GGML_TTS_SDK}/include"
   NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 find_library(MM_GGML_TTS_LIBRARY audiocpp PATHS "${MM_GGML_TTS_SDK}/lib" "${MM_GGML_TTS_SDK}/lib64"
   NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
-add_library(mm_model_ggml_tts OBJECT plugin.cc perth.cc)
+include("${CMAKE_CURRENT_SOURCE_DIR}/perth.cmake")
+add_library(mm_model_ggml_tts OBJECT plugin.cc)
 target_include_directories(mm_model_ggml_tts SYSTEM PRIVATE "${MM_GGML_TTS_INCLUDE}")
-target_link_libraries(mm_model_ggml_tts PUBLIC mm_core_iface "${MM_GGML_TTS_LIBRARY}")
+target_link_libraries(mm_model_ggml_tts PUBLIC mm_core_iface mm_perth "${MM_GGML_TTS_LIBRARY}")
 option(MM_GGML_TTS_STREAMING "Enable Qwen3 streaming callbacks from the extended GGML SDK" OFF)
 if(MM_GGML_TTS_STREAMING)
   target_compile_definitions(mm_model_ggml_tts PRIVATE MM_GGML_TTS_STREAMING)

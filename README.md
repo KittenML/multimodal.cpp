@@ -137,6 +137,8 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Kind | Model | Precisions | Platforms |
 |---|---|---|---|
 | Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`chatterbox`](docs/models/chatterbox.md) | f32, f16, q8_0 | CPU, CUDA, ROCm, Metal (macOS) |
+| Speech | [`chatterbox-multilingual`](docs/models/chatterbox.md) | f32, f16, q8_0 | CPU, CUDA, ROCm, Metal (macOS) |
 | Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA; Metal (iPhone) |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
