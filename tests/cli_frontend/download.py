@@ -150,7 +150,7 @@ def main(executable, retries):
             if mode == "hold" and not release_held.is_set():
                 held.set()
                 release_held.wait(20)
-            if self.path == f"/{repo}/resolve/{revision}/{extra}" and mode == "public":
+            if self.path.endswith("/" + extra) and mode == "public":  # it can be pinned at its own revision
                 status, body = 200, extra_payload
             elif self.path != resolve or mode == "missing":
                 status = 404
@@ -283,7 +283,7 @@ def main(executable, retries):
             for _ in range(2):
                 run("run", "fixture-extra", "Hello", "--set", "paragraphs=true", code=4)
             assert (files / extra).read_bytes() == extra_payload
-            assert [path for path, _, _ in seen[since:] if path.endswith("LICENSE.md")] == [f"/{repo}/resolve/{revision}/{extra}"]
+            assert len([path for path, _, _ in seen[since:] if path.endswith(extra)]) == 1, seen[since:]
             run("rm", "fixture-extra")
             assert not (files / asset).exists() and not (files / extra).exists()
             # Ahead of time, two at once: each file is downloaded once.
@@ -293,8 +293,7 @@ def main(executable, retries):
             for pull in pulls:
                 _, error = pull.communicate(timeout=30)
                 assert pull.returncode == 0, error
-            assert sorted(path for path, _, _ in seen[since:]) == sorted(
-                f"/{repo}/resolve/{revision}/{name}" for name in (asset, extra)), seen[since:]
+            assert asked(since) == sorted([asset, "LICENSE.md"]) and len(seen) == since + 2, seen[since:]
             run("rm", "fixture-extra")
 
             # The same over HTTP: the listing says what is missing, and a download can ask for it.
