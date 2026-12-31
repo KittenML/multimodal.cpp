@@ -261,10 +261,10 @@ def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
             directory = Path(env.get("CUDA_PATH", "/usr/local/cuda")) / "lib64"
             directories = [directory]
             required = ["libcudart.so.*", "libcublas.so.*", "libcublasLt.so.*"]
-            # NVRTC loads the builtins from its own distribution. Ship the standard pair.
-            optional = [str(directory / name) for name in (
-                "libcufft.so.*", "libcurand.so.*", "libnvrtc.so.*", "libnvrtc-builtins.so.*", "libnvJitLink.so.*"
-            )] + ["/usr/lib/x86_64-linux-gnu/libcudnn*.so.9"] if cuda_extras else []
+            # Only what an engine loads. cuDNN is for Chatterbox Turbo's convolutions, so its attention and RNN library
+            # stays out; nothing loads cuRAND (the engines use its headers), NVRTC or nvJitLink.
+            optional = [str(directory / "libcufft.so.*"),
+                        "/usr/lib/x86_64-linux-gnu/libcudnn*.so.9"] if cuda_extras else []
         for pattern in required:
             matches = [p for directory in directories for p in directory.glob(pattern) if p.is_file()]
             if not matches:
@@ -273,7 +273,8 @@ def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
                 copy_library(library, common)
         for pattern in optional:
             for library in Path(pattern).parent.glob(Path(pattern).name):
-                copy_library(library, common)
+                if not library.name.startswith("libcudnn_adv."):
+                    copy_library(library, common)
         licences = stage / "share" / "licenses" / "nvidia"
         licences.mkdir(parents=True, exist_ok=True)
         run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",

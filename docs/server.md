@@ -237,6 +237,7 @@ Each entry in `precisions` has:
 | `device` | The one that the server started with |
 | `devices` | All that a request can name |
 | `virtual_gpu` | There in a macOS virtual machine whose GPU cannot run the models. They run on the CPU, and `metal` is refused. |
+| `gpu_note` | There when a GPU here is not used, with the reason |
 | `memory_gb` | There for graphics cards with their own memory, and for the GPU of a Mac, which can use that much of the main memory |
 | `offload` | There when the server was started with `--offload` |
 | `cloud` | The address set in `MULTIMODAL_CLOUD_URL` |
