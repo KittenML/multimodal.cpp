@@ -28,7 +28,9 @@ int main() {
           const double a = 2 * pi * static_cast<double>(static_cast<long long>(k) * t % n) / n;
           sum += 2 * (re[at] * std::cos(a) - im[at] * std::sin(a));
         }
-        const float got = (t % 2 ? z.odd : z.even)[(t / 2) * L + b];
+        // Not (t % 2 ? z.odd : z.even)[...]: GCC 13's UBSan computes that index in one branch only and reads garbage.
+        const float* half = t % 2 ? z.odd : z.even;
+        const float got = half[(t / 2) * L + b];
         error = std::max(error, std::fabs(sum / n - got));
       }
     std::printf("n=%d max error %g\n", n, error);
