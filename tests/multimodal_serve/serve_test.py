@@ -4834,6 +4834,46 @@ def page_two_downloads(router):
         until("!document.querySelector('#model-row-whisper .load')")
 
 
+def page_player(router):
+    """On the Models page the player is there while a sound plays or waits in the middle, and it can be closed."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def show(page):
+            until(f"location.hash = '{page}'")
+            until(f"document.querySelector('#models').hidden === {str(page != 'models').lower()}")
+
+        shown = "document.querySelector('body > #player:not([hidden])')"
+        until("!!document.querySelector('#go[data-act=speak]')")
+        until("""(ask => (window.sound = new Uint8Array(44 + 640000), sound.set(%s), window.fetch = async (url, options) => /generate|speech/.test(url) && options?.method === "POST"
+            ? new Response(sound, {headers: {"content-type": "audio/wav"}}) : ask(url, options), true))(window.fetch)""" % list(silence(20)[:44]))
+        until("(stream => (stream.checked && stream.click(), !stream.checked))(document.querySelector('#stream'))")
+        until("(box => (box.value = 'Twenty seconds.', box.dispatchEvent(new Event('input', {bubbles: true})), true))(document.querySelector('#text'))")
+        click("#go[data-act=speak]")
+        until("document.querySelector('#go[data-act=speak]') && !!document.querySelector('#tool-bin')")
+        show("models")
+        until(f"!{shown}")
+        show("create")
+        until.send("Runtime.evaluate", {"expression": "document.querySelector('#tool-play').click()", "userGesture": True})  # a browser starts no sound by itself
+        until("!document.querySelector('#player time').textContent.startsWith('0:00 ')")
+        show("models")
+        until(f"!!{shown}")
+        assert until("document.querySelectorAll('#player .tools button').length") == 1
+        click("#tool-play")
+        until("document.querySelector('#tool-play').getAttribute('aria-label') === 'Play'")
+        assert until(f"!!{shown}"), "a sound that waits in the middle has lost its player"
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 740, "height": 360, "deviceScaleFactor": 1, "mobile": True})
+        assert until(f"{shown}.offsetHeight") < 72, "the player takes more than one row of a low screen"
+        click("#tool-close")
+        until(f"!{shown}")
+        show("create")
+        until("document.querySelector('#player time').textContent.startsWith('0:00 ')")
+
+
 def page_deleted(router):
     """A result that another tab deleted leaves the list, when that tab says so and when nothing is found behind it."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -6096,6 +6136,7 @@ def main():
         "page_reload": (page_reload, [], {"sized": True, "real": ("kokoro",)}),
         "page_two_downloads": (page_two_downloads, [], {"missing": {"whisper"}, "mirror": True}),
         "page_deleted": (page_deleted, [], {"real": ("kokoro",)}),
+        "page_player": (page_player, [], {"real": ("kokoro",)}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
