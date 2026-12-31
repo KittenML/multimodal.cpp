@@ -1,7 +1,7 @@
 // birefnet: PNG pictures in, alpha masks out, and the measurement loop (load, first request, latency, throughput,
 // memory). One request is decoded RGB -> alpha mask at the picture's size; PNG files are read before the clock starts.
 //
-//   birefnet --model m.gguf [--device cpu|cuda|metal] [--threads N] [--tile N] [--quant q8_0|q4_0] [--out DIR] [--raw DIR]
+//   birefnet --model m.gguf [--device cpu|cuda|metal] [--threads N] [--tile N] [--quant q8_0|q4_0] [--out DIR] [--rgba] [--raw DIR]
 //            [--requests N] [--concurrency N] picture.png...
 
 #include <ggml-backend.h>
@@ -45,13 +45,22 @@ Picture read_png(const std::string& path) {
   return picture;
 }
 
-void write_mask(const std::string& path, const std::vector<uint8_t>& mask, int width, int height) {
+void write_output(const std::string& path, const Picture& picture, const std::vector<uint8_t>& mask, bool rgba) {
   png_image image{};
   image.version = PNG_IMAGE_VERSION;
-  image.width = png_uint_32(width);
-  image.height = png_uint_32(height);
-  image.format = PNG_FORMAT_GRAY;
-  if (!png_image_write_to_file(&image, path.c_str(), 0, mask.data(), 0, nullptr))
+  image.width = png_uint_32(picture.width);
+  image.height = png_uint_32(picture.height);
+  image.format = rgba ? PNG_FORMAT_RGBA : PNG_FORMAT_GRAY;
+  std::vector<uint8_t> cutout;
+  if (rgba) {
+    cutout.resize(PNG_IMAGE_SIZE(image));
+    for (size_t i = 0; i < mask.size(); ++i) {
+      std::memcpy(cutout.data() + 4 * i, picture.rgb.data() + 3 * i, 3);
+      cutout[4 * i + 3] = mask[i];
+    }
+  }
+  const uint8_t* pixels = rgba ? cutout.data() : mask.data();
+  if (!png_image_write_to_file(&image, path.c_str(), 0, pixels, 0, nullptr))
     throw std::runtime_error("cannot write " + path);
 }
 
@@ -90,7 +99,7 @@ int main(int argc, char** argv) try {
   vc::media::BirefnetOptions options;
   options.tile = 0;
   int threads = int(std::thread::hardware_concurrency()), requests = 0, concurrency = 1;
-  bool profile = false;
+  bool profile = false, rgba = false;
   std::vector<std::string> inputs;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -111,12 +120,14 @@ int main(int argc, char** argv) try {
       if (q != "q8_0" && q != "q4_0") throw std::runtime_error("--quant takes q8_0 or q4_0");
       options.quant = q == "q8_0" ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
     } else if (a == "--out") out_dir = value();
+    else if (a == "--rgba") rgba = true;
     else if (a == "--raw") raw_dir = value();
     else if (a == "--requests") requests = std::stoi(value());
     else if (a == "--concurrency") concurrency = std::stoi(value());
     else if (a == "--profile") profile = true;
     else inputs.push_back(a);
   }
+  if (rgba && out_dir.empty()) throw std::runtime_error("--rgba requires --out DIR");
   // Larger tiles save copies putting the pieces back together: 77 ms at 4096 and 71 ms at 16384 or 32768 on an RTX 4090
   // at the same memory. The CUDA kernel takes at most 65535 pixels a step.
   if (options.tile == 0) options.tile = options.gpu ? 32768 : 4096;
@@ -155,7 +166,7 @@ int main(int argc, char** argv) try {
       raw.write(reinterpret_cast<const char*>(probability.data()), std::streamsize(probability.size() * sizeof(float)));
     }
     if (!out_dir.empty())
-      write_mask(out_dir + "/" + p.name + ".png", sessions[0]->mask(p.rgb.data(), p.width, p.height), p.width, p.height);
+      write_output(out_dir + "/" + p.name + ".png", p, sessions[0]->mask(p.rgb.data(), p.width, p.height), rgba);
   }
 
   if (profile) {
