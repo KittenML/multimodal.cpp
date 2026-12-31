@@ -69,7 +69,10 @@
         "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f32.gguf",
         "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
         "dtype": "fp32",
-        "quant": "none"
+        "quant": "none",
+        "$backend": {
+          "cuda": {"live_max_inflight": 8}
+        }
       }
     },
     "bf16": {
@@ -86,6 +89,7 @@
         "dtype": "bf16w+fp32acc",
         "quant": "none",
         "$backend": {
+          "cuda": {"live_max_inflight": 8},
           "cpu": {"dtype": "bf16w+fp32"}
         }
       }
@@ -115,6 +119,7 @@
         "dtype": "fp16w+fp32acc",
         "quant": "none",
         "$backend": {
+          "cuda": {"live_max_inflight": 8},
           "cpu": {"dtype": "fp16w+fp32"}
         }
       }
@@ -133,6 +138,7 @@
         "dtype": "q8_0w+fp32acc",
         "quant": "q8_0",
         "$backend": {
+          "cuda": {"live_max_inflight": 8},
           "cpu": {"dtype": "q8_0w+fp32"}
         }
       }
@@ -151,6 +157,7 @@
         "dtype": "q4_kw+fp32acc",
         "quant": "q4_k",
         "$backend": {
+          "cuda": {"live_max_inflight": 8},
           "cpu": {"dtype": "q4_kw+fp32"}
         }
       }
