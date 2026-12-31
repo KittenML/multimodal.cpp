@@ -143,6 +143,7 @@ class Backend {
 #ifdef MM_GGML_MEDIA
   virtual Error start_media(MediaParams&&, std::shared_ptr<Sink>, uint64_t* handle);
   virtual bool takes_prompt() const { return true; }  // false: a media model that works from its input files alone
+  virtual bool keeps_picture() const { return false; }  // true: it answers with the input picture, at its own size
   virtual bool takes_mask() const { return false; }  // an image model that repaints where MediaParams::mask says
   virtual bool takes_preview() const { return false; }  // enabled only when a backend can produce previews
 #endif
@@ -214,6 +215,7 @@ class Host {
   Error submit_media(MediaParams&& p, std::string_view task, std::shared_ptr<Sink> sink, uint64_t* id);
   std::string sole_media_model(std::string_view task) const;
   bool takes_prompt(const std::string& model) const;
+  bool keeps_picture(const std::string& model) const;
 #endif
   Error open_session(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* id);
   Error session_append(uint64_t id, const std::string& text);

@@ -1,4 +1,5 @@
 #include "birefnet.h"
+#include "eigen_erf.h"
 
 #include <ggml-alloc.h>
 #include <gguf.h>
@@ -87,26 +88,9 @@ BIREFNET_CLONES void sample_rows(const ggml_tensor* dst, int64_t begin, int64_t 
 }
 
 // GELU with the exact erf, as torch.nn.GELU. ggml's CPU kernel calls libm's erff once per value (11% of a request here);
-// this is Eigen's rational approximation of erf (within 3e-7 of erff), which the compiler vectorises.
+// eigen_erf is inlined and vectorised instead.
 BIREFNET_CLONES void gelu_values(float* __restrict out, const float* __restrict in, int64_t n) {
-  for (int64_t i = 0; i < n; ++i) {
-    float x = in[i] * 0.70710678118654752f;
-    x = x > 4.0f ? 4.0f : x < -4.0f ? -4.0f : x;
-    const float x2 = x * x;
-    float p = -2.72614225801306e-10f;
-    p = p * x2 + 2.77068142495902e-08f;
-    p = p * x2 - 2.10102402082508e-06f;
-    p = p * x2 - 5.69250639462346e-05f;
-    p = p * x2 - 7.34990630326855e-04f;
-    p = p * x2 - 2.95459980854025e-03f;
-    p = p * x2 - 1.60960333262415e-02f;
-    float q = -1.45660718464996e-05f;
-    q = q * x2 - 2.13374055278905e-04f;
-    q = q * x2 - 1.68282697438203e-03f;
-    q = q * x2 - 7.37332916720468e-03f;
-    q = q * x2 - 1.42647390514189e-02f;
-    out[i] = 0.5f * in[i] * (1.0f + x * p / q);
-  }
+  for (int64_t i = 0; i < n; ++i) out[i] = 0.5f * in[i] * (1.0f + eigen_erf(in[i] * 0.70710678118654752f));
 }
 
 void gelu_cpu(ggml_tensor* dst, int ith, int nth, void*) {

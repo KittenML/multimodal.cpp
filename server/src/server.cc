@@ -713,8 +713,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     // The engines decode PNG.
     // shortcut: converts on the request thread (seconds for a 64 megapixel image); move it to the worker
     // if the runner ever faces untrusted clients.
-    const auto picture = [](const std::string& text, std::string& out) {
-      return decode_media_reference(text, out, 34u << 20) && vc::photo_to_png(out);  // 25 MiB, all a request may hold
+    const auto picture = [whole = srv_.host->keeps_picture(p.model)](const std::string& text, std::string& out) {
+      return decode_media_reference(text, out, 34u << 20) && vc::photo_to_png(out, whole);  // 25 MiB, all a request may hold
     };
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (p.preview && ((ref->is_string() && !ref->get_ref<const std::string&>().empty()) ||

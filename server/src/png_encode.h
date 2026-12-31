@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "png_chunk.h"
 #include "util.h"
 
 namespace vc {
@@ -69,15 +70,6 @@ inline PngStrip png_strip(const uint8_t* pixels, size_t stride, size_t pixel, un
   return strip;
 }
 
-inline std::string png_number(uLong value) {
-  return {char(value >> 24), char(value >> 16), char(value >> 8), char(value)};
-}
-
-// A whole chunk from its type and content.
-inline std::string png_chunk(const std::string& data) {
-  return png_number(uLong(data.size() - 4)) + data + png_number(crc32(0, reinterpret_cast<const Bytef*>(data.data()), uInt(data.size())));
-}
-
 // Puts a UTF-8 text chunk after the header of a PNG given in base64; the picture's own bytes stay as they are. The
 // signature and IHDR are 33 bytes, and a chunk padded to a multiple of 3 joins them between two groups of base64.
 inline void add_png_text(std::string& png, std::string_view keyword, std::string_view text) {
@@ -89,10 +81,11 @@ inline void add_png_text(std::string& png, std::string_view keyword, std::string
   png.insert(44, base64(png_chunk(data)));
 }
 
-// 8-bit sRGB PNG from packed rows; channels is 3 (RGB) or 4 (RGBA). Adaptive filters leave generated images as noise plus
+// 8-bit PNG from packed rows, sRGB unless `profile` (png_profile) says otherwise; channels is 3 (RGB) or 4 (RGBA). Adaptive filters leave generated images as noise plus
 // runs of zeros: run-length matching takes about a fifth of zlib's default search, for files 1% (RGB) to 8% (RGBA) larger.
 // libpng writes on one thread only; here strips of rows are packed at the same time.
-inline std::string encode_png(const uint8_t* pixels, unsigned width, unsigned height, int channels) {
+inline std::string encode_png(const uint8_t* pixels, unsigned width, unsigned height, int channels,
+                              const std::string& profile = {}) {
   const unsigned count = std::clamp(std::min(height / 64, std::thread::hardware_concurrency()), 1u, 16u);
   std::vector<std::future<PngStrip>> strips;
   for (unsigned i = 0; i < count; ++i)
@@ -101,7 +94,7 @@ inline std::string encode_png(const uint8_t* pixels, unsigned width, unsigned he
   std::string result("\x89PNG\r\n\x1a\n", 8);
   const auto chunk = [&](const std::string& data) { result += png_chunk(data); };
   chunk("IHDR" + png_number(width) + png_number(height) + std::string{8, char(channels == 4 ? PNG_COLOR_TYPE_RGB_ALPHA : channels == 1 ? PNG_COLOR_TYPE_GRAY : PNG_COLOR_TYPE_RGB), 0, 0, 0});
-  chunk(std::string("sRGB") + char(PNG_sRGB_INTENT_PERCEPTUAL));
+  chunk(profile.empty() ? std::string("sRGB") + char(PNG_sRGB_INTENT_PERCEPTUAL) : profile);
   chunk("IDAT\x78\x01");
   uLong check = adler32(0, nullptr, 0);
   for (auto& strip : strips) {

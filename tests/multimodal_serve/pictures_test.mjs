@@ -701,15 +701,20 @@ for (const [answer, said] of [
 // Every setting of every picture and video model, stored with another value: without a file only those listed here are sent.
 // A new one either works without a file and belongs in this list, or waits for its file in needs(). With their file all are sent.
 {
+  const unlisted = JSON.parse(app.match(/const NO_SCREEN = (\[[^\]]*\])/)[1]);
+  const wordless = JSON.parse(app.match(/const WORDLESS = (\[[^\]]*\])/)[1]);
+  for (const id of unlisted) assert.ok(wordless.includes(id), id);
   const alone = new Set(["width", "height", "frames", "fps", "steps", "seed", "embed_settings", "guidance", "guidance_scale", "negative", "negative_prompt", "cfg_normalization", "cfg_truncation",
-    "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio", "mask_only"]);
+    "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio"]);
   const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
   const other = p => p.type === "bool" ? !p.default : p.type === "string" ? "text" : p.type === "enum" ? p.values.find(v => v !== p.default) : p.max;
   const usual = {inCloud: globalThis.inCloud, value: globalThis.value, values: S.values, refs: {image: S.image.refs, video: S.video.refs}};
   globalThis.inCloud = () => false;
   globalThis.value = (m, name) => S.values[m.id]?.[name] ?? "";
-  const media = readdirSync(new URL("../../models/catalog/", import.meta.url)).filter(name => name.endsWith(".json")).map(name => manifest(name.slice(0, -5))).filter(m => ["image", "video"].includes(m.kind));
+  const media = readdirSync(new URL("../../models/catalog/", import.meta.url)).filter(name => name.endsWith(".json")).map(name => manifest(name.slice(0, -5))).filter(m => ["image", "video"].includes(m.kind) && !unlisted.includes(m.id));
   assert.ok(media.length >= 9);
+  // A model the page cannot run yet is left out of its models, and is never a screen's default.
+  assert.match(app, /data\.filter\(m => !NO_SCREEN\.includes\(m\.id\)\)/);
   for (const m of media) {
     const all = Object.entries(m.params).filter(([, p]) => !fixed(p) && p.type !== "array").map(([name]) => name);
     S.values = {[m.id]: Object.fromEntries(all.map(name => [name, other(m.params[name])]))};

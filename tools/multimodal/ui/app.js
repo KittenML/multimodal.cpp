@@ -212,14 +212,16 @@ function fitting(m) {
 }
 const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p.download_bytes)) : t("Download");
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
-const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm"];  // sounds and voices, not words
+// Sounds and voices, not words, and a picture model that takes no words: never a screen's default or suggestion.
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm", "birefnet-lite"];
+const NO_SCREEN = ["birefnet-lite"];  // the page cannot run these yet, so it leaves them out
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
     const computer = S.computer ? null : api("/v1/system").then(reply => reply.json()).catch(() => null);
     const {data} = await (await api("/v1/models")).json();
     await restored; // fetch in parallel, but install the saved take snapshot before exposing controls
-    const initial = new Map(data.map(m => [m.id, m])), listings = new Map([["", initial]]);
+    const initial = new Map(data.filter(m => !NO_SCREEN.includes(m.id)).map(m => [m.id, m])), listings = new Map([["", initial]]);
     // Keep the previous catalog and its overrides together until every listing is ready.
     const models = new Map(initial), runOn = {...S.runOn};
     for (const [id, device] of Object.entries(runOn)) if (!initial.get(id)?.devices.includes(device)) delete runOn[id];

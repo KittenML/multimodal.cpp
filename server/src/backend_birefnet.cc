@@ -43,6 +43,7 @@ class BirefnetBackend final : public Backend {
   }
   json stats() override { return json::object(); }
   bool takes_prompt() const override { return false; }
+  bool keeps_picture() const override { return true; }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     bool mask_only = false;
@@ -68,14 +69,16 @@ class BirefnetBackend final : public Backend {
       return invalid("image", error.what());
     }
     return queue_.submit(request.deadline_ns, std::move(sink),
-                         [this, mask_only, picture = std::move(picture)] { return cut_out(picture, mask_only); }, handle);
+                         [this, mask_only, picture = std::move(picture), profile = png_profile(request.reference)] {
+                           return cut_out(picture, mask_only, profile);
+                         }, handle);
   }
 
   void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }
   void shutdown() override { queue_.stop(); }
 
  private:
-  json cut_out(const media::QwenImage21Reference& picture, bool mask_only) {
+  json cut_out(const media::QwenImage21Reference& picture, bool mask_only, const std::string& profile) {
     const int width = picture.extent.width, height = picture.extent.height;
     const size_t pixels = size_t(width) * height;
     // As the publisher: the network sees the RGB values, and its mask replaces any transparency the picture had.
@@ -88,7 +91,7 @@ class BirefnetBackend final : public Backend {
     } else {
       std::vector<uint8_t> cutout = picture.rgba;
       for (size_t i = 0; i < pixels; ++i) cutout[4 * i + 3] = mask[i];
-      png = encode_png(cutout.data(), width, height, 4);
+      png = encode_png(cutout.data(), width, height, 4, profile);
     }
     auto effective = identity_;
     effective.update({{"mask_only", mask_only}, {"width", width}, {"height", height}, {"model", name_}});

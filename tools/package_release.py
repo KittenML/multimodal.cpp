@@ -1165,12 +1165,14 @@ def package(args):
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
         # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan
-        # (and, in Metal's attention kernel, adapted from PyTorch and MLX).
+        # (and, in Metal's attention kernel, adapted from PyTorch and MLX), BiRefNet and the part of Eigen it uses.
         for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
                              ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
                              ("pytorch", ROOT / "packaging" / "licenses" / "pytorch.txt"),
                              ("mlx", ROOT / "packaging" / "licenses" / "mlx.txt"),
                              ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+                             ("birefnet", ROOT / "packaging" / "licenses" / "birefnet.txt"),
+                             ("eigen", ROOT / "packaging" / "licenses" / "eigen.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")
