@@ -1785,6 +1785,7 @@ json system_info(const Device& device, const fs::path& home) {
     json result = {{"device", {{"id", device.name}, {"name", device.label}}}};
     if (!device.phone.empty()) return result;
     if (unusable_virtual_gpu()) result["virtual_gpu"] = true;  // why the page lists no GPU
+    if (const auto note = gpu_note(); !note.empty()) result["gpu_note"] = note;  // a card here that is not used
     result["device"]["name"] = hardware_name(device);
     if (const auto memory = first_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
     if (const auto ram = total_ram()) result["ram_gb"] = gb(static_cast<double>(ram));
