@@ -86,6 +86,7 @@ const translations = {
   "Context title": ["Título del contexto", "上下文标题", "عنوان السياق"],
   "Context caption": ["Leyenda del contexto", "上下文说明", "تعليق السياق"],
   "Context score": ["Peso del contexto", "上下文权重", "وزن السياق"],
+  "Paragraphs": ["Párrafos", "分段", "فقرات"],
   "Continue": ["Continuar", "继续", "متابعة"],
   "Continue from the last frame": ["Continuar desde el último fotograma", "从尾帧继续", "المتابعة من الإطار الأخير"],
   "Copied.": ["Copiado.", "已复制。", "تم النسخ."],

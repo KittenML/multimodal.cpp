@@ -1,7 +1,7 @@
 # TinyASR speech-to-text
 
 TinyASR transcribes English, Russian and Ukrainian, from recordings or from live audio. It can identify which of the
-three is spoken.
+three is spoken and break a long transcript into paragraphs.
 
 ## Models
 
@@ -61,6 +61,28 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 A `verbose_json` answer names the language found. In live audio with `auto`, text starts after about 1 s of speech, or
 later while the language is still uncertain.
+
+### Paragraphs
+
+TinyASR can break a transcript into lines and paragraphs.
+
+CLI:
+
+```sh
+multimodal run tinyasr speech.wav --set paragraphs=true
+```
+
+HTTP:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=tinyasr -F file=@speech.wav -F language=en -F response_format=text \
+  -F 'control={"paragraphs":true}'
+```
+
+- A transcript shorter than 300 characters, such as the sample's, gets no breaks.
+- A break is a newline in the text. Word timestamps are the same with and without breaks.
+- In live audio the breaks appear when the session ends.
 
 ### Batch transcription
 
@@ -170,11 +192,11 @@ multimodal run tinyasr:q8_0 speech.wav
 | Tag | Download | Server memory, CPU | GPU memory, NVIDIA | Word errors, 30 LibriSpeech sentences on CPU |
 | --- | --- | --- | --- | --- |
 | `int4` | 51 MiB | 170 MiB | 630 MiB | 5.1% |
-| `f32` | 247 MiB | 500 MiB | 800 MiB | 5.5% |
-| `f16` | 128 MiB | 270 MiB | 720 MiB | 5.5% |
-| `bf16` | 128 MiB | 280 MiB | 710 MiB | 5.5% |
-| `q8_0` | 74 MiB | 230 MiB | 670 MiB | 5.6% |
-| `q4_k` | 56 MiB | 210 MiB | 660 MiB | 5.6% |
+| `f32` | 248 MiB | 500 MiB | 800 MiB | 5.5% |
+| `f16` | 129 MiB | 270 MiB | 720 MiB | 5.5% |
+| `bf16` | 129 MiB | 280 MiB | 710 MiB | 5.5% |
+| `q8_0` | 75 MiB | 230 MiB | 670 MiB | 5.6% |
+| `q4_k` | 57 MiB | 210 MiB | 660 MiB | 5.6% |
 
 - Memory is for one request at a time; it grows with the number of requests served at once.
 - The publisher's own runtime made 5.1% word errors on the same sentences with its INT4 pack.
@@ -191,8 +213,6 @@ multimodal run tinyasr:q8_0 speech.wav
 | iPhone | CPU or Metal |
 
 ## TinyASR notes
-
-Paragraph breaks of the publisher's library are not available.
 
 [Speed and memory](../benchmarks/tinyasr.md)
 

@@ -1,6 +1,6 @@
 # TinyASR (TelegramMessenger/TinyASR), ported from the publisher's runtime (see NOTICE).
 find_package(ggml 1.2 CONFIG REQUIRED)
-add_library(mm_model_tinyasr OBJECT plugin.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc)
+add_library(mm_model_tinyasr OBJECT plugin.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc paragraphs.cc)
 target_link_libraries(mm_model_tinyasr PUBLIC mm_core_iface mm_platform ggml::ggml)
 # Installs beside the shared ggml and its CPU modules like the other ggml ASR models.
 if(GGML_BACKEND_DL)
@@ -23,7 +23,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(MM_BUILD_TESTS)
-  add_executable(tinyasr_self_test test.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc)
+  add_executable(tinyasr_self_test test.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc paragraphs.cc)
   target_link_libraries(tinyasr_self_test PRIVATE mm_platform ggml::ggml)
   if(MM_GPU STREQUAL "CUDA" AND NOT GGML_BACKEND_DL)
     target_link_libraries(tinyasr_self_test PRIVATE ggml::ggml-cuda)

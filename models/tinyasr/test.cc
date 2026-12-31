@@ -3,6 +3,7 @@
 #include "context.h"
 #include "host.h"
 #include "lid.h"
+#include "paragraphs.h"
 #include "pieces.h"
 
 #include <algorithm>
@@ -236,6 +237,12 @@ int main() {
     check(pick({"en", "ru"}) == "ru", "a close language counts for its sister");
     check(pick({"en"}) == "en", "never \"other\"");
     check(pick({"xx"}).empty(), "no known candidate");
+  }
+  {  // sentences for paragraphs: a lowercase start does not begin one, breaks are left out
+    const std::vector<Word> words{{"See", 0, 1}, {"p.", 1, 2}, {"five.", 2, 3}, {"\n", 3, 3, true}, {"Then", 3, 4}, {"go...", 4, 5},
+                                  {"now?", 5, 6}};
+    const std::vector<std::string> texts = sentence_texts(words);
+    check(texts == std::vector<std::string>{"See p. five.", "Then go... now?"}, "sentences");
   }
   std::puts("tinyasr self-check OK");
   return 0;
