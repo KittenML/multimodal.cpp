@@ -289,7 +289,7 @@ def main(executable, retries):
                                   stderr=subprocess.PIPE, text=True) as assistant:
                 assert assistant.wait(timeout=20) == 3
                 said = assistant.stderr.read()
-            assert "is incomplete\nhint: run: multimodal pull fixture-extra:q8_0 --extras" in said, said
+            assert "is incomplete\nhint: run: multimodal pull fixture-extra:q8_0 --set paragraphs=true" in said, said
             assert asked(since) == [asset], seen[since:]
             # The first request with the setting gets it, once.
             for _ in range(2):
