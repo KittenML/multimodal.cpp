@@ -152,6 +152,14 @@ const LanesTable& LanesTable::builtin() {
     // The plugin's own defaults apply (fp32 direct conv); load options choose the Winograd row.
     add("kokoro", "android-arm64", "vcn-arm64", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_TINYASR)
+    add("tinyasr", "cpu-x86_64", "tinyasr-ggml-cpu", "X", "int4", "");
+    add("tinyasr", "cpu-arm64", "tinyasr-ggml-cpu", "X", "int4", "");
+    add("tinyasr", "android-arm64", "tinyasr-ggml-cpu", "X", "int4", "");
+    add("tinyasr", "metal", "tinyasr-ggml-metal", "P", "int4", "");
+    add("tinyasr", "nvidia", "tinyasr-ggml-cuda", "P", "int4", "");
+    add("tinyasr", "amd", "tinyasr-ggml-rocm", "P", "int4", "");
+#endif
 #if defined(MM_HAVE_MODEL_COHERE_ASR)
     // Cohere and Cohere Nano run on the shared ggml: its CPU backend on the CPU lanes, and Metal, CUDA and ROCm through ggml's GPU backends.
     add("cohere-transcribe-2.0", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");

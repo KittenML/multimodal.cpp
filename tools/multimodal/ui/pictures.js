@@ -40,6 +40,8 @@ const cannotUse = (m, [, ref]) => ({message: t("With these settings, {0} cannot 
   hint: source(m) ? t("A video to change is used without other files.") : ref.film && Object.values(m.inputs).some(isFilm) ? t("Changing a video needs an NVIDIA graphics card and Linux.") : t("Remove it, or choose another model.")});
 // Its size, length, frame rate and sound are kept, and the page asks for the part to change.
 const KEPT = ["width", "height", "frames", "fps", "strength", "audio", "audio_start_time"], PART = ["retake_start_time", "retake_end_time"];
+// What of that part changes, and whether the rest stays. All are on until the person unticks them.
+const CHOICES = ["retake_video", "retake_audio", "retake_keep_source"];
 export const fromVideo = (m, name) => KEPT.includes(name) && m.kind === "video" && !!source(m);
 // What a setting waits for before it can change anything: until then the engine ignores it, or refuses the request.
 export function needs(m, name) {
@@ -104,7 +106,8 @@ export function drawShapes(m) {
     const now = partOf(m, film);
     if (!film.seconds && value(m, PART[1]) === "") now[1] = "";
     return `<h2>${t("Video to change")}</h2><div class="pair">${[t("From second"), t("To second")].map((name, i) => `<label>${name}<input type="number" id="f-${PART[i]}" data-param="${PART[i]}" step="any" min="0" max="${film.seconds ?? m.params[PART[i]].max}" value="${now[i]}"${i ? ` placeholder="${t("End")}"` : ""}></label>`).join("")}</div>
-      <p class="dim">${t("Only this part changes. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
+      ${[t("Change the picture"), t("Change the sound"), t("Keep the rest of your video")].map((name, i) => `<label class="check"><input type="checkbox" id="f-${CHOICES[i]}" data-param="${CHOICES[i]}" ${value(m, CHOICES[i]) === false ? "" : "checked"}> ${name}</label>`).join("")}
+      <p class="dim">${t("Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
   if (value(m, "height") > tallest(m, value(m, "width"))) set(m, {width: value(m, "width"), height: tallest(m, value(m, "width"))});
   const {frames} = m.params, [width, height] = sidesOf(m), w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
@@ -153,7 +156,7 @@ export function drawRefs(m) {
   if (!pictured(S.kind)) giveShapeBack(m);
   const film = source(m), left = unused(m);
   // The part to change belongs to the video: it goes with it to another model, and is gone when the video is.
-  if (film ? film.of && film.of !== m.id : !left.some(([, ref]) => ref.film)) for (const name of PART) {
+  if (film ? film.of && film.of !== m.id : !left.some(([, ref]) => ref.film)) for (const name of [...PART, ...CHOICES]) {
     const v = film && S.values[film.of]?.[name];
     if (v === undefined) delete S.values[m.id]?.[name]; else set(m, {[name]: v});
   }
@@ -338,7 +341,7 @@ export async function addRefs(files, role) {
       if (change) {
         await filmed(ref, m);
         if (stale()) { if (ref.url) URL.revokeObjectURL(ref.url); continue; }
-        for (const name of PART) delete S.values[m.id]?.[name];
+        for (const name of [...PART, ...CHOICES]) delete S.values[m.id]?.[name];
       } else if (isSound(m.inputs[to])) {
         await decode(file, 48000).catch(() => { throw {message: t("That file could not be read as sound."), hint: t("Try a WAV or MP3 file.")}; });
         if (stale()) continue;
@@ -451,8 +454,15 @@ export async function create() {
       drawBox();
       return $("#f-" + PART[1]).focus();
     }
+    const off = CHOICES.filter(name => value(m, name) === false);
+    if (off.includes("retake_video") && off.includes("retake_audio")) {
+      at.problem = {message: t("Nothing is chosen to change."), hint: t("Tick Change the picture, Change the sound, or both.")};
+      drawBox();
+      return $("#f-retake_video").focus();
+    }
     for (const name of KEPT) delete all[name];
     [all[PART[0]], all[PART[1]]] = [from, to];
+    for (const name of off) all[name] = false;
   }
   const wrong = unusable(all);
   if (wrong) {

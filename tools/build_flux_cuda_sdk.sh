@@ -17,7 +17,7 @@ git -C "$source_dir" apply --check "$tools/flux_cuda_sdk.patch"
 git -C "$source_dir" apply "$tools/flux_cuda_sdk.patch"
 git -C "$source_dir" apply "$tools/ggml_alloc_topology.patch"
 # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
-git -C "$source_dir" apply "$tools"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
+git -C "$source_dir" apply "$tools"/ggml_cuda_report_failure{,_chunks,_cublas,_pool}.patch
 
 cmake -S "$source_dir" -B "$source_dir/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
   -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON \
