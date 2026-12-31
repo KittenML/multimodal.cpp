@@ -528,26 +528,42 @@ void Engine::pgemm(const bf16* X, const bf16* W, bf16* Y, int M, int N, int K, c
 
 void Engine::release(int slot) { VN_CK(cudaMemsetAsync(active_ + slot, 0, 1, s_lm_)); }
 
-// The graph of what `enqueue` launches on `s`. nullptr: the GPU has no room for it (the caller launches eagerly).
+// The graph of what `enqueue` launches on `s`. nullptr: no graph could be made (say, no device memory left for it);
+// the caller launches eagerly, this time and from then on.
 template <class F>
 cudaGraphExec_t Engine::capture(cudaStream_t s, F&& enqueue) {
-  cudaGraph_t g;
-  VN_CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
-  enqueue();
-  VN_CK(cudaStreamEndCapture(s, &g));
+  cudaGraph_t g = nullptr;
   cudaGraphExec_t ge = nullptr;
-  if (cudaGraphInstantiate(&ge, g, 0) != cudaSuccess) {
-    cudaGetLastError();
-    ge = nullptr;
+  cudaGetLastError();
+  cudaError_t err = cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal);
+  if (err == cudaSuccess) {
+    cudaError_t inside;
+    try {
+      enqueue();
+      inside = cudaGetLastError();  // a kernel launch reports here
+    } catch (const std::exception&) {
+      cudaGetLastError();
+      inside = cudaErrorStreamCaptureInvalidated;  // the eager launch meets the same error again and reports it
+    }
+    err = cudaStreamEndCapture(s, &g);  // ends the capture whatever it returns
+    if (err == cudaSuccess) err = inside;
+    if (err == cudaSuccess) err = cudaGraphInstantiate(&ge, g, 0);
+    if (g) cudaGraphDestroy(g);
   }
-  cudaGraphDestroy(g);
+  if (err != cudaSuccess) {
+    cudaGetLastError();
+    std::fprintf(stderr, "[vieneu-cuda] no graph (%s): this size is launched eagerly\n", cudaGetErrorString(err));
+    return nullptr;
+  }
   return ge;
 }
 
 void Engine::frame(int rows) {
   const int b = bucket_for(rows);
-  cudaGraphExec_t ge = frame_graphs_[b];
-  if (!ge && opt_.graphs) ge = frame_graphs_[b] = capture(s_lm_, [&] { enqueue_frame(b, s_lm_); });
+  auto it = frame_graphs_.find(b);  // captured once: a size that got no graph stays eager
+  if (it == frame_graphs_.end() && opt_.graphs)
+    it = frame_graphs_.emplace(b, capture(s_lm_, [&] { enqueue_frame(b, s_lm_); })).first;
+  cudaGraphExec_t ge = it == frame_graphs_.end() ? nullptr : it->second;
   if (ge)
     VN_CK(cudaGraphLaunch(ge, s_lm_));
   else
@@ -617,8 +633,10 @@ cudaEvent_t Engine::codec(const std::vector<int>& slots, const std::vector<int>&
     hs[i] = i < n ? slots[i] : B;
     hs[B + i] = i < n ? first[i] : 0;
   }
-  cudaGraphExec_t ge = codec_graphs_[{nb, k}];
-  if (!ge && opt_.graphs) ge = codec_graphs_[{nb, k}] = capture(s_codec_, [&] { enqueue_codec(nb, k, s_codec_); });
+  auto it = codec_graphs_.find({nb, k});
+  if (it == codec_graphs_.end() && opt_.graphs)
+    it = codec_graphs_.emplace(std::make_pair(nb, k), capture(s_codec_, [&] { enqueue_codec(nb, k, s_codec_); })).first;
+  cudaGraphExec_t ge = it == codec_graphs_.end() ? nullptr : it->second;
   if (after) VN_CK(cudaStreamWaitEvent(s_codec_, after, 0));
   VN_CK(cudaMemcpyAsync(cslots_ + (size_t)k * B, hs, nb * sizeof(int), cudaMemcpyHostToDevice, s_codec_));
   VN_CK(cudaMemcpyAsync(cfirst_ + (size_t)k * B, hs + B, nb * sizeof(int), cudaMemcpyHostToDevice, s_codec_));

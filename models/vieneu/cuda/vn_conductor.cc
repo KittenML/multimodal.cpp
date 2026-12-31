@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <utility>
 
 #include "multimodal.h"
 
@@ -39,11 +40,16 @@ void Conductor::stop() {
 }
 
 void Conductor::submit(std::shared_ptr<Request> r) {
+  std::string dead;
   {
     std::lock_guard<std::mutex> lk(mu_);
-    pending_.emplace_back(std::move(r), 0);
-    stats_.queued.fetch_add(1);
+    dead = dead_;
+    if (dead.empty()) {
+      pending_.emplace_back(r, 0);
+      stats_.queued.fetch_add(1);
+    }
   }
+  if (!dead.empty()) push_out(OutItem{std::move(r), {}, 0, true, MM_ERR_INTERNAL, dead});  // nobody would take it up
   cv_.notify_one();
 }
 
@@ -92,10 +98,11 @@ void Conductor::loop() {
   const bool prof = std::getenv("VN_PROFILE") != nullptr;
   double p_admit = 0, p_deliver = 0, p_fsync = 0, p_codec = 0, p_t0 = mono_ms(), p_last = p_t0;
   uint64_t p_ticks = 0, p_adm = 0, p_rows = 0, p_ccalls = 0, p_crows = 0;
+  std::vector<std::pair<std::shared_ptr<Request>, int>> admits;  // taken off the queue in this tick
   try {
     for (;;) {
       double tp = mono_ms();
-      std::vector<std::pair<std::shared_ptr<Request>, int>> admits;
+      admits.clear();
       std::vector<uint64_t> cancels;
       {
         std::unique_lock<std::mutex> lk(mu_);
@@ -143,23 +150,28 @@ void Conductor::loop() {
       for (size_t ai = 0; ai < admits.size(); ++ai) {
         auto& a = admits[ai];
         auto& req = a.first;
-        if (req->cancelled.load()) continue;
+        if (req->cancelled.load()) {
+          stats_.queued.fetch_sub(1);
+          continue;
+        }
         int slot = -1;
         for (int s = 0; s < B; ++s)
           if (!rows_[s].req) {
             slot = s;
             break;
           }
-        // no memory for one more slot: the rest wait for a slot in use to free
-        if (!req->cancelled.load() && !e_->ensure_room(slot, req->chunks[a.second].ids.size(), req->voice) &&
+        // No memory for one more slot: the rest wait for a slot in use to free. (A prompt too long for the memory left
+        // is not helped by that: admit() fails that request alone.)
+        if (!e_->ensure_slots(slot + 1) &&
             std::any_of(rows_.begin(), rows_.end(), [](const Row& r) { return r.req != nullptr; })) {
+          if (!std::exchange(waited_, true))
+            std::fprintf(stderr, "[vieneu-cuda] no GPU memory for slot %d: requests wait for a slot in use\n", slot);
           std::lock_guard<std::mutex> lk(mu_);
           pending_.insert(pending_.begin(), admits.begin() + ai, admits.end());
           break;
         }
         ++p_adm;
         stats_.queued.fetch_sub(1);
-        if (req->cancelled.load()) continue;
         const Chunk& ch = req->chunks[a.second];
         RowParams p = req->params;
         p.cap = ch.cap;
@@ -318,6 +330,12 @@ void Conductor::loop() {
     }
   } catch (const std::exception& ex) {
     std::fprintf(stderr, "[vieneu-cuda] conductor died: %s\n", ex.what());
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      dead_ = std::string("the engine stopped: ") + ex.what();  // submit() answers with this from now on
+    }
+    for (auto& p : admits)
+      if (!p.first->cancelled.exchange(true)) push_out(OutItem{p.first, {}, p.second, true, MM_ERR_INTERNAL, ex.what()});
     for (auto& r : rows_)
       if (r.req && !r.req->cancelled.exchange(true)) push_out(OutItem{r.req, {}, r.chunk, true, MM_ERR_INTERNAL, ex.what()});
     std::lock_guard<std::mutex> lk(mu_);

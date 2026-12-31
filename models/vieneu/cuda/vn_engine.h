@@ -76,8 +76,6 @@ class Engine {
 
   // Back the KV, codec rings and codec scratch of slots [0, n). false: the GPU has no room; slots already backed stay.
   bool ensure_slots(int n);
-  // Also the prefill scratch for a prompt of `prompt` ids, so that admit() into `slot` has all it needs.
-  bool ensure_room(int slot, size_t prompt, int voice);
   // Admission: prefill `ids` (text tokens: style, tps, phonemes, tpe) + the voice's reference rows into `slot`,
   // and arm the slot for decoding. Eager launches on the LM stream (no host sync).
   std::string admit(int slot, const std::vector<int>& ids, int voice, const RowParams& p);
@@ -110,6 +108,8 @@ class Engine {
   void enqueue_codec(int nrows, int k, cudaStream_t s);
   template <class F>
   cudaGraphExec_t capture(cudaStream_t s, F&& enqueue);
+  // ensure_slots, and the prefill scratch for a prompt of `prompt` ids: all that admit() into `slot` needs.
+  bool ensure_room(int slot, size_t prompt, int voice);
   int codec_bucket(int rows) const;
   size_t codec_scratch(int rows, char* base);  // bytes for a codec call of `rows`; with `base`, points cz_.. into it
   size_t prefill_scratch(int T, char* base);   // the same for a prompt of T positions (px_.. pg_)
