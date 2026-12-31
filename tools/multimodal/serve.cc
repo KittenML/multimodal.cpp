@@ -1960,9 +1960,10 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         // Some engines answer a value that they refuse as if they had failed. Every other number goes to the engine,
         // also one that /v1/generate does not take: programs that speak OpenAI's language send what they always sent.
         for (const auto& [name, param] : model.params) {
-            const auto field = param.server.starts_with("control.") ? param.server.substr(8) : param.server;
-            const auto& given = field == param.server || !body.contains("control") ? body : body["control"];
-            const auto value = given.is_object() ? given.find(field) : given.end();
+            const bool inside = param.server.starts_with("control.");
+            if (inside && !body.contains("control")) continue;  // beside "control" the engine ignores it
+            const auto& given = inside ? body["control"] : body;
+            const auto value = given.is_object() ? given.find(inside ? param.server.substr(8) : param.server) : given.end();
             if (!given.is_object() || value == given.end() || !value->is_number()) continue;
             if (param.type == "int" && !value->is_number_integer()) continue;  // the engine's to judge
             auto error = engine_error(model, param, *value, backend);

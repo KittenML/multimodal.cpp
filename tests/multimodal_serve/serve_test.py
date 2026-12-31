@@ -4458,7 +4458,8 @@ def limits(router):
 
     say = lambda name, field, value: router.request(SPEECH, {"model": name, "input": "Hello.", field: value})
     for name, field, value in (("breeze", "temperature", 0), ("breeze", "top_p", 0), ("breeze", "top_k", 10 ** 9),
-                               ("breeze", "cfg_scale", -1), ("qwen3-tts-custom", "repetition_penalty", 0)):
+                               ("breeze", "cfg_scale", -1), ("qwen3-tts-custom", "repetition_penalty", 0),
+                               ("omnivoice", "seed", 2 ** 32)):
         error = expect_error(say(name, field, value), 400)
         assert field in error["message"], error
     for name, field, value in (("kokoro", "seed", 1767139200123), ("breeze", "top_k", -1), ("breeze", "temperature", 6),
@@ -4486,6 +4487,8 @@ def limits_devices(router):
             assert why in message and "on an NVIDIA GPU" in message, error
             expect_ok(router.request(route, body(name, set, "cpu")))
         expect_ok(router.request(route, body("sano", {"speed": 1}, "cuda:0")))
+    # Beside "control", Mithi's engine ignores it, as it always did.
+    expect_ok(router.request(SPEECH, {"model": "mithi", "input": "Hello.", "device": "cuda:0", "top_p": .5}))
 
 
 def page_speech(router):
