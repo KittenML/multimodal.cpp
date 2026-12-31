@@ -28,7 +28,7 @@
       "type": "int",
       "server": "width",
       "default": 832,
-      "min": 16,
+      "min": 32,
       "max": 1280,
       "step": 16
     },
@@ -36,14 +36,14 @@
       "type": "int",
       "server": "height",
       "default": 480,
-      "min": 16,
+      "min": 32,
       "max": 1280,
       "step": 16
     },
     "size": {
       "type": "size",
       "server": "size",
-      "min": 16,
+      "min": 32,
       "max": 1280,
       "step": 16,
       "flag": "--size"
