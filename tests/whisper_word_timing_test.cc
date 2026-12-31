@@ -49,6 +49,7 @@ int main() {
   // A second context is refused unless its weights and 1 GiB of working memory fit.
   constexpr uint64_t gib = uint64_t{1} << 30;
   assert(vc::whisper::context_bytes(2 * gib, false) == 3 * gib && vc::whisper::context_bytes(2 * gib, true) == 5 * gib);
+  assert(vc::whisper::beam_cache_bytes(4, 1280) == 10 << 20 && vc::whisper::beam_cache_bytes(32, 1280) == 80 << 20);
   const auto host = [](const char* meminfo, const char* max, const char* current, const char* stat) {
     std::istringstream a(meminfo), b(max), c(current), d(stat);
     return vc::whisper::available_host_bytes(a, b, c, d);
