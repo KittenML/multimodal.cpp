@@ -25,10 +25,6 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 # there; the test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a
 # conflict. NOT RUN means that nobody has seen it finish or fail there.
 GAPS = {
-    ("linux-arm64-cpu", "qwen3-forced-aligner", "bf16"),
-    ("linux-arm64-cpu", "qwen3-forced-aligner", "f32"),
-    ("linux-arm64-cpu", "qwen3-forced-aligner", "f16"),
-    ("linux-arm64-cpu", "qwen3-forced-aligner", "q8_0"),
     ("macos-arm64-metal", "qwen3-forced-aligner", "bf16"),
     ("macos-arm64-metal", "qwen3-forced-aligner", "f32"),
     ("macos-arm64-metal", "qwen3-forced-aligner", "f16"),
