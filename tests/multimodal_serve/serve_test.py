@@ -173,7 +173,8 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False,
                  short_card=False, whisper_weights=False, visible=None,
-                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, real=()):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, real=(),
+                 larger=None):
         self.cli = cli
         self.release = release
         self.state = state
@@ -364,6 +365,18 @@ class Router:
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
                 path.write_text(json.dumps(manifest))
+        if larger is not None:  # a precision whose files are larger than the default's, listed with less memory
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            peak = lambda gb, source="measured": {"cuda": {"memory_gb": gb, "memory_gb_source": source}}
+            usual["memory_by_backend"] = peak(larger.get("needs", 4))
+            config = {**usual["server_config"],
+                      "options": {**usual["server_config"].get("options", {}), **larger.get("options", {})}}
+            manifest["precisions"]["f32"] = {**usual, "aliases": [], "default_on": [],
+                                             "memory_by_backend": peak(3, larger.get("source", "estimate")),
+                                             "files": [WHISPER_FILE.format("f32")], "server_config": config}
+            path.write_text(json.dumps(manifest))
         if several:  # precisions with files of their own, of which only the image model's q8_0 is downloaded
             path = self.catalog / "whisper.json"
             manifest = json.loads(path.read_text())
@@ -953,6 +966,27 @@ def memory(router):
 
     error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "die"}), 503)
     assert error["message"] == "The model runner stopped: out of memory." and "smaller precision" in error["hint"], error
+
+
+def memory_larger(router, named):
+    """After an out-of-memory error, a precision with larger files is named only if it streams its weights or both
+    memory figures were measured."""
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "memory"}), 500)
+    assert (f"{VOICE}:f32 needs about" in error["hint"]) == named, error
+    listed = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    f32 = next(p for p in listed["precisions"] if p["id"] == "f32")
+    assert named == bool(f32.get("streams") or f32.get("memory_measured")), listed["precisions"]
+
+
+def low_memory_larger(router, named):
+    """The warning before a load follows the same rule as the out-of-memory hint."""
+    router.mirror.flow.set()
+    (router.state / "release").touch()  # the text "pcm" has the stand-in runner answer with audio, at once
+    # This server serves another model, so the run loads the speech model itself and judges the card's free memory.
+    command = [str(router.cli), "run", f"{VOICE}:q8_0", "pcm", "-o", str(router.state / "a.wav"), "--device", "cuda"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15, env=router.start["env"])
+    assert result.returncode == 0 and f"{VOICE}:q8_0 needs about" in result.stderr, (result.returncode, result.stderr)
+    assert (f"{VOICE}:f32" in result.stderr) == named, result.stderr
 
 
 def memory_load(router):
@@ -5084,6 +5118,17 @@ def main():
         "upload_pause": (upload_pause, [], {}),
         "upload_headers": (upload_headers, [], {}),
         "memory": (memory, [], {}),
+        "memory_larger": (lambda router: memory_larger(router, False), [], {"gpus": True, "larger": {}}),
+        "memory_larger_streams": (lambda router: memory_larger(router, True), [],
+                                  {"gpus": True, "larger": {"options": {"offload": "auto"}}}),
+        "memory_larger_measured": (lambda router: memory_larger(router, True), [],
+                                   {"gpus": True, "larger": {"source": "measured"}}),
+        "low_memory_larger": (lambda router: low_memory_larger(router, False), ["--models", "whisper"],
+                              {"gpus": True, "mirror": True, "larger": {"needs": 40}}),
+        "low_memory_larger_measured": (lambda router: low_memory_larger(router, True), ["--models", "whisper"],
+                                       {"gpus": True, "mirror": True, "larger": {"needs": 40, "source": "measured"}}),
+        "gone_folder": (lambda router: memory_larger(router, True), [],
+                        {"gpus": True, "larger": {"options": {"offload": "auto"}}}),
         "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {"real": ["indic-conformer-nemo-hi"]}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
@@ -5165,7 +5210,14 @@ def main():
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:
+        here = os.getcwd()
+        if case == "gone_folder":  # the folder that the server was started from is deleted while it runs
+            os.mkdir(Path(temp) / "start")
+            os.chdir(Path(temp) / "start")
         with Router(Path(cli), Path(runner), release, Path(temp), args, **options) as router:
+            if case == "gone_folder":
+                os.chdir(here)
+                os.rmdir(Path(temp) / "start")
             check(router)
 
 

@@ -3523,6 +3523,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
             measure(one, *model, *choice, named.backend, seen);
           }
         }
+        // The page names a precision with a larger download only if it streams or both figures were measured.
+        if (measured_on(precision, named.backend)) entry["memory_measured"] = true;
+        if (available && !needs_conversion(*model, precision) && streams_by_default(precision, named.backend))
+          entry["streams"] = true;
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
