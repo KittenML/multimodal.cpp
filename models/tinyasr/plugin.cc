@@ -331,7 +331,7 @@ class Instance final : public vc::ModelInstance {
         if (!value->is_bool()) return invalid("paragraphs must be true or false", "control");
         if (value->b) {
           const Status read = paragraphs_.load(
-              [](const std::string& file) { return std::make_unique<const tinyasr::ParagraphModel>(file); }, "paragraphs", "control");
+              [](const std::string& file) { return std::make_unique<const tinyasr::ParagraphModel>(file); }, "paragraphs", "control", "paragraphs=true");
           if (!read.ok()) return read;
         }
         job->paragraphs = value->b;

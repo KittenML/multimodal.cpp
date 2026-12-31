@@ -91,7 +91,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 - The web page shows breaks for files, not for the microphone.
 
 Paragraphs need a file of 0.9 MiB, which is not part of the model's download. `multimodal run` downloads it the first
-time. For `multimodal serve`, or before going offline, get it with `multimodal pull tinyasr --extras`; the web page
+time. For `multimodal serve`, or before going offline, get it with `multimodal pull tinyasr --set paragraphs=true`; the web page
 offers the download beside the Paragraphs setting.
 
 
