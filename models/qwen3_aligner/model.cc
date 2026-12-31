@@ -166,7 +166,7 @@ Model::Model(const std::filesystem::path& path, int threads, ggml_backend_t back
   const auto fast = reinterpret_cast<bool (*)(ggml_backend_dev_t)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_dev_fast_f16_sums"));
   typed_ = embedding_->type == GGML_TYPE_F16 && !std::strcmp(ggml_backend_reg_name(registry), "CUDA");
   f16_sums_ = embedding_->type == GGML_TYPE_F16 && fast && fast(device);
-  packed_ = !gpu_ && vc::media::cpu_gemm_kernel() != vc::media::CpuGemm::none;
+  packed_ = !gpu_ && vc::media::cpu_transformer_kernel() != vc::media::CpuGemm::none;
 
   // An f32 pack holds the publisher's BF16 weights. Only the packed kernels compute in FP32 with those as they are.
   weights_ = std::make_unique<Weights>(pack_, backend_, f32_ && !packed_);
@@ -250,9 +250,9 @@ void Model::build(const Plan& plan) {
   if (!g.context) throw std::bad_alloc();
   ggml_context* c = g.context.get();
   const auto& s = g.shape = plan.shape;
-  // On an x86 CPU the packed kernels run everything big. What meets the weights of a BF16 pack they round to BF16, as the
+  // On an x86 or Arm CPU the packed kernels run everything big. What meets the weights of a BF16 pack they round to BF16, as the
   // publisher does, on CPUs that are faster at it. 8-bit weights get the same arithmetic.
-  const auto kernel = vc::media::cpu_gemm_kernel();
+  const auto kernel = vc::media::cpu_transformer_kernel();
   const bool rounded = !f32_ && embedding_->type != GGML_TYPE_F16 && vc::media::cpu_gemm_rounds(kernel);
   const auto pack = [&](ggml_tensor* x) { return vc::media::cpu_gemm_pack_input(c, kernel, x, rounded); };
   // Products of F16 weights on CUDA have F16 results, added up in FP32: cuBLAS's faster and closer kind.

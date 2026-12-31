@@ -15,12 +15,16 @@ namespace vc::media {
 //   avx2, avx512: one FMA per depth step in order, so both give the same bytes at any thread count.
 //   amx:          BF16 tile products. Every F32 value is split into its BF16 rounding and the BF16 remainder, which
 //                 keeps about 16 significant bits, close to FP32 results.
-enum class CpuGemm { none, avx2, avx512, amx };
+// 64-bit Arm Linux and Android (cpu_gemm_neon.cc) have `neon`, for the operations of transformer models only.
+enum class CpuGemm { none, avx2, avx512, amx, neon };
 
 // Fastest kernel this CPU and OS can run, chosen once. MM_QWEN_IMAGE_CPU_GEMM=0|avx2|avx512 lowers it (0: none).
 CpuGemm cpu_gemm_kernel();
 // Every kernel this CPU can run, slowest first, whatever the variable says.
 std::vector<CpuGemm> cpu_gemm_kernels();
+// For a model that needs no image operation: cpu_gemm_kernel(), and on 64-bit Arm Linux and Android `neon`, which has
+// cpu_gemm_pack_input, cpu_gemm_pack_patches, cpu_gemm, cpu_gemm_gated and cpu_attention. The variable's 0 turns it off.
+CpuGemm cpu_transformer_kernel();
 
 // True for a tensor the kernels can read directly: a kernel is available and the data is in host memory.
 bool cpu_gemm_reads(const ggml_tensor* weight);

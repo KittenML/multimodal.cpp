@@ -26,6 +26,11 @@
 #define MM_CPU_GEMM_BF16 1
 #endif
 #endif
+#if defined(__aarch64__) && defined(__linux__)  // cpu_gemm_neon.cc
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#define MM_CPU_GEMM_ARM 1
+#endif
 
 namespace vc::media {
 namespace {
@@ -1433,6 +1438,15 @@ CpuGemm cpu_gemm_kernel() {
   return kernel;
 }
 
+CpuGemm cpu_transformer_kernel() {
+#ifdef MM_CPU_GEMM_ARM
+  const char* value = std::getenv("MM_QWEN_IMAGE_CPU_GEMM");
+  return value && std::string_view(value) == "0" ? CpuGemm::none : CpuGemm::neon;
+#else
+  return cpu_gemm_kernel();
+#endif
+}
+
 bool cpu_gemm_reads(const ggml_tensor* weight) {
   // Views get their buffer only at allocation, so check the viewed tensor (a reshaped GPU VAE kernel has device data).
   // Weights without any buffer are host pointers into a mapped GGUF (streamed text layers on the CPU).
@@ -1441,6 +1455,9 @@ bool cpu_gemm_reads(const ggml_tensor* weight) {
 }
 
 bool cpu_gemm_rounds([[maybe_unused]] CpuGemm kernel) {
+#ifdef MM_CPU_GEMM_ARM
+  if (kernel == CpuGemm::neon) return getauxval(AT_HWCAP2) & HWCAP2_BF16;  // BFMMLA
+#endif
 #ifdef MM_CPU_GEMM_BF16
   if (kernel == CpuGemm::amx) return true;
   // Intel runs one VDPBF16PS per cycle, half the rate of its FP32 FMA; AMD runs both at the same rate.
@@ -1555,22 +1572,26 @@ ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* q
                         attention_op, GGML_N_TASKS_MAX, reinterpret_cast<void*>(bits));
 }
 
-#else  // no kernels, so cpu_gemm_kernel() is none and the operations are never used
-ggml_tensor* cpu_gemm_pack_input(ggml_context*, CpuGemm, ggml_tensor*, bool) { return nullptr; }
-ggml_tensor* cpu_gemm_pack_patches(ggml_context*, CpuGemm, ggml_tensor*, int, int, int, bool) { return nullptr; }
+#endif
+
+#ifndef MM_CPU_GEMM  // the image operations are x86's alone; cpu_gemm_kernel() is none, so they are never used
 void cpu_gemm_pack_weight(CpuGemm, ggml_tensor*) {}
 ggml_tensor* cpu_conv_2d(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, int, int) { return nullptr; }
 ggml_tensor* cpu_pixel_norm(ggml_context*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
 ggml_tensor* cpu_group_norm(ggml_context*, ggml_tensor*, int, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
-ggml_tensor* cpu_gemm(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*) { return nullptr; }
 ggml_tensor* cpu_rotary_table(ggml_context*, std::span<ggml_tensor* const>, const CpuRotaryAxes&) { return nullptr; }
 ggml_tensor* cpu_rotary_heads(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*, CpuHeadRounding) { return nullptr; }
+ggml_tensor* cpu_gemm_pack_modulated(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
+ggml_tensor* cpu_gated_sum(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
+#endif
+#if !defined(MM_CPU_GEMM) && !defined(MM_CPU_GEMM_ARM)  // no kernels at all
+ggml_tensor* cpu_gemm_pack_input(ggml_context*, CpuGemm, ggml_tensor*, bool) { return nullptr; }
+ggml_tensor* cpu_gemm_pack_patches(ggml_context*, CpuGemm, ggml_tensor*, int, int, int, bool) { return nullptr; }
+ggml_tensor* cpu_gemm(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*) { return nullptr; }
 ggml_tensor* cpu_attention(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool, CpuVisible) {
   return nullptr;
 }
-ggml_tensor* cpu_gemm_pack_modulated(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
 ggml_tensor* cpu_gemm_gated(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
-ggml_tensor* cpu_gated_sum(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
 #endif
 
 }  // namespace vc::media
