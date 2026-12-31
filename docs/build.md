@@ -69,6 +69,8 @@ cd multimodal.cpp
 
 Each command writes an archive to `dist`. Add `--only kokoro` for a smaller one, or `--kitten` for the KittenML models only.
 
+Without Docker, the VieNeu engine also needs [Rust](https://rustup.rs/) with Cargo on your path.
+
 ## CPU
 
 On Ubuntu 24.04, install the [Rust toolchain](https://rustup.rs/), then build. On Linux ARM64, use `linux-arm64`.

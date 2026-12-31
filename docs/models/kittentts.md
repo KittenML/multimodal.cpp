@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-`multimodal show kitten-tts-nano-0.8` lists the voices of a model.
+`multimodal show kitten-tts-nano-0.8` lists the voices of a model. KittenTTS 2 GGUF uses Bruno unless you name one.
 
 ```sh
 multimodal run kitten-tts-nano-0.8 'Hello from KittenTTS.' --voice Jasper -o nano.wav
@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-`kitten-tts-2-gguf:ternary` streams raw 24 kHz PCM. On CUDA it needs compute capability 7.5 or newer (8.9 on Windows), and on ROCm a Radeon RX 7000 or 9000 GPU.
+`kitten-tts-2-gguf:ternary` streams raw 24 kHz PCM on Linux, Windows, macOS, Android and iPhone, on the CPU and supported GPUs. On CUDA it needs compute capability 7.5 or newer (8.9 on Windows), and on ROCm a Radeon RX 7000 or 9000 GPU.
 
 ```sh
 multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --stream -o kitten.pcm
@@ -77,7 +77,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-All models here read English.
+All models here read English. Times, prices, fractions, telephone numbers, years and house numbers are read as they are said: `9am` is "nine a.m.".
 
 ## Precisions and memory
 
@@ -93,7 +93,7 @@ Add the precision after the model name to choose it, such as `kitten-tts-nano-0.
 - `ternary` is the default of `kitten-tts-2-gguf` on supported NVIDIA and AMD GPUs, except the newest ones on Windows. On a CPU it is several times faster than `q8_0`.
 - `int8` is the faster precision of the 0.8 models on newer Arm computers and on CPUs with AVX-512 VNNI, and `f32` elsewhere, such as on a Raspberry Pi 4.
 - For KittenTTS 2 Mini, Nano and Pico, `int8` and `int4` only make the download smaller. `int4` sounds further from `f32` than `int8` does.
-- On NVIDIA GPUs, `ternary` speaks up to 4 requests at the same time.
+- On an NVIDIA GPU that it has to itself, `ternary` speaks up to 4 requests at the same time. That takes about 3.5 GB more while long requests overlap, kept until the model unloads.
 - `--threads` sets the number of CPU threads.
 
 Send up to 8,192 UTF-8 bytes per request to the compact models. KittenTTS 2 GGUF has its own [licence](../licences.md). [Build from source](../build.md#development-builds)

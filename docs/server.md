@@ -26,6 +26,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 The [local page](ui.md) is at the same address. OpenAI clients use `http://127.0.0.1:8000/v1` and any text as the API key; see [Use it from other apps](apps.md).
 
+The page can download models, make speech, pictures and videos, and turn recordings into text. It works offline and shows the command and API request behind each result.
+
 | Route | What it does |
 |---|---|
 | [`POST /v1/audio/speech`](#post-v1audiospeech) | Text to speech |
@@ -83,6 +85,9 @@ The server has no passwords. For authenticated remote access, use a reverse prox
 - When space is needed, the least recently used idle model unloads first.
 - Models that do not fit under `--max-memory` together take turns: a request waits until the loaded models have finished theirs, for up to 5 minutes.
 - An open WebSocket keeps its model loaded.
+- `--max-memory` counts each model's estimate (the size of its files if it has none, at least 1 GB) plus 0.5 GB.
+- Requests for one model are served in order.
+- If a model runs out of memory while loading, the server unloads idle models and tries once more. After running out during a request, it starts again with the next one.
 
 ## Choose the hardware
 
@@ -282,6 +287,8 @@ Send multipart `file` and `model`. A recording can be sound or video, up to 4 ho
 
 Models without word times place subtitle lines by the pauses in the recording. These can be off by about a second.
 
+With `vad`, times still count from the start of the recording, pauses under two seconds stay in, and a recording without speech gives an empty text.
+
 To transcribe up to 16 recordings in one request, repeat `file`. The response is `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`.
 
 With speakers, each segment in `json` and `verbose_json` has a `speaker`. Lines of `text`, `srt` and `vtt` start with it.
@@ -441,6 +448,10 @@ Use a WebSocket client and wait for `session.created` before sending input.
 
 A session can last for hours. You can send up to 10 minutes of sound ahead of the model.
 
+A model that takes a limited length of audio at once, such as 60 seconds, is given the next part at a quiet moment, and you still get one text. A model that writes only at the end of a part gets parts of up to 20 seconds, or 30 while it is behind, so its words arrive in steps. With [Moonshine](models/moonshine.md) you can send 30 minutes ahead.
+
+For a voice assistant, `input_audio.speech_started` is the moment to stop an answer that is playing. A shorter `silence_ms` answers sooner but splits sentences, and a model then writes less exactly.
+
 ### OpenAI Realtime transcription
 
 `GET /v1/realtime` takes clients of the OpenAI Realtime API, for transcription only. This script transcribes a file with the OpenAI SDK.
@@ -501,6 +512,7 @@ For a microphone, leave out `turn_detection`. The server then ends each turn at 
 A delta cannot take a word back, so the text in `completed` is the final one.
 
 `noise_reduction`, `prefix_padding_ms` and `include` are accepted, without effect. Other events, such as `response.create`, get an `unsupported_event` error.
+There are no conversation sessions, `semantic_vad`, G.711 audio or log probabilities.
 
 ## Errors
 
