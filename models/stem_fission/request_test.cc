@@ -1,4 +1,5 @@
-// The request, the song schedule against the publisher's chunk lengths, and the WAV bundle. No weights.
+// The request, the song schedule against the publisher's chunk lengths, the STFT and resampler, and the WAV bundle.
+// No weights.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -6,6 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 
+#include "dsp.h"
 #include "request.h"
 #include "wav.h"
 
@@ -67,6 +69,18 @@ int main() {
         CHECK(std::fabs(stems[1][i] - song[i]) < 1e-5f);
       }
     }
+
+  std::vector<float> tone(44100);
+  for (size_t i = 0; i < tone.size(); ++i) tone[i] = std::sin(0.05f * static_cast<float>(i));
+  const auto spectrum = stft(tone.data(), tone.size(), 2048, 441, true);
+  const auto again = istft(spectrum.data(), spectrum.size() / 1025, 2048, 441, tone.size());
+  CHECK(again.size() == tone.size());
+  for (size_t i = 0; i < tone.size(); ++i) CHECK(std::fabs(again[i] - tone[i]) < 1e-4f);
+  CHECK(resample(tone, 44100, 44100, kSongSinc) == tone);
+  const auto low = resample(tone, 44100, 24000, kEncoderSinc);
+  CHECK(low.size() == 24000);
+  for (size_t i = 100; i < 23900; ++i)  // the same tone on the coarser grid, away from the ends
+    CHECK(std::fabs(low[i] - std::sin(0.05f * 44100.0f / 24000.0f * static_cast<float>(i))) < 1e-2f);
 
   const auto dir = std::filesystem::temp_directory_path() /
                    ("mm-stem-test-" + std::to_string(std::filesystem::file_time_type::clock::now()
