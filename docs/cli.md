@@ -122,7 +122,9 @@ multimodal listen whisper-turbo
 multimodal listen whisper-turbo --language de > notes.txt
 ```
 
-It works with models that list `live_microphone` in `multimodal show`. `--list-mics` lists the microphones, `--set vad=false` does not split at pauses, and `--json` prints every event as a line of JSON.
+It works with models that list `live_microphone` in `multimodal show`: `now` writes words as you speak, `partial` after each pause. With `nemotron-3-diarization` it writes who speaks when.
+
+`--list-mics` lists the microphones, `--set vad=false` does not split at pauses, and `--json` prints every event as a line of JSON.
 
 ### Video files
 
@@ -169,6 +171,8 @@ multimodal run parakeet meeting.wav --set diarizer=nemotron-3-diarization -o mee
 speaker_0: Shall we start?
 speaker_1: Yes, go ahead.
 ```
+
+`-o meeting.rttm` writes who spoke when, without the words.
 
 ## Images
 

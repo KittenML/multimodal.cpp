@@ -46,8 +46,9 @@ Drop sound or video files of up to 250 MB each, or press the microphone and spea
 
 | To | Do this |
 |---|---|
-| Save the transcript | Press **Save**: text, or subtitles (SRT, WebVTT) and JSON with models that give times |
-| See who spoke | Choose a model under **Speaker labels** in Settings, where offered. The words then come when the recording is finished |
+| Save the transcript | Press **Save**: text or JSON, and subtitles (SRT, WebVTT) with models that give times. With speakers, also RTTM |
+| See who spoke | Choose a model under **Speaker labels** in Settings, where offered. The labels come when the recording is finished |
+| See who is speaking | Use Nemotron 3 Diarization with the microphone |
 | See tone, pauses and emphasis | Use a KittenASR Enhanced model. Switch between **Emotion-aware** and **Clean text** |
 | Hide words until the end | Turn off **Show words as they come** in Settings |
 | Listen faster or slower | Change **Playback speed**, 0.75× to 2× |
@@ -62,12 +63,15 @@ Drop sound or video files of up to 250 MB each, or press the microphone and spea
 | Make several pictures | Set **How many**, up to 10 |
 | Change a picture | Add it, then describe the change |
 | See the picture while it is made | Turn on **Show rough preview while generating**, where offered |
-| Make the same picture again | Drop a saved picture on the empty Images screen. It brings back its prompt, seed and settings |
+| Make the same picture again | Add a saved picture on the Images screen and press **Use its settings**. This brings back its prompt, seed and settings |
 | Share a picture without its prompt | Turn off **Keep these settings in the picture** before you make it |
 | Turn a picture into a video | Press **Make a video from it** |
 | Make a longer video | Press **Continue from the last frame**, then describe the next clip |
+| Put things in their places | With FLUX.3 Klein, use **Things and their places** in the settings |
+| Need less memory | Choose a smaller **Precision** in the settings. Some image models also have a smaller **Text encoder** |
+| Change a part of a video | On an NVIDIA card under Linux, drop the video with LTX-2.5, set **From second** and **To second**, and describe the scene and what happens |
 
-A video can start from a picture. With LTX-2.5, it can also end on one. The model button marks models without sound as **Video only**.
+A video can start from a picture. With LTX-2.5, it can also end on one. A larger **Size** allows a shorter **Length**. The model button marks models without sound as **Video only**.
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
 

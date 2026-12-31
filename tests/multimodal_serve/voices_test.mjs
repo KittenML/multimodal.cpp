@@ -55,6 +55,25 @@ const label = new Function("S", "refRole", "copied", "value", "voiceName", "refR
 assert.equal(label({copies: true}), "Your recording");
 assert.equal(label({copies: false}), "Heart");
 
+// 0.1.7 kept Kokoro's language beside the voice, as it was typed. It becomes the first voice that speaks it.
+const between = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from))), kept = {values: {}, models: new Map()};
+const kokoro = JSON.parse(readFileSync(new URL("../../models/catalog/kokoro.json", import.meta.url), "utf8"));
+const tidied = (values, tag = "f32", m = kokoro) => {
+  kept.values = structuredClone({[m.id]: values});
+  new Function("S", "refRole", "tagOf", "inCloud", between("function tidy(", "// Settings saved under a name") + between("const REGION = ", "const label = ")
+    + between("const partsOf = ", "// Settings that have one possible value")
+    + between("const onDevice = ", "const usesSetting = ") + between("const JAPANESE = ", '// "partial"') + "return tidy;")(kept, () => undefined, () => tag, () => false)(m);
+  return kept.values[m.id];
+};
+assert.deepEqual(tidied(JSON.parse('{"kokoro":{"language":"es"}}').kokoro), {voice: "ef_dora"});
+for (const [voice, language, now, tag] of [
+  ["af_heart", "fr-fr", "ff_siwis"], ["af_heart", " PT-BR ", "pf_dora"], ["af_heart", "pt", "pf_dora"], ["af_heart", "I", "if_sara"], ["em_alex", "es", "em_alex"],
+  ["bf_emma", "en", "bf_emma"], ["ef_dora", "en", "af_heart"], ["af_heart", "en-GB", "bf_alice"], ["bf_emma", "en-us", "af_heart"],
+  ["af_heart", "ja", "af_heart"], ["af_heart", "ja", "jf_alpha", "f32-multilingual"], ["am_adam", "de", "am_adam"], // 0.1.7 refused German
+]) assert.deepEqual(tidied({voice, language, speed: 1.2}, tag), {voice: now, speed: 1.2}, `${voice} with ${language}`);
+assert.deepEqual(tidied({speed: 1.2}), {speed: 1.2});
+assert.deepEqual(tidied({language: "es"}, "f32", {id: "omnivoice", params: {language: {type: "string"}}}), {language: "es"}); // a setting of its own
+
 // The chosen voice offers all three.
 reset();
 for (const action of ["ask-name", "export", "download"]) assert.match(drawCopy(m), new RegExp(`data-voices="${action}"`));

@@ -11,13 +11,12 @@
 // add_special_tokens=False) (no post-processor ids are added).
 #include <algorithm>
 #include <array>
-#include <fstream>
 #include <queue>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../../../../core/include/vc/file_range.h"
 #include "json.h"
 #include "textplan_internal.h"
 
@@ -476,11 +475,9 @@ Tokenizer Tokenizer::from_json(std::string_view tokenizer_json) {
 }
 
 Tokenizer Tokenizer::load(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) throw std::runtime_error("cannot read tokenizer: " + path);
-  std::stringstream buffer;
-  buffer << in.rdbuf();
-  return from_json(buffer.str());
+  std::string json;
+  if (!vc::FileRange(path).read_all(json)) throw std::runtime_error("cannot read tokenizer: " + path);
+  return from_json(json);
 }
 
 std::size_t Tokenizer::size() const { return impl_ ? impl_->total : 0; }

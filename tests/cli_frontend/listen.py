@@ -56,7 +56,9 @@ while os.environ.get("ENDLESS"):
 MODEL = {"schema": "multimodal.model.v1", "aliases": [], "kind": "transcription", "runner": "stub",
          "server_model": "stub-asr", "license": "MIT", "tasks": ["transcribe"],
          "inputs": {"audio": {"types": ["wav"], "main": True, "required": True, "server": "file"}},
-         "params": {"vad": {"type": "bool", "default": False, "server": "vad"},
+         "params": {"language": {"type": "string", "default": "hi", "server": "language"},
+                    "prompt": {"type": "string", "server": "prompt"},
+                    "vad": {"type": "bool", "default": False, "server": "vad"},
                     "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}},
          "outputs": {"formats": ["json"], "default": "json"}, "route": "/v1/audio/transcriptions",
          "precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"], "files": [], "memory_gb": 1,
@@ -71,9 +73,12 @@ def main(cli, server):
         (root / "ffmpeg").write_text(FFMPEG.format(python=sys.executable, sound=str(root / "sound")))
         (root / "ffmpeg").chmod(0o755)
         (root / "catalog").mkdir()
-        for name, live in (("live", "now"), ("whole", "planned")):
+        # A diarizer hears the whole session as one and has no setting for silence.
+        diarizer = {**MODEL, "params": {"prompt": {"type": "string", "default": "speakers", "server": "prompt"}}, "precisions": {
+            "f32": {**MODEL["precisions"]["f32"], "server_config": {"plugin": "stub-asr", "options": {"max_audio_s": 0}}}}}
+        for name, live, model in (("live", "now", MODEL), ("whole", "planned", MODEL), ("speakers", "now", diarizer)):
             (root / "catalog" / f"{name}.json").write_text(
-                json.dumps({**MODEL, "id": name, "name": name, "features": {"live_microphone": live}}))
+                json.dumps({**model, "id": name, "name": name, "features": {"live_microphone": live}}))
         env = dict(os.environ, MULTIMODAL_HOME=str(root / "home"), MULTIMODAL_CATALOG_DIR=str(root / "catalog"),
                    MULTIMODAL_RUNNER_DIR=str(Path(server).parent), MULTIMODAL_FFMPEG=str(root / "ffmpeg"))
         env.pop("MULTIMODAL_MIC_FILE", None)
@@ -89,12 +94,17 @@ def main(cli, server):
         assert heard.stdout.splitlines() == turns and "listening" in heard.stderr, heard
         assert listen("--set", "vad_threshold=0.5").stdout.splitlines() == turns
         assert listen("--quiet").stderr == ""
+        # A model that must be told the language gets the one of its catalog entry, as with `run`.
+        assert set(listen("--set", "prompt=language").stdout.splitlines()) == {"hi"}
         # Without turns the model hears all of it, silence and all, and a line ends where one of its parts does.
         parts = [f"stub transcript: {n} samples at 16000 Hz" for n in (160000, 67200)]
         assert listen("--set", "vad=false").stdout.splitlines() == parts
         events = [json.loads(line) for line in listen("--json").stdout.splitlines()]
         assert [e["text"] for e in events if e["type"] == "transcript.text.turn"] == turns, events
         assert events[-1]["type"] == "transcript.text.done", events
+        # Who speaks when comes as `run` writes it, a turn when it has ended.
+        assert listen("--set", "prompt=speakers", model="speakers").stdout == (
+            "1\n00:00:00,000 --> 00:00:01,500\nspeaker_0\n\n2\n00:00:01,250 --> 00:01:02,500\nspeaker_1\n\n")
         assert "No such device" in listen("--mic", "missing", code=5).stderr
         assert "cannot write down a microphone" in listen(code=1, model="whole").stderr
 
@@ -125,7 +135,7 @@ def main(cli, server):
             finally:
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGKILL)
-    print("PASS listen: turns, vad off, events, a missing microphone, Ctrl-C")
+    print("PASS listen: turns, vad off, events, speakers, a missing microphone, Ctrl-C")
 
 
 if __name__ == "__main__":

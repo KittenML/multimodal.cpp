@@ -18,7 +18,7 @@
     "strip_lang_tags": {"type": "bool", "default": true, "server": "control.strip_lang_tags"},
     "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": true},
   "route": "/v1/audio/transcriptions",

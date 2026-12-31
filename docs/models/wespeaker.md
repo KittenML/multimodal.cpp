@@ -37,6 +37,8 @@ To leave out silence, add `--set vad=true` or `-F vad=true`.
 
 Send 2 to 16 recordings with `similarity`. Each one after the first gets a score from 0 to 1 against the first. To recognise a speaker, send the unknown recording first and pick the highest score.
 
+On the [local page](../ui.md), tick **Similarity** in Settings and choose the recordings together.
+
 ```sh
 multimodal run wespeaker-resnet34-lm --in audio=speech.wav --in audio=speech.wav --set similarity=true -o scores.json
 ```

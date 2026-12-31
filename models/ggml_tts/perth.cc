@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "../../core/include/vc/file_range.h"
 #include "../../core/src/registry/json_lite.h"
 
 namespace vc::ggml_tts {
@@ -45,7 +46,7 @@ void pfor(int n, int threads, F&& f) {
 // Minimal GGUF (v2/v3) reader: string keys we need, plus F32/I32 tensors by name.
 class Gguf {
  public:
-  explicit Gguf(const std::string& path) : f_(path, std::ios::binary) {
+  explicit Gguf(const std::string& path) : f_(path, std::ios::binary), weights_(path) {
     if (!f_) throw std::runtime_error("perth: cannot open " + path);
     char magic[4];
     read(magic, 4);
@@ -85,8 +86,9 @@ class Gguf {
     const auto it = tensors_.find(name);
     if (it == tensors_.end() || it->second.type != type) throw std::runtime_error("perth: missing or mistyped " + name);
     std::vector<T> out(it->second.n);
-    f_.seekg(static_cast<std::streamoff>(data_ + it->second.offset));
-    read(out.data(), out.size() * sizeof(T));
+    const size_t bytes = out.size() * sizeof(T);
+    if (weights_.read(data_ + it->second.offset, out.data(), bytes) != bytes)
+      throw std::runtime_error("perth: truncated GGUF");
     return out;
   }
 
@@ -95,7 +97,8 @@ class Gguf {
     uint64_t n = 0, offset = 0;
     uint32_t type = 0;
   };
-  std::ifstream f_;
+  std::ifstream f_;  // for the metadata
+  vc::FileRange weights_;
   std::map<std::string, std::string> strings_;
   std::map<std::string, Info> tensors_;
   uint64_t data_ = 0;

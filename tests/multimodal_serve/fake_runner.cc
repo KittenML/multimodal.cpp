@@ -7,6 +7,8 @@
 #include <boost/beast/websocket.hpp>
 #include <nlohmann/json.hpp>
 
+#include "vc/ready.h"
+
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -63,6 +65,26 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
     net::write(socket, http::make_chunk(net::buffer(last.data() + split, 1)));
   }
   net::write(socket, http::make_chunk_last());
+}
+
+// What a speaker model answers. Several recordings come in one request, and only then can they be compared.
+json speakers(const std::string& form) {
+  size_t files = 0;
+  for (size_t at = 0; (at = form.find("name=\"file\"", at)) != form.npos; ++at) ++files;
+  if (form.find("\"similarity\":true") != form.npos) {
+    json transcripts = json::array();
+    for (size_t i = 0; i < files; ++i) {
+      transcripts.push_back({{"file", std::to_string(i)}, {"text", "[0.5,-0.25]"}});
+      if (i) transcripts.back()["similarity"] = 0.75 - 0.125 * static_cast<double>(i - 1);
+    }
+    return {{"transcripts", transcripts}};
+  }
+  json reply = {{"text", "[0.5,-0.25]"}, {"duration", 0.2}, 
+                {"segments", json::array({{{"start", 0}, {"end", 0.2}, {"text", "[0.5,-0.25]"}, {"embedding", {0.5, -0.25}}}})}};
+  if (form.find("nemotron") != std::string::npos)
+    reply["text"] = "speaker_0", reply["segments"] = json::array({{{"start", 0}, {"end", 0.2}, {"text", "speaker_0"}, {"speaker", "speaker_0"}}});
+  if (form.find("\"frame_probabilities\":true") != std::string::npos) reply["frame_probabilities"] = json(20, json(8, 0.5));
+  return reply;
 }
 
 void serve(tcp::socket socket, const std::string& id, int port, const fs::path& state) {
@@ -148,6 +170,16 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
       res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
+    } else if (req.body().find("fake-speakers") != std::string::npos) {
+      std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
+      const auto answer = speakers(req.body());
+      const auto compared = answer.find("transcripts");
+      if (compared != answer.end() && compared->size() < 2) {
+        res.result(http::status::bad_request);
+        res.body() = R"({"error":{"message":"similarity compares two or more files","code":"invalid_request_error"}})";
+      } else {
+        res.body() = answer.dump();
+      }
     } else {
       std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
       res.body() = json({
@@ -234,9 +266,25 @@ int main(int argc, char** argv) {
       std::_Exit(42);
     }
 
-    std::cout << "fake runner ready for " << id << " on port " << port << std::endl;
     net::io_context context;
-    tcp::acceptor acceptor(context, {net::ip::make_address(host), static_cast<unsigned short>(port)});
+    tcp::acceptor acceptor(context);
+    try {
+#if defined(_WIN32)
+      constexpr bool reuse = false;
+#else
+      constexpr bool reuse = true;
+#endif
+      if (fs::exists(state / "no-port")) throw boost::system::system_error(net::error::address_in_use);
+      const tcp::endpoint endpoint(net::ip::make_address(host), static_cast<unsigned short>(port));
+      acceptor = tcp::acceptor(context, endpoint, reuse);
+    } catch (const boost::system::system_error& e) {  // as the runners say it
+      const auto error = "listen on " + host + ":" + std::to_string(port) + ": " + e.code().message();
+      std::cerr << json({{"event", "listen_failed"}, {"error", error}}) << std::endl;
+      return 1;
+    }
+    // Runners up to 0.1.7 only write the line, and on a full disk only the sign arrives.
+    if (!fs::exists(state / "no-ready-line")) std::cout << R"(loading ... {"event": "ready", "model": ")" << id << "\"}" << std::endl;
+    if (!fs::exists(state / "no-ready-sign")) vc::say_ready();
     std::thread([state] {
       while (fs::exists(state) && !fs::exists(state / "stop")) std::this_thread::sleep_for(20ms);
       std::_Exit(0);

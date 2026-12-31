@@ -186,6 +186,7 @@ case "$system:$arch" in
                 *) gpus=$backend ;;
             esac
             for gpu in $gpus; do
+                [ "$gpu$variant" != rocm-kitten ] || continue  # it would run on the CPU all the same
                 if [ "$gpu" = cuda ] && smi_fails; then
                     say note 'nvidia-smi fails or does not answer, so the NVIDIA GPU here may not work: run nvidia-smi to see why.'
                     continue
@@ -231,6 +232,12 @@ case "$system:$arch" in
         ;;
     *) die 'no prebuilt archive for this OS and architecture' 'see docs/build.md for source builds' 2 ;;
 esac
+
+if [ -n "$variant" ] && [ "$backend" = rocm ]; then
+    [ -z "$requested" ] || die 'there is no Kitten package for AMD GPUs' 'leave out --kitten or --backend rocm' 2
+    say note 'the Kitten package runs on the CPU here. For the AMD GPU, leave out --kitten.'
+    backend=cpu
+fi
 
 # Choose before downloading a package that cannot start: CPU archives need glibc 2.36, CUDA and ROCm ones 2.38.
 case "$platform" in
@@ -376,7 +383,8 @@ EOF
         page=$((page + 1))
     done
     if [ -z "$candidates" ]; then
-        printf 'No release with a %s package was found%s; build from source: docs/build.md\n' "$package" "${tag:+ for $tag}" >&2
+        printf 'No release with a %s package was found%s; %s\n' "$package" "${tag:+ for $tag}" \
+            "${variant:+leave out --kitten for the full package, or }build from source: docs/build.md" >&2
         exit 3
     fi
     read -r published tag sums_id format archives <<EOF
@@ -951,8 +959,13 @@ fi
 
 # A smaller package can take the place of an install with more engines: say which ones go.
 replaced=
-if [ -n "$only" ] && [ -L "$bin/multimodal" ]; then
-    previous=$(readlink "$bin/multimodal")
+previous=$(readlink "$bin/multimodal" 2>/dev/null) || previous=
+if [ -z "$only$variant" ]; then
+    case "$previous" in
+        */releases/*-kitten.*/bin/multimodal)
+            say note 'this replaces the small Kitten package with the full one. To keep the small one, add --kitten.' ;;
+    esac
+elif [ -n "$previous" ]; then
     for server in "${previous%/bin/multimodal}"/libexec/multimodal/*/multimodal-server; do
         [ -e "$server" ] || continue
         name=${server%/multimodal-server}
@@ -967,11 +980,14 @@ fi
 # The CLI resolves its executable path to find the runners in the same release.
 trap '' HUP INT TERM
 stage installing "$prefix"
-release=$releases/${installed##*/.}
-mv "$installed" "$release" ||
+release=${installed##*/.}
+# An ending in capitals cannot be taken for a word by the clean-up below.
+release=$releases/${release%.*}.$(printf '%s' "${release##*.}" | LC_ALL=C tr a-z A-Z)
+# The folder keeps entry until the link leads to it: the clean-up of another update leaves it alone until then.
+ln -s "$release/bin/multimodal" "$installed/entry" && mv "$installed" "$release" ||
     die "could not install into $releases" 'check write permissions for the install prefix'
 installed=$release
-ln -s "$installed/bin/multimodal" "$installed/entry" && mv -f "$installed/entry" "$bin/multimodal" ||
+mv -f "$installed/entry" "$bin/multimodal" ||
     die "could not install $bin/multimodal" 'check write permissions in the bin directory'
 installed=
 trap 'exit 129' HUP
@@ -1012,11 +1028,57 @@ if [ -f "$release/RUNTIME.txt" ]; then cat "$release/RUNTIME.txt" >&2; fi
 if [ -n "$only" ]; then
     say built "in $((($(date +%s) - started + 59) / 60)) minutes; $(du -sh "$release" 2>/dev/null | cut -f1) installed"
     say '' "$build_dir holds $(du -sh "$build_dir" 2>/dev/null | cut -f1): a rerun reuses it, delete it to free the space"
-    if [ -n "$replaced" ]; then
-        say note "this replaces an install that also had:$replaced"
-        say '' "get everything back with: curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sh"
-    fi
 fi
+if [ -n "$replaced" ]; then
+    say note "this replaces an install that also had:$replaced"
+    place=
+    [ "$prefix" = "$HOME/.local" ] ||
+        place="MULTIMODAL_PREFIX='$(printf '%s' "$prefix" | sed "s/'/'\\\\''/g")' "
+    say '' "get everything back with: curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | ${place}sh"
+fi
+
+# Whether a program may still run from this folder: the CLI, or an engine it started.
+may_run_from() {
+    folder=$(cd -P "$1" && pwd -P) || return 0
+    if [ "$platform" != macos-arm64 ]; then
+        # maps names every file that a program has loaded. Its exe link can name the system's linker (Termux).
+        [ ! -r /proc/self/maps ] || grep -Fqs -- "$folder/" /proc/[0-9]*/maps
+        return
+    fi
+    # lsof prints the numbers of the programs, or why it could not look. It can wait for a disk that does not answer:
+    # after 20 seconds this folder and all others count as in use, as its late answer could be read as one about them.
+    [ -z "$stuck" ] || return 0
+    : >"$tmp/lsof"
+    { lsof -w -t +D "$folder" || :; echo end; } >>"$tmp/lsof" 2>&1 &
+    tries=0
+    until grep -qx end "$tmp/lsof"; do
+        tries=$((tries + 1))
+        [ "$tries" -le 100 ] || { stuck=1; return 0; }
+        sleep 0.2
+    done
+    [ "$(cat "$tmp/lsof")" != end ]
+}
+
+# The installs before this one go, except one that still runs. Only what has a name that this installer gives is touched;
+# an ending of small letters alone can be a word (.backup), so such a folder stays.
+gone= stuck=
+for old in "$releases"/*; do
+    name=${old##*/}
+    printf '%s\n' "$name" | LC_ALL=C grep -E \
+        '^[a-zA-Z0-9][a-zA-Z0-9._+-]*-(linux|macos|android)-(x64|arm64)(-[a-z]+)*\.[a-zA-Z0-9]{6}$' |
+        LC_ALL=C grep -qv '\.[a-z]*$' || continue
+    [ -d "$old" ] && [ ! -L "$old" ] && [ ! -L "$old/entry" ] || continue
+    [ "$old/bin/multimodal" != "$(readlink "$bin/multimodal")" ] || continue
+    if may_run_from "$old"; then
+        size=$(du -sh "$old" 2>/dev/null | awk '{ print $1 }')  # a Mac puts spaces before a small size
+        say note "${name%.*} may still be running, so it stays: $size in $old. The next update tries again."
+    elif rm -rf "$old" 2>/dev/null; then
+        gone="$gone, ${name%.*}"
+    else
+        say note "could not remove an earlier install, $old"
+    fi
+done
+[ -z "$gone" ] || say note "removed earlier installs: ${gone#, }"
 }
 
 { main "$@"; }

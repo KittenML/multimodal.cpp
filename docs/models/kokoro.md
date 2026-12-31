@@ -28,7 +28,7 @@ OpenAI clients can keep the model name `tts-1` and voices such as `alloy`.
 
 ### Voice blending
 
-Join voice names with `+` to blend them.
+Join voice names with `+` to blend them. The first one sets the language. On the [local page](../ui.md), open **Voice**, turn on **Blend voices** and pick two or more.
 
 ```sh
 multimodal run kokoro Hello --voice 'af_heart+af_bella' -o blend.wav

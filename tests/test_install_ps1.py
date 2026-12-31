@@ -5,6 +5,7 @@ The release tests stop at the mocked release list. The source-build tests run th
 installer's planning functions and stop before any build.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install.ps1"
@@ -43,6 +45,28 @@ foreach ($line in { $text | Invoke-Expression }, { & ([scriptblock]::Create($tex
     "$ErrorActionPreference $(Test-Path Function:Stop-Install) '$repo'"
 }
 exit 7
+"""
+INSTALL_HARNESS = r"""
+$env:OS = 'Windows_NT'
+$env:PROCESSOR_ARCHITECTURE = 'AMD64'
+Remove-Item env:PROCESSOR_ARCHITEW6432, env:MULTIMODAL_ONLY, env:MULTIMODAL_VERSION, env:GH_TOKEN `
+    -ErrorAction SilentlyContinue
+function Get-Command { }
+function Invoke-RestMethod { Get-Content -LiteralPath (Join-Path $env:MM_RELEASE 'releases.json') -Raw | ConvertFrom-Json }
+function Invoke-WebRequest {
+    param([switch]$UseBasicParsing, $Uri, $OutFile)
+    Copy-Item -LiteralPath (Join-Path $env:MM_RELEASE ($Uri -split '/')[-1]) -Destination $OutFile
+}
+if ($env:MM_DENIED) {
+    function Measure-Object { throw 'access denied' }
+    function Test-Path {
+        param($LiteralPath, $PathType)
+        if ($LiteralPath -cmatch '\.mm-[0-9a-f]{32}(.previous)?\z') { throw 'access denied' }
+        Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+    }
+}
+if ($env:MM_KITTEN) { & $env:MM_INSTALLER -Kitten } else { & $env:MM_INSTALLER }
+exit $LASTEXITCODE
 """
 SMI = r"""
 if ($args -contains '-L') { 'GPU 0: stand-in'; exit 0 }
@@ -176,6 +200,115 @@ class InstallPs1Test(unittest.TestCase):
                             env=dict(os.environ, MM_INSTALLER=str(INSTALLER), MM_PROXY=proxy, MM_CURL_EXIT=curl_exit),
                             capture_output=True, text=True, timeout=60)
                         self.assertEqual(result.stdout.strip(), used, result.stderr)
+
+    def install(self, root, tag, engines, kitten=False, server=b"", denied=False, program="exit 0", fails=None):
+        """Publishes a release with these engines, installs it and returns the installed folder and what was said."""
+        harness = root / "install.ps1"
+        harness.write_text(INSTALL_HARNESS, encoding="ascii")
+        release = root / tag
+        release.mkdir()
+        name = f"multimodal-{tag}-windows-x64-cpu{'-kitten' if kitten else ''}.zip"
+        with zipfile.ZipFile(release / name, "w") as archive:
+            cli = zipfile.ZipInfo("bin/multimodal.exe")
+            cli.create_system, cli.external_attr = 3, 0o100755 << 16
+            archive.writestr(cli, f"#!/bin/sh\n{program}\n# {tag}" if program else "no program")
+            for engine in engines:
+                archive.writestr(f"libexec/multimodal/{engine}/multimodal-server.exe", server)
+        digest = hashlib.sha256((release / name).read_bytes()).hexdigest()
+        (release / "SHA256SUMS").write_text(f"{digest}  {name}\n")
+        (release / "releases.json").write_text(json.dumps([{
+            "tag_name": tag, "draft": False, "published_at": "2026-01-01T00:00:00Z",
+            "assets": [{"id": 1, "name": file, "state": "uploaded"} for file in (name, "SHA256SUMS")]}]))
+        result = subprocess.run(
+            [SHELLS[0], "-NoProfile", "-File", str(harness)], capture_output=True, text=True, timeout=120,
+            env=dict(os.environ, MM_INSTALLER=str(INSTALLER), MM_RELEASE=str(release), LOCALAPPDATA=str(root),
+                     MM_KITTEN="1" if kitten else "", MM_DENIED="1" if denied else ""))
+        output = result.stdout + result.stderr
+        installed = root / "Programs/Multimodal.cpp"
+        if fails:
+            self.assertEqual(result.returncode, fails, output)
+            return installed, output
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn(f"({tag}, cpu)", result.stdout)
+        self.assertEqual((installed / "bin/multimodal.exe").read_text().splitlines()[-1], f"# {tag}")
+        self.assertEqual({path.name for path in (installed / "libexec/multimodal").iterdir()}, set(engines))
+        return installed, output
+
+    @unittest.skipUnless(SHELLS and os.name != "nt", "needs PowerShell, and on Windows it would change the user's PATH")
+    def test_a_kitten_package_and_a_full_one_replace_each_other_aloud(self):
+        small, full = ("kitten-asr", "kitten2-cpu"), ("kitten-asr", "kitten2-cpu", "kokoro", "video-cpu")
+        steps = ((full, False, None), (small, True, "an install that also had kokoro, video"), (small, True, None),
+                 (full, False, "note: this replaces the small Kitten package with the full one."))
+        with tempfile.TemporaryDirectory() as temporary:
+            for number, (engines, kitten, said) in enumerate(steps, 1):
+                _, output = self.install(Path(temporary), f"v{number}", engines, kitten)
+                if said:
+                    self.assertIn(said, output)
+                else:
+                    self.assertNotIn("replace", output)
+
+    @unittest.skipUnless(SHELLS and sys.platform == "linux", "needs PowerShell and a copy of bash that runs")
+    def test_an_update_removes_the_earlier_versions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            programs = root / "Programs"
+            # Another program's folder, another installer at work, and what an update by an earlier installer left.
+            kept = [programs / ".mm-notes/previous/note.txt", programs / f".mm-{'a' * 32}/r/bin/multimodal.exe"]
+            for path in (*kept, programs / f".mm-{'b' * 32}/previous/bin/multimodal.exe"):
+                path.parent.mkdir(parents=True)
+                path.write_text("mine")
+            folders = lambda: sorted(path.name for path in programs.iterdir()
+                                     if path.is_dir() and path.name not in (".mm-notes", f".mm-{'a' * 32}"))
+            server = Path(shutil.which("bash")).read_bytes()
+            for tag in ("v1", "v2"):
+                installed, output = self.install(root, tag, ["kokoro"], server=server)
+                self.assertRegex(output, r"note: removed 1 earlier install\(s\), \S+ GB\n")
+                self.assertNotIn("in use", output)
+                self.assertEqual(folders(), ["Multimodal.cpp"])
+
+            # An engine of v2 is at work: v2 stays through the next update, and goes with the one after it.
+            engine = installed / "libexec/multimodal/kokoro/multimodal-server.exe"
+            engine.chmod(0o755)
+            with subprocess.Popen([engine, "-c", "read -r _"], stdin=subprocess.PIPE) as running:
+                for tag in ("v3", "v4"):
+                    _, output = self.install(root, tag, ["kokoro"], server=server)
+                    self.assertRegex(output, r"note: an earlier install may still be in use, so it stays: \S+previous\. "
+                                             r"The next update tries again\.\n")
+                    self.assertEqual(len(folders()), 2)
+                    self.assertEqual([path.read_text().splitlines()[-1] for path in
+                                      programs.glob(".mm-*/previous/bin/multimodal.exe")], ["# v2"])
+                self.assertIsNone(running.poll())
+                running.stdin.close()
+            _, output = self.install(root, "v5", ["kokoro"], server=server)
+            self.assertRegex(output, r"note: removed 2 earlier install\(s\), \S+ GB\n")
+            self.assertEqual(folders(), ["Multimodal.cpp"])
+
+            # A clean-up that breaks off is no failed install.
+            _, output = self.install(root, "v6", ["kokoro"], server=server, denied=True)
+            self.assertIn("note: could not remove an earlier install: access denied\n", output)
+            self.assertEqual(len(folders()), 2)
+            self.install(root, "v7", ["kokoro"], server=server)
+            self.assertEqual(folders(), ["Multimodal.cpp"])
+            self.assertEqual([path.read_text() for path in kept], ["mine", "mine"])
+
+    @unittest.skipUnless(SHELLS and os.name != "nt", "needs PowerShell, and on Windows it would change the user's PATH")
+    def test_a_version_that_does_not_start_replaces_nothing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.install(root, "v1", ["kokoro"])
+            old_processor = """[ "$1" = --help ] || { echo 'error: this CPU has no AVX2' >&2; exit 1; }"""
+            for tag, program, why in (("v2", "exit 1", "multimodal v2 does not start on this system"),
+                                      ("v3", "kill -9 $$", "multimodal v3 does not start on this system"),
+                                      ("v4", None, "multimodal v4 does not start on this system"),
+                                      ("v5", old_processor, "this CPU has no AVX2")):
+                installed, output = self.install(root, tag, ["kokoro"], program=program, fails=2)
+                self.assertEqual(re.findall("error: (.*)", output), [why])
+                self.assertTrue((installed / "bin/multimodal.exe").read_text().endswith("# v1"))
+                self.assertEqual([path.name for path in (root / "Programs").iterdir() if path.is_dir()], ["Multimodal.cpp"])
+
+            # What it prints on the way, or a list that fails for another reason, refuses nothing.
+            program = "echo 'a warning' >&2; [ \"$1\" = --help ]"
+            self.install(root, "v6", ["kokoro"], program=program)
 
     def check(self, caps, package, kitten=False):
         """Runs the installer on stand-in GPUs, checks the package it asks for and returns what it said."""

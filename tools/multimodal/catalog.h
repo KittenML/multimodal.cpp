@@ -23,7 +23,11 @@ struct Param {
   std::string name, type, flag, server;
   json def;
   std::map<std::string, json> backend_def;  // backends whose default differs
-  std::optional<double> min, max;
+  // Numbers that the engine itself refuses: outside min and max, or not above "above". Also for one backend, where the
+  // status can be "unsupported" too.
+  json engine_limits = json::object();
+  std::map<std::string, json, std::less<>> backend_limits;
+  std::optional<double> min, max, above;
   std::vector<std::string> values;
   std::optional<double> step;
   std::string status;
@@ -149,6 +153,11 @@ void select_gpu(json& config, std::string_view backend, int index);
 inline bool wan_loads_by_phase(double transformer, double decoder, double card, double budget) {
   return transformer + 4 <= std::min(card, budget) && transformer + decoder + 6 > card;
 }
+// The setting with the limits that the engine has too, on this backend.
+Param param_on(const Param& param, std::string_view backend);
+// Why the engine refuses this value, or nothing. The speech route sends on every other number, also one that the
+// command line and the page do not offer.
+std::string engine_error(const Model& model, const Param& param, const json& value, std::string_view backend);
 json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
@@ -160,7 +169,7 @@ void set_threads(json& model_config, int threads);
 // Of a request's settings those that the catalog marks with "load": options for the runner that it starts.
 json load_options(const Model&, const json& request);
 std::string validate_request(const Model&, const json& params, const json& inputs,
-                             std::string_view task, const Precision* precision = nullptr);
+                             std::string_view task, const Precision* precision = nullptr, std::string_view backend = {});
 void use_listed_voice(const Model&, json& params, const Precision* precision = nullptr);
 
 // Pulled entries may be model IDs or model:precision pairs.

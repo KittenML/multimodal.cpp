@@ -130,6 +130,11 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
 // After a GPU ran out of memory: names the largest smaller precision whose measured memory fits beside what other programs
 // hold, or "". `loaded`: the runner that failed still holds the weights of `precision`.
 std::string smaller_precision_hint(const Model& model, const Precision& precision, const Device& device, bool loaded);
+// The model to begin with for a kind of work: the usual one, or one that a --kitten or --only package has instead.
+// "" when the package has none.
+std::string first_model(const Catalog& catalog, std::string_view kind);
+// How to get every model, for the owner of a --kitten or --only package. "" in a full package.
+std::string full_package_hint(const Catalog& catalog);
 std::string model_hint(const Catalog& catalog, std::string_view query);
 std::string params_hint(const Model& model);
 std::string inputs_hint(const Model& model);

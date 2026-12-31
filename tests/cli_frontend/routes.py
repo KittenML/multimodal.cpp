@@ -11,11 +11,13 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -164,6 +166,8 @@ class Runner(BaseHTTPRequestHandler):
         if "speaker_turns" in parts:  # of a recording list's part: the turns are on the part's clock
             turn = json.loads(parts["speaker_turns"])["turns"][0]
             assert (turn["start"], turn["end"]) == (0.1, 0.5), turn
+            if parts["response_format"] == b"rttm":
+                return self.reply(b"SPEAKER ref 1 0.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n", "text/plain")
             return self.reply(b"1\n00:00:00,100 --> 00:00:00,500\nspeaker_0: hello\n\n", "text/plain")
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
@@ -399,6 +403,45 @@ def test(executable, root):
         assert (players / "played").read_bytes() == b"\n\n\n", "three pieces were not played one each"
         with wave.open(str(root / "piped.wav"), "rb") as audio:
             assert audio.getframerate() == VOICE_RATE and audio.readframes(audio.getnframes()) == PCM * 3
+        # The runner ends after the first sentence and another program opens its port: that one is sent nothing.
+        env["TEST_RUNNER_PID"] = str(root / "runner")
+        (players / "played").unlink()
+        asked = []
+
+        class Stranger(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+
+            do_POST = do_GET
+
+        with subprocess.Popen([*piped[:-1], "ended.wav"], stdin=subprocess.PIPE, **options) as run:
+            run.stdin.write(b"The first sentence. ")
+            run.stdin.flush()
+            deadline = time.monotonic() + 60
+            while not (players / "played").exists():
+                assert time.monotonic() < deadline and run.poll() is None, "the first sentence was not played"
+                time.sleep(0.02)
+            pid, port = map(int, (root / "runner").read_text().split())
+            os.kill(pid, signal.SIGKILL)
+            deadline = time.monotonic() + 15
+            # A killed process closes its port a moment before the system reports that it has ended.
+            state = ["ps", "-o", "stat=", "-p", str(pid)]
+            while subprocess.run(state, capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z"):
+                assert time.monotonic() < deadline, "the runner did not end"
+                time.sleep(0.02)
+            while True:
+                try:
+                    stranger = HTTPServer(("127.0.0.1", port), Stranger)
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, "the port stayed taken"
+                    time.sleep(0.02)
+            with stranger:
+                threading.Thread(target=stranger.serve_forever, daemon=True).start()
+                _, err = run.communicate(b"The second.", timeout=15)
+                stranger.shutdown()
+        del env["TEST_RUNNER_PID"]
+        assert run.returncode == 5 and not asked and b"signal 9" in err, (run.returncode, asked, err)
         # A line with nothing to say is not sent, long text without spaces is cut between characters, and with no
         # player the whole .wav is still written.
         (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
@@ -573,8 +616,11 @@ def test(executable, root):
     (root / "part.jsonl").write_text('{"audio_filepath": "ref.wav", "uniq_id": "nul", "offset": 2}\n')
     old, env["MULTIMODAL_FFMPEG"] = env["MULTIMODAL_FFMPEG"], str(ffmpeg)
     cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.srt")
+    cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.rttm")
     env["MULTIMODAL_FFMPEG"] = old
     assert (root / "parts" / "_nul.srt").read_text() == "1\n00:00:02,100 --> 00:00:02,500\nspeaker_0: hello\n\n"
+    assert (root / "parts" / "_nul.rttm").read_text() == "SPEAKER ref 1 2.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n"
+    assert b"rttm needs speaker labels; add --set diarizer=diar" in cli("whisper", "ref.wav", "-o", "ref.rttm", code=1).stderr
     print("PASS a listed part with speaker labels")
 
     for name, audio in short_wav_inputs().items():
@@ -1009,7 +1055,16 @@ if __name__ == "__main__":
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
             assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
             assert "GOMP_SPINCOUNT" not in os.environ
-        HTTPServer((args.host, args.port), Runner).serve_forever()
+        try:
+            server = HTTPServer((args.host, args.port), Runner)
+        except OSError as error:  # as a real runner reports it: the command then starts one on another port
+            failed = {"event": "listen_failed", "error": f"listen on {args.host}:{args.port}: {error}"}
+            print(json.dumps(failed), file=sys.stderr, flush=True)
+            sys.exit(1)
+        if os.environ.get("TEST_RUNNER_PID"):
+            Path(os.environ["TEST_RUNNER_PID"]).write_text(f"{os.getpid()} {args.port}")
+        print('{"event":"ready"}', flush=True)
+        server.serve_forever()
     else:
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())

@@ -46,6 +46,11 @@ int main(int argc, char** argv) {
         require(types.find("png") == std::string::npos || types.find("jpeg") != std::string::npos,
                 model->id + " refuses a photo as '" + role + "'");
       }
+      // No engine takes 0 for these two, but Mithi's on the processor does: it is "always the likeliest word" there.
+      for (const std::string above_zero : {"top_p", "repetition_penalty"})
+        if (model->params.contains(above_zero))
+          require(mm::validate_request(*model, {{above_zero, 0}}, nullptr, {}, nullptr, "cpu").empty() == (model->id == "mithi"),
+                  model->id + " and a " + above_zero + " of 0");
     }
     require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
     require(!find(catalog, "kokoro").precisions.contains("q8_0"),

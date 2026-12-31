@@ -98,7 +98,7 @@ multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav -
 
 ## 1.7B VoiceDesign
 
-VoiceDesign makes a new voice from a description.
+VoiceDesign makes a new voice from a description. Without one it uses `A calm, warm female voice.`
 
 ```sh
 multimodal pull qwen3-tts-design-1.7b

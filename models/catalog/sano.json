@@ -16,7 +16,7 @@
   "params": {
     "voice": {"type": "enum", "values": ["amy", "default"], "default": "amy", "flag": "--voice", "server": "voice"},
     "language": {"type": "enum", "values": ["en", "en-us"], "default": "en-us", "flag": "--language", "server": "language"},
-    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"}
+    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "$backend": {"cuda": {"min": 1, "max": 1}}, "server": "speed"}
   },
   "outputs": {
     "sample_rate": 22050,

@@ -17,8 +17,8 @@
     "voice": {"type": "enum", "values": ["charvi", "satvik"], "default": "charvi", "flag": "--voice", "server": "voice"},
     "language": {"type": "string", "default": "en", "flag": "--language", "server": "language"},
     "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
-    "writer_temp": {"type": "float", "server": "control.writer_temp"},
-    "top_p": {"type": "float", "min": 0, "max": 1, "server": "control.top_p"}
+    "writer_temp": {"type": "float", "$backend": {"cuda": {"status": "unsupported"}, "rocm": {"status": "unsupported"}}, "server": "control.writer_temp"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "$backend": {"cuda": {"status": "unsupported"}, "rocm": {"status": "unsupported"}}, "server": "control.top_p"}
   },
   "outputs": {
     "sample_rate": 24000,

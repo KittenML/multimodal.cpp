@@ -16,10 +16,10 @@
   "params": {
     "voice": {"type": "enum", "values": ["default"], "default": "default", "flag": "--voice", "server": "voice"},
     "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
-    "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
-    "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
-    "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
-    "repetition_penalty": {"type": "float", "min": 0, "max": 5, "server": "repetition_penalty"}
+    "temperature": {"type": "float", "min": 0, "max": 5, "$backend": {"cpu-linux-x86_64": {"above": 0}, "cpu-darwin-arm64": {"above": 0}, "cuda": {"above": 0}, "cuda-windows": {}, "rocm": {"above": 0}}, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "engine": {"above": 0}, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 2147483647, "$backend": {"cuda": {"min": 1, "max": 6563}, "cuda-windows": {}, "rocm": {"min": 1, "max": 6563}}, "server": "top_k"},
+    "repetition_penalty": {"type": "float", "min": 0, "max": 5, "engine": {"above": 0}, "server": "repetition_penalty"}
   },
   "outputs": {
     "sample_rate": 24000,

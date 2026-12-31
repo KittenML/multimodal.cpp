@@ -55,7 +55,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') --rawfile ref2 <(base64 < 
 
 ### Audio guidance
 
-Save a WAV as `beat.wav`, long enough to cover the clip. `ltx-2.5` takes audio only on AMD (`--device rocm:0`).
+Save a WAV as `beat.wav`, long enough to cover the clip.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' --in audio=beat.wav --set audio_start_time=0.25 -o audio-guided.mp4
@@ -71,16 +71,18 @@ jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
 
 ### Redo part of a video
 
-On NVIDIA GPUs under Linux. Describe the whole clip as it should look after the change.
+On NVIDIA GPUs under Linux. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the clip.
 
 ```sh
-multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field, then dives toward the grass' \
-  --in video=kite.mp4 --set retake_start_time=1.0 --set retake_end_time=2.0 -o edited.mp4
+multimodal run ltx-2.5-distilled 'A small red sailboat drifts across a calm blue lake in front of green mountains, clear sky, steady camera' \
+  --set frames=121 -o boat.mp4
+multimodal run ltx-2.5-distilled 'The red sailboat tips over to the left and sinks into the lake, with big splashes of white water, until only empty blue water is left' \
+  --in video=boat.mp4 --set retake_start_time=2 --set retake_end_time=5 -o edited.mp4
 ```
 
 ```bash
-jq -n --rawfile ref1 <(base64 < kite.mp4 | tr -d '\n') \
-  '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field, then dives toward the grass","video_reference":$ref1,"retake_start_time":1.0,"retake_end_time":2.0}' \
+jq -n --rawfile ref1 <(base64 < boat.mp4 | tr -d '\n') \
+  '{"model":"ltx-2.5-distilled","prompt":"The red sailboat tips over to the left and sinks into the lake, with big splashes of white water, until only empty blue water is left","video_reference":$ref1,"retake_start_time":2,"retake_end_time":5}' \
   | curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' --data-binary @- \
   | jq -er .video_b64 | base64 -d > edited.mp4

@@ -245,7 +245,7 @@ def distro_notice(library, stage, cache):
         (notices / "source.txt").write_text(url + "\n", encoding="utf-8")
 
 
-def gpu_runtime(stage, common, backend, run, env, log):
+def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
     cuda_files = []
     if backend == "cuda":
         bundled = set(common.iterdir())
@@ -264,7 +264,7 @@ def gpu_runtime(stage, common, backend, run, env, log):
             # NVRTC loads the builtins from its own distribution. Ship the standard pair.
             optional = [str(directory / name) for name in (
                 "libcufft.so.*", "libcurand.so.*", "libnvrtc.so.*", "libnvrtc-builtins.so.*", "libnvJitLink.so.*"
-            )] + ["/usr/lib/x86_64-linux-gnu/libcudnn*.so.9"]
+            )] + ["/usr/lib/x86_64-linux-gnu/libcudnn*.so.9"] if cuda_extras else []
         for pattern in required:
             matches = [p for directory in directories for p in directory.glob(pattern) if p.is_file()]
             if not matches:
@@ -278,9 +278,9 @@ def gpu_runtime(stage, common, backend, run, env, log):
         licences.mkdir(parents=True, exist_ok=True)
         run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
              f"https://docs.nvidia.com/cuda/archive/{cuda}/eula/index.html", "-o", licences / "CUDA-EULA.html"], env, log)
-        for doc in sorted(Path("/usr/share/doc").glob("libcudnn*/copyright")):
-            shutil.copy2(doc, licences / f"{doc.parent.name}-copyright")
         if any(common.glob("libcudnn*")):
+            for doc in sorted(Path("/usr/share/doc").glob("libcudnn*/copyright")):
+                shutil.copy2(doc, licences / f"{doc.parent.name}-copyright")
             run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
                  "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/LICENSE.txt",
                  "-o", licences / "cuDNN-LICENSE.txt"], env, log)
@@ -427,14 +427,16 @@ def link_duplicate_libraries(directories, *, symbolic=False):
                 link.unlink(missing_ok=True)
 
 
-def bundle_release(stage, cache, backend, run, env, log):
+def bundle_release(stage, cache, backend, run, env, log, cuda_extras=True):
+    """Copy the libraries that the stage's programs need and make them load from there. cuda_extras=False leaves out
+    the CUDA libraries beyond the runtime and cuBLAS."""
     from package_runner import relocate_linux, relocate_macos
 
     platform_root = stage / "libexec" / "multimodal"
     common = platform_root / "runtime"
     bin_dir = stage / "bin"
     runner_dirs = [p for p in sorted(platform_root.iterdir()) if (p / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")).is_file()]
-    cuda_files = gpu_runtime(stage, common, backend, run, env, log)
+    cuda_files = gpu_runtime(stage, common, backend, run, env, log, cuda_extras)
     system = platform.system()
     if system == "Linux" and backend == "cuda" and platform_root / "vieneu" in runner_dirs:
         # VieNeu loads the resampler with dlopen, so ldd cannot discover it.

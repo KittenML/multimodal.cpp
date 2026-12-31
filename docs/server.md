@@ -109,6 +109,7 @@ curl -fsS http://127.0.0.1:8000/v1/models/kokoro
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /v1/models` | Every model. `?device=cpu` shows them as that device sees them |
+| `GET /v1/audio/models` | Speech models, in the form that Open WebUI reads. Also those not downloaded yet |
 | `GET /v1/models/{id}` | One model, with its tasks, inputs, settings, output formats and precisions |
 | `GET /v1/models/loaded` | Loaded models |
 | `POST /v1/models/unload` | Unloads `{"model":"kokoro"}` or `{"model":"kokoro:f32"}`, on one `device` if you name it. Returns the models in `unloaded` and `busy` |
@@ -131,7 +132,8 @@ Fields of a model in `/v1/models`:
 | `device`, `devices` | Where it runs, and what a request can name |
 | `license`, `gated` | Its licence, and if you must accept it on Hugging Face first |
 | `generates_audio` | Video models: makes sound |
-| `text_encoders` | Names for `text_encoder` in a request |
+| `changes_video` | Can change a part of a video |
+| `text_encoder`, `text_encoders` | The text encoder that it loads, and the others that a request can name in `text_encoder` |
 | `precisions[].available` | Runs on this device |
 | `precisions[].missing_runner` | The device could run it, but the installed package has no engine for it |
 | `precisions[].download_bytes`, `missing_bytes`, `partial_bytes` | Size, what is still missing, and what a stopped download left |
@@ -196,7 +198,7 @@ The [command line](cli.md#saved-voices) uses the same voices. With a network `--
 
 ## POST /v1/generate
 
-This endpoint takes any model. The response matches the model-specific route below.
+This endpoint takes any model. For speech and transcripts, a setting that you leave out has the default from `/v1/models/{id}`. The response matches the model-specific route below.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/generate \

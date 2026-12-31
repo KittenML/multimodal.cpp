@@ -151,6 +151,7 @@ struct Engine::Impl {
     if (q8) TB_CHECK(t3_set_q8(t3, q8p.data(), (int)q8p.size()) == 0, std::string("t3_set_q8: ") + t3_last_error());
     if (text_q8) t3_set_text_q8(t3, pack->dev_raw("t3.text_emb.q8"));
     t3_set_graphs(t3, cfg.graphs ? 1 : 0);
+    TB_CUDA(cudaStreamSynchronize(nullptr));  // the weights are on the card before the prefix is computed from them
     TB_CHECK(t3_set_prefix(t3, reinterpret_cast<const float*>(pre.data), prefix_len) == 0,
              std::string("t3_set_prefix: ") + t3_last_error());
     // ---- render + watermark ----

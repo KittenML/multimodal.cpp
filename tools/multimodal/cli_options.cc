@@ -1744,6 +1744,27 @@ static std::size_t edits(std::string_view a, std::string_view b) {
   return row.back();
 }
 
+std::string first_model(const Catalog& catalog, std::string_view kind) {
+  static constexpr std::pair<std::string_view, std::string_view> usual[] = {
+      {"speech", "kokoro"}, {"speech", "kitten-tts"}, {"transcription", "whisper-turbo"},
+      {"transcription", "kitten-asr-tiny"}, {"image", "flux"}};
+  for (const auto& [does, name] : usual)
+    if (does == kind && catalog.find(name)) return std::string(name);
+  for (const auto* model : catalog.all())
+    if (model->kind == kind) return model->id;
+  return "";
+}
+
+std::string full_package_hint(const Catalog& catalog) {
+  if (catalog.find("kokoro") && catalog.find("whisper-turbo") && catalog.find("flux")) return "";
+  return "this package has only some of the models. For all of them: "
+#ifdef _WIN32
+         "irm https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1 | iex";
+#else
+         "curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh";
+#endif
+}
+
 std::string model_hint(const Catalog& catalog, std::string_view query) {
   std::string typed(query);
   std::transform(typed.begin(), typed.end(), typed.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -1774,9 +1795,10 @@ std::string model_hint(const Catalog& catalog, std::string_view query) {
       if (matches.empty()) add([&](const std::string& name) { return name.starts_with(family + "-"); });
     }
   }
-  return matches.empty() ? "there are no chat models here; try kokoro (speech), whisper-turbo (transcripts) or flux "
-                           "(images). See: multimodal list --all"
-                         : "did you mean " + joined(matches, " or ") + "? See: multimodal list --all";
+  if (!matches.empty()) return "did you mean " + joined(matches, " or ") + "? See: multimodal list --all";
+  if (auto hint = full_package_hint(catalog); !hint.empty()) return hint;
+  return "there are no chat models here; try kokoro (speech), whisper-turbo (transcripts) or flux (images). "
+         "See: multimodal list --all";
 }
 
 std::string params_hint(const Model& model) {

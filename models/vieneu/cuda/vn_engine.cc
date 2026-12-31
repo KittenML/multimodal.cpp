@@ -1,12 +1,12 @@
 // models/vieneu/cuda/vn_engine.cc: see vn_engine.h.
 #include "vn_engine.h"
+#include "../../../core/include/vc/file_range.h"
 #include "../../turbo/gguf_table.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 
 namespace vn {
@@ -73,20 +73,16 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
     if (prop.major < 8) return "vieneu-cuda needs compute capability 8.0+ (bf16 tensor cores); device is " +
                                std::to_string(prop.major) + "." + std::to_string(prop.minor);
   }
-  std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+  vc::FileRange f(std::filesystem::u8path(path));
   if (!f) return "cannot open pack " + path;
-  char pre[16];
-  f.read(pre, 16);
+  char pre[16] = {};
+  f.read(0, pre, 16);
   std::vector<char> host;
   std::string hj, err;
   turbo_gguf::Table gguf;
   size_t skip = 0, total = 0;  // the tensor block is host[skip, skip + total)
   if (turbo_gguf::is_gguf(pre, 16)) {  // the published pack (tools/vieneu_to_gguf.py): the header is a KV
-    f.seekg(0, std::ios::end);
-    host.resize((size_t)f.tellg());
-    f.seekg(0);
-    f.read(host.data(), (std::streamsize)host.size());
-    if (!f) return "pack truncated";
+    if (!f.read_all(host)) return "pack truncated";
     gguf = turbo_gguf::table(reinterpret_cast<const uint8_t*>(host.data()), host.size(), host.size());
     hj = gguf.kv["vieneu.header"];
     skip = host.size();
@@ -96,15 +92,12 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
     if (std::memcmp(pre, "VNPK", 4) != 0) return "not a vieneu pack: " + path;
     uint64_t hlen = 0;
     std::memcpy(&hlen, pre + 8, 8);
-    hj.resize(hlen);
-    f.read(&hj[0], (std::streamsize)hlen);
     const size_t base = (16 + hlen + 255) / 256 * 256;
-    f.seekg(0, std::ios::end);
-    total = (size_t)f.tellg() - base;
+    if (hlen > f.size() || base > f.size()) return "pack truncated";
+    hj.resize(hlen);
+    total = f.size() - base;
     host.resize(total);
-    f.seekg((std::streamoff)base);
-    f.read(host.data(), (std::streamsize)total);
-    if (!f) return "pack truncated";
+    if (f.read(16, hj.data(), hlen) != hlen || f.read(base, host.data(), total) != total) return "pack truncated";
   }
   if (!vc::json::parse(hj, &header_, &err)) return "pack header: " + err;
   VN_CK(cudaMalloc(&dev_weights_, total));
@@ -204,6 +197,7 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   pslot_ = dalloc<int>(ML);
   pids_h_ = halloc<int>((size_t)B * ML);
   rowinit_h_ = halloc<RowInit>(B);
+  VN_CK(cudaStreamSynchronize(nullptr));  // dalloc's zeros are not ordered with s_lm_: they could land on the positions
   fill_iota(ppos_, ML, 0, s_lm_);
 
   // codec

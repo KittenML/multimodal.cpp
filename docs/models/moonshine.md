@@ -53,7 +53,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Streaming
 
-Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events.
+To see words as you speak, run `multimodal listen moonshine-streaming-tiny` or press the microphone on the [local page](../ui.md).
+
+For a recording, `--stream` prints the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events.
 
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav --stream

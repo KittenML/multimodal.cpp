@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
+#include "../../../core/include/vc/file_range.h"
 #include "sha256_hw.h"
 
 namespace vcvn {
@@ -55,15 +57,16 @@ class Sha256 {
     return std::string(out, 64);
   }
   static std::string file(const std::string& path, bool* ok) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return *ok = false, std::string();
+    vc::FileRange f(path);
     Sha256 s;
-    static thread_local char b[1 << 16];
-    size_t r;
-    while ((r = std::fread(b, 1, sizeof b, f)) > 0) s.update(b, r);
-    std::fclose(f);
-    *ok = true;
-    return s.hex();
+    std::vector<char> b(1 << 20);
+    uint64_t done = 0;
+    while (const size_t r = f.read(done, b.data(), b.size())) {
+      s.update(b.data(), r);
+      done += r;
+    }
+    *ok = f && done == f.size();
+    return *ok ? s.hex() : std::string();
   }
 
  private:

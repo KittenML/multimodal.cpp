@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
 from contextlib import ExitStack, closing, contextmanager, suppress
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import itertools
 import json
@@ -23,6 +23,7 @@ import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+import zlib
 
 
 SPEECH = "/v1/audio/speech"
@@ -39,6 +40,8 @@ WEIGHTS = {
     "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
 WHISPER_FILE = "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-{}.gguf"
+REAL_CATALOG = Path(__file__).parents[2] / "models/catalog"
+SPEAKERS = ("wespeaker-resnet34-lm", "nemotron-3-diarization")  # they answer with speakers, not with words
 PREVIEW_VIDEOS = ("wan2.2-ti2v-5b", "ltx-2.5-dev", "ltx-2.5-distilled")
 PREVIEW_MODELS = ("flux-2-klein-4b", "flux-3-image-klein", "z-image-turbo", "qwen-image-2.1", "qwen-image-2.1-turbo")
 FIXTURES = (
@@ -168,9 +171,9 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False,
                  short_card=False, whisper_weights=False, visible=None,
-                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, real=()):
         self.cli = cli
         self.release = release
         self.state = state
@@ -179,6 +182,20 @@ class Router:
         self.files = self.home / "models" / release["repository"] / release["revision"]
         self.files.mkdir(parents=True)
         write_manifests(self.catalog)
+        for name in real:  # a model of the real catalog, with everything it offers, on a stand-in engine
+            manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
+            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "video": "ltx"}[manifest["kind"]]
+            stand_in = json.loads((self.catalog / f"{like}.json").read_text())
+            precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
+            if gpus:
+                precision.update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"])
+            manifest.pop("convert_command", None)
+            precisions = {"q8_0": precision}
+            if name == "kokoro":  # the one with the Japanese voices
+                precisions["f32-multilingual"] = {**precision, "default_on": []}
+            manifest.update(aliases=[], runner=stand_in["runner"], precisions=precisions, text_encoders={}, source="hf",
+                            server_model=f"fake-speakers-{name}" if name in SPEAKERS else stand_in["server_model"])
+            (self.catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
         if whisper_weights:
             path = self.catalog / "whisper.json"
             manifest = json.loads(path.read_text())
@@ -245,6 +262,13 @@ class Router:
             for model in PREVIEW_VIDEOS:
                 video.update(id=model, name=model, server_model=model, aliases=[])
                 (self.catalog / f"{model}.json").write_text(json.dumps(video), encoding="utf-8")
+        if shipped_media:  # the media models with their own places and settings, on the fake runners
+            for model in (*PREVIEW_MODELS, "ideogram-4.6-dev", *PREVIEW_VIDEOS):
+                shipped = json.loads((Path(__file__).parents[2] / f"models/catalog/{model}.json").read_text(encoding="utf-8"))
+                manifest = json.loads((self.catalog / ("ltx.json" if shipped["kind"] == "video" else "flux.json")).read_text())
+                manifest["precisions"]["q8_0"]["aliases"] = []
+                manifest.update({key: shipped[key] for key in ("id", "name", "tasks", "inputs", "params")}, server_model=model, aliases=[])
+                (self.catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
         if text_encoder:
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
@@ -288,6 +312,14 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
                                                "default_on": [], "cuda_min_compute_capability": [9, 0]}
+            path.write_text(json.dumps(manifest))
+            path = self.catalog / "ltx.json"  # and a video model that can change a part of a video on a card
+            manifest = json.loads(path.read_text())
+            manifest["tasks"].append("retake")
+            manifest["inputs"]["video"] = {"types": ["mp4"], "tasks": ["retake"], "required_on": ["retake"], "server": "video_reference"}
+            manifest["params"].update({name: {"type": "float", "min": 0, "max": 3600, "server": name} for name in ("retake_start_time", "retake_end_time")},
+                                      seed={"type": "int", "min": -1, "server": "seed"})
+            manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
             path.write_text(json.dumps(manifest))
         if virtual_mac:  # the speech model runs on Metal and on the processor
             path = self.catalog / f"{VOICE}.json"
@@ -547,12 +579,14 @@ def batch_seats(router, seats):
 
 
 def voices_disabled(router):
+    assert expect_ok(router.request("/v1/audio/models")) == {"models": []}
     error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
     assert error["code"] == "model_disabled", error
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
 
 
 def voices_unpulled(router):
+    assert expect_ok(router.request("/v1/audio/models")) == {"models": [{"id": VOICE}]}
     # The merged list covers downloaded models only; a named model is listed either way.
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
     assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]
@@ -563,6 +597,7 @@ def routing(router):
     assert {model["id"]: model["pulled"] for model in listing} == {
         VOICE: True, "whisper": True, "ltx": False, **dict.fromkeys(PREVIEW_VIDEOS, False), "flux": True, **dict.fromkeys(PREVIEW_MODELS, True),
     }, listing
+    assert expect_ok(router.request("/v1/audio/models")) == {"models": [{"id": VOICE}]}
     manifest = json.loads((router.catalog / f"{VOICE}.json").read_text())
     assert expect_ok(router.request("/v1/models/test-voice")) == manifest
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
@@ -718,6 +753,14 @@ def video_preview_routing(router):
 
 
 def generic_text_encoder(router):
+    # The page offers each text encoder with its size, and says of each whether it is here.
+    flux = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == "flux")
+    entry, = flux["precisions"]
+    sizes = router.release["sizes"]
+    for name, file in (("bf16", "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf"), ("q4_k", "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf")):
+        one = entry["text_encoders"][name]
+        assert (one["pulled"], one["file_bytes"], one["download_bytes"]) == (True, sizes[file], sizes[file] + sizes[WEIGHTS["flux"]]), one
+    assert entry["text_encoder"] == "bf16" and entry["download_bytes"] == entry["text_encoders"]["bf16"]["download_bytes"], entry
     request = {"model": "flux:q8_0", "prompt": "a kite", "text_encoder": "q4_k"}
     result = expect_ok(router.request("/v1/generate", request))
     assert result["route"] == IMAGES and "text_encoder" not in result["request"], result
@@ -725,10 +768,27 @@ def generic_text_encoder(router):
     # The same precision with its own text encoder takes that runner's place.
     other = expect_ok(router.request("/v1/generate", {**request, "text_encoder": "bf16"}))
     assert not router.healthy(result["port"]) and healthy_within(router, other["port"]), (result, other)
+    # So does a run that names it. The command's list of files has one that the mirror gives, to find it complete.
+    router.mirror.flow.set()
+    path = router.catalog / "flux.json"
+    manifest = path.read_text(encoding="utf-8")
+    mine = json.loads(manifest)
+    del mine["precisions"]["q8_0"]["files"][0]
+    mine["text_encoders"]["q4_k"]["file"] = Mirror.asset
+    path.write_text(json.dumps(mine), encoding="utf-8")
+    before = len(router.starts("flux"))
+    said = subprocess.run([str(router.cli), "run", "flux", "a kite", "--text-encoder", "q4_k", "-o", str(router.state / "kite.png")],
+                          capture_output=True, text=True, timeout=15, env=router.start["env"]).stderr
+    path.write_text(manifest, encoding="utf-8")
+    assert "using    multimodal serve" in said and len(router.starts("flux")) == before + 1 and not router.healthy(other["port"]), said
+    other = expect_ok(router.request("/v1/generate", {**request, "text_encoder": "bf16"}))
     # A request for an encoder that is not here is refused and leaves the runner that is.
     (router.files / "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf").unlink()
     assert expect_error(router.request("/v1/generate", request), 503)["code"] == "model_not_pulled"
     assert healthy_within(router, other["port"]), other
+    flux = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == "flux")
+    gone = flux["precisions"][0]["text_encoders"]["q4_k"]
+    assert flux["pulled_precisions"] == ["q8_0"] and not gone["pulled"] and gone["missing_bytes"] == gone["file_bytes"], flux
     err = expect_error(router.request("/v1/generate", {**request, "text_encoder": "unknown"}), 400)
     assert "text encoder" in err["message"], err
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "text_encoder": "q4_k"}), 400)
@@ -742,6 +802,7 @@ def server_text_encoder(router):
     size = sum(router.release["sizes"][name] for name in (WEIGHTS["flux"], "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf"))
     entry = next(p for p in flux["precisions"] if p["id"] == "q8_0")
     assert entry["download_bytes"] == size and entry["missing_bytes"] == 0, (size, entry)
+    assert entry["text_encoder"] == "q4_k" and not entry["text_encoders"]["bf16"]["pulled"], entry
     expect_ok(router.request("/v1/generate", {"model": "flux:q8_0", "prompt": "a kite"}))
     expect_ok(router.request("/v1/models/unload", {"model": "flux:q8_0"}))
 
@@ -2355,6 +2416,65 @@ def ps_stop_loading(router):
     print("A model that is still loading is listed")
 
 
+def port_taken(router):
+    """While a runner loads its model, another program opens the port that the server chose for that runner."""
+    asked = []
+
+    class Stranger(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(f"{self.command} {self.path}")
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "15")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        do_POST = do_GET
+
+        def log_message(self, *_):
+            pass
+
+    class Taken(ThreadingHTTPServer):
+        allow_reuse_address = False  # on Windows it would let the runner in too
+
+    hold = router.state / "hold-start"
+    hold.touch()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(router.request, SPEECH, {"model": VOICE, "input": "say hello"})
+        try:
+            deadline = time.monotonic() + 10
+            while not router.starts(VOICE) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            [port] = router.starts(VOICE)
+            stranger = Taken(("127.0.0.1", port), Stranger)
+            threading.Thread(target=stranger.serve_forever, daemon=True).start()
+            time.sleep(0.5)
+        finally:
+            hold.unlink()
+        answer = pending.result(timeout=30)
+    stranger.shutdown()
+    stranger.server_close()
+    assert not asked, f"the program on the runner's port was sent {asked} and answered {answer}"
+    assert router.starts(VOICE) == [port, expect_ok(answer)["port"]], (port, answer)
+    print("The runner started again on another port, and the program on its first port was sent nothing")
+
+    (router.state / "no-port").touch()
+    failed = expect_error(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}), 503)
+    assert "listen on 127.0.0.1:" in failed["message"] and len(router.starts("ltx")) == 3, (failed, router.starts("ltx"))
+    print("After three ports the server gives up and says why")
+
+
+def ready_signs(router):
+    """Either of the two signs is enough: a full disk keeps no log, and runners up to 0.1.7 write only the log."""
+    speak = lambda: router.request(SPEECH, {"model": VOICE, "input": "say hello"})
+    paint = lambda: router.request(CLIPS, {"model": "ltx", "prompt": "flowers"})
+    for missing, ask in (("no-ready-line", speak), ("no-ready-sign", paint)):
+        (router.state / missing).touch()
+        expect_ok(ask())
+        (router.state / missing).unlink()
+    print("A runner is ready with its log line alone, and without it")
+
+
 def ps_other_server(router):
     replies = {
         "older multimodal serve": (404, {"error": {"code": "model_not_found", "message": "no model named 'loaded'"}}),
@@ -2373,12 +2493,13 @@ def ps_other_server(router):
             def log_message(self, *_):
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), Other)
-        thread = threading.Thread(target=server.handle_request)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Other)  # another connection must not use up its only answer
+        thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
             error = router_cli(router, "ps", code=1, port=server.server_address[1])
         finally:
+            server.shutdown()
             thread.join(timeout=20)
             server.server_close()
         needle = "older than this command" if expected.startswith("older") else "unexpected reply"
@@ -2388,19 +2509,21 @@ def ps_other_server(router):
 
 @contextmanager
 def other_host(reply):
-    """The port of a program that answers one request with these pieces."""
+    """The port of a program that answers one `multimodal ps` with these pieces."""
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(8)
 
         def answer():
-            conn, _ = listener.accept()
-            with conn:
-                conn.recv(65536)
-                try:
-                    for piece in reply:
-                        conn.sendall(piece)
-                except OSError:
-                    pass  # the client left
+            asked = False
+            while not asked:  # another test's late health probe can reach this port first
+                conn, _ = listener.accept()
+                with conn, suppress(OSError):  # the client left, or another one sent nothing
+                    conn.settimeout(1)
+                    asked = conn.recv(65536).startswith(b"GET /v1/models/loaded ")
+                    if asked:
+                        conn.settimeout(None)
+                        for piece in reply:
+                            conn.sendall(piece)
 
         thread = threading.Thread(target=answer)
         thread.start()
@@ -2826,6 +2949,13 @@ def websocket_deferred(router):
         refused = json.loads(ws_frame(stream)[1])["error"]
         assert refused["code"] == "model_not_found", refused
     listed(router, refused["message"], 101)
+    # A model that must be told the language gets the one of its catalog entry, as with a recording, unless one is named.
+    for named, language in (({}, "hi"), ({"language": "bn"}, "bn")):
+        with ws_connect(router, f"{ASR}/stream") as (conn, stream):
+            ws_frame(stream)
+            ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "indic-conformer-nemo-hi", **named}}).encode())
+            session = json.loads(ws_frame(stream)[1])["session"]
+            assert session == {"model": RUNNERS["whisper"], "language": language}, session
     # An OpenAI Realtime client names the model deep in its session settings, and its message goes on unchanged.
     update = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
         "transcription": {"model": "whisper"}}}}}
@@ -2944,6 +3074,18 @@ def downloads(router):
         wait(voice, "done", attempt=3, done=size, total=size)
         assert len(mirror.ranges) == 2, mirror.ranges
 
+        # A file that was cut off since then is not given to an engine, also after a download that failed.
+        # Another download makes it whole.
+        os.truncate(weights, size // 2)
+        for status, state, attempt in ((404, "failed", 4), (200, "done", 5)):
+            error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)
+            assert error["message"] == f"{voice} is incomplete" and f"run multimodal pull {voice}" in error["hint"], error
+            assert VOICE not in pulled()
+            mirror.status = status
+            router.send("POST", pull, {"model": voice})
+            wait(voice, state, attempt=attempt)
+        assert weights.read_bytes() == Mirror.payload and VOICE in pulled()
+
         # A loaded model is not deleted. Unloaded, it is, and the next request says it is not pulled.
         speech(router)
         assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_loaded"
@@ -2963,7 +3105,7 @@ def downloads(router):
         # The same failure again is still reported.
         router.send("POST", pull, {"model": whisper})
         wait(whisper, "failed", attempt=failed["attempt"] + 1)
-        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 2
+        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 3
 
         # A stopped download is deleted under its own model, and its record goes with it.
         mirror.status = 200
@@ -3215,6 +3357,8 @@ def devices(router):
         assert not any(p["available"] for p in models(query)["flux"]["precisions"]), query
     assert models("?device=cpu")[VOICE]["device"] == "cpu"
     assert not any(p["available"] for p in models("?device=cuda:1")["whisper"]["precisions"])
+    changes = {p["id"]: p.get("changes_video", False) for p in models("?device=cuda:0")["ltx"]["precisions"]}
+    assert changes == {"q8_0": False, "card": sys.platform == "linux"}, changes
     system = expect_ok(router.request("/v1/system"))
     offered = system["devices"]
     assert [d["id"] for d in offered] == ["cuda:0", "cuda:1", "cpu"] and "memory_gb" not in offered[2], offered
@@ -3642,6 +3786,237 @@ def page_unavailable_pack(router):
             assert "Not for this device" in text and "Use" not in text and "multimodal pull" not in text, text
 
 
+def page_text_encoder(router):
+    """A model's other text encoder is a choice of its own: the page downloads what it needs, and names it in the request."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    small = router.files / "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf"
+    small.unlink()
+    choose = lambda name: f"""(list => list && (list.value = "{name}", list.dispatchEvent(new Event("change", {{bubbles: true}})), true))(document.querySelector("#e-flux"))"""
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        until("document.querySelector('#e-flux')?.value === 'bf16' && !!document.querySelector('#go[data-act=create]')")
+        until(choose("q4_k"))
+        until("!!document.querySelector('#go[data-act=pull-go]')")
+        until("(location.hash = 'models', true)")  # what is here can still be deleted
+        until("!!document.querySelector('#rows [data-pull=\"flux:q8_0+q4_k\"]') && !!document.querySelector('#rows [data-ask=\"flux:q8_0\"]')")
+        until("(location.hash = 'images', true)")
+        until(choose("bf16"))
+        until("!!document.querySelector('#go[data-act=create]')")
+        small.write_bytes(b"fake GGUF")
+        until("(window.old = true, location.reload(), true)")
+        until("!window.old && document.querySelector('#e-flux')?.value === 'bf16'")
+        until(choose("q4_k"))
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("""(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))""")
+        sent = json.loads(until("window.sent"))
+        assert (sent["model"], sent["text_encoder"]) == ("flux:q8_0", "q4_k"), sent
+
+
+def page_video_change(router):
+    """A video to change goes out with the request or not at all: where only the processor can run the model, the page
+    says that it cannot be used, and on the card it is back with its times."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser or sys.platform != "linux":
+        return print("no browser here, or no video to change: the page was not opened")
+    box = lambda name, *parts: struct.pack(">I4s", 8 + sum(map(len, parts)), name) + b"".join(parts)
+    numbers = lambda *all: struct.pack(f">{len(all)}I", *all)
+    # 60 frames of H.265 at 30 a second, which this browser cannot decode: the page reads the length from the file.
+    tables = lambda frames: box(b"stbl", box(b"stsd", numbers(0, 1, 86), b"hvc1"), box(b"stsz", numbers(0, 0, frames)))
+    clip = lambda frames: box(b"ftyp", b"isom") + box(b"moov", box(b"mvhd", numbers(0, 0, 0, 30, frames)), box(
+        b"trak", box(b"tkhd", numbers(0, 0, 0, 1, 0, frames, *[0] * 13, 1920 << 16, 1080 << 16)),
+        box(b"mdia", box(b"mdhd", numbers(0, 0, 0, 30, frames)), box(b"minf", box(b"vmhd", numbers(0)), tables(frames)))))
+    drop = lambda frames: f"""(data => (data.items.add(new File([Uint8Array.from(atob("{base64.b64encode(clip(frames)).decode()}"), c => c.charCodeAt(0))],
+        "my clip.mp4", {{type: "video/mp4"}})), document.querySelector("#create").dispatchEvent(new DragEvent("drop", {{bubbles: true, cancelable: true, dataTransfer: data}})), true))(new DataTransfer())"""
+    change = lambda field, value: f"""(el => el && (el.value = "{value}", el.value === "{value}") && (["input", "change"].forEach(type =>
+        el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector('{field}'))"""
+    generate = """(box => (box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector('#go[data-act=create]').click(), true))(document.querySelector("#text"))"""
+    place, times = "!!document.querySelector('#refs [data-ref=video]')", "[...document.querySelectorAll('#voices [data-param^=retake]')].map(x => x.value).join()"
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#video") as until:
+        until(place)
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until(change("#fields [data-precision=ltx]", "q8_0"))
+        until("!" + place)  # only the processor runs this one
+        until(change("#fields [data-precision=ltx]", "card"))
+        until(place)
+        until(drop(90))
+        until("document.querySelector('#alert').textContent.includes('last 2.4 seconds')")
+        until(drop(60))
+        until(f"{times} === '0,2'")
+        until("document.querySelector('#text').placeholder.startsWith('For example: The red sailboat')")
+        until(change("#f-retake_start_time", "0.7"))
+        until(change("#f-retake_end_time", "1.6"))
+        until(change("#fields [data-run-on=ltx]", "cpu"))
+        until("document.querySelector('#refs .shot.off') && document.querySelector('#refs').textContent.includes('my clip.mp4 cannot be used')")
+        assert until(f"[{times}]") == [""], "the times of a video that is not used are still shown"
+        until("document.querySelector('#text').placeholder === 'Describe the scene and how it moves'")
+        until(generate)
+        until("document.querySelector('#alert').textContent.includes('my clip.mp4 cannot be used')")
+        assert until("[window.sent ?? null]") == [None], "a request went out without the video"
+        until(change("#fields [data-run-on=ltx]", ""))
+        until(f"{times} === '0.7,1.6' && !document.querySelector('#refs .shot.off')")
+        until(generate)
+        sent = json.loads(until("window.sent"))
+        assert base64.b64decode(sent["inputs"]["video"]) == clip(60), sent["inputs"].keys()
+        assert (sent["model"], sent["params"]["retake_start_time"], sent["params"]["retake_end_time"]) == ("ltx:card", .7, 1.6), sent
+
+
+def saved_picture(**made):
+    """A PNG of one point as the page saves it, with the model, the prompt and the settings that made it."""
+    chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"iTXt", b"multimodal\0\0\0\0\0" + json.dumps(made).encode())
+            + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b""))
+
+
+def page_media_settings(router):
+    """A picture or video setting that cannot act now is greyed out and says what it needs, and the request leaves it out."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        def pick(model):
+            until("(button => button && (button.click(), true))(document.querySelector('#c-model'))")
+            until(f"""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="{model}"]'))""")
+            until(f"JSON.stringify(localStorage).includes('{model}') && !!document.querySelector('#f-seed')")
+
+        def fill(name, text):
+            until(f"""(el => el && !el.disabled && (el.focus(), el.value = {json.dumps(text)},
+                      ["input", "change"].forEach(type => el.dispatchEvent(new Event(type, {{bubbles: true}}))), true))(document.querySelector("#f-{name}"))""")
+
+        def waits(**reasons):  # greyed out with these words; "" is a setting that can act
+            for name, reason in reasons.items():
+                until(f"""(el => el && el.disabled === {json.dumps(bool(reason))} &&
+                          (document.querySelector("#needs-{name}")?.textContent ?? "") === {json.dumps(reason)} &&
+                          el.getAttribute("aria-describedby") === {json.dumps(f"needs-{name}" if reason else None)})(document.querySelector("#f-{name}"))""")
+
+        def ask():
+            until("""(box => (window.sent = null, box.value = "a kite", box.dispatchEvent(new Event("input", {bubbles: true})),
+                      document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+            return json.loads(until("window.sent"))["params"]
+
+        def add(count):
+            made = base64.b64encode(saved_picture(model="z-image-turbo", prompt="a teapot", settings={"seed": 7, "steps": 5})).decode()
+            until(f"""((input, bytes) => input && (Array.from({{length: {count}}}, (_, i) => bytes.items.add(new File([Uint8Array.from(atob("{made}"), c => c.charCodeAt(0))], i + ".png", {{type: "image/png"}}))),
+                      input.files = bytes.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(document.querySelector("#refs [data-ref=image]"), new DataTransfer())""")
+
+        until("!!document.querySelector('#f-seed')")
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("(document.querySelector('#settings').open = true)")
+        pick("qwen-image-2.1-turbo")
+        waits(guidance_scale="Needs text under Leave out.", negative_prompt="", output_resolution="Needs a picture.")
+        fill("negative_prompt", "text")
+        waits(guidance_scale="")
+        until("!document.querySelector('#f-negative_prompt').disabled && document.querySelector('#needs-negative_prompt').textContent === 'Needs Guidance above 1.'")
+        assert "negative_prompt" not in ask()
+        fill("guidance_scale", "4")
+        waits(guidance_scale="", negative_prompt="")
+        assert until("document.activeElement.id") == "f-guidance_scale"
+        params = ask()
+        assert (params["negative_prompt"], params["guidance_scale"]) == ("text", 4), params
+        width = until("document.querySelector('#f-width').value")
+        fill("width", "")  # then this setting is the size
+        waits(output_resolution="")
+        fill("width", width)
+        pick("z-image-turbo")
+        waits(strength="Needs a picture.", **dict.fromkeys(("negative_prompt", "cfg_normalization", "cfg_truncation"), "Needs Guidance above 0."))
+        fill("guidance_scale", "2")
+        waits(negative_prompt="", cfg_normalization="", cfg_truncation="")
+        pick("flux-2-klein-4b")
+        waits(strength="Needs a mask.")
+        add(12)
+        until("document.querySelectorAll('#refs img').length === 10 && document.body.innerText.includes('This model takes up to 10 pictures.')")
+        until("(button => !button || void button.click())(document.querySelector('#refs [data-unref]'))")
+        until("(box => (box.value = '', box.dispatchEvent(new Event('input', {bubbles: true}))))(document.querySelector('#text'))")
+        add(1)  # a picture that was made here is one to work from, also with an empty box
+        until("document.querySelectorAll('#refs img').length === 1 && document.querySelector('#text').value === ''")
+        waits(strength="Needs a mask.")
+        until("(document.querySelector('#use-settings-0').click(), true)")
+        until("document.querySelector('#text').value === 'a teapot' && document.querySelector('#f-steps')?.value === '5' && !document.querySelector('#refs img, #refs .chip')")
+        waits(strength="Needs a picture.")  # its model
+        add(1)
+        waits(strength="")
+        until("(document.querySelector('#refs [data-unref]').click(), true)")
+        pick("ideogram-4.6-dev")
+        waits(snapback="Needs a picture.")
+        assert until("document.querySelector('#f-std').value") == "2.25"
+        until("location.hash = 'video'")
+        pick("ltx-2.5-dev")
+        waits(strength="Needs a first or last frame.", audio_start_time="Needs a sound.", negative="")
+        fill("guidance", "1")
+        waits(negative="Needs Guidance above 1.")
+        fill("guidance", "0.5")
+        waits(negative="")
+        fill("guidance", "1")
+        assert not {"strength", "audio_start_time", "negative"} & set(ask())
+
+        def drag(frames, shown):  # Length: any the model makes, in seconds
+            until(f"""(el => (el.value = {frames}, ["input", "change"].forEach(type => el.dispatchEvent(new Event(type, {{bubbles: true}}))),
+                      el.parentNode.querySelector("output").textContent === "{shown}" && el.getAttribute("aria-valuetext") === "{shown}"))(document.querySelector("#frames"))""")
+
+        assert until("document.querySelector('#frames').max") == "465"  # of 768 x 448: 160 million pixels in all
+        drag(95, "4.0 seconds")
+        assert ask()["frames"] == 97
+        fill("fps", "12")
+        until("document.querySelector('#frames').parentNode.innerText.includes('8.1 seconds')")
+        fill("fps", "")
+        until("document.querySelector('#frames').parentNode.innerText.includes('4.0 seconds')")
+        pick("wan2.2-ti2v-5b")
+        drag(100, "4.2 seconds")
+        assert ask()["frames"] == 101
+        for side in ("width", "height"):
+            fill(side, "640")
+        until("document.querySelector('#frames').max === '389'")  # one frame and steps of 4; steps of 8 would end at 385
+
+
+def page_boxes(router):
+    """Things with a place in the picture: add, name, move and delete them, and the request holds the engine's boxes."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        def type_in(box, text):
+            until(f"""(el => el && (el.focus(), el.value = {json.dumps(text)}, el.dispatchEvent(new Event("input", {{bubbles: true}})), true))(document.querySelector("#{box}"))""")
+
+        until("!!document.querySelector('#f-seed')")
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("(document.querySelector('#settings').open = true)")
+        until("(button => button && (button.click(), true))(document.querySelector('#c-model'))")
+        until("""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="flux-3-image-klein"]'))""")
+        for name in ("red kite", '<b>"tree"</b>', ""):
+            until("(button => button && (button.click(), true))(document.querySelector('#box-add'))")
+            row = until("document.activeElement.id")
+            assert row.startswith("box-") and until("!document.querySelector('.places b')"), row
+            type_in(row, name)
+        assert until("[...document.querySelectorAll('[id]')].every((el, i, all) => all.findIndex(other => other.id === el.id) === i)")
+        def side(name, percent, shown=None):  # by the word that a person reads; the field then shows what is sent
+            until(f"""(label => (label.lastElementChild.value = {json.dumps(percent)}, ["input", "change"].forEach(type => label.lastElementChild.dispatchEvent(new Event(type, {{bubbles: true}}))), true))
+                ([...document.querySelectorAll(".place:first-of-type label")].find(label => label.firstChild.textContent === "{name}"))""")
+            assert until(f"""[...document.querySelectorAll(".place:first-of-type label")].find(label => label.firstChild.textContent === "{name}").lastElementChild.value""") == (shown or percent)
+
+        def generate():
+            until("""(box => (box.value = "a field", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+
+        for name, percent in (("Left", "10"), ("Top", "20"), ("Right", "40"), ("Bottom", "50")):
+            side(name, percent)
+        side("Right", "140", "100")
+        side("Right", "", "100")
+        side("Right", "10")
+        assert until("document.querySelector('#box-1').value") == '<b>"tree"</b>'
+        until("""document.querySelector('.place').ariaLabel === 'red kite' && document.querySelector('.place button').ariaLabel === 'Remove red kite'""")
+        until("""(button => (button.click(), document.activeElement.id === "box-add"))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
+        until("document.querySelectorAll('.place').length === 2 && document.querySelector('#box-0').value === 'red kite'")
+        generate()  # Right is where Left is
+        until("document.activeElement.id === 'box-0-3' && document.body.innerText.includes('Red kite needs a width and a height.')")
+        side("Right", "40")
+        generate()  # and one has no words
+        until("document.activeElement.id === 'box-1' && document.body.innerText.includes('One thing in the list has no words.') && !window.sent")
+        until("""(button => (button.click(), true))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
+        generate()
+        assert json.loads(until("window.sent"))["params"]["boxes"] == [{"bbox": [.2, .1, .5, .4], "desc": "red kite"}]
+
+
 def page_prepared(router):
     """Keep the other device's pack in the inventory without offering to run it here."""
     def check(prepared):
@@ -4054,6 +4429,312 @@ def page_destination(router):
     assert not wrong, wrong
 
 
+def limits(router):
+    """The lowest and highest value of every setting of every model reaches its engine, and the next one is refused.
+    The speech route refuses only what the engine itself does not take."""
+    for name in sorted(path.stem for path in REAL_CATALOG.glob("*.json")):
+        _, manifest = router.request(f"/v1/models/{name}")
+        sound = base64.b64encode(short_sound()).decode()
+        main = {"prompt": "Hello."} if manifest["kind"] != "transcription" else {"inputs": {"audio": sound}}
+        if manifest["tasks"] == ["clone"]:
+            main["inputs"] = {"ref_audio": sound, **({"ref_text": "SGku"} if "ref_text" in manifest["inputs"] else {})}
+
+        def answer(field, value, more={}):
+            status, reply = router.request("/v1/generate", {"model": name, **main, "params": {**more, field: value}})
+            message = reply.get("error", {}).get("message", "") if isinstance(reply, dict) else ""
+            return status, message
+
+        for field, param in manifest["params"].items():
+            if param["type"] not in ("int", "float") or param.get("load") or param.get("status") == "planned":
+                continue
+            step = param.get("step", 1) if param["type"] == "int" else .5
+            parts = [param, param.get("engine", {}), param.get("$backend", {}).get("cpu", {})]
+            ends = [(max(part["min"] for part in parts if "min" in part), -step)] if any("min" in part for part in parts) else []
+            ends += [(min(part["max"] for part in parts if "max" in part), step)] if any("max" in part for part in parts) else []
+            for above in {part["above"] for part in parts if "above" in part}:  # the value itself is not taken, the next one is
+                ends = [(above + .001, -.001), *(end for end in ends if end[0] > above)]
+            more = {param["needs"]: True} if "needs" in param else {}
+            for end, beyond in ends:
+                if abs(end) > 2 ** 53:
+                    continue
+                status, message = answer(field, end, more)
+                assert status == 200, (name, field, end, status, message)
+                status, message = answer(field, end + beyond, more)
+                assert status == 400 and field in message, (name, field, end + beyond, status, message)
+
+    say = lambda name, field, value: router.request(SPEECH, {"model": name, "input": "Hello.", field: value})
+    for name, field, value in (("breeze", "temperature", 0), ("breeze", "top_p", 0), ("breeze", "top_k", 10 ** 9),
+                               ("breeze", "cfg_scale", -1), ("qwen3-tts-custom", "repetition_penalty", 0),
+                               ("omnivoice", "seed", 2 ** 32)):
+        error = expect_error(say(name, field, value), 400)
+        assert field in error["message"], error
+    for name, field, value in (("kokoro", "seed", 1767139200123), ("breeze", "top_k", -1), ("breeze", "temperature", 6),
+                               ("chatterbox-turbo", "temperature", 6), ("kitten-tts-nano-0.8", "speed", .32),
+                               ("mithi", "control", {"writer_temp": 0, "top_p": 0})):
+        assert expect_ok(say(name, field, value))["request"][field] == value, (name, field)
+    # Mithi's 0 is "always the likeliest", here as in its engine.
+    for field in ("writer_temp", "top_p"):
+        expect_ok(router.request("/v1/generate", {"model": "mithi", "prompt": "Hello.", "params": {field: 0}}))
+
+
+def limits_devices(router):
+    """A setting has the limits of the engine for the hardware that the request runs on, on each route."""
+    routes = (("/v1/generate", lambda name, set, on: {"model": name, "prompt": "Hello.", "params": set, "device": on}),
+              (SPEECH, lambda name, set, on: {"model": name, "input": "Hello.", "device": on,
+                                              **({"control": set} if name == "mithi" else set)}))
+    for route, body in routes:
+        for name, set, why in (("sano", {"speed": 1.5}, "speed=1.5 must be 1 on an NVIDIA GPU"),
+                               ("mithi", {"top_p": .5}, "top_p is unsupported for mithi on an NVIDIA GPU"),
+                               ("chatterbox-turbo", {"top_k": 0}, "top_k=0 is out of range (1-6563)")):
+            if name == "chatterbox-turbo" and os.name == "nt":
+                continue  # its engine for NVIDIA GPUs is another one there
+            error = expect_error(router.request(route, body(name, set, "cuda:0")), 400)
+            message = error["message"].replace(" for sano", "").replace(" for chatterbox-turbo", "")
+            assert why in message and "on an NVIDIA GPU" in message, error
+            expect_ok(router.request(route, body(name, set, "cpu")))
+        expect_ok(router.request(route, body("sano", {"speed": 1}, "cuda:0")))
+    # Beside "control", Mithi's engine ignores it, as it always did.
+    expect_ok(router.request(SPEECH, {"model": "mithi", "input": "Hello.", "device": "cuda:0", "top_p": .5}))
+
+
+def page_speech(router):
+    """What the speech and speaker models can do besides words works on the page as it does in the command it shows."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#transcribe") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def pick(model):
+            click("#c-model")
+            click(f'#menu [data-pick="{model}"]')
+            until(f"!document.querySelector('#menu [data-pick]') || !document.querySelector('#menu').matches(':popover-open')")
+
+        def choose(*names):
+            until(f"""(input => input && !input.disabled && (files => ({json.dumps(names)}.forEach(n => files.items.add(new File([new Uint8Array({list(short_sound())})], n))),
+                      input.files = files.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#file"))""")
+
+        # The microphone leaves out silence from the start, and the tick shows it. One click turns it off, and that stays.
+        # A setting that another one brings in shows with it.
+        pick("kitten-asr-tiny")
+        until("document.querySelector('#f-vad')?.checked && !!document.querySelector('#f-vad_threshold')")
+        assert until("document.querySelector('#mic-only').textContent") == "On for the microphone, not for files."
+        click("#asr-options summary")
+        click("#f-vad")
+        until("!document.querySelector('#f-vad').checked && !document.querySelector('#f-vad_threshold, #mic-only')")
+        pick("wespeaker-resnet34-lm")  # here the setting is about the numbers of a voice, and the microphone leaves it alone
+        until("document.querySelector('#f-vad') && !document.querySelector('#f-vad').checked && !document.querySelector('#mic-only')")
+        pick("kitten-asr-tiny")
+        until("document.querySelector('#f-vad') && !document.querySelector('#f-vad').checked")
+        click("#f-vad")
+        until("""document.querySelector('#f-vad').checked && document.querySelector('#f-vad_threshold')?.closest('details').open
+                 && !document.querySelector('#mic-only')""")
+
+        # Text to align needs the whole recording, so the tick goes, and the field keeps what is typed in it.
+        pick("cohere-transcribe-2.0-nano")
+        until("document.querySelector('#f-vad')?.checked")
+        type_in = lambda text: until(f"""(field => (window.field = field, field.value = {json.dumps(text)},
+                                          field.dispatchEvent(new Event("input", {{bubbles: true}}))))(document.querySelector("#f-align_text"))""")
+        type_in("Hello.")
+        until("!document.querySelector('#f-vad').checked && !document.querySelector('#mic-only') && field.isConnected")
+        type_in("")
+        until("document.querySelector('#f-vad').checked && !!document.querySelector('#mic-only')")
+
+        # Two recordings are compared in one request. One alone waits for the other.
+        pick("wespeaker-resnet34-lm")
+        click('#fields [data-param="similarity"]')
+        until("document.querySelector('#drop-file').innerText.includes('Drop two or more recordings to compare')")
+        choose("wrong.wav")
+        click('#held [aria-label="Remove wrong.wav"]')
+        until("document.querySelector('#held').hidden && document.activeElement.id === 'file'")
+        choose("ann.wav")
+        until("document.querySelector('#drop-file').innerText.includes('Choose a recording to compare with ann.wav')")
+        assert until("String(document.querySelector('#alert').textContent)+'.'") == "."
+        choose("bob.wav", "cat.wav")
+        until("document.querySelector('#paper').innerText.includes('Speaker comparison')")
+        shown = until("document.querySelector('#paper ol').innerText")
+        assert shown.split() == ["ann.wav", "·", "bob.wav", "0.750", "ann.wav", "·", "cat.wav", "0.625"], shown
+        click('#player [data-tool="code"]')
+        command = until("document.querySelector('#menu pre').textContent")
+        assert "--in audio=ann.wav --in audio=bob.wav --in audio=cat.wav --set similarity=true -o scores.json" in command, command
+
+        # The numbers are not printed: the page says what they are, and Save has the whole reply, also after a reload.
+        until("(input => (input.click(), !input.checked))(document.querySelector('#f-similarity'))")
+        choose("ann.wav")
+        until("document.querySelector('#paper').innerText.includes('The voice as 2 numbers.')")
+        assert until("String(document.querySelector('#paper').innerText.includes('0.25'))") == "false"
+        until("(location.reload(), true)")
+        until("performance.navigation.type === 1 && document.querySelector('#paper')?.innerText.includes('The voice as 2 numbers.')")
+
+        def saved():
+            until("""(URL.createObjectURL = (make => blob => (blob.text().then(text => window.kept = text), make(blob)))(URL.createObjectURL.bind(URL)), window.kept = "", true)""")
+            until("(document.querySelector('#menu [data-save=json]') ?? document.querySelector('#player [data-tool=save]').click())?.click() ?? (window.kept && true)")
+            return json.loads(until("window.kept"))
+
+        assert saved()["segments"][0]["embedding"] == [0.5, -0.25]
+        pick("nemotron-3-diarization")
+        click('#fields [data-param="frame_probabilities"]')
+        choose("talk.wav")
+        until("""(text => text.includes('How likely each of 8 speakers is to be talking, every 10 ms.') && text.includes('speaker_0'))(document.querySelector('#paper').innerText)""")
+        assert len(saved()["frame_probabilities"]) == 20
+
+        # A blend of two voices is asked for, named in the result and its command, and used again.
+        until("""(ask => (window.asked = [], window.sound = new Uint8Array(%s), window.fetch = async (url, options) => {
+            if (!String(url).endsWith("/v1/generate")) return ask(url, options);
+            asked.push(JSON.parse(options.body).params.voice);
+            return new Response(sound, {headers: {"content-type": "audio/wav"}});
+          }, true))(window.fetch)""" % list(short_sound()))
+        until("(location.hash = 'create', !document.querySelector('#create').hidden)")
+        pick("kokoro")
+        click("#c-voice")
+        click('#blend-on')
+        until("document.querySelector('#blend').innerText === 'Pick two or more voices. The first one sets the language.'")
+        click('#voices [data-voice="af_bella"]')
+        until("document.querySelector('#blend').innerText === 'Heart + Bella. The first one sets the language.'")
+        assert until("document.querySelector('#voice-sheet').matches(':popover-open') && document.querySelectorAll('#voices [aria-pressed=true]').length") == 2
+        until("(box => (box.value = 'Hello.', box.dispatchEvent(new Event('input', {bubbles: true}))))(document.querySelector('#text'))")
+        until("(stream => (stream.checked && stream.click(), !stream.checked))(document.querySelector('#stream'))")
+        click("#go")
+        until("document.querySelector('#takes li')?.textContent.includes('Heart + Bella')")
+        until("document.querySelector('#voice-sheet').hidePopover() ?? true")
+        until("(document.querySelector('#menu pre') ?? document.querySelector('#player [data-tool=code]').click())?.textContent.includes('--voice af_heart+af_bella ')")
+        # One voice alone is chosen again; the result still has its two.
+        click('#blend-on')
+        until("document.querySelector('#c-voice span:not([class])').innerText.startsWith('Heart') && !document.querySelector('#c-voice').innerText.includes('+')")
+        click('#player [data-tool="again"]')
+        until("asked.length === 2 && document.querySelectorAll('#takes li').length === 2")
+        assert until("asked.join()") == "af_heart+af_bella,af_heart+af_bella"
+
+
+def defaults(router):
+    """What a request for speech or a transcript leaves out gets the catalog's default, also at /v1/generate."""
+    design = "qwen3-tts-design-1.7b"
+    for route, text in ((SPEECH, "input"), ("/v1/generate", "prompt")):
+        sent = expect_ok(router.request(route, {"model": design, text: "Hello."}))["request"]
+        assert sent["instructions"] == "A calm, warm female voice." and sent["language"] == "auto", (route, sent)
+    sent = expect_ok(router.request("/v1/generate", {"model": design, "prompt": "Hello.", "params": {"instructions": "A deep voice."}}))
+    assert sent["request"]["instructions"] == "A deep voice.", sent
+    hindi = {"model": "indic-conformer-nemo-hi", "inputs": {"audio": "UklGRg=="}}
+    for given in ({}, {"params": {"language": "hi"}}):
+        sent = expect_ok(router.request("/v1/generate", hindi | given))["contents"]
+        assert sent.count('name="language"\r\n\r\nhi\r\n') == 1, sent
+
+
+def page_choices(router):
+    """The page offers what the chosen voice can do, and asks for what a model needs before it makes speech."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    part = b'--v\r\nContent-Disposition: form-data; name="'
+    expect_ok(router.request("/v1/audio/voices", part + b'name"\r\n\r\nWordless\r\n' + part + b'audio_sample"; filename="a.wav"\r\n\r\n'
+                             + silence(2) + b"\r\n--v--\r\n", "multipart/form-data; boundary=v"))
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def fill(selector, text, event="input"):
+            until(f"""(el => el && (el.value = {json.dumps(text)}, el.dispatchEvent(new Event({json.dumps(event)}, {{bubbles: true}})), true))(
+                      document.querySelector({json.dumps(selector)}))""")
+
+        def pick(model):
+            click("#c-model")
+            click(f'#menu [data-pick="{model}"]')
+            until(f"document.querySelector('#c-model').innerText.includes({json.dumps(names[model])})")
+
+        def generate():
+            fill("#text", "Hello.")
+            click('#go[data-act="speak"]')
+
+        names = {name: json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))["name"]
+                 for name in ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny")}
+        # Kokoro: a language that 0.1.7 kept beside the voice becomes a voice that speaks it, also in settings with a name.
+        until("""(localStorage.setItem("settings", '[{"kokoro":{"language":"es"}},"wav"]'),
+            localStorage.setItem("presets", JSON.stringify([{kind: "speech", name: "French", model: "kokoro", key: "kokoro:f32",
+              values: {voice: "af_heart", language: "fr-fr"}, format: "wav"}])),
+            Storage.prototype.setItem = () => {}, window.before = true, location.reload(), true)""")  # the page keeps its own when it closes
+        until("!window.before && document.readyState === 'complete'")
+        pick("kokoro")
+        until("""(ask => (window.asked = [], window.fetch = async (url, options) => {
+            if (String(url).endsWith("/v1/generate")) asked.push(JSON.parse(options.body));
+            return ask(url, options);
+          }, true))(window.fetch)""")
+        for voice, name, language in (("ef_dora", "Dora", "es"), ("ff_siwis", "Siwis", "fr")):
+            if language == "fr":
+                until("!document.querySelector('#go[data-act=stop]')")
+                click('[data-preset="French"]')
+            until(f"document.querySelector('#c-voice').innerText.startsWith('{name}') && document.querySelector('#f-language').value === '{language}'")
+            generate()
+            asked = until("asked.length && asked.pop().params")
+            assert asked["voice"] == voice and "language" not in asked, asked
+        until("!document.querySelector('#go[data-act=stop]')")
+        # Another language is another voice. The Japanese ones need another precision.
+        fill("#f-language", "en-US", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Heart')")
+        assert until("[...document.querySelector('#f-language').options].map(o => o.value).join()") == "en-US,en-GB,es,fr,hi,it,pt-BR,zh"
+        assert until("document.querySelectorAll('#voices [data-voice]').length") == 49
+        until("document.querySelector('#voices').textContent.includes('Japanese voices need the f32-multilingual precision')")
+        until("(document.querySelectorAll('#settings, #fields details').forEach(part => part.open = true), true)")
+        fill('#fields [data-precision="kokoro"]', "f32-multilingual", "change")
+        until("document.activeElement.dataset.precision === 'kokoro'")
+        fill("#f-language", "ja", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Alpha')")
+        fill('#fields [data-precision="kokoro"]', "q8_0", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Heart') && document.querySelector('#f-language').value === 'en-US'")
+        fill("#f-language", "es", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Dora')")
+        click('#voices [data-voice="bf_emma"]')
+        until("document.querySelector('#f-language').value === 'en-GB'")
+        fill("#f-language", "en-US", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Heart')")
+        generate()
+        asked = until("asked.length && asked.pop().params")
+        assert asked["voice"] == "af_heart" and "language" not in asked, asked
+
+        # Breeze cannot copy a voice without the words of the recording, and says so before anything is asked.
+        until("!document.querySelector('#go[data-act=stop]')")
+        pick("breeze")
+        until(f"""(input => input && (files => (files.items.add(new File([new Uint8Array({list(short_sound())})], "ann.wav")), input.files = files.files,
+                  input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#ref"))""")
+        until("document.querySelector('#ref-text')?.placeholder === 'This model needs them'")
+        fill("#ref-text", " ")
+        generate()
+        until("document.querySelector('#alert').innerText.includes('This model needs the words spoken in your recording.')")
+        assert until("String(asked.length)") == "0"
+        fill("#ref-text", "Good morning.")
+        generate()
+        assert until("asked.length && asked.pop().params")["reference_text"] == "Good morning."
+        # So does a voice that was saved without its words.
+        until("!document.querySelector('#go[data-act=stop]')")
+        click('[data-voices="remove"]')
+        click('#voices [data-copy="Wordless"]')
+        generate()
+        until("document.querySelector('#alert').innerText.includes('The voice Wordless was saved without its words.')")
+        assert until("String(asked.length)") == "0"
+        until("!document.querySelector('#go[data-act=stop]')")
+        until("(document.querySelector('#alert').replaceChildren(), true)")
+        fill("#text", "Hello.\nGood morning.")
+        click("#line-mode")
+        until("document.querySelector('#alert').innerText.includes('The voice Wordless was saved without its words.')")
+        assert until("String(asked.length)") == "0"
+        # Qwen3-TTS copies the sound of the voice alone.
+        until("!document.querySelector('#go[data-act=stop]')")
+        pick("qwen3-tts-base")
+        click('#voices [data-copy="Wordless"]')
+        generate()
+        assert until("asked.length && asked.pop().params")["voice"] == "Wordless"
+
+        # VoiceDesign starts with a description.
+        until("!document.querySelector('#go[data-act=stop]')")
+        pick("qwen3-tts-design-1.7b")
+        until("document.querySelector('#f-instructions').value === 'A calm, warm female voice.'")
+        generate()
+        assert until("asked.length && asked.pop().params")["instructions"]
+
+        # Moonshine writes while a person speaks.
+        until("(location.hash = 'transcribe', document.querySelector('#mic-title').textContent === 'Live microphone')")
+
+
 def silence(seconds):
     data = bytes(seconds * 32000)
     return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(data)) + data
@@ -4171,6 +4852,8 @@ def page_find_across(router):
 
 def virtual_mac(router):
     """The Metal package where the GPU is the virtual one of a macOS virtual machine: the CPU takes everything."""
+    # `pull` compares files with their pins and downloads what differs, so the pack is the stand-in host's one real file.
+    (router.files / Mirror.asset).write_bytes(Mirror.payload)
     listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
     assert (listed["device"], listed["devices"]) == ("cpu", ["cpu"]), listed
     system = expect_ok(router.request("/v1/system"))
@@ -4202,6 +4885,7 @@ def virtual_mac(router):
     pulled = subprocess.run([str(router.cli), "pull", VOICE, "--device", "metal"], capture_output=True, text=True,
                             timeout=20, env=real)
     assert pulled.returncode == 0 and "CPU" not in pulled.stderr, pulled
+    assert router.mirror.ranges == [], "a pull downloaded something"
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
@@ -4370,7 +5054,7 @@ def main():
         "image_form": (image_form, [], {}),
         "share_device": (share_device, [], {}),
         "share_device_budget": (share_device_budget, ["--max-memory", "5GB"], {}),
-        "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True}),
+        "generic_text_encoder": (generic_text_encoder, [], {"text_encoder": True, "mirror": True}),
         "server_text_encoder": (server_text_encoder, ["--text-encoder", "q4_k"], {"text_encoder": True, "mirror": True}),
         "load_option": (load_option, [], h3),
         "recording_load_option": (recording_load_option, [], {"whisper_weights": True}),
@@ -4379,6 +5063,8 @@ def main():
         "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),
         "h3_budget_all": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}, "resident_denoising_layers": 50}),
                           ["--max-memory", "14GiB"], {"server_config": {**h3["server_config"], "options": {"offload": "none"}}}),
+        "port_taken": (port_taken, [], {}),
+        "ready_signs": (ready_signs, [], {}),
         "ps_stop": (ps_stop, [], {}),
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
@@ -4399,16 +5085,21 @@ def main():
         "upload_headers": (upload_headers, [], {}),
         "memory": (memory, [], {}),
         "memory_load": (memory_load, [], {"pressure": "full"}),
-        "websocket_deferred": (websocket_deferred, [], {}),
+        "websocket_deferred": (websocket_deferred, [], {"real": ["indic-conformer-nemo-hi"]}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
-        "virtual_mac": (virtual_mac, [], {"virtual_mac": True}),
+        "virtual_mac": (virtual_mac, [], {"virtual_mac": True, "mirror": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
+        "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
+        "defaults": (defaults, [], {"real": ("qwen3-tts-design-1.7b", "indic-conformer-nemo-hi")}),
+        "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
+        "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
+        "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
@@ -4424,6 +5115,10 @@ def main():
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
         "page_missing_runner": (page_missing_runner, ["--device", "cpu"],
                                 {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
+        "page_text_encoder": (page_text_encoder, [], {"text_encoder": True, "sized": True}),
+        "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
+        "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
+        "page_boxes": (page_boxes, [], {"shipped_media": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],
                                   {"converted_voice": ["cuda"], "without_runners": {RUNNERS[VOICE]}}),
         "page_quiet_cloud": (page_quiet, [], {}),

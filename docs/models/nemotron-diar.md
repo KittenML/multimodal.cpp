@@ -39,7 +39,9 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Live audio
 
-Use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
+To see who is speaking, run `multimodal listen nemotron-3-diarization` or press the microphone on the [local page](../ui.md).
+
+In your own program, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
 
 ```json
 {"type":"session.config","session":{"model":"nemotron-3-diarization"}}
