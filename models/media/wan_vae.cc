@@ -9,8 +9,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 
 namespace vc::media {
 namespace {
@@ -30,10 +32,19 @@ struct Convolution {
 struct Caches {
   wan::Context context = wan::new_context(256);
   std::map<std::string, ggml_tensor*> tensors;
+  bool allocated = false;
 
   ggml_tensor* get(const std::string& name, ggml_type type, int64_t a, int64_t b, int64_t c, int64_t d) {
-    auto& result = tensors[name];
-    if (!result) result = ggml_new_tensor_4d(context.get(), type, a, b, c, d);
+    if (const auto found = tensors.find(name); found != tensors.end()) {
+      auto* tensor = found->second;
+      if (allocated && (tensor->type != type || tensor->ne[0] != a || tensor->ne[1] != b || tensor->ne[2] != c ||
+                        tensor->ne[3] != d || !ggml_is_contiguous(tensor)))
+        throw std::runtime_error("Wan decoder history layout changed: " + name);
+      return tensor;
+    }
+    if (allocated) throw std::runtime_error("Wan decoder history was not allocated: " + name);
+    auto* result = ggml_new_tensor_4d(context.get(), type, a, b, c, d);
+    tensors.emplace(name, result);
     return result;
   }
 };
@@ -104,8 +115,8 @@ struct Model {
 // The graph of one latent frame: `first` is the first one, which the temporal upsamplers pass through.
 class Decoder {
  public:
-  Decoder(const Model& vae, wan::Graph& g, Caches& caches, bool first)
-      : vae_(vae), c_(g.context.get()), g_(g.graph), caches_(caches), first_(first) {}
+  Decoder(const Model& vae, wan::Graph& g, Caches& caches, bool first, bool split_frames)
+      : vae_(vae), c_(g.context.get()), g_(g.graph), caches_(caches), first_(first), split_frames_(split_frames) {}
 
   ggml_tensor* run(ggml_tensor* latent) {
     auto* h = conv(latent, "conv2");
@@ -146,6 +157,16 @@ class Decoder {
       // Without this, CUDA multiplies FP32 kernels as FP16 (tools/ggml_cuda_conv2d_f32.patch).
       if (kernel->type == GGML_TYPE_F32) out->op_params[7] = GGML_PREC_F32;
       return out;
+    }
+    if (split_frames_ && x->ne[3] > 1) {
+      ggml_tensor* result = nullptr;
+      for (int64_t f = 0; f < x->ne[3]; ++f) {
+        auto* frame = ggml_view_4d(c_, x, x->ne[0], x->ne[1], x->ne[2], 1, x->nb[1], x->nb[2],
+                                   x->nb[3], f * x->nb[3]);
+        auto* out = plain(frame, kernel);
+        result = result ? ggml_concat(c_, result, out, 3) : out;
+      }
+      return result;
     }
     auto* columns = ggml_im2col(c_, kernel, x, 1, 1, padding, padding, 1, 1, true, GGML_TYPE_F32);
     auto* flat = ggml_reshape_2d(c_, kernel, kernel->ne[0] * kernel->ne[1] * kernel->ne[2], kernel->ne[3]);
@@ -225,6 +246,36 @@ class Decoder {
   ggml_cgraph* g_;
   Caches& caches_;
   bool first_;
+  bool split_frames_;
+};
+
+enum class MetalAllocation { allocated, buffer_limit, reservation_failed };
+
+struct DecodeGraph {
+  wan::Graph graph;
+  ggml_tensor* input;
+  ggml_tensor* output;
+
+  DecodeGraph(const Model& vae, Caches& caches, int64_t width, int64_t height, bool first, bool split_frames = false) {
+    input = wan::input(graph.context.get(), GGML_TYPE_F32, width, height, 16, 1);
+    output = Decoder(vae, graph, caches, first, split_frames).run(input);
+    ggml_set_output(output);
+    ggml_build_forward_expand(graph.graph, output);
+  }
+
+  MetalAllocation allocate_metal(ggml_backend* backend, GpuScratch& scratch) {
+    auto* buffer_type = ggml_backend_get_default_buffer_type(backend);
+    const auto max_buffer = ggml_backend_buft_get_max_size(buffer_type);
+    for (int i = 0; i < ggml_graph_n_nodes(graph.graph); ++i) {
+      const auto* tensor = ggml_graph_node(graph.graph, i);
+      if (!tensor->view_src && !tensor->buffer && ggml_backend_buft_get_alloc_size(buffer_type, tensor) > max_buffer)
+        return MetalAllocation::buffer_limit;
+    }
+    graph.memory.reset(ggml_gallocr_new(buffer_type));
+    if (!ggml_gallocr_alloc_graph(graph.memory.get(), graph.graph)) return MetalAllocation::reservation_failed;
+    if (!scratch.fits(graph.graph)) throw std::runtime_error("Wan scratch memory does not fit on the device");
+    return MetalAllocation::allocated;
+  }
 };
 
 }  // namespace
@@ -243,35 +294,45 @@ std::vector<float> WanVae::decode(const std::vector<float>& latent, int64_t widt
   const int64_t cells = width * height;
   if (latent.size() != size_t(cells * frames * 16)) throw std::runtime_error("Wan latent has the wrong size");
   Caches caches;
-  wan::Graph graphs[2];  // the first latent frame's, and every other's
-  ggml_tensor *inputs[2], *outputs[2];
-  for (int i = 0; i < (frames > 1 ? 2 : 1); ++i) {
-    auto& g = graphs[i];
-    inputs[i] = wan::input(g.context.get(), GGML_TYPE_F32, width, height, 16, 1);
-    outputs[i] = Decoder(*impl_, g, caches, i == 0).run(inputs[i]);
-    ggml_set_output(outputs[i]);
-    ggml_build_forward_expand(g.graph, outputs[i]);
-  }
+  std::optional<DecodeGraph> graphs[2];  // the first latent frame's, and every other's
+  graphs[0].emplace(*impl_, caches, width, height, true);
+  if (frames > 1) graphs[1].emplace(*impl_, caches, width, height, false);
   wan::Buffer history(ggml_backend_alloc_ctx_tensors(caches.context.get(), impl_->backend), &ggml_backend_buffer_free);
   if (!history) throw std::runtime_error("Wan decoder history does not fit on the device");
   ggml_backend_buffer_clear(history.get(), 0);
+  caches.allocated = true;
 
   const int64_t total = 4 * frames - 3, plane = 64 * cells;
   std::vector<float> pixels(size_t(plane * 3 * total)), chunk(size_t(cells * 16));
   for (int64_t frame = 0, done = 0; frame < frames; ++frame) {
     if (cancel) cancel();
-    const int i = frame > 0;
-    if (frame < 2) graphs[i].allocate(impl_->backend, scratch);
+    auto& selected = graphs[frame > 0];
+    if (frame == 1 && !impl_->direct) {
+      const auto stock = selected->allocate_metal(impl_->backend, scratch);
+      if (stock != MetalAllocation::allocated) {
+        selected.reset();
+        if (cancel) cancel();
+        selected.emplace(*impl_, caches, width, height, false, true);
+        if (selected->allocate_metal(impl_->backend, scratch) != MetalAllocation::allocated)
+          throw std::runtime_error("Wan frame-split graph does not fit on the device");
+        std::fputs(stock == MetalAllocation::buffer_limit
+                       ? "Wan decoder using frame-split Metal graph after buffer limit\n"
+                       : "Wan decoder using frame-split Metal graph after allocation refusal\n",
+                   stderr);
+      }
+    } else if (frame < 2) {
+      selected->graph.allocate(impl_->backend, scratch);
+    }
     for (int channel = 0; channel < 16; ++channel)
       for (int64_t p = 0; p < cells; ++p)  // the transformer's latents are normalised per channel
         chunk[size_t(channel * cells + p)] =
             latent[size_t((channel * frames + frame) * cells + p)] * kDeviation[channel] + kMean[channel];
-    wan::set(inputs[i], chunk.data());
-    graphs[i].compute(impl_->backend, scratch);
-    const auto decoded = wan::get(outputs[i]);
+    wan::set(selected->input, chunk.data());
+    selected->graph.compute(impl_->backend, scratch);
+    const auto decoded = wan::get(selected->output);
     std::memcpy(&pixels[size_t(done * 3 * plane)], decoded.data(), decoded.size() * sizeof(float));
-    done += outputs[i]->ne[3];
-    if (frame == 0) graphs[0].memory.reset();
+    done += selected->output->ne[3];
+    if (frame == 0) selected->graph.memory.reset();
   }
   return pixels;
 }
