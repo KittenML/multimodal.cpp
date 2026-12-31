@@ -35,6 +35,9 @@ std::atomic<int> steps_a_part{1};
 std::function<void()> on_encode;
 std::atomic<int> empty_from{0};  // simulate a decoder that gives no text for parts this long
 std::atomic<bool> no_more_models{false};
+std::mutex states_mutex;  // a leaf lock: release() and trim() run under the plugin's lock
+int64_t held_states = 0, most_states = 0;  // the encoder states that all the models hold in their slots
+int trims = 0, trims_holding = 0;
 int failures = 0;
 
 void expect(bool ok, const char* what) {
@@ -223,6 +226,13 @@ void ModelRegistry::add(ModelPlugin* plugin) { plugins_.push_back(plugin); }
 namespace mm_moonshine {
 struct Model::Impl {
   std::vector<int> written = std::vector<int>(64);
+  std::vector<int64_t> states = std::vector<int64_t>(64);  // held by each slot
+  void hold(int slot, int64_t n) {
+    const std::lock_guard lock(states_mutex);
+    held_states += n - states[slot];
+    states[slot] = n;
+    most_states = std::max(most_states, held_states);
+  }
 };
 Model::Model(const std::filesystem::path&, int, int, ggml_backend_t backend) : p_(std::make_unique<Impl>()) {
   ggml_backend_free(backend);
@@ -249,6 +259,7 @@ void Model::encode(std::span<const Audio> audio) {
       continue;
     }
     encoded.push_back(one.count);
+    p_->hold(one.slot, one.count / kSamplesPerState + 1);
     p_->written[one.slot] = empty_from && one.count >= empty_from ? steps_a_part.load() : 0;
   }
   if (boundary && boundary->check == Check::bad_encode && encoded.size() == 3) {
@@ -276,9 +287,14 @@ void Model::step(std::span<const int> slots, int32_t* tokens) {
   std::lock_guard lock(encoded_mutex);
   most_slots = std::max(most_slots, slots.size());
 }
-void Model::trim() {}
+void Model::trim() {
+  const std::lock_guard lock(states_mutex);
+  ++trims;
+  if (std::any_of(p_->states.begin(), p_->states.end(), [](int64_t n) { return n != 0; })) ++trims_holding;
+}
 void Model::drop_encoder() {}
 void Model::release(int slot) {
+  p_->hold(slot, 0);
   if (boundary && slot == boundary->peer_slot) boundary->peer_slot = -1;
 }
 }  // namespace mm_moonshine
@@ -494,6 +510,49 @@ int main() {
   {
     const std::lock_guard lock(encoded_mutex);
     expect(encoders.size() > 1, "recordings that arrived together stayed on one worker");
+  }
+
+  // Workers that take recordings side by side hold no more than two full encodes' states between them (2 x 2048 on
+  // a CPU), and free their buffers only while they hold none.
+  model.reset();
+  context.options_json = R"({"threads":4,"lanes":4})";
+  expect(vc::ModelRegistry::instance().plugins().front()->load(context, &model).ok(), "load with 4 workers");
+  steps_a_part = 20;
+  {
+    const std::lock_guard lock(states_mutex);
+    most_states = 0;
+    trims = 0;
+  }
+  whole.audio = speech.data();
+  whole.audio_len = 25 * 16000 * sizeof(float);
+  const int held = sink.done;
+  for (uint64_t id = 150; id < 162; ++id) expect(model->asr_submit({id, 0}, whole).ok(), "submit");
+  expect(sink.wait(sink.done, held + 12), "the long recordings did not end");
+  {
+    const std::lock_guard lock(states_mutex);
+    expect(most_states <= 2 * 2048, "the workers held more states than their shared limit");
+    expect(held_states == 0, "a slot was not released");
+    expect(trims > 0, "a worker beside busy ones kept its buffers");
+    expect(trims_holding == 0, "buffers were freed while a slot held a recording");
+  }
+  steps_a_part = 1;
+
+  // Without the lanes option there is one worker.
+  model.reset();
+  context.options_json = R"({"threads":4})";
+  expect(vc::ModelRegistry::instance().plugins().front()->load(context, &model).ok(), "load without lanes");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    encoders.clear();
+  }
+  whole.audio = second.data();
+  whole.audio_len = second.size() * sizeof(float);
+  const int usual = sink.done;
+  for (uint64_t id = 170; id < 186; ++id) expect(model->asr_submit({id, 0}, whole).ok(), "submit");
+  expect(sink.wait(sink.done, usual + 16), "the recordings did not end");
+  {
+    const std::lock_guard lock(encoded_mutex);
+    expect(encoders.size() == 1, "more than one worker without the lanes option");
   }
 
   // Three busy workers of three share 8 threads as 3, 3 and 2.

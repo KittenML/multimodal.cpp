@@ -138,20 +138,24 @@ Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`.
 
 ## Moonshine notes
 
-### Many requests on a CPU
+### Many requests on a many-core server
 
-On Linux x86-64 a CPU server has one worker for each of its threads, up to 8, over one copy of the model.
+The `lanes` setting is for a server that transcribes many recordings at once on a processor with more than 8 L3 caches (Linux x86-64). An AMD EPYC with 12 or 16 of them is an example; `lscpu` shows the number.
 
-- Recordings that arrive together go to different workers, which share the threads.
-- A recording that is alone gets all the threads.
-- To hold memory down, the workers share a limit on the audio they work on at once, and the extra ones free their memory when the load stops.
-
-`--set lanes=1` keeps one worker:
+- Recordings that arrive together are then worked on by up to that many workers, which share the threads.
+- Raise it to 8 there to get more uploaded recordings through.
+- Leave it at 1 everywhere else: with 8 caches or fewer it can make a server slower.
 
 ```sh
-multimodal serve --set lanes=1
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-small -F file=@speech.wav -F lanes=8
 ```
 
-It is read when the model loads, so give it to `serve`, or with every request, over HTTP as `lanes` or with `multimodal run ... --set lanes=1`.
+It is read when the model loads: start the server with `multimodal serve --set lanes=8`, or send it with every request, over HTTP as `lanes` or with `multimodal run ... --set lanes=8`.
+
+- It costs memory: about 0.5 to 0.7 GB more under load with recordings of a few seconds. That memory is kept until the model unloads and is not counted by `--max-memory`.
+- The slowest requests can take longer than without it.
+- Live streams gain little (Medium F32 streams get later).
+- Keep it only if it helps your own load.
 
 [Build from source](../build.md)

@@ -125,7 +125,7 @@ constexpr std::string_view help =
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b       --no-ui\n"
     "  --allow-origin ORIGIN                  (a web app or extension that may use the models)\n"
-    "  --set key=value                        (a setting that models are loaded with, such as lanes=1)\n\n"
+    "  --set key=value                        (a setting that models are loaded with, such as lanes=8)\n\n"
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 

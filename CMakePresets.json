@@ -89,7 +89,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "MM_SANITIZE": "thread",
-        "MM_MODELS": "stub"
+        "MM_MODELS": "stub;moonshine_asr"
       }
     },
     {
