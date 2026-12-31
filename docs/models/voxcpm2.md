@@ -84,6 +84,4 @@ With `multimodal run`, `--seed` and `--instructions` are options; give the other
 | `clone_mode` | see above | |
 | `reference_text` (top level) | none | The exact words of the recording |
 
-Server settings, given with `--set`: `batch` (requests generated together; 32 on a GPU, 4 on a CPU), `context` (8192), `kv` (`f16` or `f32` cache).
-
 Set `"stream":true` to get audio while it is made.
