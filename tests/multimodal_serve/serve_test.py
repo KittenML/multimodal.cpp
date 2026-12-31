@@ -501,30 +501,20 @@ class Router:
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
+        self.port = port_for_later()
         self.log = self.state / "serve.log"
         self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
-        self.args = args
-        self.serve()
-
-    def serve(self):
-        self.port = port_for_later()
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
-                [str(self.cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *self.args],
+                [str(cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *args],
                 stdout=log, stderr=subprocess.STDOUT, **self.start,
             )
 
     def __enter__(self):
         try:
             deadline = time.monotonic() + 30  # a busy Windows runner; a server that exits ends the wait at once
-            while time.monotonic() < deadline:
-                said = self.log.read_bytes()
-                if self.process.poll() is not None:
-                    if b"could not listen" not in said:
-                        break
-                    self.serve()  # a test beside this one took the port
-                # Another test's server can answer at this port: this one has to say that it holds it.
-                elif b"serving  " in said and self.healthy(self.port):
+            while time.monotonic() < deadline and self.process.poll() is None:
+                if self.healthy(self.port):
                     return self
                 time.sleep(0.02)
             raise AssertionError("router did not become ready")
@@ -1495,14 +1485,24 @@ def playground_env(router, port):
     return env
 
 
+PORT_CLAIMS = []  # held until this process ends
+
+
 def port_for_later():
-    """A free port for a server that starts a little later. It is below the range that bind(0) picks from, so no other
-    test's server gets it in between."""
+    """A free port for a server that starts a little later. It is below the range that bind(0) picks from, and a UDP
+    socket holds its number while this test runs, so no test beside this one picks it too and reads the other's server."""
     while True:
         port = random.randrange(20000, 30000)
-        with socket.socket() as probe, suppress(OSError):
-            probe.bind(("127.0.0.1", port))
-            return port
+        claim = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # apart from the TCP port that the server takes
+        try:
+            claim.bind(("127.0.0.1", port))
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", port))
+        except OSError:
+            claim.close()
+            continue
+        PORT_CLAIMS.append(claim)
+        return port
 
 
 @contextmanager
@@ -5023,7 +5023,8 @@ def page_same_request(router):
         (folder / name).write_bytes(square)
     (folder / "sound.wav").write_bytes(short_sound())
     (router.state / "events").write_text(json.dumps({"b64_json": base64.b64encode(square).decode()}) + "\n")
-    bodies = lambda: [json.loads(line) for line in (router.state / "bodies").read_text().splitlines()] if (router.state / "bodies").exists() else []
+    # The runner may still be writing the last line: what has no line end yet is not a request.
+    bodies = lambda: [json.loads(line) for line in (router.state / "bodies").read_text().split("\n")[:-1]] if (router.state / "bodies").exists() else []
 
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
         click = lambda selector: until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
