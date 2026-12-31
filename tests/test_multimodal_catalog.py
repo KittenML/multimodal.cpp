@@ -189,7 +189,8 @@ def check_manifests(manifests, checksums, runners_path):
         for name, encoder in manifest.get("text_encoders", {}).items():
             if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(encoder["file"], "")) or not encoder["memory_gb"] > 0:
                 raise ValueError(f"{model}: text encoder {name} needs a pinned SHA-256 and its memory_gb")
-        for file, when in manifest.get("extra_files", {}).items():
+        owners = [manifest, *manifest["precisions"].values()]
+        for file, when in (item for owner in owners for item in owner.get("extra_files", {}).items()):
             if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")):
                 raise ValueError(f"{model}: no valid SHA-256 for the extra file {file} in tools/gguf-release.json")
             if len(when) != 1 or not set(when) <= set(manifest["params"]):

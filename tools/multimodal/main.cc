@@ -119,7 +119,7 @@ constexpr std::string_view help =
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
     "  --no-ui                                Run without the Playground (API only with no model)\n"
     "  -y, --yes                              (also pull: download without asking)\n"
-    "  --extras                               (pull: also the files that only some settings need)\n\n"
+    "  --extras                               (pull: all the files that only some settings need)\n\n"
     "Listen options (also --set, --language, --device):\n"
     "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
@@ -923,6 +923,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (params.contains(name)) continue;
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
+  } else if (options.command == "pull") {
+    params = parse_params(*model, options.params);  // the settings whose extra files are wanted too
   } else if (listening) {
     params = parse_params(*model, options.params);
     use_listed_voice(*model, params);
@@ -984,13 +986,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   download.reuse_verification = options.command == "run" || listening;
   download.interrupted = interrupted;
   download.offline = std::getenv("MULTIMODAL_MCP_CALL");
-  // Files that only some settings need come with the first request that has one, or ahead of time with `pull --extras`.
+  // Files that only some settings need come with the first request that has one, or ahead of time with `pull`, with the
+  // setting or with --extras for all of them.
   const bool published = !local_weights && !needs_conversion(*model, precision);
-  const auto extras = !published || (options.command == "pull" && !options.extras)
-                          ? std::vector<std::string>{}
-                          : extra_files(*model, options.command == "pull" ? json() : params);
+  const auto extras = !published ? std::vector<Extra>{} : extra_files(*model, precision, options.extras ? json() : params);
   auto wanted = precision.files;
-  wanted.insert(wanted.end(), extras.begin(), extras.end());
+  for (const auto& extra : extras) wanted.push_back(extra.file);
   // The size before anything starts, on a terminal. Only a person at a shell is asked; others go ahead.
   if (progress && published && !download.offline) {
     auto missing = wanted;
@@ -1005,8 +1006,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
   // needed and would need the network.
   auto pull = published ? pull_files(model_files, precision.files, download) : PullResult{};
-  for (const auto& file : extras) {
-    const auto more = pull_files(model_files, {file}, extra_options(*model, file, download));
+  for (const auto& extra : extras) {
+    const auto more = pull_files(model_files, {extra.file}, extra_options(*model, extra, download));
     pull.downloaded |= more.downloaded;
     pull.bytes += more.bytes;
   }

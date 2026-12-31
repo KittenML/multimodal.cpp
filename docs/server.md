@@ -200,7 +200,7 @@ Each entry of `GET /v1/models/loaded` has:
 | `offload` | A size that helps, for the models that have one (see [less graphics memory](#choose-the-hardware)) |
 | `text_encoder` | The text encoder that an image model loads when a request names none |
 | `text_encoders` | The sizes below for each text encoder it can load, with `pulled` |
-| `extras` | For a model with files that only some settings need: one entry each, with `param`, `value` and `missing_bytes` (0 once downloaded) |
+| `extras` | For a model with files that only some settings need: one entry each, with `param`, `value` (one, or a list of them) and `missing_bytes` (0 once downloaded). A precision has its own `extras` for files in its own format |
 | `precisions` | One entry for each precision, below |
 
 Each entry in `precisions` has:
@@ -274,7 +274,7 @@ curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
 
 | Route | What it does |
 | --- | --- |
-| `POST /v1/models/pull` | Starts a download, or joins one that is already running, and answers at once. With `"extras": true`, also the files that only some settings need |
+| `POST /v1/models/pull` | Starts a download, or joins one that is already running, and answers at once. With `"extras": {"language": "de"}`, also the files that these settings need; with `"extras": true`, all of them |
 | `POST /v1/models/pull/cancel` | With the same body, stops one and keeps the part already downloaded, so the next pull resumes |
 | `GET /v1/events` | Streams changes as server-sent events |
 | `DELETE /v1/models/{model:precision}` | Deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409. |
@@ -367,6 +367,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 - The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`.
 - The speech body limit is 9 MiB.
 - The overall request body limit is 25 MiB, except for [recordings](#post-v1audiotranscriptions).
+
+### Sample rate of `pcm`
+
+`pcm` is mono 16-bit audio at the model's own rate, and the response does not name the rate. OpenAI's clients assume 24,000 Hz.
+
+| Model | Rate |
+| --- | --- |
+| `sano` | 22,050 Hz |
+| `drama`, `zonos3-mini` | 44,100 Hz |
+| `vieneu-v3-turbo` | 48,000 Hz |
+| Other speech models | 24,000 Hz |
+
+- `GET /v1/models/{id}` gives it as `outputs.sample_rate`, and `multimodal show <model>` prints it.
+- A `wav` response carries its rate. Ask for `wav` when your client cannot be told the rate of `pcm`.
 
 ### Pauses and voices in the text
 

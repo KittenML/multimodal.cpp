@@ -286,6 +286,9 @@ struct FluxImage3Text::Model {
       return;
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
+    else if (file_layers && float32_compute && !float32 && !q8 && !prequantized)
+      // Only the base M6 has run this path.
+      widen_in_matmul = std::string_view(ggml_backend_dev_description(ggml_backend_get_device(stream_device))) == "Apple M6";
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     auto* gpu = ggml_backend_get_device(backend);
     if (shape.ring_upload && buffer && is_cuda(gpu) && WeightRing::available(gpu) &&
@@ -364,6 +367,17 @@ struct FluxImage3Text::Model {
     auto* mapped_cpu = mapped_layers && !prequantized ? device : nullptr;
     if (float32_compute) flux_image_3_float32_weights(operations.get(), features, nullptr, graph, mapped_cpu);
     ggml_build_forward_expand(graph, features);
+    if (widen_in_matmul) {
+      // GGML_TENSOR_FLAG_METAL_ENCODER (tools/ggml_metal_fa_sg.patch) opts these casts in to tile-local widening
+      // (tools/ggml_metal_bf16_linear.patch).
+      constexpr int kMetalEncoder = 1 << 30;
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        auto* node = ggml_graph_node(graph, i);
+        if (node->op == GGML_OP_CPY && node->type == GGML_TYPE_F32 &&
+            node->src[0]->op == GGML_OP_NONE && node->src[0]->type == GGML_TYPE_BF16 && node->src[0]->ne[1] > 1)
+          node->flags |= kMetalEncoder;
+      }
+    }
     auto storage = allocate(data.get(), device);
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace(
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(device)), &ggml_gallocr_free);
@@ -552,6 +566,7 @@ struct FluxImage3Text::Model {
   bool float32_compute;
   bool mapped_layers = false;
   bool file_layers = false;  // Metal: streamed layers stay in the mapped file, without a buffer
+  bool widen_in_matmul = false;  // Metal: the streamed layers have their original BF16 storage
   bool publisher_rounding = false;  // BF16 on a CPU: round RoPE and attention where the published encoder does
   bool prequantized = false;
   static constexpr std::array layer_fields{

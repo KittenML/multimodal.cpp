@@ -64,7 +64,7 @@ later while the language is still uncertain.
 
 `auto` needs a language identification file of 4.6 MiB, which is not part of the model's download. `multimodal run`
 downloads it the first time. For `multimodal serve`, which downloads nothing by itself, or before going offline, get it
-with `multimodal pull tinyasr --extras`; the web page offers the download beside the Language setting.
+with `multimodal pull tinyasr --language auto`; the web page offers the download beside the Language setting.
 
 ### Paragraphs
 

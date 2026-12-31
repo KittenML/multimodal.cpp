@@ -219,6 +219,17 @@ Model load_model(const std::filesystem::path& path) {
     model.params.emplace(name, std::move(param));
   }
   std::vector<std::string> own_cpu_default;  // platforms that already have a cpu_default_platforms precision
+  const auto extra_files_of = [&](const json& owner) {
+    std::vector<Extra> result;
+    const auto extras = owner.value("extra_files", json::object());  // items() does not keep a temporary alive
+    for (const auto& [file, when] : extras.items()) {
+      if (!when.is_object() || when.size() != 1 || !model.params.contains(when.begin().key()) ||
+          (when.begin().value().is_array() && when.begin().value().empty()))
+        throw std::runtime_error("extra_files needs one param and its value for " + file);
+      result.push_back({file, when.begin().key(), when.begin().value()});
+    }
+    return result;
+  };
   for (const auto& [tag, entry] : doc.at("precisions").items()) {
     Precision precision;
     precision.tag = tag;
@@ -252,6 +263,7 @@ Model load_model(const std::filesystem::path& path) {
       if (name == cpu_platform()) precision.cpu_default = true;
     }
     precision.files = entry.at("files").get<std::vector<std::string>>();
+    precision.extras = extra_files_of(entry);
     precision.memory_gb = entry.value("memory_gb", 0.0);
     precision.memory_gb_source = entry.value("memory_gb_source", "");
     const auto memory_peak = [](const json& peak) {
@@ -361,12 +373,7 @@ Model load_model(const std::filesystem::path& path) {
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
-  const auto extras = doc.value("extra_files", json::object());  // items() does not keep a temporary alive
-  for (const auto& [file, when] : extras.items()) {
-    if (!when.is_object() || when.size() != 1 || !model.params.contains(when.begin().key()))
-      throw std::runtime_error("extra_files needs one param and its value for " + file);
-    model.extras.push_back({file, when.begin().key(), when.begin().value()});
-  }
+  model.extras = extra_files_of(doc);
   model.manifest = std::move(doc);
   return model;
 }
@@ -805,12 +812,24 @@ const Precision* with_text_encoder(const Precision& precision, std::string_view 
   return found == precision.other_encoders.end() ? nullptr : found->second.get();
 }
 
-std::vector<std::string> extra_files(const Model& model, const json& params) {
-  std::vector<std::string> files;
-  for (const auto& extra : model.extras)
-    if (params.is_null() || (params.contains(extra.param) && params.at(extra.param) == extra.value))
-      files.push_back(extra.file);
-  return files;
+std::string Extra::setting() const {
+  const auto& first = value.is_array() ? value.front() : value;
+  return param + "=" + (first.is_string() ? first.get<std::string>() : first.dump());
+}
+
+std::vector<Extra> extra_files(const Model& model, const Precision& precision, const json& params) {
+  std::vector<Extra> wanted;
+  for (const auto* extras : {&model.extras, &precision.extras})
+    for (const auto& extra : *extras) {
+      if (!params.is_null()) {
+        const auto given = params.find(extra.param);
+        if (given == params.end()) continue;
+        if (extra.value.is_array() ? std::ranges::find(extra.value, *given) == extra.value.end() : *given != extra.value)
+          continue;
+      }
+      wanted.push_back(extra);
+    }
+  return wanted;
 }
 
 bool phone_precision_cached(const Precision& precision, const std::set<std::string>& files) {
@@ -1480,14 +1499,25 @@ std::string render_show(const Model& model) {
     for (const auto& [names, tags] : voices)
       out << "\nVOICES (" << tags << "): " << names.size() << '\n' << join(names) << '\n';
   }
-  if (!model.extras.empty()) {
+  std::vector<Extra> shown = model.extras;
+  std::set<std::string> own;  // the precisions with files of their own
+  for (const auto& [tag, precision] : model.precisions) {
+    if (precision.extras.empty()) continue;
+    if (own.empty()) shown.insert(shown.end(), precision.extras.begin(), precision.extras.end());
+    own.insert(tag);
+  }
+  if (!shown.empty()) {
     out << "\nEXTRA FILES (run downloads one for the first request that needs it; ahead of time: multimodal pull "
-        << model.id << " --extras)\n";
+        << model.id << " --set SETTING, or all with --extras)\n";
     std::vector<std::vector<std::string>> extras{{"SETTING", "FILE"}};
-    for (const auto& extra : model.extras)
-      extras.push_back({extra.param + "=" + (extra.value.is_string() ? extra.value.get<std::string>() : extra.value.dump()),
-                        extra.file});
+    for (const auto& extra : shown) {
+      std::string values;
+      for (const auto& value : extra.value.is_array() ? extra.value : json::array({extra.value}))
+        values += (values.empty() ? "" : ", ") + (value.is_string() ? value.get<std::string>() : value.dump());
+      extras.push_back({extra.param + "=" + values, extra.file});
+    }
     table(out, extras);
+    if (own.size() > 1) out << "Each precision has files of its own; these are those of " << *own.begin() << ".\n";
   }
   if (!model.features.empty()) {
     out << "\nFEATURES\n";
