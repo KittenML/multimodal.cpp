@@ -171,7 +171,7 @@ class Mirror(ThreadingHTTPServer):
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
-                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False,
+                 preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False, needs=None,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, real=(),
                  larger=None):
@@ -295,6 +295,10 @@ class Router:
             path = self.catalog / f"{configured}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
+            if needs is not None:  # its memory in GiB. 0: nobody measured it
+                manifest["precisions"]["q8_0"].update(memory_gb=needs, memory_by_backend={})
+                if not needs:
+                    del manifest["precisions"]["q8_0"]["memory_gb"]
             manifest["params"].update(params or {})
             path.write_text(json.dumps(manifest))
         if video_gb is not None:
@@ -1565,7 +1569,7 @@ def bare_name(router):
     said, report = used("--json")
     assert said == [] and json.loads(report)["precision"] == "q4_k", (said, report)
     assert len(router.starts("whisper")) == 1, "a run did not use the server's copy"
-    assert used("--offload", "auto")[0] == [note.format("q4_k")]  # which the server was not started with
+    assert used("--threads", "1")[0] == [note.format("q4_k")]  # which the server was not started with
     assert len(router.starts("whisper")) == 2, router.starts("whisper")
     assert router.mirror.ranges == [], "a run downloaded something"
     # The model that says who spoke is found the same way.
@@ -2265,7 +2269,7 @@ def h3_budget(router, expected):
     assert runner_options(router, VOICE) is None, "a model without options got some"
     expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite"}))
     assert runner_options(router, "flux") == expected, runner_options(router, "flux")
-    print("Only a --max-memory that the user gives is the budget of MiniMax-H3")
+    print("A --max-memory that the user gives is the budget of MiniMax-H3, and the limit of --offload auto")
 
 
 def load_option(router):
@@ -5307,6 +5311,8 @@ def page_no_gpu(router):
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
+    ltx = {"server_config": {"backend": "edge-ltx", "options": {"max_vram_gb": 23.3}}}
+    zimage = {"server_config": {"backend": "z-image"}}
     def batched(seats, asked):
         setting = {"max_inflight": seats, "options": {"max_batch": seats}}
         knob = {"max_batch": {"type": "int", "min": 1, "max": 8, "server": "max_batch", "load": True}}
@@ -5352,6 +5358,15 @@ def main():
         "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),
         "h3_budget_all": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}, "resident_denoising_layers": 50}),
                           ["--max-memory", "14GiB"], {"server_config": {**h3["server_config"], "options": {"offload": "none"}}}),
+        # The video models keep their own limit, or the lower one of the server. The others take a size when they need it.
+        "offload_auto": (lambda router: h3_budget(router, {"max_vram_gb": 14, "offload": "auto"}),
+                         ["--offload", "auto", "--max-memory", "14GiB"], ltx),
+        "offload_auto_own_limit": (lambda router: h3_budget(router, {"max_vram_gb": 23.3, "offload": "auto"}),
+                                   ["--offload", "auto", "--max-memory", "30GiB"], {**ltx, "needs": 40}),
+        "offload_auto_unknown": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 8192}}),
+                                 ["--offload", "auto", "--max-memory", "8GiB"], {**zimage, "needs": 0}),
+        "offload_auto_fits": (lambda router: h3_budget(router, {"offload": "auto"}),
+                              ["--offload", "auto", "--max-memory", "8GiB"], {**zimage, "needs": 5}),
         "port_taken": (port_taken, [], {}),
         "ready_signs": (ready_signs, [], {}),
         "ps_stop": (ps_stop, [], {}),

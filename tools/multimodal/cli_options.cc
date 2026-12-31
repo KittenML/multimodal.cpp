@@ -1342,11 +1342,11 @@ static const Precision* smaller_default(const Model& model, const Precision& usu
     if (!fits(*other, memory->free) && !(fits(*other, memory->total) && here(*other))) continue;
     if (why) {
       // On a card this small the default only runs with its weights streamed, where the runner can.
-      const bool streamed = offload_auto_applies(runner_config(model, usual, backend, no_files), device);
+      const bool streamed = offload_size_helps(runner_config(model, usual, backend, no_files), device);
       *why = "picked " + model.id + ':' + other->tag + ": " + usual.tag + " needs about " + format_memory_gb(needs) +
              " and this GPU has " + format_memory_gb(memory->free) + " free (to use it anyway: " +
              std::string(display_id.empty() ? model.id : display_id) + ':' + usual.tag +
-             (streamed ? " --offload auto" : "") + ")";
+             (streamed ? " --offload 8GB" : "") + ")";
     }
     return other;
   }
@@ -1583,7 +1583,17 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
   return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
 }
 
-bool offload_auto_applies(json config, const Device& device) {
+bool check_offload(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
+                   std::string_view display_id) {
+  const auto runner = runner_config(model, precision, device.backend, no_files).at("models").at(0).at("backend").get<std::string>();
+  // On NVIDIA GPUs FLUX.3 keeps off the card what it can by itself, whatever the size.
+  const bool fixed = runner == "flux-image-3" && device.backend == "cuda", reads = reads_offload(runner);
+  if (offload.empty() || offload == "auto" || offload == "none" || (reads && !fixed)) return reads;
+  throw CliError(1, std::string(display_id) + " does not support --offload" + (fixed ? " " + offload + " on NVIDIA GPUs" : ""),
+                 fixed ? "leave out --offload, or use --offload none" : "leave out --offload");
+}
+
+bool offload_size_helps(json config, const Device& device) {
   if (device.backend == "cpu" || device.backend == "metal") return false;  // no separate device memory to free
   auto& entry = config.at("models").at(0);
   set_offload(entry, nullptr, device);  // Wan on a small Radeon card loads by phase, with or without auto
@@ -1591,15 +1601,15 @@ bool offload_auto_applies(json config, const Device& device) {
   if (options.value("offload", json("none")) != "none") return false;  // it offloads already
   const auto runner = entry.value("backend", std::string());
   if (!reads_offload(runner)) return false;
-  // Each runner's other settings can already do what "auto" would.
+  // Each runner's other settings can already do what a size would.
   if (runner == "qwen-image-21")  // on NVIDIA it streams by itself when short (flash_attention: a part of the blocks)
     return !options.value("stream_denoise_blocks", false) && !(device.backend == "cuda" && options.value("flash_attention", false));
-  if ((runner == "flux2-klein" || runner == "z-image") && device.backend == "cuda")
+  if ((runner == "flux2-klein" || runner == "flux-image-3" || runner == "z-image") && device.backend == "cuda")
     return false;  // they stream by themselves
   if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
   // No resident layers is its default: every denoising layer streams already.
   if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
-  // "auto" budgets from the free memory, which max_vram_gb 0 does already. DiT segments and loading by phase stream.
+  // DiT segments and loading by phase stream.
   if (runner == "edge-wan" || runner == "edge-ltx")
     return options.value("max_vram_gb", 21.0) != 0 && options.value("dit_segment_mb", 0) == 0 &&
            !options.value("stage_weights", false);
@@ -1725,12 +1735,11 @@ std::string smaller_precision_hint(const Model& model, const Precision& precisio
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id, bool loading) {
   // Models on the CPU and on Metal take main memory. A phone has its own limit, and --offload moves what a graphics
-  // card cannot hold into main memory, for the runners that read it.
+  // card cannot hold into main memory, for the runners that read it. The video models do that by themselves, up to a point.
   const bool card = device.backend == "cuda" || device.backend == "rocm";
   if (!device.phone.empty() ||
-      (card && !offload.empty() && offload != "none" &&
-       reads_offload(runner_config(model, precision, device.backend, no_files).at("models").at(0).at("backend")
-                         .get_ref<const std::string&>())))
+      (card && !offload.empty() && offload != "none" && !(offload == "auto" && model.kind == "video") &&
+       check_offload(model, precision, device, "", display_id)))
     return;
   const auto gib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (uint64_t{1} << 30); };
   // A card that loads the model now counts what is free. Everything else follows the web page: the whole memory, a near
@@ -1778,8 +1787,8 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
     }
   }
   if (card && (model.kind == "video" ||
-               (alternatives.empty() && offload_auto_applies(runner_config(model, precision, device.backend, no_files), device)))) {
-    alternatives.push_back("--offload auto");
+               (alternatives.empty() && offload_size_helps(runner_config(model, precision, device.backend, no_files), device)))) {
+    alternatives.push_back("--offload 8GB");
   }
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
             << (card ? " and this GPU has " : " of memory and this computer has ") << format_memory_gb(have)

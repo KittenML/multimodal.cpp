@@ -318,7 +318,7 @@ def main(binary, catalog, hip, backend="cpu"):
                 ["run", "ltx-2.5:q8_0", "a kite", "--device", device],
                 3,
                 "could not download '",
-                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)",
+                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload 8GB)",
             )
             # LTX streams its weights by default, so `pull` does not judge the card by the estimate.
             check(["pull", "ltx-2.5:q8_0", "--device", device], 3, "could not download '")
@@ -335,13 +335,13 @@ def main(binary, catalog, hip, backend="cpu"):
                 ["pull", "ltx-2.5:q8_0", "--device", device],
                 3,
                 "could not download '",
-                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB (try ltx-2.5:q4_k or --offload auto)"
+                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB (try ltx-2.5:q4_k or --offload 8GB)"
                 if backend == "cuda" else None,
             )
             env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
             cpu_for_missing_precisions(root, catalog, env, check, "CUDA" if backend == "cuda" else "ROCm", binary)
         if backend == "cuda":
-            # A model whose runner has nothing to offload is not told to use --offload auto.
+            # A model whose runner has nothing to offload is not told to use --offload.
             full = root / "full-catalog"
             full.mkdir()
             speech = json.loads((catalog / "chatterbox-turbo-clone.json").read_text())
@@ -372,7 +372,7 @@ def main(binary, catalog, hip, backend="cpu"):
                  "--steps", "20", "--seed", "42", "-o", str(root / "kite.mp4")],
                 3,
                 "could not download '",
-                warning="wan2.2-ti2v-5b:mixed needs about 24 GB and this GPU has 16 GB free (try wan2.2-ti2v-5b:q4_k or --offload auto)",
+                warning="wan2.2-ti2v-5b:mixed needs about 24 GB and this GPU has 16 GB free (try wan2.2-ti2v-5b:q4_k or --offload 8GB)",
             )
 
         hidden_gpu(root, catalog, env, check, binary)
@@ -476,7 +476,7 @@ def gpu_without_a_driver(root, env, check, backend, binary):
             asked = Path(f"{smi}.asked")
             video = ["run", "ltx-2.5:q8_0", "a kite"]
             for free, warning in ((8000, "ltx-2.5:q8_0 needs about 30 GB and this GPU has 8.4 GB free "
-                                         "(try ltx-2.5:q4_k or --offload auto)"), ("[N/A]", None)):
+                                         "(try ltx-2.5:q4_k or --offload 8GB)"), ("[N/A]", None)):
                 nvidia_smi(smi, ("8.9", free, 24576))
                 check(video, 3, "could not download '", warning=warning)
                 assert len(asked.read_text().splitlines()) == 2, asked.read_text()

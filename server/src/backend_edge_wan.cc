@@ -338,7 +338,7 @@ class EdgeVideoBackend final : public Backend {
     if (!ltx_) defaults_.update({{"flow_shift", 3.0}, {"sampler", "unipc"}});
     else defaults_.update({{"strength", 0.75}});  // how firmly the first and last frame are held
     defaults_.update(cfg.value("defaults", json::object()));
-    const auto options = cfg.value("options", json::object());
+    const auto options = video_offload(cfg.value("options", json::object()));  // offload_option.h
     distilled_ = ltx_ && options.value("distilled", false);
     two_stages_ = distilled_ && assets_.contains("latent_upscaler");
     if (distilled_) defaults_.update({{"steps", 8}, {"guidance_scale", 1.0}});
@@ -392,16 +392,10 @@ class EdgeVideoBackend final : public Backend {
       set_environment_default("ED_ASYNC_OFFLOAD_SLOTS", "3");
       set_environment_default("ED_LTX_CFG_PAIR", "1");
     }
-    // Shared "offload" option (offload_option.h): edge-dit's budgeted placement keeps what fits resident and stages
-    // the rest per graph segment; max_vram_gb 0 = the device's live free memory.
+    // edge-dit's budgeted placement keeps what fits resident and stages the rest per graph segment.
     if (const auto offload = parse_offload(options); offload.mode == Offload::Mode::none) {
       params.auto_allocate = false;
-      params.max_vram_gb = 0;
-      params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
-    } else if (offload.streams()) {
-      params.auto_allocate = true;
-      params.max_vram_gb = float(offload.budget_mib) / 1024.0f;
-      params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
+    } else if (offload.mode == Offload::Mode::budget) {
       // On a CPU there is no device memory to place weights in: staging keeps the peak low.
       const char* device = std::getenv("ED_BACKEND");
       params.stage_weights = params.stage_weights && device && std::string_view(device) == "cpu";

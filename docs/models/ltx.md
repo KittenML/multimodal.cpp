@@ -95,8 +95,8 @@ Free memory for full speed, at 768x448 and 49 frames:
 - On 12 or 16 GB cards, use `ltx-2.5:q4_k`. A 12 GB RTX 3060 made up to 121 frames at 768x448, or 49 at 1280x704.
 - On Apple silicon with 16 GB, use `ltx-2.5:q4_k` (about 7.7 GB at peak).
 - A PC with 16 GB of RAM also works on the CPU, but takes many minutes per clip.
-- If a model does not fit, add `--offload auto` to `multimodal run` or `multimodal serve`.
-- For `bf16` on a 24 GB NVIDIA card under Linux, give a size instead, such as `--offload 20GB` (53 s instead of 81 s on an RTX 4090); `auto` does not do this. If clips then take minutes, leave it out.
+- To use less graphics memory, add a size such as `--offload 8GB` to `multimodal run` or `multimodal serve`. It is slower.
+- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster (53 s instead of 81 s on an RTX 4090). If clips then take minutes, leave it out.
 
 Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).
 

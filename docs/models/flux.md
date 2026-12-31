@@ -122,7 +122,7 @@ This is supported, but not the best choice for every server:
 - The flag applies to every model the server runs. Use it on a server that runs only FLUX.
 - While FLUX is busy, another model may not find enough GPU memory. While it is idle, loading another model may unload it; on an RTX 4090 the next image then took 8.8 s.
 
-On NVIDIA GPUs, `--offload auto` and a size such as `12GB` both keep the default, which copies the text encoder for every new prompt.
+On NVIDIA GPUs, `auto` keeps the default, and a size is an error.
 
 ### Less graphics memory on AMD
 
