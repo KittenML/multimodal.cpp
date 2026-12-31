@@ -132,7 +132,6 @@ bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 
 - On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it. The one-line install adds no source.
 - Without Docker, run `tools/release_linux_deps.sh` first, as above.
-- Without Docker, the `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
 - Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, the Linux x86-64 `vieneu` package build stops and says that Rust is needed.
 
 ### Unpack and run

@@ -515,17 +515,12 @@ esac"""
                 self.assertIn("--backend cpu", result.stderr)
             self.assertFalse((root / "build-inputs/build.log").exists())
 
-            # A toolkit without cuDNN builds the other engines, not Chatterbox Turbo.
-            if any(Path(f"/usr/include/{sub}cudnn.h").exists() for sub in ("", "x86_64-linux-gnu/")):
-                return
+            # Chatterbox Turbo needs nothing beyond the toolkit.
             (root / "stubs/nvcc").write_text("#!/bin/sh\necho 'release 12.8'\n")
             (root / "lib64").mkdir()
             (root / "lib64/libcublas.so.12").touch()
-            for names in ("turbo", "kokoro,turbo"):
-                result = self.build(root, "--only", names, system=none)
-                self.assertEqual(result.returncode, 3, result.stderr)
-                self.assertIn("the turbo engine also needs cuDNN 9", result.stderr)
-            self.assertFalse((root / "build-inputs/build.log").exists())
+            result = self.build(root, "--only", "kokoro,turbo", system=none)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
                          "the x86-64 branch reads the real CPU flags")
