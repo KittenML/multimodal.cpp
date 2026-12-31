@@ -3814,8 +3814,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     "invalid_request");
     }
     // A server that anyone on the network can use keeps the smaller limit, because an upload is held in memory.
-    const bool recording = local_only && (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" ||
-                                          req.path == "/v1/audio/alignments" || req.path == "/v1/videos/upscale");
+    const bool uploads = req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" || req.path == "/v1/audio/alignments";
+    const bool recording = local_only && (uploads || req.path == "/v1/videos/upscale");
     const auto limit = (recording ? max_recording_mb : max_request_mb) << 20;
     if (lengths && req.get_header_value_u64("Content-Length", limit + 1) > limit) {
       return reject(413, "request body exceeds " + std::to_string(limit >> 20) + " MiB",
